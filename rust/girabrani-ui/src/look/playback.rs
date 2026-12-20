@@ -1,0 +1,687 @@
+use super::*;
+use crate::label;
+
+const REORDER: Icon = Icon {
+    name: "queue-reorder",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M7 20V4M3 8l4-4 4 4m6-4v16m-4-4 4 4 4-4"/>"#,
+};
+
+impl Layout {
+    pub fn player_text(value: &str, size: f32, weight: f32, color: Color) -> El {
+        Self::panel_text(value, TextStyle::new(size, weight), color)
+    }
+
+    pub fn player_secondary(self) -> Color {
+        if self.style == Style::Liquid {
+            self.primary.alpha(0.9)
+        } else {
+            self.secondary
+        }
+    }
+
+    pub fn mode_icon(self, button: El, symbol: &'static Icon, active: bool) -> El {
+        let (button, ink) = match (self.style, active) {
+            (_, false) => (button, self.primary),
+            (Style::Liquid, true) => (button.fill(self.accent), self.background),
+            (_, true) => (button.fill(self.accent.alpha(0.14)), self.accent),
+        };
+        button.child(icon(symbol, 24.).color(ink))
+    }
+
+    pub fn collapse_face(self, button: El, down: &'static Icon, hero: bool) -> El {
+        if self.style == Style::Liquid {
+            if !hero {
+                return button
+                    .center()
+                    .child(el().size(36., 5.).radius(2.5).fill(self.primary.alpha(0.5)));
+            }
+            return button.child(
+                el().size(36., 36.)
+                    .ml(2.)
+                    .center()
+                    .radius(18.)
+                    .fill(self.background.alpha(0.82))
+                    .child(icon(down, 22.).color(self.primary)),
+            );
+        }
+        button.child(
+            el().size(40., 40.)
+                .center()
+                .radius(20.)
+                .fill(Color::BLACK.alpha(0.40))
+                .child(icon(down, 22.).color(Color::WHITE)),
+        )
+    }
+
+    pub fn player_backdrop(self, base: El, image: usize) -> El {
+        // Use the small sleeve so the backdrop never decodes the full cover.
+        let strength = match self.style {
+            Style::Liquid => 0.36,
+            Style::Material => 0.20,
+            Style::Miuix => 0.14,
+        };
+        base.child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .pixels(crate::art::sleeve(image))
+                .blur(52.)
+                .opacity(strength)
+                .inert(),
+        )
+    }
+
+    pub fn artwork_extent(self, available: f32, width: f32, height: f32) -> f32 {
+        // Use the extra room above the transport on tall phones.
+        let extra = (height - 2. * width).clamp(0., 96.) * 0.45;
+        match self.style {
+            Style::Liquid => (height * 0.64).min(available + width * 0.24),
+            Style::Miuix => available + width * 0.13 + extra,
+            Style::Material => available + 26. + extra,
+        }
+    }
+
+    pub fn cover_fade(self, background: Color, growth: f32) -> El {
+        if self.style != Style::Liquid {
+            return el().inert();
+        }
+        // Kotlin's PlayerArtworkHero smoothstep, sampled over the lower half.
+        let stops = std::array::from_fn::<_, 15, _>(|i| {
+            let t = i as f32 / 14.;
+            (
+                0.44 + t * 0.5,
+                background.alpha(t * t * (3. - 2. * t) * growth),
+            )
+        });
+        el().absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .linear_gradient(std::f32::consts::PI, stops)
+            .inert()
+    }
+
+    pub fn cover_header(self, alpha: f32, height: f32, top: f32) -> El {
+        if self.style != Style::Liquid {
+            return el()
+                .h(top + 72.)
+                .gradient(Color::BLACK.alpha(0.62), Color::BLACK.alpha(0.));
+        }
+        let end = (height * 0.15).max(top + 52.);
+        let hold = (32. / end.max(1.)).min(0.45);
+        let shade = Color::BLACK.alpha(alpha.max(0.5));
+        el().h(end).linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0., shade),
+                (hold, shade),
+                (0.7, Color::BLACK.alpha(alpha * 0.22)),
+                (1., Color::BLACK.alpha(0.)),
+            ],
+        )
+    }
+
+    pub fn player_glow(
+        self,
+        base: El,
+        palette: girabrani_themes::Artwork,
+        width: f32,
+        height: f32,
+    ) -> El {
+        let (first, second, strength) = match self.style {
+            Style::Liquid => return base,
+            Style::Material => ([0.92, 0.57], [0.06, 0.82], 0.66),
+            Style::Miuix => ([0.5, 0.48], [0.5, 0.70], 0.14),
+        };
+        let [vivid, highlight, shadow] = self
+            .style
+            .player_lights(palette, self.dark)
+            .map(Color::srgb);
+        let light = |origin, ink: Color| {
+            el().absolute(0., 0.).w_full().h_full().radial_gradient(
+                origin,
+                [width * 0.86, height * 0.32],
+                [
+                    (0., ink.alpha(strength)),
+                    (0.48, ink.alpha(strength * 0.64)),
+                    (1., ink.alpha(0.)),
+                ],
+            )
+        };
+        let shadow = if self.style == Style::Miuix && self.dark {
+            Color::srgb(0x101011)
+        } else {
+            shadow
+        };
+        base.gradient(shadow, shadow)
+            .child(light(first, vivid))
+            .child(light(second, highlight))
+    }
+
+    pub fn player_utility(self, button: El, index: usize, active: bool) -> El {
+        let button = button
+            .w(0.)
+            .grow(1.)
+            .h(50.)
+            .center()
+            .press_fill(self.accent.alpha(0.2))
+            .press_scale(0.95)
+            .press_scale_snap_reduced_motion(true);
+        match self.style {
+            Style::Liquid => button
+                .h(48.)
+                .radius(16.)
+                .fill(self.primary.alpha(if active { 0.14 } else { 0. })),
+            Style::Material => {
+                let left = if index == 0 || active { 22. } else { 6. };
+                let right = if index == 4 || active { 22. } else { 6. };
+                button
+                    .corners([left, right, right, left])
+                    .fill(self.accent.alpha(if active { 0.27 } else { 0.12 }))
+            }
+            Style::Miuix => button.radius(16.).continuous_corners().fill(if active {
+                self.accent.alpha(0.24)
+            } else if self.dark {
+                Color::srgb(0x303035)
+            } else {
+                self.primary.alpha(0.08)
+            }),
+        }
+    }
+
+    pub fn utility_row(self, width: f32) -> El {
+        let gap: f32 = match self.style {
+            Style::Liquid => 4.,
+            Style::Material => 3.,
+            Style::Miuix => 8.,
+        };
+        row().w_full().gap(gap.min(((width - 240.) / 4.).max(0.)))
+    }
+
+    pub fn listening_background(
+        self,
+        background: El,
+        palette: girabrani_themes::Artwork,
+        width: f32,
+        height: f32,
+    ) -> El {
+        let hue = Style::Liquid.player_colors(palette, true);
+        let (glow, shade) = match self.style {
+            Style::Liquid => (0.38, 0.48),
+            Style::Material => (0.46, 0.20),
+            Style::Miuix => (0.25, 0.10),
+        };
+        let (light, ambient, edge) = if self.dark || self.style == Style::Liquid {
+            (
+                Color::srgb(girabrani_themes::mix(hue.accent, hue.top, 0.5)),
+                Color::srgb(hue.top),
+                Color::BLACK,
+            )
+        } else {
+            (Color::srgb(hue.accent), Color::WHITE, Color::WHITE)
+        };
+        let wash = el().absolute(0., 0.).w_full().h_full().radial_gradient(
+            [0.27, 0.21],
+            [width * 0.57, height * 0.81],
+            [
+                (0., light.alpha(glow)),
+                (0.6, ambient.alpha(glow * 0.45)),
+                (1., edge.alpha(shade)),
+            ],
+        );
+        background.child(wash)
+    }
+
+    pub fn player_header_action(self, button: El) -> El {
+        if self.style == Style::Liquid {
+            button.fill(Color::BLACK.alpha(0.32)).border_gradient(
+                0.8,
+                self.primary.alpha(0.22),
+                self.primary.alpha(0.05),
+            )
+        } else {
+            button
+        }
+    }
+
+    pub fn fullscreen_button(self, base: El, width: f32, primary: bool) -> El {
+        let face = base.size(width, 64.).radius(32.);
+        if !primary {
+            return face;
+        }
+        let radius = match self.style {
+            Style::Liquid => 32.,
+            Style::Material => 22.,
+            Style::Miuix => 18.,
+        };
+        self.play_button(
+            face.radius(radius).continuous_corners().fill(self.accent),
+            radius,
+        )
+    }
+
+    pub fn play_button(self, button: El, radius: f32) -> El {
+        if self.metal {
+            let face = button
+                .gradient(self.primary.alpha(0.16), self.primary.alpha(0.035))
+                .shadow(2., 8., Color::BLACK.alpha(0.12));
+            super::metal::rim(face, radius)
+        } else if self.style == Style::Liquid {
+            button
+                .fill(self.primary)
+                .shadow(3., 12., Color::BLACK.alpha(0.12))
+        } else {
+            button
+        }
+    }
+
+    pub fn seek_thumb(self, player: &crate::player::Player, width: f32, height: f32) -> El {
+        let thumb = el().size(width, height).radius(width / 2.).inert();
+        if self.metal {
+            return super::metal::rim(thumb.fill(self.primary), width / 2.);
+        }
+        if self.style == Style::Liquid {
+            if self.player_glass && player.preview.is_some() {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                if !rune::is_headless()
+                    && let Some(view) = player
+                        .glass
+                        .get_or_init(girabrani_platform::glass::seek_thumb)
+                {
+                    return thumb.fill(self.primary.alpha(0.72)).native_view(view);
+                }
+                return crate::lens::thumb(thumb).child(
+                    el().w_full()
+                        .h_full()
+                        .radius(width / 2.)
+                        .fill(self.primary.alpha(0.72)),
+                );
+            }
+            return thumb.fill(self.primary);
+        }
+        thumb
+            .fill(if self.dark {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            })
+            .border(1.5, self.accent)
+    }
+
+    pub fn player_credit(self, artist: &str, album: &str, width: f32) -> El {
+        let size = match self.style {
+            Style::Liquid | Style::Miuix => 15.,
+            Style::Material => 16.,
+        };
+        let color = self.player_secondary();
+        if album.is_empty() {
+            return Self::player_text(artist, size * self.scale, 450., color).truncate();
+        }
+        if width < 200. * self.scale {
+            col()
+                .w_full()
+                .child(Self::player_text(artist, size * self.scale, 450., color).truncate())
+                .child(Self::player_text(album, 15. * self.scale, 450., color).w_full())
+        } else {
+            Self::player_text(
+                &format!("{artist} · {album}"),
+                size * self.scale,
+                400.,
+                color,
+            )
+            .max_lines(2)
+        }
+    }
+
+    pub fn lyric_preview(self, button: El, content: &str, end: Option<usize>) -> El {
+        let (size, weight) = match self.style {
+            Style::Liquid => (18., 580.),
+            Style::Material => (17., 550.),
+            Style::Miuix => (16., 500.),
+        };
+        let mut words = label(
+            content,
+            size * self.scale,
+            weight,
+            self.secondary.alpha(0.82),
+        )
+        .font(Self::lettering(self.lyric_style, size * self.scale, weight))
+        .min_w(0.);
+        if let Some(end) = end.filter(|&end| end > 0) {
+            words = words.spans(vec![rune::Span::new(0, end).color(self.primary)]);
+        }
+        let button = button.radius(14.).press_fill(self.accent.alpha(0.12));
+        let button = if self.style == Style::Miuix {
+            button.center()
+        } else {
+            button
+        };
+        button.child(words)
+    }
+
+    pub fn verse_fade(self, height: f32, effects: bool) -> rune::ScrollFade {
+        if height < 150. * self.scale {
+            rune::ScrollFade::strength(0.)
+        } else if self.style == Style::Liquid && effects {
+            rune::ScrollFade::strength((height * 0.30).min(210.)).blur(8.)
+        } else {
+            rune::ScrollFade::strength((height * 0.12).min(32.))
+        }
+    }
+
+    pub fn lettering(style: usize, size: f32, weight: f32) -> TextStyle {
+        let font = TextStyle::new(size, weight);
+        match style {
+            1 => font.italic(),
+            2 => font.mono(),
+            _ => font,
+        }
+    }
+
+    pub fn lettering_option(self, key: &str, title: &str, style: usize, selected: bool) -> El {
+        if self.scale > 1.4 {
+            let label = Self::panel_text(
+                title,
+                Self::lettering(style, 16. * self.scale, 560.),
+                self.primary,
+            );
+            return rune::row()
+                .key(key)
+                .w_full()
+                .center_y()
+                .padding(12.)
+                .gap(8.)
+                .role("radio")
+                .checked(selected)
+                .label(title)
+                .focusable(true)
+                .radius(self.style.tokens(self.dark).group_radius)
+                .press_fill(self.accent.alpha(0.14))
+                .child(label.wrap_anywhere().min_w(0.).grow(1.))
+                .child(self.radio(selected));
+        }
+        let sample = el()
+            .size(62., 48.)
+            .center()
+            .radius(12.)
+            .fill(self.accent.alpha(0.12))
+            .child(Self::panel_text(
+                "Aa",
+                Self::lettering(style, 26., 680.),
+                self.accent,
+            ));
+        self.visual_choice(key, title, sample, selected)
+    }
+
+    pub fn verse_height(self, viewport: f32) -> f32 {
+        let (line, padding) = match self.style {
+            Style::Liquid => (46., 20.),
+            Style::Material => (42., 16.),
+            Style::Miuix => (43., 12.),
+        };
+        let height = line * self.scale + 2. * padding;
+        // Keep an equal number of complete lines above and below the current verse.
+        let pairs = ((viewport / height - 1.) / 2.).round().max(1.);
+        (viewport / (pairs * 2. + 1.))
+            .max(line * self.scale + 12.)
+            .max(48.)
+    }
+
+    pub fn verse(
+        self,
+        item: El,
+        content: &str,
+        distance: Option<usize>,
+        sung_end: Option<usize>,
+        lighting: Option<(usize, f32)>,
+        effects: bool,
+    ) -> El {
+        let active = distance == Some(0);
+        let (size, weight) = match self.style {
+            Style::Liquid => (36., 735.),
+            Style::Material => (32., 700.),
+            Style::Miuix => (32., 600.),
+        };
+        let sung = if self.style == Style::Liquid {
+            self.primary
+        } else {
+            self.accent
+        };
+        let ink = match distance {
+            None => self.primary,
+            Some(0) if sung_end.is_none() => sung,
+            Some(0) if effects => self.primary.alpha(0.64),
+            Some(0) => self.secondary,
+            Some(1) if effects => self.primary.alpha(0.56),
+            Some(2) if effects => self.primary.alpha(0.44),
+            Some(_) if effects => self.primary.alpha(0.34),
+            Some(1) => self.secondary.alpha(0.84),
+            Some(_) => self.secondary.alpha(0.63),
+        };
+        let mut words = rune::text(content)
+            .font(Self::lettering(
+                self.lyric_style,
+                size * self.scale,
+                if active { weight } else { weight - 100. },
+            ))
+            .wrap_anywhere()
+            .grow(1.)
+            .min_w(0.)
+            .color(ink);
+        if let Some(end) = sung_end.filter(|&end| end > 0) {
+            let mut spans = Vec::new();
+            let completed = lighting.map_or(end, |(start, _)| start);
+            if completed > 0 {
+                spans.push(rune::Span::new(0, completed).color(sung));
+            }
+            if let Some((start, progress)) = lighting {
+                let t = progress * progress * (3. - 2. * progress);
+                spans.push(rune::Span::new(start, end).color(ink.mix(sung, t)));
+            }
+            words = words.spans(spans);
+        }
+        if self.center_lyrics {
+            words = words.align(rune::Align::Center);
+        }
+        match self.style {
+            Style::Liquid => item.px(6.).radius(20.).child(words),
+            Style::Material => item.px(18.).radius(28.).child(words),
+            Style::Miuix => item
+                .px(4.)
+                .radius(18.)
+                .child(words.align(rune::Align::Center)),
+        }
+    }
+
+    pub fn sleeve_shape(self, dock: [f32; 4], growth: f32) -> ([f32; 4], f32) {
+        let (corners, fade) = match self.style {
+            Style::Liquid => ([0.; 4], 0.),
+            Style::Material => ([0., 0., 92., 32.], 0.),
+            Style::Miuix => ([0.; 4], 0.36),
+        };
+        let corners = std::array::from_fn(|i| dock[i] + (corners[i] - dock[i]) * growth);
+        (corners, fade)
+    }
+
+    pub fn queue_toggle(self, button: El, active: bool) -> El {
+        let (radius, opacity) = match self.style {
+            Style::Liquid => (22., 0.12),
+            Style::Material => (12., 0.16),
+            Style::Miuix => (16., 0.07),
+        };
+        let (fill, ink) = if active {
+            let ink = if self.style == Style::Liquid || self.dark {
+                Color::srgb(0x1b1921)
+            } else {
+                Color::WHITE
+            };
+            (self.accent, ink)
+        } else {
+            (self.primary.alpha(opacity), self.primary)
+        };
+        button
+            .size(48., 48.)
+            .center()
+            .radius(radius)
+            .checked(active)
+            .press_fill(self.accent.alpha(0.24))
+            .child(
+                el().size(44., 36.)
+                    .radius(radius)
+                    .fill(fill)
+                    .center()
+                    .child(icon(&REORDER, 21.).color(ink)),
+            )
+    }
+
+    pub fn queue_action(self, key: String, symbol: &'static Icon) -> El {
+        el().key(key)
+            .size(48., 48.)
+            .center()
+            .radius(24.)
+            .press_fill(self.accent.alpha(0.12))
+            .child(icon(symbol, 20.).color(self.secondary))
+    }
+
+    pub fn queue_commands(self, save: El, shuffle: El, restore: Option<El>, width: f32) -> El {
+        let mut commands = col().w_full().gap(8.);
+        let save = match self.style {
+            Style::Liquid => save.radius(14.),
+            Style::Material => save.radius(28.).fill(self.container()),
+            Style::Miuix => save.radius(16.).fill(self.surface()),
+        };
+        let Some(restore) = restore else {
+            if width < 375. * self.scale {
+                return commands.child(save).child(shuffle);
+            }
+            return row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(el().min_w(0.).grow(1.).child(save))
+                .child(el().w(112. * self.scale).child(shuffle));
+        };
+        commands = commands.child(save);
+        commands.child(super::search::columns(
+            vec![shuffle, restore],
+            width >= 375. * self.scale,
+        ))
+    }
+
+    pub fn panel_info(self, art: El, title: El, artist: El, favorite: El, lift: f32) -> El {
+        let dock = self.style.tokens(self.dark).dock;
+        let side = if self.scale > 1.2 { 48. } else { 64. };
+        let side = dock.art_size + (side - dock.art_size) * lift;
+        let art = art
+            .size(side, side)
+            .press_scale(0.96)
+            .press_scale_snap_reduced_motion(true);
+        let corners = match self.style {
+            Style::Liquid => [12.; 4],
+            Style::Material => [18., 18., 28., 10.],
+            Style::Miuix => [9.; 4],
+        };
+        let art = art.corners(std::array::from_fn(|i| {
+            dock.art_corners[i] + (corners[i] - dock.art_corners[i]) * lift
+        }));
+        let art = if self.style == Style::Liquid {
+            art.shadow(4., 12., Color::BLACK.alpha(0.2 * lift))
+        } else {
+            art
+        };
+        let gap = if self.scale > 1.5 { 6. } else { 12. };
+        let info = row()
+            .w_full()
+            .center_y()
+            .gap(10. + (gap - 10.) * lift)
+            .child(art)
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(1. + 2. * lift)
+                    .child(title)
+                    .child(artist),
+            );
+        let group = col().w_full().child(info.child(favorite));
+        match self.style {
+            Style::Material => group
+                .px(if self.scale > 1.5 { 4. } else { 10. } * lift)
+                .py(if self.scale > 1.5 { 6. } else { 10. } * lift)
+                .radius(28.)
+                .fill(self.accent.alpha(0.10 * lift)),
+            _ => group,
+        }
+    }
+
+    pub fn rating_stars(self, score: u8, over_art: bool) -> El {
+        let (bg, ink) = if over_art {
+            (Color::BLACK.alpha(0.54), Color::WHITE)
+        } else {
+            (self.primary.alpha(0.08), self.primary)
+        };
+        let mut stars = row().h(36.).px(12.).gap(2.).center().radius(18.).fill(bg);
+        for n in 1..=5 {
+            let filled = n <= score;
+            let star = if filled {
+                &crate::player::SAVED
+            } else {
+                &crate::player::STAR
+            };
+            stars = stars.child(icon(star, 17.).color(ink.alpha(if filled { 1. } else { 0.78 })));
+        }
+        stars
+    }
+
+    pub fn player_info(self, title: El, artist: El, favorite: El) -> El {
+        let credit = col().min_w(0.).grow(1.).gap(5.).child(title).child(artist);
+        let song = row()
+            .w_full()
+            .gap(12.)
+            .center_y()
+            .child(credit)
+            .child(favorite.fill(self.primary.alpha(0.09)));
+        // Ratings and sleep timer options are appended beneath this row.
+        col().w_full().child(song)
+    }
+
+    pub fn queue_row(self, item: El, selected: bool) -> El {
+        let base = item.radius(18.);
+        let tint = match self.style {
+            Style::Liquid if !selected => 0.,
+            Style::Liquid => 0.13,
+            Style::Material if selected => 0.19,
+            Style::Material => 0.07,
+            Style::Miuix if selected => 0.12,
+            Style::Miuix => 0.04,
+        };
+        base.fill(self.accent.alpha(tint))
+    }
+
+    pub fn player_panel(self, panel: El) -> El {
+        let travel = match self.style {
+            Style::Liquid => rune::Transition::offset(0., 16.),
+            Style::Material => rune::Transition::scale(0.95),
+            Style::Miuix => rune::Transition::offset(12., 0.),
+        };
+        // Only the incoming panel animates. A retained outgoing list would
+        // otherwise paint over the new cover or the lyrics.
+        panel
+            .transition(travel.combined(rune::Transition::opacity()))
+            .transition_motion(
+                rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
+                rune::Anim::INSTANT,
+            )
+    }
+
+    pub fn page_transition(self, reduced: bool) -> rune::Transition {
+        if reduced {
+            return rune::Transition::none();
+        }
+        let edge = match self.style {
+            Style::Material => rune::Edge::Bottom,
+            Style::Liquid | Style::Miuix => rune::Edge::Trailing,
+        };
+        rune::Transition::move_edge(edge).fade_last(0.01)
+    }
+}

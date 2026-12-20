@@ -1,0 +1,562 @@
+use super::*;
+use crate::{
+    State, art,
+    library::{ALBUM, ARTIST, CHEVRON},
+    player::THEME,
+    settings::{ArtistPage, ArtworkStyle},
+};
+use rune::{Align, text};
+
+pub(crate) const PALETTE: Icon = Icon {
+    name: "song-palette",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a9 9 0 1 0 0 18q2 0 1-3t3-3q5 1 5-3a9 9 0 0 0-9-9Z"/><circle cx="7" cy="12" r=".6"/><circle cx="10" cy="8" r=".6"/><circle cx="15" cy="8" r=".6"/><circle cx="17" cy="11" r=".6"/></g>"#,
+};
+const DOWN: Icon = Icon {
+    name: "song-down",
+    view: 24.,
+    body: r#"<path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>"#,
+};
+const CHECK: Icon = Icon {
+    name: "song-check",
+    view: 24.,
+    body: r#"<path d="m4 12 5 5 11-11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"/>"#,
+};
+
+pub(crate) enum Field {
+    Style,
+    Mode,
+    Finish,
+    Artwork,
+    Artist,
+    Value,
+    Destination(&'static Icon, u32),
+}
+
+impl Layout {
+    pub fn style_sample(self, style: Style, selected: bool) -> El {
+        let ink = Color::srgb(style.tokens(self.dark).accent);
+        let sample = el().size(36., 36.).center().fill(ink);
+        let sample = match style {
+            Style::Liquid => sample
+                .radius(18.)
+                .gradient(ink.mix(Color::WHITE, 0.28), ink)
+                .border_gradient(1., Color::WHITE.alpha(0.65), Color::WHITE.alpha(0.12)),
+            Style::Material => sample.corners([15., 5., 15., 5.]),
+            Style::Miuix => sample.radius(10.).continuous_corners(),
+        };
+        sample.child(
+            rune::icon(&CHECK, 22.)
+                .color(self.background)
+                .opacity(if selected { 1. } else { 0. }),
+        )
+    }
+
+    pub fn preview_sleeve(self, cover: El, side: f32) -> El {
+        let cover = cover.size(side, side).continuous_corners();
+        match self.style {
+            Style::Liquid => cover
+                .radius(side * 0.1)
+                .border_gradient(1.2, Color::WHITE.alpha(0.46), Color::WHITE.alpha(0.08))
+                .shadow(10., 24., Color::BLACK.alpha(0.22)),
+            Style::Material => cover
+                .corners([side * 0.34, side * 0.1, side * 0.34, side * 0.1])
+                .border(3., self.container()),
+            Style::Miuix => cover
+                .radius(side * 0.055)
+                .shadow(6., 12., Color::BLACK.alpha(0.14)),
+        }
+    }
+
+    pub fn preferences_content(self, content: El, nested: bool, reduced: bool) -> El {
+        if reduced {
+            return content.mount_whole().transition(rune::Transition::none());
+        }
+        let direction = if nested { 1. } else { -1. };
+        let mut enter = match self.style {
+            Style::Liquid => rune::Transition::offset(28. * direction, 0.),
+            Style::Material => rune::Transition::offset(0., 14. * direction),
+            Style::Miuix => rune::Transition::offset(16. * direction, 0.),
+        };
+        // One incoming layer, with no old labels fading over the new rows.
+        enter.insertion.opacity = 0.55;
+        content.transition(enter).transition_motion(
+            rune::Curve::tween(0.19, rune::Easing::EASE_OUT),
+            rune::Anim::INSTANT,
+        )
+    }
+
+    pub fn preferences_header(self, title: &str, back: El, nested: bool) -> El {
+        let bar = row()
+            .w_full()
+            .center_y()
+            .px(16.)
+            .min_h(64.)
+            .gap(10.)
+            .child(back);
+        let font = match (self.style, nested) {
+            (Style::Miuix, false) => TextStyle::new(19. * self.scale, 560.),
+            (Style::Material, false) => TextStyle::new(34. * self.scale, 450.),
+            // Keep long section names such as Appearance on one line in
+            // the fixed toolbar, independently of the scrollable rows.
+            _ if nested => Self {
+                scale: self.scale.min(1.65),
+                ..self
+            }
+            .page_font(true),
+            _ => self.page_font(false),
+        };
+        let title = Self::panel_text(title, font, self.primary)
+            .wrap_anywhere()
+            .grow(1.)
+            .min_w(0.);
+        match (self.style, nested) {
+            (Style::Liquid, true) | (Style::Miuix, false) => {
+                bar.child(title.align(Align::Center)).child(el().w(48.))
+            }
+            _ => bar.child(title),
+        }
+    }
+
+    pub fn preference_section(self, title: &str) -> El {
+        let material = self.style == Style::Material;
+        text(title)
+            .font(TextStyle::new(
+                14. * self.scale,
+                if material { 610. } else { 440. },
+            ))
+            .color(if material {
+                self.accent
+            } else {
+                self.secondary
+            })
+            .pt(14.)
+            .px(if material { 0. } else { 15. })
+            .wrap_anywhere()
+    }
+
+    pub fn preference_group(self, items: Vec<El>, inset: f32) -> El {
+        let mut group = col()
+            .w_full()
+            .radius(self.style.tokens(self.dark).group_radius)
+            .fill(self.surface());
+        for (i, item) in items.into_iter().enumerate() {
+            if self.style == Style::Liquid && i > 0 {
+                group = group.child(self.divider(inset));
+            }
+            group = group.child(item);
+        }
+        group
+    }
+
+    pub fn destination_group(self, items: Vec<El>) -> El {
+        if self.style != Style::Material {
+            return self.preference_group(items, 58.);
+        }
+        let mut group = col().w_full().gap(3.);
+        let count = items.len();
+        for (index, item) in items.into_iter().enumerate() {
+            let top = if index == 0 { 26. } else { 6. };
+            let bottom = if index + 1 == count { 26. } else { 6. };
+            group = group.child(
+                item.corners([top, top, bottom, bottom])
+                    .fill(self.surface()),
+            );
+        }
+        group
+    }
+
+    pub fn settings_links(self, mut links: Vec<El>) -> El {
+        let split = if self.style == Style::Miuix { 1 } else { 2 };
+        if links.len() > split {
+            let playback = links.split_off(split);
+            return col()
+                .w_full()
+                .gap(16.)
+                .child(self.destination_group(links))
+                .child(self.destination_group(playback));
+        }
+        self.destination_group(links)
+    }
+
+    pub fn preference_label(self, value: &str, size: f32, weight: f32, tint: Color) -> El {
+        Self::panel_text(value, TextStyle::new(size * self.scale, weight), tint).wrap_anywhere()
+    }
+
+    pub fn preference(self, title: &str, value: &str, field: Field, width: f32) -> El {
+        let main = matches!(field, Field::Style);
+        let destination = matches!(field, Field::Destination(..));
+        let pick = match field {
+            Field::Style => Some((&PALETTE, 0x6945dc)),
+            Field::Mode => Some((&THEME, 0x727783)),
+            Field::Finish => Some((&PALETTE, 0x527b8d)),
+            Field::Destination(icon, tint) => Some((icon, tint)),
+            Field::Artwork => Some((&ALBUM, 0xc56218)),
+            Field::Artist => Some((&ARTIST, 0x297ac9)),
+            Field::Value => None,
+        };
+        let mut line = row()
+            .w_full()
+            .min_h(58.)
+            .center_y()
+            .gap(12.)
+            .px(16.)
+            .py(10.)
+            .focusable(true)
+            .role("button")
+            .label(if value.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{title}, {value}")
+            })
+            .radius(18.)
+            .press_fill(self.accent.alpha(0.14));
+        if let Some((symbol, color)) = pick {
+            let (side, radius, bg, tint) = match self.style {
+                Style::Liquid => (28., 7., Color::srgb(color), Color::WHITE),
+                Style::Material if main => (46., 22., self.accent, self.surface()),
+                Style::Material if destination => (
+                    40.,
+                    20.,
+                    Color::srgb(color).alpha(if self.dark { 0.26 } else { 0.15 }),
+                    if self.dark {
+                        self.primary
+                    } else {
+                        Color::srgb(girabrani_themes::mix(color, 0, 0.30))
+                    },
+                ),
+                Style::Material => (40., 12., self.container(), self.accent),
+                Style::Miuix if destination => (30., 9., Color::srgb(color), Color::WHITE),
+                Style::Miuix => (
+                    30.,
+                    9.,
+                    self.secondary.alpha(0.10),
+                    if main { self.accent } else { self.secondary },
+                ),
+            };
+            line = line.child(
+                el().size(side, side)
+                    .radius(radius)
+                    .center()
+                    .fill(bg)
+                    .child(icon(symbol, if side > 32. { 23. } else { 19. }).color(tint)),
+            );
+        }
+        let label = self.preference_label(
+            title,
+            if destination { 17. } else { 16. },
+            470.,
+            self.primary,
+        );
+        if value.is_empty() {
+            let line = line.child(label.grow(1.).min_w(0.));
+            return if self.style == Style::Material {
+                line
+            } else {
+                line.child(icon(&CHEVRON, 14.).color(self.secondary.alpha(0.68)))
+            };
+        }
+        let mut labels = col().grow(1.).min_w(0.).gap(3.);
+        let arrow = match self.style {
+            Style::Material => {
+                if main {
+                    line = line.radius(28.).min_h(80.).fill(self.container());
+                    labels = labels
+                        .child(self.preference_label(title, 13., 550., self.primary))
+                        .child(self.preference_label(value, 22., 650., self.primary));
+                } else {
+                    line = line.min_h(68.);
+                    labels = labels.child(label).child(self.preference_label(
+                        value,
+                        14.,
+                        460.,
+                        self.secondary,
+                    ));
+                }
+                if destination {
+                    return line.child(labels);
+                }
+                icon(&DOWN, 20.).color(self.primary)
+            }
+            _ => {
+                let tint = if main { self.accent } else { self.secondary };
+                let stack = width < 350. * self.scale
+                    || (destination && title.chars().count() + value.chars().count() > 29);
+                let value = self.preference_label(value, 15., if main { 550. } else { 430. }, tint);
+                if stack {
+                    labels = labels.child(label).child(value);
+                } else {
+                    labels = row()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(8.)
+                        .center_y()
+                        .child(label.grow(1.).min_w(0.))
+                        .child(value.max_w((width - 146.) * 0.58).align(Align::End));
+                }
+                icon(&CHEVRON, 14.).color(self.secondary.alpha(0.68))
+            }
+        };
+        line.child(labels).child(arrow)
+    }
+
+    pub fn appearance_group(
+        self,
+        style: El,
+        mode: El,
+        finish: Option<El>,
+        artwork: El,
+        artist: El,
+    ) -> El {
+        match self.style {
+            Style::Material => col()
+                .w_full()
+                .gap(6.)
+                .child(style)
+                .child(self.destination_group(vec![mode, artwork, artist])),
+            Style::Liquid => {
+                let mut rows = vec![style, mode];
+                rows.extend(finish);
+                rows.extend([artwork, artist]);
+                self.preference_group(rows, 56.)
+            }
+            Style::Miuix => col()
+                .w_full()
+                .gap(12.)
+                .child(self.preference_group(vec![style, mode], 0.))
+                .child(self.preference_group(vec![artwork, artist], 0.)),
+        }
+    }
+
+    pub fn finish_preview(self, metal: bool) -> El {
+        let pill = el()
+            .size(70., 42.)
+            .radius(21.)
+            .gradient(self.surface(), self.secondary.alpha(0.14))
+            .shadow(2., 6., Color::BLACK.alpha(0.12));
+        if metal {
+            super::metal::rim(pill, 21.)
+        } else {
+            pill.border(1., self.primary.alpha(0.12))
+        }
+    }
+
+    pub fn style_preview(self, style: Style, id: usize) -> El {
+        let tokens = style.tokens(self.dark);
+        let accent = Color::srgb(tokens.accent);
+        let cover = el().pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill);
+        let hero = match style {
+            Style::Liquid => cover.size(54., 36.).radius(6.),
+            Style::Material => row()
+                .size(54., 36.)
+                .radius(10.)
+                .center_y()
+                .gap(4.)
+                .px(4.)
+                .fill(self.container())
+                .child(cover.size(28., 28.).corners([12., 5., 12., 5.]))
+                .child(el().size(12., 10.).radius(4.).fill(accent)),
+            Style::Miuix => row()
+                .size(54., 36.)
+                .center_y()
+                .gap(4.)
+                .child(cover.size(27., 27.).radius(5.))
+                .child(
+                    col()
+                        .gap(4.)
+                        .child(el().size(22., 4.).radius(2.).fill(self.primary))
+                        .child(el().size(14., 3.).radius(1.5).fill(self.secondary)),
+                ),
+        };
+        let mut bar = row()
+            .size(54., 15.)
+            .radius(tokens.dock_radius / 5.)
+            .fill(Color::srgb(tokens.dock.surface))
+            .center()
+            .gap(5.)
+            .shadow(1., 4., Color::BLACK.alpha(0.12))
+            .child(el().size(10., 7.).radius(4.).fill(accent));
+        for _ in 0..3 {
+            bar = bar.child(
+                el().size(5., 5.)
+                    .radius(2.5)
+                    .fill(self.secondary.alpha(0.65)),
+            );
+        }
+        col()
+            .size(66., 72.)
+            .radius(12.)
+            .center()
+            .gap(6.)
+            .fill(Color::srgb(tokens.background))
+            .child(hero)
+            .child(bar)
+    }
+
+    pub fn visual_choice(self, key: &str, title: &str, preview: El, selected: bool) -> El {
+        let radius = self.style.tokens(self.dark).group_radius;
+        let mut item = row()
+            .key(key)
+            .w_full()
+            .center_y()
+            .padding(12.)
+            .gap(12.)
+            .role("radio")
+            .checked(selected)
+            .label(title)
+            .focusable(true)
+            .radius(radius)
+            .press_fill(self.accent.alpha(0.14));
+        if selected && self.style != Style::Liquid {
+            item = item.fill(self.accent.alpha(0.10));
+        }
+        item.child(preview)
+            .child(
+                self.preference_label(title, 16., 560., self.primary)
+                    .min_w(0.)
+                    .grow(1.),
+            )
+            .child(self.radio(selected))
+    }
+
+    pub fn artwork_preview(self, id: usize, style: ArtworkStyle) -> El {
+        let bg = Color::srgb(self.style.player_colors(art::palette(id), self.dark).base);
+        let frame = el()
+            .size(66., 72.)
+            .center()
+            .fill(bg)
+            .radius(12.)
+            .clip_rounded(12.);
+        match style {
+            ArtworkStyle::FullBleed => frame
+                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+                .child(
+                    el().w_full()
+                        .h(34.)
+                        .absolute(0., 38.)
+                        .gradient(bg.alpha(0.), bg),
+                ),
+            ArtworkStyle::Square => frame.child(
+                el().size(48., 48.)
+                    .radius(self.style.tokens(self.dark).player.radius * 0.3)
+                    .pixels(art::sleeve(id)),
+            ),
+        }
+    }
+
+    pub fn artist_preview(self, s: &State, page: ArtistPage) -> El {
+        match page {
+            ArtistPage::Spotlight => el().size(66., 72.).center().child(
+                el().size(60., 60.)
+                    .radius(30.)
+                    .pixels(art::portrait(s.catalog.artist_index(s.selected))),
+            ),
+            ArtistPage::Full => self.artwork_preview(s.album_cover(), ArtworkStyle::FullBleed),
+            ArtistPage::AlbumCover => self.artwork_preview(s.album_cover(), ArtworkStyle::Square),
+        }
+    }
+
+    pub fn switch(self, active: bool) -> El {
+        let off = self.secondary.alpha(0.42);
+        let (w, h, diameter, track, thumb) = match self.style {
+            Style::Liquid => (
+                52.,
+                32.,
+                27.,
+                if active { Color::srgb(0x34c759) } else { off },
+                Color::WHITE,
+            ),
+            Style::Material if !active => {
+                (52., 32., 16., self.secondary.alpha(0.12), self.secondary)
+            }
+            Style::Material => (52., 32., 24., self.accent, self.surface()),
+            Style::Miuix => (
+                48.,
+                28.,
+                22.,
+                if active {
+                    self.accent
+                } else {
+                    self.secondary.alpha(0.15)
+                },
+                Color::WHITE,
+            ),
+        };
+        let inset = (h - diameter) / 2.;
+        let mut rail = row()
+            .size(w, h)
+            .radius(h / 2.)
+            .fill(track)
+            .motion(rune::Spring::new(0.21, 0.));
+        if self.style == Style::Material && !active {
+            rail = rail.border(2., self.secondary);
+        }
+        rail.child(
+            el().size(diameter, diameter)
+                .radius(diameter / 2.)
+                .fill(thumb)
+                .absolute(if active { w - diameter - inset } else { inset }, inset)
+                .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT)),
+        )
+    }
+
+    pub fn radio(self, selected: bool) -> El {
+        let tone = if selected {
+            self.accent
+        } else {
+            self.secondary
+        };
+        let circle = el().size(22., 22.).radius(11.).center();
+        match self.style {
+            Style::Material => {
+                let ring = circle.border(2., tone);
+                if selected {
+                    ring.child(el().size(12., 12.).radius(6.).fill(tone))
+                } else {
+                    ring
+                }
+            }
+            Style::Miuix if selected => circle
+                .fill(tone)
+                .child(icon(&CHECK, 16.).color(self.surface())),
+            _ if selected => circle.child(icon(&CHECK, 22.).color(tone)),
+            _ => circle,
+        }
+    }
+
+    pub fn choice_dialog(self, options: El, width: f32, max_height: f32, reduced: bool) -> El {
+        let movement = match self.style {
+            Style::Liquid => rune::Transition::scale(0.97),
+            Style::Material => rune::Transition::scale(0.94),
+            Style::Miuix => rune::Transition::offset(0., 28.),
+        };
+        let enter = rune::Curve::tween(0.18, rune::Easing::EASE_OUT);
+        let exit = rune::Curve::tween(0.12, rune::Easing::EASE_IN);
+        let animate = |layer: El, effect| {
+            if reduced {
+                layer.mount_whole().transition(rune::Transition::none())
+            } else {
+                layer.transition(effect).transition_motion(enter, exit)
+            }
+        };
+        let dialog = animate(col(), movement)
+            .key("choice-panel")
+            .w((width - 32.).min(560.))
+            .max_h(max_height)
+            .radius(self.style.tokens(self.dark).group_radius)
+            .fill(self.surface())
+            .padding(10.)
+            .child(options);
+        let overlay = animate(col(), rune::Transition::opacity())
+            .w_full()
+            .h_full()
+            .absolute(0., 0.)
+            .center()
+            .fill(Color::BLACK.alpha(0.36));
+        if self.style == Style::Miuix {
+            overlay.child(el().grow(1.)).child(dialog)
+        } else {
+            overlay.child(dialog)
+        }
+    }
+}

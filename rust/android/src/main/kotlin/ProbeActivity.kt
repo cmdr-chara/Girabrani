@@ -1,0 +1,178 @@
+package dev.cmdrchara.girabrani
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.media.MediaRouter2
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import dev.rune.RuneActivity
+
+class ProbeActivity : RuneActivity() {
+    override fun onStart() {
+        super.onStart()
+        AudioHost.attach(applicationContext)
+    }
+
+    override fun onStop() {
+        AudioHost.detach()
+        super.onStop()
+    }
+}
+
+internal const val LOCAL_PREFIX = "local:"
+internal fun MediaItem.trackIndex() = mediaId.removePrefix(LOCAL_PREFIX).toIntOrNull()
+
+// Only the process singleton crosses JNI. Rebinding recovers the service's current state.
+object AudioHost : Player.Listener {
+    private val main = Handler(Looper.getMainLooper())
+    private var binding: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private data class Command(
+        val index: Int, val play: Boolean, val seekMs: Int, val order: IntArray, val restore: Boolean,
+        val local: Boolean,
+    ) {
+        fun mediaId(id: Int) = if (local) LOCAL_PREFIX + id else id.toString()
+    }
+    private var localCatalog = false
+    external fun localTrack(index: Int): Array<String>?
+    external fun artwork(index: Int, local: Boolean): ByteArray?
+    @Volatile private var appContext: Context? = null
+    private var pending: Command? = null
+    private external fun connect(): Boolean
+    private external fun changed(index: Int, status: Int, positionMs: Int, local: Boolean)
+
+    // The activity releases its controller on stop. The service can keep playing.
+    fun repeat(mode: Int) = PlaybackOptions.repeat(mode)
+    fun tempo(percent: Int) = PlaybackOptions.tempo(percent)
+    fun sleepTimer(seconds: Int) = PlaybackOptions.sleepTimer(seconds)
+    fun pauseAfter(index: Int) = PlaybackOptions.pauseAfter(index)
+
+    fun refreshArtwork() = main.post { PlaybackOptions.refreshArtwork() }
+
+    fun showOutputSwitcher(): Boolean {
+        val app = appContext ?: return false
+        if (Build.VERSION.SDK_INT >= 34 && runCatching {
+            MediaRouter2.getInstance(app).showSystemOutputSwitcher()
+        }.getOrDefault(false)) return true
+        return runCatching {
+            app.startActivity(Intent(Settings.Panel.ACTION_VOLUME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+    }
+
+    fun attach(app: Context) {
+        appContext = app.applicationContext
+        check(connect())
+        val token = SessionToken(app, ComponentName(app, ProbeService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        binding = future
+        future.addListener({
+            if (binding !== future) return@addListener
+            val player = runCatching { future.get() }.getOrElse {
+                Log.e("Girabrani", "Controller connection failed", it)
+                changed(-1, 2, 0, localCatalog)
+                return@addListener
+            }
+            controller = player
+            player.addListener(this)
+            pending?.let { applyCommand(player, it) }
+            pending = null
+            report(player)
+        }, app.mainExecutor)
+    }
+
+    fun detach() {
+        appContext = null
+        controller?.removeListener(this)
+        binding?.let(MediaController::releaseFuture)
+        binding = null
+        controller = null
+    }
+
+    // Called by Rust on a transport action, never from the frame or audio callback.
+    fun request(index: Int, play: Boolean, seekMs: Int, order: IntArray, restore: Boolean, local: Boolean) {
+        val command = Command(index, play, seekMs, order, restore, local)
+        main.post {
+            localCatalog = local
+            val player = controller
+            if (player != null && player.isConnected) {
+                applyCommand(player, command)
+            } else {
+                val previous = pending?.takeIf { it.local == local }
+                pending = when {
+                    index < 0 && previous != null -> previous.copy(order = order)
+                    seekMs < 0 && previous?.index == index -> command.copy(seekMs = previous.seekMs)
+                    else -> command
+                }
+            }
+        }
+    }
+
+    private fun applyCommand(player: Player, command: Command) {
+        // A live background session takes precedence over a checkpoint on disk.
+        val sameCatalog = player.currentMediaItem?.mediaId?.startsWith(LOCAL_PREFIX) == command.local
+        if (command.restore && sameCatalog && (player.playbackState != Player.STATE_IDLE || player.playWhenReady)) {
+            report(player)
+            return
+        }
+        val current = player.currentMediaItem?.takeIf { sameCatalog }?.trackIndex()
+        val target = if (command.index < 0) current ?: return else command.index
+        val slot = command.order.indexOf(target)
+        if (slot < 0) {
+            changed(-1, 2, 0, command.local)
+            return
+        }
+        val sameOrder = command.order.size == player.mediaItemCount && command.order.indices.all {
+            player.getMediaItemAt(it).mediaId == command.mediaId(command.order[it])
+        }
+        if (!sameOrder) {
+            val items = command.order.map { MediaItem.Builder().setMediaId(command.mediaId(it)).build() }
+            val position = when {
+                command.seekMs >= 0 -> command.seekMs.toLong()
+                target == current -> player.currentPosition
+                else -> 0L
+            }
+            if (!sameCatalog) player.pause()
+            player.setMediaItems(items, slot, position)
+        } else if (command.seekMs >= 0) {
+            player.seekTo(slot, command.seekMs.toLong())
+        } else if (current != target) {
+            player.seekToDefaultPosition(slot)
+        }
+        if (command.index < 0) return
+        if (command.play) {
+            if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition(slot)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+        } else {
+            player.pause()
+        }
+        report(player)
+    }
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        report(player)
+    }
+
+    private fun report(player: Player) {
+        // The service preloads the demo playlist before the first playback request.
+        if (player.playbackState == Player.STATE_IDLE && !player.playWhenReady && player.playerError == null) return
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId.startsWith(LOCAL_PREFIX) != localCatalog) return
+        changed(item.trackIndex() ?: return, when {
+            player.playerError != null -> 2
+            player.playbackState == Player.STATE_ENDED -> 0
+            player.isPlaying -> 1
+            player.playWhenReady -> 3
+            else -> 0
+        }, player.currentPosition.toInt(), localCatalog)
+    }
+}

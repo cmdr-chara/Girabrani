@@ -1,0 +1,43 @@
+Girabrani Android host
+
+AndroidX Media3 / ExoPlayer 1.11.1 — The Android Open Source Project
+Apache License 2.0
+Modules: common, container, database, datasource, decoder, exoplayer,
+extractor and session.
+https://github.com/androidx/media/tree/1.11.1
+
+Kotlin standard library 2.4.21 — JetBrains and Kotlin contributors
+Apache License 2.0, with the following upstream third-party portions:
+collections derived from GWT and unsigned operations derived from Guava
+(Apache License 2.0); kotlin.time portions derived from ThreeTenBP
+(BSD 3-Clause); JVM special math functions derived from Boost
+(Boost Software License 1.0).
+The original ThreeTenBP and Boost texts are packaged separately.
+https://github.com/JetBrains/kotlin/tree/v2.4.21
+https://github.com/JetBrains/kotlin/blob/v2.4.21/license/README.md
+
+kotlinx.coroutines core and Android 1.11.0 — JetBrains and contributors
+Apache License 2.0. The original library NOTICE is packaged separately.
+https://github.com/Kotlin/kotlinx.coroutines/tree/1.11.0
+
+Google Guava 33.3.1-android and failureaccess 1.0.2
+Apache License 2.0
+https://github.com/google/guava
+
+JetBrains Java annotations 23.0.0 — JetBrains
+Apache License 2.0
+https://github.com/JetBrains/java-annotations/tree/23.0.0
+
+JSpecify 1.0.0 — The JSpecify Authors
+Apache License 2.0
+https://github.com/jspecify/jspecify/tree/v1.0.0
+
+Paper Shaders — Paper Design contributors
+Apache License 2.0; full text in paper-shaders-LICENSE.txt.
+Metallic rim shaders for the navbar and floating controls adapted from liquid-metal.ts
+and shader-utils.ts at revision 1923e9f536ea079e2a95d23291cbfacfd69d37f6.
+Modified for AGSL/SkSL, shape=none, periodic animation and transparent ring-only
+composition over the original Glass material. No reference images or logos
+are included in the app.
+https://github.com/paper-design/shaders
+https://shaders.paper.design/liquid-metal

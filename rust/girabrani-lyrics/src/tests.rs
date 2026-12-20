@@ -1,0 +1,99 @@
+use super::*;
+
+fn parse(input: &str) -> Vec<Line> {
+    read(input.as_bytes()).unwrap()
+}
+
+#[test]
+fn boundaries_and_reverse_seeks() {
+    let lines = parse("[00:00.25]A\n[00:03.2]B");
+    assert_eq!(active(&[], 100), None);
+    for (ms, expected) in [
+        (0, None),
+        (250, Some(0)),
+        (3200, Some(1)),
+        (5000, Some(1)),
+        (3199, Some(0)),
+    ] {
+        assert_eq!(active(&lines, ms), expected);
+    }
+}
+
+#[test]
+fn unicode_ranges_terminal_tag_and_reverse_seek() {
+    let lines = parse("[00:01]<00:01> 歌😀<00:02>かな <00:03>\n[00:04]\n[00:05]Fine");
+    let line = &lines[0];
+    assert_eq!(&*line.text, "歌😀かな");
+    for (ms, value) in [(2000, "かな"), (1999, "歌😀")] {
+        assert_eq!(&line.text[line.word_at(ms).unwrap().bytes.clone()], value);
+    }
+    assert!(line.word_at(3000).is_none());
+    assert_eq!(active(&lines, 4500), Some(1));
+    assert_eq!(&*lines[1].text, "");
+    for (ms, expected) in [
+        (0, 1000),
+        (1100, 2000),
+        (2000, 3000),
+        (3100, 4000),
+        (4000, 5000),
+    ] {
+        assert_eq!(next_change(&lines, ms), Some(expected));
+    }
+}
+
+#[test]
+fn repeated_cues_offsets_and_stable_order() {
+    let lines = parse(
+        "\u{feff}[ti:Test]\r[00:01][00:10]<00:01>A [00:02]B<00:03>\r\n[00:01]C\n[offset:-500]",
+    );
+    assert_eq!(active(&lines, 1500), Some(1));
+    assert_eq!(&*lines[1].text, "C");
+    assert_eq!(lines[2].start_ms, Some(10500));
+    assert_eq!(lines[2].words[1].start_ms, 11500);
+    assert_eq!(lines[2].words[1].end_ms, Some(12500));
+    assert_eq!(parse("[00:00.123]A\n[offset:+250]")[0].start_ms, Some(0));
+    assert_eq!(
+        parse("[00:00.123]A\n[offset:-9223372036854775808]")[0].start_ms,
+        Some(i64::MAX)
+    );
+}
+
+#[test]
+fn inconsistent_tags_keep_line_text() {
+    for source in [
+        "[00:01]<00:02>A<00:01>B",
+        "[00:01]<00:01>A<00:05>B\n[00:04]Next",
+    ] {
+        let lines = parse(source);
+        assert_eq!(&*lines[0].text, "AB");
+        assert!(lines[0].words.is_empty());
+    }
+    let lines = parse("[Chorus]\r\n\r\n[00:99]Still readable\n");
+    assert_eq!(lines.len(), 3);
+    assert_eq!(active(&lines, 10000), None);
+    assert_eq!(next_change(&lines, 0), None);
+}
+
+#[test]
+fn bounded_input_and_expansion() {
+    for text in ["[ar:A]", "[00:01]\n[00:02]", "<tt>lyrics</tt>", "A\0B", ""] {
+        assert!(read(text.as_bytes()).is_none());
+    }
+    assert!(read(&[0xff][..]).is_none());
+    assert!(read("a".repeat(128 * 1024 + 1).as_bytes()).is_none());
+    assert!(read("a\n".repeat(5000).as_bytes()).is_none());
+    let expanded = "[00:01]".repeat(4100) + "A<00:02>B<00:03>C<00:04>D<00:05>E";
+    assert!(read(expanded.as_bytes()).is_none());
+}
+
+#[test]
+fn demo_words_use_only_their_bar() {
+    assert!(by_bar(&[], 4000).is_empty());
+    let pauses = by_bar(&["", " \t", "è qui"], 3000);
+    assert!(pauses[..2].iter().all(|line| line.words.is_empty()));
+    assert_eq!(pauses[2].words[0].start_ms, 2000);
+    let lines = by_bar(&["un filo di sole.", "è qui"], 4000);
+    assert_eq!(lines[0].word_at(850).unwrap().bytes, 3..7);
+    assert_eq!(lines[1].word_at(2000).unwrap().bytes, 0..2);
+    assert!(lines[1].word_at(4000).is_none());
+}

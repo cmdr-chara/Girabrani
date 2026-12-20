@@ -1,0 +1,1573 @@
+use super::navigation::DockLayout;
+use super::settings::PlayerView;
+use super::{Layout, State, art, label, strings::Strings, track_row};
+use girabrani_core::Step;
+use girabrani_platform::Status;
+use rune::{BackGestureEvent, Color, Cx, El, Icon, Phase, ScrollSpec, col, el, icon, row};
+use std::time::{Duration, Instant, SystemTime};
+
+mod actions;
+pub(super) use actions::utilities;
+pub(super) mod motion;
+mod visuals;
+pub(super) use visuals::preview_record;
+
+const ART_GAP: f32 = 16.0;
+
+// Favorites are independent of the five-star rating.
+pub(super) const HEART: Icon = Icon {
+    name: "favorite-outline",
+    view: 24.,
+    body: r#"<path d="M12 20.7C10 19 2 14 2 8.3A5.2 5.2 0 0 1 12 6.4A5.2 5.2 0 0 1 22 8.3C22 14 14 19 12 20.7Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/>"#,
+};
+const HEART_FILLED: Icon = Icon {
+    name: "favorite-filled",
+    view: 24.,
+    body: r#"<path d="M12 21.3C10 19.6 1.6 14.3 1.6 8.3A5.5 5.5 0 0 1 12 5.8A5.5 5.5 0 0 1 22.4 8.3C22.4 14.3 14 19.6 12 21.3Z" fill="currentColor"/>"#,
+};
+
+// The two variants share the rounded polygon from AppIcons.star().
+macro_rules! star_path {
+    () => { "M11.46 4.18Q12.00 3.00 12.54 4.18L14.38 8.17Q14.70 8.88 15.47 8.97L19.84 9.48Q21.13 9.63 20.18 10.51L16.95 13.49Q16.37 14.02 16.53 14.78L17.39 19.10Q17.64 20.37 16.51 19.73L12.68 17.58Q12.00 17.20 11.32 17.58L7.49 19.73Q6.36 20.37 6.61 19.10L7.47 14.78Q7.63 14.02 7.05 13.49L3.82 10.51Q2.87 9.63 4.16 9.48L8.53 8.97Q9.30 8.88 9.62 8.17Z" };
+}
+
+pub(super) const STAR: Icon = Icon {
+    name: "song-star",
+    view: 24.0,
+    body: concat!(
+        r#"<path fill="none" stroke="currentColor" stroke-width="2.2" d=""#,
+        star_path!(),
+        r#""/>"#
+    ),
+};
+pub(super) const SAVED: Icon = Icon {
+    name: "song-star-filled",
+    view: 24.0,
+    body: concat!(r#"<path fill="currentColor" d=""#, star_path!(), r#""/>"#),
+};
+pub(super) const LIST: Icon = Icon {
+    name: "song-list",
+    view: 24.0,
+    body: r#"<path fill="currentColor" d="M3 5h3v3H3zm0 6h3v3H3zm0 6h3v3H3zM9 5h12v2H9zm0 6h12v2H9zm0 6h12v2H9z"/>"#,
+};
+pub(super) const LYRICS: Icon = Icon {
+    name: "song-lyrics",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="M5 4h14q2 0 2 2v10q0 2-2 2h-9l-5 3v-3q-2 0-2-2V6q0-2 2-2M7 9h10M7 13h7"/>"#,
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Panel {
+    #[default]
+    Cover,
+    Queue,
+    Lyrics,
+}
+
+#[derive(Default)]
+pub(super) struct Player {
+    #[cfg(target_os = "ios")]
+    route_picker: std::cell::OnceCell<Option<rune::NativeView>>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub glass: std::cell::OnceCell<Option<rune::NativeView>>,
+    pub has_session: bool,
+    pub queue_playlist: Option<String>,
+    pub open: bool,
+    #[cfg(target_os = "android")]
+    pub dark_header: std::cell::Cell<bool>,
+    motion: motion::Motion,
+    panel: Panel,
+    reordering: bool,
+    rating_open: bool,
+    timer_open: bool,
+    sleep_until: Option<Instant>,
+    stop_after_song: bool,
+    pub(crate) playing_addition: bool,
+    pub segment: Option<(u32, Option<u32>)>,
+    last_saved: Option<Instant>,
+    tempo_delta: i8,
+    position_ms: u32,
+    started: Option<Instant>,
+    pub preview: Option<u32>,
+    pub tapped_lyric: Option<u32>,
+}
+
+impl State {
+    pub(super) fn plain_player(&self) -> bool {
+        self.player.panel == Panel::Cover
+            && self.settings.player_view == PlayerView::Fullscreen
+            && self.settings.hide_controls_panel
+    }
+
+    fn queue_source(&self) -> &str {
+        self.player
+            .queue_playlist
+            .as_deref()
+            .unwrap_or_else(|| super::library::album_key(self.selected).title)
+    }
+
+    pub(crate) fn update_pause_after(&self) {
+        if let Some(output) = &self.output {
+            let last_added =
+                self.settings.end_add && self.player.playing_addition && self.additions.is_empty();
+            output.set_pause_after(
+                (self.player.stop_after_song || last_added).then_some(self.selected),
+            );
+        }
+    }
+
+    pub(super) fn mark_loop(&mut self) {
+        let ms = self
+            .player
+            .elapsed()
+            .min(girabrani_library::duration_ms(self.selected));
+        self.player.segment = match self.player.segment {
+            None => Some((ms, None)),
+            Some((a, None)) if ms >= a.saturating_add(250) => Some((a, Some(ms))),
+            _ => None,
+        };
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let Some(output) = &self.output {
+            output.set_loop(
+                self.player
+                    .segment
+                    .and_then(|(a, b)| Some((self.selected, a, b?))),
+            );
+        }
+    }
+
+    pub(super) fn update_tempo(&mut self) {
+        let delta = self.settings.tempo_delta;
+        if delta == self.player.tempo_delta {
+            return;
+        }
+        let position = self
+            .player
+            .elapsed()
+            .min(girabrani_library::duration_ms(self.selected));
+        self.player.position_ms = position;
+        self.player.started = (self.status == Status::Playing).then(Instant::now);
+        self.player.tempo_delta = delta;
+        if let Some(output) = &self.output {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            output.set_tempo((100 + i16::from(delta)) as u32);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if self.status.active() {
+                // Drop queued frames at the old speed and re-anchor the audio clock.
+                output.request_in_order(self.selected, true, Some(position), &self.queue);
+            }
+        }
+    }
+
+    pub(super) fn checkpoint(&mut self) {
+        if self.status != Status::Playing || self.player.preview.is_some() {
+            return;
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if let Some((a, Some(b))) = self.player.segment
+            && self.player.elapsed() >= b
+        {
+            self.seek(a);
+        }
+        if self
+            .player
+            .last_saved
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(10))
+        {
+            self.player.last_saved = Some(Instant::now());
+            self.save_settings();
+        }
+    }
+
+    #[cfg(feature = "capture")]
+    pub(super) fn lyrics_scene(&mut self, style: girabrani_themes::Style) {
+        self.catalog = girabrani_library::Catalog::album();
+        self.style = style;
+        self.player.open = true;
+        self.player.panel = Panel::Lyrics;
+        self.sync_playback(0, Status::Paused, 8850);
+    }
+
+    pub(super) fn sync_playback(&mut self, index: usize, status: Status, position_ms: u32) {
+        self.player.has_session = true;
+        if status == Status::Playing
+            && !self.settings.private_session
+            && self.recently_played.first() != Some(&index)
+        {
+            self.play_counts[index] = self.play_counts[index].saturating_add(1);
+            self.recently_played.retain(|&id| id != index);
+            self.recently_played.insert(0, index);
+        }
+        if !self.queue.is_empty() && !self.queue.contains(&index) {
+            self.additions.clear();
+            self.set_queue(Vec::new());
+            self.before_shuffle = None;
+        }
+        if self.selected != index || self.player.tapped_lyric != Some(position_ms) {
+            self.player.tapped_lyric = None;
+        }
+        if self.selected != index {
+            let elapsed = self.player.elapsed();
+            // Manual skips update the selection while buffering. A playing-to-playing
+            // transition comes from the desktop decoder, including a natural fade.
+            let completed = cfg!(not(any(target_os = "ios", target_os = "android")))
+                && self.status == Status::Playing
+                && status == Status::Playing;
+            self.resume[self.selected] = if !completed
+                && elapsed.saturating_add(1000) < girabrani_library::duration_ms(self.selected)
+            {
+                elapsed
+            } else {
+                0
+            };
+            self.player.playing_addition = self.additions.contains(&index);
+            self.additions.retain(|&id| id != index);
+            self.player.stop_after_song = false;
+            self.player.segment = None;
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            if let Some(output) = &self.output {
+                output.set_loop(None);
+            }
+            self.player.preview = None;
+            self.player.rating_open = false;
+            self.player.timer_open = false;
+        }
+        if status == Status::Paused && position_ms == 0 && self.status == Status::Playing {
+            self.player.stop_after_song = false;
+        }
+        self.selected = index;
+        art::promote(index);
+        self.prepare_waveform();
+        self.status = status;
+        self.player.position_ms = position_ms;
+        self.player.started = (status == Status::Playing).then(Instant::now);
+        self.player.last_saved = self.player.started;
+        // Persist the last confirmed position even if the output disappeared.
+        if status != Status::Buffering {
+            self.save_settings();
+        }
+    }
+}
+
+impl State {
+    pub(super) fn following_lyrics(&self) -> bool {
+        ((self.player.open && self.player.panel == Panel::Lyrics)
+            || (!self.player.open && self.desktop_lyrics))
+            && !self.settings.reduce_motion
+            && self.status == Status::Playing
+            && self.player.preview.is_none()
+    }
+
+    pub(super) fn schedule_progress(&self, cx: &mut Cx<State>, sidebar: bool) {
+        if self.status == Status::Playing && self.player.preview.is_none() {
+            let mut delay = 250;
+            if sidebar || (self.player.open && self.player.panel != Panel::Queue) {
+                let position = self
+                    .player
+                    .elapsed()
+                    .saturating_add_signed(-self.settings.offset_ms);
+                if let Some(next) = girabrani_lyrics::next_change(self.lines(), position) {
+                    let speed = 100 + i64::from(self.player.tempo_delta);
+                    delay = ((next - i64::from(position)) * 100 / speed).clamp(16, 250) as u64;
+                }
+                if (sidebar || self.player.panel == Panel::Lyrics)
+                    && !self.settings.line_only
+                    && self.lyric_effects(cx)
+                    && let Some(i) = girabrani_lyrics::active(self.lines(), position)
+                    && super::lyrics::lighting_word(&self.lines()[i], position).is_some()
+                {
+                    delay = delay.min(33);
+                }
+            }
+            cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
+        } else if self.player.open
+            && let Some(deadline) = self.player.sleep_until
+            && let Some(remaining) = deadline.checked_duration_since(Instant::now())
+        {
+            // Keep the displayed minutes current even while playback is paused.
+            let minutes = remaining.as_millis().div_ceil(60_000);
+            let next = remaining - Duration::from_secs(minutes.saturating_sub(1) as u64 * 60);
+            cx.wake_at_wall_time(SystemTime::now() + next);
+        }
+    }
+
+    pub(super) fn lyric_effects(&self, cx: &Cx<State>) -> bool {
+        !self.settings.reduce_motion
+            && !cx.is_reduced_motion()
+            && !cx.system_increased_contrast()
+            && !cx.system_reduced_transparency()
+            && !self.settings.opaque
+    }
+}
+
+impl Player {
+    #[cfg(feature = "capture")]
+    pub(super) fn queue_scene(&mut self) {
+        self.open = true;
+        self.panel = Panel::Queue;
+    }
+
+    pub fn elapsed(&self) -> u32 {
+        let percent = (100 + i16::from(self.tempo_delta)) as u128;
+        let elapsed = self
+            .started
+            .map_or(0, |t| t.elapsed().as_millis() * percent / 100);
+        self.position_ms
+            .saturating_add(elapsed.min(u32::MAX as u128) as u32)
+    }
+
+    fn close(&mut self) {
+        self.preview = None;
+        // Keep the visible panel throughout the descent. The next lift starts
+        // on the cover, without flashing it over lyrics or the queue on release.
+        self.settle(false, 0.0);
+    }
+
+    fn reset_panel(&mut self) {
+        self.tapped_lyric = None;
+        self.panel = Panel::Cover;
+        self.reordering = false;
+        self.rating_open = false;
+        self.timer_open = false;
+        self.preview = None;
+    }
+
+    fn back(&mut self) {
+        self.tapped_lyric = None;
+        if self.timer_open {
+            self.timer_open = false;
+        } else if self.rating_open {
+            self.rating_open = false;
+        } else if self.reordering {
+            self.reordering = false;
+        } else if self.panel != Panel::Cover {
+            self.panel = Panel::Cover;
+        } else {
+            self.close();
+        }
+        self.preview = None;
+    }
+}
+
+const STAR_SIZE: f32 = 48.0;
+const PREVIEW_HEIGHT: f32 = 48.;
+
+pub(super) fn favorite(key: &str, name: &str, saved: bool, layout: Layout) -> El {
+    mark(
+        key,
+        name,
+        saved,
+        layout,
+        if saved { &HEART_FILLED } else { &HEART },
+    )
+}
+
+fn mark(key: &str, name: &str, saved: bool, layout: Layout, symbol: &'static Icon) -> El {
+    el().key(key)
+        .size(STAR_SIZE, STAR_SIZE)
+        .radius(STAR_SIZE / 2.0)
+        .center()
+        .role("button")
+        .focusable(true)
+        .label(name)
+        .checked(saved)
+        .press_scale(0.94)
+        .press_scale_snap_reduced_motion(true)
+        .press_fill(layout.accent.alpha(0.16))
+        .child(icon(symbol, 24.0).color(if saved { layout.accent } else { layout.primary }))
+}
+
+pub(super) const THEME: Icon = Icon {
+    name: "song-appearance",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" d="M12 3A9 9 0 0 1 12 21Z"/>"#,
+};
+
+fn header(s: &State, strings: &Strings, layout: Layout, travel: f32, hero: bool) -> El {
+    const DOWN: Icon = Icon {
+        name: "player-collapse",
+        view: 24.,
+        body: r#"<path d="M5 9l7 6 7-6" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let collapse = el()
+        .grow(1.0)
+        .h(48.0)
+        .center_y()
+        .key("collapse")
+        .focusable(true)
+        .role("button")
+        .label(strings.collapse)
+        .on_press(|s: &mut State| s.player.close())
+        .touch_drag_axis(false)
+        .on_drag(move |s: &mut State, drag, tx| s.player.drag(drag, travel, tx));
+    let show_score = s.player.panel == Panel::Cover
+        && s.settings.player_view != PlayerView::Fullscreen
+        && !s.settings.hide_player_rating;
+    let collapse = layout.collapse_face(collapse, &DOWN, hero || show_score);
+    let mut header = row().w_full().px(16.).child(collapse);
+    if show_score {
+        header = header.child(rating(s, layout, strings, hero));
+    }
+    if s.player.panel == Panel::Cover && s.settings.player_view == PlayerView::Vinyl {
+        header = header.child(visuals::route_button(s, layout, strings));
+    }
+    if s.player.panel == Panel::Lyrics && !s.lines().is_empty() {
+        header = header.child(super::lyrics::actions(s, layout, strings).key("lyric-actions"));
+    }
+    header
+}
+
+fn queue_heading(s: &State, layout: Layout, t: &Strings, width: f32, count: usize) -> El {
+    let toggle = |key: &str, name: &str| el().key(key).role("button").focusable(true).label(name);
+    let mut actions = row().center_y();
+    if count > 1 {
+        let reorder = toggle("panel-reorder", t.reorder)
+            .on_press(|s: &mut State| s.player.reordering ^= true);
+        actions = actions.child(layout.queue_toggle(reorder, s.player.reordering));
+    }
+    let manage = toggle("manage-queue", t.manage)
+        .min_h(48.)
+        .px(8.)
+        .center()
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Queue, tx))
+        .child(label(t.manage, 15. * layout.scale, 600., layout.accent));
+    let title = if width >= 96. + 220. * layout.scale {
+        format!("{} · {count}", t.queue)
+    } else {
+        t.queue.to_owned()
+    };
+    let name = rune::text(title)
+        .font(layout.section_font())
+        .color(layout.primary);
+    let actions = actions.child(manage);
+    if width < 96. + 166. * layout.scale {
+        col().w_full().child(name).child(actions)
+    } else {
+        row()
+            .w_full()
+            .center_y()
+            .child(name.grow(1.).min_w(0.))
+            .child(actions)
+    }
+}
+
+fn reorder_buttons(layout: Layout, t: &Strings, ids: &[usize], at: usize, title: &str) -> El {
+    use super::pages::tools::{MOVE_DOWN, MOVE_UP};
+    let index = ids[at];
+    let mut actions = row().key("move-actions").center_y();
+    for (name, delta, symbol) in [(t.up, -1, &MOVE_UP), (t.down, 1, &MOVE_DOWN)] {
+        let target = at
+            .checked_add_signed(delta)
+            .and_then(|to| ids.get(to))
+            .copied();
+        let button = layout
+            .queue_action(format!("shift-{index}-{delta}"), symbol)
+            .role("button")
+            .focusable(true)
+            .label(format!("{name} · {title}"))
+            .disabled(target.is_none())
+            .opacity(if target.is_some() { 1. } else { 0.24 })
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                // The visible order can wrap around the playing song. Swap by
+                // identity to keep the playback cursor in its original slot.
+                if let Some(other) = target {
+                    s.edit_queue(|queue| {
+                        let from = queue.iter().position(|&id| id == index);
+                        let to = queue.iter().position(|&id| id == other);
+                        if let (Some(from), Some(to)) = (from, to) {
+                            queue.swap(from, to);
+                        }
+                    });
+                    tx.scroll_into_view_in("queue-list", format!("queue-item-{index}"));
+                }
+            });
+        actions = actions.child(button);
+    }
+    actions
+}
+
+fn media(s: &State, layout: Layout, strings: &Strings, width: f32, side: f32, effects: bool) -> El {
+    if s.player.panel == Panel::Lyrics {
+        let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+        let lyrics = super::lyrics::panel(s, layout, strings, width, side, position, effects);
+        return layout.player_panel(lyrics.key("lyrics-panel"));
+    }
+    if s.player.panel == Panel::Queue {
+        // Fit whole rows below the fixed heading without shrinking the touch targets.
+        let heading_height = if width < 96. + 166. * layout.scale {
+            48. + 32. * layout.scale
+        } else {
+            (28. * layout.scale).max(48.)
+        };
+        let mut ids = s.displayed_queue();
+        let current = ids.iter().position(|&id| id == s.selected);
+        ids.retain(|&id| id != s.selected);
+        let divider = current.filter(|&at| at > 0 && at < ids.len());
+        let divider_height = 24. * layout.scale + 8.;
+        let available = side - heading_height;
+        let minimum = (layout.height - 10.).max(58.);
+        let available = if divider
+            .is_some_and(|at| (at + 1) as f32 * (minimum + 4.) + divider_height <= available)
+        {
+            available - divider_height - 4.
+        } else {
+            available
+        };
+        let rows = ((available + 4.) / (minimum + 4.)).floor().max(1.);
+        let layout = Layout {
+            height: ((available + 4.) / rows - 4.).max(minimum),
+            ..layout
+        };
+        let mut list = col()
+            .key("queue-list")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .gap(4.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            });
+        let heading = queue_heading(s, layout, strings, width, ids.len()).h(heading_height);
+        if ids.is_empty() {
+            list = list.child(
+                layout
+                    .preference_label(strings.queue_empty, 16., 500., layout.secondary)
+                    .pt(16.),
+            );
+        }
+        for (at, &index) in ids.iter().enumerate() {
+            if divider == Some(at) {
+                list =
+                    list.child(row().key("upcoming").center_y().h(divider_height).child(
+                        layout.preference_label(strings.upcoming, 15., 600., layout.secondary),
+                    ));
+            }
+            let actions = if s.player.reordering && ids.len() > 1 {
+                reorder_buttons(layout, strings, &ids, at, &s.catalog.tracks()[index].title)
+            } else {
+                super::pages::more(index, layout, strings)
+            };
+            let song = track_row(s, index, layout)
+                .py(5.)
+                .key(format!("queue-{index}"));
+            let entry = if s.player.reordering && width < 196. + 92. * layout.scale {
+                col().w_full().child(song).child(actions.self_center())
+            } else {
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(el().grow(1.).min_w(0.).child(song))
+                    .child(actions)
+            };
+            list = list.child(layout.queue_row(entry.key(format!("queue-item-{index}")), false));
+        }
+        let queue = col()
+            .size(width, side)
+            .key("queue-panel")
+            .child(heading)
+            .child(list);
+        return layout.player_panel(queue);
+    }
+    cover(s, strings, layout, side)
+}
+
+fn cover_gestures(visual: El) -> El {
+    visual.on_drag(|s: &mut State, drag, tx| {
+        if drag.phase == Phase::Down {
+            drag.data = s.selected as f32;
+        }
+        if drag.phase != Phase::Up || drag.cancelled() || drag.data as usize != s.selected {
+            return;
+        }
+        let dx = drag.dx.abs();
+        let dy = drag.dy.abs();
+        let threshold = (drag.w * 0.2).clamp(40., 84.);
+        if dx > dy * 1.25 && dx >= threshold {
+            let step = if drag.dx < 0. {
+                Step::Next
+            } else {
+                Step::Previous
+            };
+            s.swipe_cover(step, dx >= (drag.w * 0.55).max(128.));
+        } else if -drag.dy >= threshold && dy > dx * 1.25 && s.player.panel == Panel::Cover {
+            tx.animated();
+            s.player.reset_panel();
+            s.player.panel = Panel::Lyrics;
+        }
+    })
+}
+
+fn cover(s: &State, strings: &Strings, layout: Layout, side: f32) -> El {
+    artwork(s, strings, side)
+        .radius(layout.style.tokens(layout.dark).player.radius)
+        .shadow(6.0, 18.0, Color::BLACK.alpha(0.13))
+}
+
+fn artwork(s: &State, strings: &Strings, side: f32) -> El {
+    el().size(side, side)
+        .key("player-art")
+        .transition_motion(
+            rune::Curve::tween(0.16, rune::Easing::EASE_OUT),
+            rune::Anim::INSTANT,
+        )
+        .role("img")
+        .label(format!(
+            "{}, {}",
+            strings.artwork,
+            s.catalog.tracks()[s.selected].title
+        ))
+        .pixels_fit(art::large(s.cover_id(s.selected)), rune::SurfaceFit::Fill)
+}
+
+pub(super) fn time(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// One continuous stroke, with flat endpoints against the playhead and track start.
+pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion: f32) -> El {
+    let edge = width * fraction;
+    let height = 7. + expansion * 21.;
+    let mid = height * 0.5;
+    let gap = 2. + expansion * 5.;
+    let stroke = 1.6 + expansion * 1.4;
+    let wavelength = 16. + expansion * 16.;
+    let amplitude = 2.2 + expansion * 3.2;
+    let ink = if layout.style.tokens(layout.dark).player.immersive {
+        layout.primary
+    } else {
+        layout.accent
+    };
+    let mut wave = el().size(width, height).inert();
+    let end = edge - gap * expansion;
+    if end > 0. {
+        let mut path = rune::Path::new().move_to([0., mid]);
+        for i in 1..=(end / 1.5).ceil() as u32 {
+            let x = (i as f32 * 1.5).min(end);
+            let envelope = (x.min(end - x) / (wavelength * 0.4)).min(1.);
+            let y = amplitude * envelope * (x * std::f32::consts::TAU / wavelength).sin();
+            path = path.line_to([x, mid + y]);
+        }
+        wave = wave.shape(rune::Shape::new().stroke_path(&path, stroke, rune::LineCap::Round, ink));
+    }
+    let start = (edge + gap).min(width);
+    wave.child(
+        el().size(width - start, stroke)
+            .absolute(start, mid - stroke / 2.)
+            .radius(stroke / 2.)
+            .fill(layout.primary.alpha(0.23)),
+    )
+}
+
+fn rail(layout: Layout, width: f32, fraction: f32, player: &Player, expansion: f32) -> El {
+    let tokens = layout.style.tokens(layout.dark).player;
+    let (w, h) = if player.preview.is_some() {
+        (8., 28.)
+    } else if tokens.wave {
+        (5., 26.)
+    } else {
+        (tokens.thumb.0.min(5.), 24.)
+    };
+    progress_wave(layout, width, fraction, expansion).child(
+        layout.seek_thumb(player, w, h).absolute(
+            (width * fraction - w / 2.).clamp(0., (width - w).max(0.)),
+            (7. + expansion * 21. - h) / 2.,
+        ),
+    )
+}
+
+fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El> {
+    let samples = super::pages::tools::samples(s)?;
+    let peak = samples.iter().copied().fold(0.001_f32, f32::max);
+    let step = width / samples.len() as f32;
+    let bar = (step * 0.64).clamp(1., 5.);
+    let edge = fraction * width;
+    let mut graph = el().key("wave-rail").size(width, 36.);
+    for (i, sample) in samples.iter().enumerate() {
+        let center = (i as f32 + 0.5) * step;
+        let height = 3. + 26. * sample / peak;
+        let color = if center <= edge {
+            layout.accent
+        } else {
+            layout.primary.alpha(0.32)
+        };
+        graph = graph.child(
+            el().size(bar, height)
+                .radius(bar / 2.)
+                .fill(color)
+                .absolute(center - bar / 2., (36. - height) / 2.),
+        );
+    }
+    let thumb_width = if s.player.preview.is_some() { 5. } else { 3. };
+    Some(
+        graph.child(layout.seek_thumb(&s.player, thumb_width, 36.).absolute(
+            (edge - thumb_width / 2.).clamp(0., (width - thumb_width).max(0.)),
+            0.,
+        )),
+    )
+}
+
+pub(super) fn seek_slider(strings: &Strings, value: u32, total: u32) -> El {
+    el().role("slider")
+        .label(strings.seek)
+        .focusable(true)
+        .a11y_value(time(value / 1000))
+        .range_value(value as f64 / 1000.0, 0.0, total as f64 / 1000.0)
+        .range_step(1.0)
+        .on_step(|s: &mut State, step, _| {
+            s.seek(
+                s.player
+                    .elapsed()
+                    .saturating_add_signed(step.saturating_mul(1000)),
+            )
+        })
+        .on_step_limit(move |s: &mut State, end, _| s.seek(if end { total } else { 0 }))
+        .on_set_value(|s: &mut State, seconds, _| s.seek((seconds * 1000.0) as u32))
+        .touch_drag_axis(true)
+        .on_drag(move |s: &mut State, drag, tx| {
+            tx.instant();
+            let ms = ((drag.x / drag.w.max(1.0)).clamp(0.0, 1.0) * total as f32) as u32;
+            if drag.phase == Phase::Down {
+                drag.data = s.selected as f32;
+            }
+            if drag.phase == Phase::Up {
+                s.player.preview = None;
+                if !drag.cancelled() && drag.data as usize == s.selected {
+                    s.seek(ms);
+                }
+            } else if drag.data as usize == s.selected {
+                s.player.preview = Some(ms);
+            }
+        })
+        .w_full()
+}
+
+fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &DetailMotion) -> El {
+    let total = girabrani_library::duration_ms(s.selected);
+    let value = s
+        .player
+        .preview
+        .unwrap_or_else(|| s.player.elapsed())
+        .min(total);
+    let fraction = value as f32 / total.max(1) as f32;
+    let track = if s.settings.wave_seek {
+        wave_rail(s, layout, width, fraction)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        rail(
+            layout,
+            motion.wave_width,
+            fraction,
+            &s.player,
+            motion.controls,
+        )
+    });
+    let elapsed = time(value / 1000);
+    let remaining = if s.settings.display_remaining {
+        time(total / 1000)
+    } else {
+        format!("-{}", time((total - value) / 1000))
+    };
+    let slider = seek_slider(strings, value, total)
+        .key("seek")
+        .h(48.0)
+        .center()
+        .child(track);
+    let small = |value: &str| {
+        Layout::player_text(value, 13.0 * layout.scale, 500.0, layout.player_secondary())
+            .truncate()
+            .min_h(18. * layout.scale)
+    };
+    let quality = small(strings.track_quality(s.selected))
+        .key("audio-analysis")
+        .role("button")
+        .label(format!(
+            "{} · {}",
+            strings.visual,
+            strings.track_quality(s.selected)
+        ))
+        .focusable(true)
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Visual, tx));
+    let times = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(row().grow(1.).w(0.).child(small(&elapsed)));
+    let end = row().grow(1.).w(0.).justify_end().child(small(&remaining));
+    let result = col().w_full().child(slider);
+    if s.plain_player() || s.settings.hide_format {
+        result.child(times.child(end))
+    } else if width < 266.0 * layout.scale || layout.scale > 1.3 {
+        result.child(times.child(end)).child(quality.self_center())
+    } else {
+        result.child(times.child(quality).child(end))
+    }
+}
+
+fn rating(s: &State, layout: Layout, strings: &Strings, hero: bool) -> El {
+    let score = s.ratings[s.selected];
+    let value = if score == 0 {
+        "–/5".to_owned()
+    } else {
+        format!("{score}/5")
+    };
+    let button = row()
+        .key("rating")
+        .center()
+        .gap(6.0)
+        .px(6.0)
+        .h(48.0)
+        .radius(12.0)
+        .role("button")
+        .focusable(true)
+        .label(strings.rate)
+        .a11y_value(&value)
+        .press_fill(layout.accent.alpha(0.16))
+        .on_press(|s: &mut State| {
+            s.player.timer_open = false;
+            s.player.rating_open ^= true;
+        })
+        .min_w(48.);
+    if s.settings.player_view == PlayerView::Fullscreen {
+        // This variant shares its horizontal space with the transport buttons.
+        return button
+            .child(icon(if score == 0 { &STAR } else { &SAVED }, 18.).color(layout.primary))
+            .child(Layout::player_text(
+                &value,
+                13. * layout.scale,
+                550.,
+                layout.primary,
+            ));
+    }
+    button.child(layout.rating_stars(score, hero))
+}
+
+pub(super) fn rating_picker(
+    s: &State,
+    index: usize,
+    layout: Layout,
+    strings: &Strings,
+    in_player: bool,
+) -> El {
+    let score = s.ratings[index];
+    let prefix = if in_player { "score" } else { "track-score" };
+    let mut picker = row().w_full().justify_evenly();
+    for value in 1..=5 {
+        let name = if score == value {
+            strings.clear_rating.to_owned()
+        } else {
+            format!("{}, {value}/5", strings.rate)
+        };
+        picker = picker.child(
+            mark(
+                &format!("{prefix}-{value}"),
+                &name,
+                value <= score,
+                layout,
+                if value <= score { &SAVED } else { &STAR },
+            )
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                let rating = &mut s.ratings[index];
+                *rating = if *rating == value { 0 } else { value };
+                s.save_settings();
+                if in_player {
+                    s.player.rating_open = false;
+                    tx.focus("rating", tx.focus_visible());
+                }
+            }),
+        );
+    }
+    picker
+}
+
+struct DetailMotion {
+    title: f32,
+    controls: f32,
+    lift: f32,
+    relaxed: bool,
+    wave_width: f32,
+}
+
+fn details(
+    s: &State,
+    layout: Layout,
+    strings: &Strings,
+    width: f32,
+    motion: DetailMotion,
+    panel_header: bool,
+    show_preview: bool,
+) -> (El, El) {
+    let selected = s.selected;
+    let saved = s.favorites[selected];
+    let alternate = s.player.panel == Panel::Cover && s.settings.player_view != PlayerView::Classic;
+    let fullscreen = alternate && s.settings.player_view == PlayerView::Fullscreen;
+    let toggle = favorite(
+        "favorite",
+        if saved {
+            strings.unfavorite
+        } else {
+            strings.favorite
+        },
+        saved,
+        layout,
+    )
+    .on_press(|s: &mut State| s.toggle_favorite(s.selected));
+    let full_size =
+        if panel_header && s.player.panel == Panel::Lyrics && width < 180. * layout.scale {
+            18.
+        } else if panel_header {
+            21.
+        } else {
+            layout.style.tokens(layout.dark).player.title
+        };
+    let full_size = if s.plain_player() {
+        26.
+    } else if fullscreen {
+        21.
+    } else if alternate {
+        29.
+    } else {
+        full_size
+    };
+    let title_size = (15. + (full_size - 15.) * motion.lift) * layout.scale;
+    let title = Layout::player_text(
+        &s.catalog.tracks()[selected].title,
+        title_size,
+        700.0,
+        layout.primary,
+    )
+    .max_lines(2)
+    .wrap_anywhere();
+    let artist = if panel_header || alternate {
+        Layout::player_text(
+            s.playback_credit(selected),
+            (13. + 3. * motion.lift) * layout.scale,
+            480.,
+            layout.secondary,
+        )
+        .truncate()
+    } else if let Some(track) = girabrani_library::local_track(selected)
+        && track.artist == "—"
+        && track.album_artist.is_none()
+    {
+        // The seek bar already identifies the codec and sample rate.
+        layout.player_credit(
+            &strings.channel_info(track),
+            super::library::track_album(selected),
+            width,
+        )
+    } else {
+        layout.player_credit(
+            s.playback_credit(selected),
+            super::library::track_album(selected),
+            width,
+        )
+    };
+    let mut info = if alternate {
+        let action = if s.plain_player() {
+            actions::more(strings)
+                .size(48., 48.)
+                .radius(24.)
+                .press_fill(layout.primary.alpha(0.15))
+                .child(icon(&super::pages::MORE, 24.).color(layout.primary))
+        } else {
+            toggle
+        };
+        let credit = col().w(0.).grow(1.).gap(3.).child(title).child(artist);
+        col().w_full().child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(credit)
+                .child(action),
+        )
+    } else if panel_header {
+        let image = artwork(s, strings, 64.)
+            .key("panel-art")
+            .role("button")
+            .focusable(true)
+            .on_press(|s: &mut State| s.player.reset_panel());
+        let toggle = toggle
+            .opacity(motion.lift)
+            .opacity_motion(rune::Spring::NONE);
+        layout.panel_info(image, title, artist, toggle, motion.lift)
+    } else {
+        layout.player_info(title, artist, toggle)
+    };
+    if s.player.panel == Panel::Queue {
+        info = info.key(format!("queue-{selected}"));
+        if s.settings.player_view == PlayerView::Fullscreen && s.settings.hide_controls_panel {
+            let source = format!("{} {}", strings.playing_from, s.queue_source());
+            info = info.child(
+                Layout::player_text(&source, 14. * layout.scale, 500., layout.secondary)
+                    .mt(6.)
+                    .wrap_anywhere()
+                    .max_lines(2),
+            );
+        }
+    }
+    if s.player.rating_open {
+        info = info.child(rating_picker(s, selected, layout, strings, true));
+    } else if s.player.timer_open {
+        info = info.child(actions::timer_choices(layout, strings));
+    }
+    if s.status == Status::Failed {
+        info = info.child(label(
+            strings.failed,
+            14.0 * layout.scale,
+            550.0,
+            layout.accent,
+        ));
+    }
+    let panels = if s.plain_player() {
+        col()
+            .w_full()
+            .child(actions::queue_handle(s, layout, strings))
+    } else {
+        utilities(s, layout, strings, width)
+    };
+    if alternate {
+        let play = if fullscreen {
+            visuals::transport(s, layout, strings, width)
+        } else {
+            actions::transport(s, layout, strings, width)
+        };
+        let face = info
+            .child(timeline(s, layout, strings, width, &motion).key("timeline"))
+            .child(play.key("transport").mt(10.))
+            .opacity(motion.title)
+            .opacity_motion(rune::Spring::NONE);
+        return (
+            face,
+            panels
+                .key("utilities")
+                .mt(14.)
+                .opacity(motion.controls)
+                .opacity_motion(rune::Spring::NONE),
+        );
+    }
+    let relaxed = motion.relaxed;
+    let (spacing, utility_gap) = if relaxed { (24., 20.) } else { (16., 12.) };
+    let transport = actions::transport(s, layout, strings, width);
+    let mut playback = col().w(width);
+    if show_preview && (s.status == Status::Playing || s.player.preview.is_some()) {
+        let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+        let preview = super::lyrics::preview(s, layout, strings, position)
+            .h(PREVIEW_HEIGHT)
+            .on_press(|s: &mut State| {
+                s.player.reset_panel();
+                s.player.panel = Panel::Lyrics;
+            });
+        playback = playback.child(preview);
+    } else {
+        playback = playback.pt(if relaxed { 16. } else { 12. });
+    }
+    let playback = playback
+        .child(timeline(s, layout, strings, width, &motion).key("timeline"))
+        .child(transport.key("transport").mt(spacing))
+        .child(panels.key("utilities").mt(utility_gap));
+    (
+        info.opacity(motion.title)
+            .opacity_motion(rune::Spring::NONE),
+        playback
+            .opacity(motion.controls)
+            .opacity_motion(rune::Spring::NONE),
+    )
+}
+
+pub(super) fn sheet(
+    s: &State,
+    cx: &mut Cx<State>,
+    dock: DockLayout,
+    strings: &Strings,
+    travel: f32,
+    progress: f32,
+) -> El {
+    let layout = dock.layout;
+    let [top, right, bottom, left] = cx.safe_area();
+    let width = cx.window_width() - left - right;
+    let viewport = cx.window_height() - top - bottom - 48.;
+    let relaxed = viewport > 600. && layout.scale <= 1.3;
+    let footer = if viewport > 600. { 16. } else { 12. };
+    let height = viewport - footer;
+    let tokens = layout.style.tokens(layout.dark);
+    let cover_id = s.cover_id(s.selected);
+    let view = if s.player.panel == Panel::Cover {
+        s.settings.player_view
+    } else {
+        PlayerView::Classic
+    };
+    let alternate = view != PlayerView::Classic;
+    let vinyl = view == PlayerView::Vinyl;
+    let fullscreen = view == PlayerView::Fullscreen;
+    let reduced = cx.is_reduced_motion();
+    if vinyl
+        && s.status == Status::Playing
+        && !reduced
+        && s.player.preview.is_none()
+        && s.pages.current().is_none()
+        && s.player.open
+    {
+        cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(16));
+    }
+    let full_bleed = !alternate && s.settings.artwork == super::settings::ArtworkStyle::FullBleed;
+    let wide = width >= 720.0;
+    let showing_panel = s.player.panel != Panel::Cover;
+    let hero = tokens.player.immersive && full_bleed && !wide && !showing_panel;
+    let palette = if hero {
+        art::hero_palette(cover_id)
+    } else {
+        art::palette(cover_id)
+    };
+    let colors = layout.style.sheet_colors(palette, layout.dark, hero);
+    let mut layout = Layout {
+        player_glass: tokens.player.immersive
+            && dock.blur > 0.
+            && !cx.system_increased_contrast()
+            && s.pages.current().is_none(),
+        background: Color::srgb(colors.base),
+        primary: Color::srgb(colors.primary),
+        secondary: Color::srgb(colors.secondary),
+        accent: Color::srgb(colors.accent),
+        ..layout
+    };
+    if alternate {
+        layout.dark = true;
+        layout.primary = Color::WHITE;
+        layout.secondary = Color::WHITE.alpha(0.83);
+        layout.accent = Color::srgb(palette.vinyl_colors()[1]).mix(Color::WHITE, 0.68);
+        layout.background = Color::srgb(colors.base).mix(Color::BLACK, 0.76);
+    }
+    let bg = layout.background;
+    let tint = Color::srgb(colors.top);
+    let split_panel = wide && showing_panel;
+    let listening = s.player.panel == Panel::Lyrics;
+    let gap = if split_panel && listening {
+        (width * 0.075).clamp(40., 136.)
+    } else if width >= 990. {
+        72.
+    } else {
+        40.
+    };
+    let available = width - 56. - gap;
+    let pane = if split_panel {
+        (available * 0.43).min(if listening { 480. } else { 380. })
+    } else if wide {
+        ((width - 96.0) / 2.0).min(490.0)
+    } else {
+        (width - 48.0).max(width.min(256.0)).min(480.0)
+    };
+    let stacked_actions = pane < 200. * layout.scale;
+    let mut controls = 284.0 + 76.0 * layout.scale;
+    if stacked_actions {
+        controls += STAR_SIZE;
+        if !showing_panel {
+            // Both the title and album can take a second line at large text sizes.
+            controls += tokens.player.title * layout.scale;
+        }
+    }
+    let picker = if s.player.rating_open || s.player.timer_open {
+        STAR_SIZE + 4.
+    } else {
+        0.0
+    };
+    if actions::stacked_transport(layout, pane) {
+        controls += 56.;
+    }
+    let show_preview = !alternate
+        && !showing_panel
+        && (wide || !tokens.player.immersive)
+        && height - controls - picker >= 142. + PREVIEW_HEIGHT;
+    let controls = controls + if show_preview { PREVIEW_HEIGHT } else { 0. };
+    let side = if alternate && !wide {
+        let extra = if actions::stacked_transport(layout, pane) {
+            60.
+        } else {
+            0.
+        };
+        let reserved = if s.plain_player() {
+            294. + (layout.scale - 1.) * 124.
+        } else {
+            294. + (layout.scale - 1.) * 126. + extra
+        };
+        let room = height - picker - reserved;
+        room.max(164.).min(width * 1.19)
+    } else if wide && !showing_panel {
+        height
+    } else {
+        height - controls - picker
+    }
+    .max(142.0);
+    let side = if alternate && !wide {
+        side
+    } else {
+        side.min(pane)
+    };
+    let extent = (height - controls - picker + top + 48.0).min(width * 1.32);
+    let effects =
+        !cx.system_reduced_transparency() && !cx.system_increased_contrast() && !s.settings.opaque;
+    let extent = layout.artwork_extent(extent, width, cx.window_height());
+    let immersive = !wide
+        && full_bleed
+        && s.player.panel == Panel::Cover
+        && effects
+        && extent >= width * 0.72
+        && layout.scale <= 1.2;
+    #[cfg(target_os = "android")]
+    s.player
+        .dark_header
+        .set(immersive || alternate || tokens.player.immersive);
+    // Crop the top and bottom on shorter phones, keeping the photo edge-to-edge.
+    let art_width = extent.max(width);
+    // The sheet and mini-player track the same distance, including on reversal.
+    let remaining = 1.0 - progress;
+    let offset = travel * remaining;
+    let lift = motion::lift(progress);
+    let surface = motion::reveal(progress, 0., 0.055);
+    let expanded = motion::reveal(progress, 0.20, 0.58);
+    let compact = 1. - lift;
+    let radius = tokens.dock.mini_radius.min(dock.mini_height / 2.) * remaining;
+    let margin = (width - dock.width) / 2. + DockLayout::INSET;
+    let inset = margin + tokens.dock.art_inset + if dock.stacked { 8. } else { 0. };
+    // Interpolate between the two actual left edges. Recentring a changing
+    // width here would swing the cover to the right before it fills the sheet.
+    let grow = progress * progress * (2. - progress);
+    let reveal = |size: f32| tokens.dock.art_size + (size - tokens.dock.art_size) * grow;
+    let art_x = |size: f32| inset + ((width - size) / 2. - inset) * grow;
+    let sleeve = reveal(side);
+    let panel_header = !wide && showing_panel;
+    let handoff = if showing_panel { 0.11 } else { 0.23 };
+    let ink = Layout {
+        primary: dock.layout.primary.mix(layout.primary, surface),
+        secondary: dock.layout.secondary.mix(layout.secondary, surface),
+        accent: dock.layout.accent.mix(layout.accent, surface),
+        ..layout
+    };
+    let motion = DetailMotion {
+        title: if panel_header {
+            1.
+        } else {
+            motion::reveal(progress, handoff, handoff + 0.10)
+        },
+        lift: if panel_header { lift } else { 1. },
+        controls: expanded,
+        wave_width: pane + (dock.wave_width().min(pane) - pane) * (1. - expanded),
+        relaxed,
+    };
+    let body_y = (tokens.dock.art_inset - top - 48.) * compact;
+    let height = if showing_panel {
+        height
+    } else if !wide {
+        // Reserve the final controls layout throughout the gesture.
+        height - (side - sleeve)
+    } else {
+        (height - offset).max(0.)
+    };
+    let (info, playback) = details(s, ink, strings, pane, motion, panel_header, show_preview);
+    let (info, playback) = if fullscreen && !s.settings.hide_controls_panel {
+        (
+            visuals::glass(info, pane, effects && dock.blur > 0., expanded),
+            playback,
+        )
+    } else {
+        (info, playback)
+    };
+    let visual = if wide && showing_panel {
+        cover(s, strings, layout, side)
+    } else if vinyl {
+        let x = if wide {
+            0.
+        } else {
+            art_x(side) - (width - sleeve) / 2. + width * 0.135 * grow
+        };
+        visuals::record(s, strings, sleeve, grow, reduced)
+            .offset(x, 0.)
+            .offset_motion(rune::Spring::NONE)
+    } else if (fullscreen && !wide) || immersive {
+        el().size(pane, sleeve).key("cover-area")
+    } else if !showing_panel {
+        cover(s, strings, layout, sleeve)
+            .corners(
+                tokens
+                    .dock
+                    .art_corners
+                    .map(|corner| corner + (tokens.player.radius - corner) * grow),
+            )
+            .offset(
+                if wide {
+                    0.
+                } else {
+                    art_x(side) - (width - sleeve) / 2.
+                },
+                0.0,
+            )
+            .offset_motion(rune::Spring::NONE)
+    } else {
+        let minimum = if listening {
+            // Two wrapped lines at the user's lyric size, plus row padding.
+            (92. * layout.scale * s.settings.lyric_scale() + 12.).max(166.)
+        } else {
+            166.
+        };
+        let panel_height = (height - controls - picker).max(minimum);
+        media(s, layout, strings, pane, panel_height, s.lyric_effects(cx))
+    };
+    // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
+    let visual = if !panel_header && progress >= 0.99 {
+        cover_gestures(visual)
+    } else {
+        visual
+    };
+    let main = if panel_header {
+        col()
+            .w(pane)
+            .min_h(height)
+            .child(
+                info.mt(12. * lift)
+                    .offset((inset - (width - pane) / 2.) * compact, 0.)
+                    .offset_motion(rune::Spring::NONE),
+            )
+            .child(
+                col()
+                    .key("panel-content")
+                    .opacity(lift)
+                    .opacity_motion(rune::Spring::NONE)
+                    .w_full()
+                    .grow(1.)
+                    .center()
+                    .child(visual),
+            )
+            .child(playback)
+    } else if wide && !showing_panel {
+        let details = col().w(pane).child(info).child(playback);
+        let gap = 10. + 30. * grow;
+        let center_x = (width - sleeve - gap - pane) / 2.;
+        row()
+            .gap(gap)
+            .offset(art_x(side + 40. + pane) - center_x, 0.)
+            .offset_motion(rune::Spring::NONE)
+            .child(col().min_h(height).center().child(visual))
+            .child(col().min_h(height).center().child(details))
+    } else {
+        col()
+            .w(pane)
+            .min_h(height)
+            .self_center()
+            .gap(if alternate { 8. } else { ART_GAP })
+            .child(col().w_full().grow(1.0).center().child(visual))
+            .child(col().w(pane).child(info).child(playback))
+    };
+    let body = if split_panel {
+        let panel_width = (available - pane).min(if listening { 760. } else { 540. });
+        let panel = media(
+            s,
+            layout,
+            strings,
+            panel_width,
+            height.clamp(200.0, 720.0),
+            s.lyric_effects(cx),
+        );
+        row().w_full().center().gap(gap).child(main).child(panel)
+    } else {
+        main.self_center()
+    };
+    let body = if split_panel {
+        body.opacity(motion::reveal(progress, handoff, 0.23))
+            .opacity_motion(rune::Spring::NONE)
+    } else {
+        body
+    };
+    let bottom_gap = cx.window_height() - travel - dock.mini_height;
+    let panel_height = cx.window_height() - offset - bottom_gap * compact;
+    let mut background = el()
+        .absolute((margin + left) * compact, 0.)
+        .w(cx.window_width() - (2. * margin + left + right) * compact)
+        .h(panel_height)
+        .corners([radius, radius, radius * compact, radius * compact])
+        .gradient(if immersive { bg } else { tint }, bg)
+        .inert();
+    if alternate {
+        background = visuals::backdrop(
+            background,
+            cover_id,
+            vinyl,
+            width,
+            effects && dock.blur > 0.,
+        );
+    } else if effects {
+        if split_panel {
+            background = layout.listening_background(background, palette, width, panel_height);
+        } else if !immersive {
+            background = layout.player_backdrop(background, s.cover_id(s.selected));
+        } else {
+            background = layout.player_glow(background, palette, width, panel_height);
+        }
+    }
+    let mut root = col()
+        .key("now-playing")
+        // The gesture drives the whole sheet, including the background fade.
+        .mount_whole()
+        .transition(rune::Transition::none())
+        .offset(0.0, offset)
+        .offset_motion(rune::Spring::NONE)
+        .radius(radius)
+        .clip_rounded(radius)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .pt(top)
+        .pb(bottom + footer)
+        .pl(left)
+        .pr(right)
+        .child(
+            background
+                .opacity(surface)
+                .opacity_motion(rune::Spring::NONE),
+        );
+    if fullscreen && !wide {
+        let size = reveal(width);
+        let y = ((top + 48. + side * 0.5 - width * 0.5).max(0.)) * grow;
+        root = root.child(
+            el().size(size, size)
+                .absolute(left + art_x(width), tokens.dock.art_inset * compact + y)
+                .clip_fade(0., size * 0.17 * grow, 0., size * 0.22 * grow)
+                .child(
+                    artwork(s, strings, size)
+                        .corners(tokens.dock.art_corners.map(|v| v * (1. - grow))),
+                )
+                .inert(),
+        );
+    } else if immersive {
+        let extent = reveal(extent);
+        let x = left + art_x(art_width);
+        let art_width = reveal(art_width);
+        let (corners, fade) = layout.sleeve_shape(tokens.dock.art_corners, grow);
+        let fade = extent * fade * grow;
+        root = root
+            .child(
+                el().size(art_width, extent)
+                    .absolute(x, tokens.dock.art_inset * compact)
+                    .clip_fade(0., 0., 0., fade)
+                    .child(artwork(s, strings, extent).w(art_width).corners(corners))
+                    .child(layout.cover_fade(bg, progress)),
+            )
+            .child(
+                layout
+                    .cover_header(palette.header_scrim, extent, top)
+                    .w_full()
+                    .transition(rune::Transition::none())
+                    .opacity(expanded)
+                    .opacity_motion(rune::Spring::NONE)
+                    .absolute(0.0, 0.0)
+                    .inert(),
+            );
+    }
+    if fullscreen && s.settings.hide_controls_panel {
+        // The continuous scrim protects the controls even on bright covers.
+        root = root.child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .linear_gradient(
+                    std::f32::consts::PI,
+                    [
+                        (0., Color::TRANSPARENT),
+                        ((top + side * 0.65) / cx.window_height(), Color::TRANSPARENT),
+                        (
+                            (top + side + 48.) / cx.window_height(),
+                            Color::BLACK.alpha(0.58),
+                        ),
+                        (1., Color::BLACK.alpha(0.38)),
+                    ],
+                )
+                .opacity(expanded)
+                .opacity_motion(rune::Spring::NONE)
+                .inert(),
+        );
+    }
+    if vinyl && width >= 344. + (layout.scale - 1.) * 60. {
+        root = root.child(
+            visuals::capsule(s, reduced)
+                .absolute(left + (width - 104.) * 0.5, top + 7.)
+                .opacity(expanded)
+                .opacity_motion(rune::Spring::NONE),
+        );
+    }
+    root = root
+        .child(
+            header(s, strings, layout, travel, immersive || alternate)
+                .key("player-header")
+                .opacity(expanded)
+                .opacity_motion(rune::Spring::NONE),
+        )
+        .child(
+            col()
+                .key("player-body")
+                .offset(0., body_y)
+                .offset_motion(rune::Spring::NONE)
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        );
+    let mini = 1. - motion::reveal(progress, handoff * 0.60, handoff);
+    if mini > 0. && dock.mini_height > 0. {
+        let edge = if showing_panel {
+            inset + tokens.dock.art_size
+        } else if fullscreen && !wide {
+            art_x(width) + reveal(width)
+        } else if immersive {
+            art_x(art_width) + reveal(art_width)
+        } else if wide {
+            art_x(side + 40. + pane) + sleeve
+        } else {
+            art_x(side) + sleeve
+        };
+        if split_panel {
+            root = root.child(
+                artwork(s, strings, tokens.dock.art_size)
+                    .key("lifted-art")
+                    .absolute(left + inset, tokens.dock.art_inset)
+                    .corners(tokens.dock.art_corners)
+                    .transition(rune::Transition::none())
+                    .opacity(mini)
+                    .opacity_motion(rune::Spring::NONE)
+                    .inert(),
+            );
+        }
+        root = root.child(
+            super::controls::lifted_transport(
+                s,
+                DockLayout {
+                    layout: ink,
+                    ..dock
+                },
+                strings,
+                edge - margin,
+                panel_header,
+            )
+            .key("lifted-transport")
+            .w(width - 2. * margin)
+            .absolute(left + margin, 0.)
+            .opacity(mini)
+            .opacity_motion(rune::Spring::NONE)
+            .transition(rune::Transition::none()),
+        );
+    }
+    if !s.player.open {
+        return root.inert();
+    }
+    root.modal(false, |s: &mut State| s.player.back())
+        .focus_return("expand")
+        .on_back_gesture(|s: &mut State, event, _| {
+            if event == BackGestureEvent::Committed {
+                s.player.back();
+            }
+            true
+        })
+}

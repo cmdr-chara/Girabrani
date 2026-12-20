@@ -1,0 +1,20 @@
+{
+  "name": "girabrani-live",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "album": "node album.mjs",
+    "backend": "convex dev",
+    "dev": "vite",
+    "build": "npm run album && tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "convex": "1.42.0"
+  },
+  "devDependencies": {
+    "@mastra/core": "1.70.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "zod": "4.3.6"
+  }
+}

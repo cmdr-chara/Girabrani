@@ -1,0 +1,99 @@
+"""Exercise the Rune frontend and capture isolated, offscreen snapshots."""
+
+import sys
+from pathlib import Path
+
+# Keep bench/queue.py from shadowing the standard library queue used by futures.
+if sys.path and Path(sys.path[0]).resolve() == Path(__file__).resolve().parent:
+    sys.path.pop(0)
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+from itertools import product
+import os
+import struct
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCENES = ("home", "settings", "appearance", "player", "lyrics")
+PAGES = (
+    "library", "empty", "search", "artists", "artist", "albums", "album", "songs",
+    "favorites", "browse", "folders", "years", "credits", "composers", "group",
+    "ratings", "marks", "stats", "duplicates", "lists", "list", "add", "delete",
+    "new", "smart", "track", "trackmarks", "tags", "bulk", "review", "artwork",
+    "online", "queue", "info", "file", "processing", "output", "eq", "auto",
+    "profile", "visual", "cast", "lastfm", "custom", "library-data", "backup",
+    "about", "sound", "player-options", "library-options", "queue-options",
+    "settings-search",
+)
+
+
+def capture(binary, folder, page, style, theme, scale):
+    scene = style
+    if page in SCENES:
+        scene = page if style == "liquid" else f"{page}-{style}"
+    name = f"{page}-{style}-{theme}-{scale}.png"
+    path = folder / name
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        dest = Path(temp) / name
+        env = {**os.environ, "RUNE_PREFS_DIR": temp}
+        for key in ("GIRABRANI_DOCK", "GIRABRANI_MEASURE", "GIRABRANI_PAGE"):
+            env.pop(key, None)
+        if page in PAGES:
+            env["GIRABRANI_PAGE"] = page
+        result = subprocess.run(
+            [binary, "--scene", scene, "--theme", theme, "--size", "430x840",
+             "--text-scale", str(scale), "--snap", dest],
+            env=env, cwd=ROOT, capture_output=True, text=True, timeout=45,
+        )
+        if result.returncode or not dest.exists():
+            raise RuntimeError(f"{name}: {result.stderr}")
+        data = dest.read_bytes()
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
+            raise ValueError(f"Incomplete PNG: {name}")
+        width, height = struct.unpack(">II", data[16:24])
+        if not width or not height or width * 840 != height * 430:
+            raise ValueError(f"Unexpected snapshot dimensions: {name} {width}x{height}")
+        dest.replace(path)
+    return hashlib.sha256(data).digest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=ROOT / "target" / "screens")
+    parser.add_argument("pages", nargs="*", help="Subset of pages, e.g. search track queue")
+    args = parser.parse_args()
+    pages = args.pages or SCENES + PAGES
+    for page in pages:
+        if page not in SCENES + PAGES:
+            parser.error(f"Unknown page: {page}")
+    subprocess.run(["cargo", "test", "--locked", "-p", "girabrani-ui", "--lib"],
+                   cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "-p", "girabrani-ui",
+                    "--bin", "girabrani-ui", "--features", "capture"], cwd=ROOT, check=True)
+    target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+    binary = ROOT / target / "debug" / ("girabrani-ui.exe" if os.name == "nt" else "girabrani-ui")
+    folder = args.out.resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    variants = list(product(("liquid", "material", "miuix"), ("light", "dark"), (1, 2)))
+    seen = {}
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        for page in pages:
+            jobs = {case: workers.submit(capture, binary, folder, page, *case)
+                    for case in variants}
+            for (style, theme, scale), job in jobs.items():
+                # The immersive player intentionally uses the same backdrop in both modes.
+                key = (theme if page in ("player", "lyrics") else None, job.result())
+                case = (page, style, theme, scale)
+                if key in seen:
+                    raise ValueError(f"Identical captures: {case} and {seen[key]}")
+                seen[key] = case
+            print(f"{page}: {len(jobs)} snapshots", flush=True)
+    print(f"{len(seen)} snapshots checked in {folder}")
+
+
+if __name__ == "__main__":
+    main()

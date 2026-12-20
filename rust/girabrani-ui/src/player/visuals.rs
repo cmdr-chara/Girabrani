@@ -1,0 +1,252 @@
+//! Alternate cover treatments use the same sheet, gestures and transport as Classic.
+use super::*;
+use std::f32::consts::{PI, TAU};
+
+pub(super) fn glass(content: El, width: f32, blur: bool, progress: f32) -> El {
+    let mut panel = col()
+        .key("player-controls-panel")
+        .w(width + 24.)
+        .self_center()
+        .px(12.)
+        .pt(16.)
+        .pb(12.)
+        .radius(26.)
+        .fill(Color::BLACK.alpha(if blur { 0.33 } else { 0.8 }))
+        .border_gradient(1., Color::WHITE.alpha(0.22), Color::WHITE.alpha(0.08))
+        .opacity(progress)
+        .opacity_motion(rune::Spring::NONE);
+    if blur {
+        panel = panel.backdrop_blur(rune::BackdropBlur::new(25.).saturate(1.35));
+    }
+    panel.child(content)
+}
+
+pub(super) fn route_button(_state: &State, l: Layout, t: &Strings) -> El {
+    #[cfg(target_os = "ios")]
+    if (_state.pages.current().is_none()
+        || (_state.plain_player()
+            && _state.pages.current() == Some(crate::pages::Route::Track(_state.selected))))
+        && _state.player.open
+        && let Some(view) = _state
+            .player
+            .route_picker
+            .get_or_init(girabrani_platform::glass::route_picker)
+    {
+        return el().key("player-output").size(48., 48.).native_view(view);
+    }
+    const ROUTE: Icon = Icon {
+        name: "player-output",
+        view: 24.,
+        body: r#"<path d="M5.7 19a10 10 0 1 1 12.6 0M8 16a6 6 0 1 1 8 0" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="M12 15l5 7H7z" fill="currentColor"/><circle cx="12" cy="11" r="2" fill="currentColor"/>"#,
+    };
+    el().size(48., 48.)
+        .radius(24.)
+        .center()
+        .key("player-output")
+        .focusable(true)
+        .role("button")
+        .label(t.output)
+        .press_fill(l.primary.alpha(0.18))
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            #[cfg(target_os = "android")]
+            if girabrani_platform::show_output_switcher() {
+                return;
+            }
+            s.show(crate::pages::Route::Output, tx);
+        })
+        .child(icon(&ROUTE, 24.).color(l.primary))
+}
+
+pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    use crate::controls::{Transport, buttons};
+    if s.settings.hide_controls_panel {
+        return buttons(s, l, t, Transport::Fullscreen(width)).self_center();
+    }
+    let route = route_button(s, l, t);
+    let leading = if s.settings.hide_player_rating {
+        el().size(48., 48.)
+    } else {
+        rating(s, l, t, false)
+    };
+    let actions = row().center_y().w_full().justify_between().child(leading);
+    if width < 316. || l.scale > 1.3 {
+        return col()
+            .center()
+            .w_full()
+            .child(buttons(s, l, t, Transport::Player(width)))
+            .child(actions.child(route));
+    }
+    actions
+        .child(buttons(s, l, t, Transport::Player(width - 116.)))
+        .child(route)
+}
+
+pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bool) -> El {
+    let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
+    let mut field = base.gradient(dominant, dominant.mix(Color::BLACK, 0.78));
+    if blurred {
+        field = field.child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+                .blur(42.)
+                .opacity(if vinyl { 0.48 } else { 0.88 }),
+        );
+    }
+    if vinyl {
+        field = field.child(el().absolute(0., 0.).w_full().h_full().radial_gradient(
+            [0.18, 0.08],
+            width * 1.48,
+            [
+                (0., light),
+                (0.42, vivid.alpha(0.82)),
+                (1., dominant.alpha(0.)),
+            ],
+        ));
+    }
+    field.child(el().absolute(0., 0.).w_full().h_full().linear_gradient(
+        PI,
+        [
+            (0., Color::BLACK.alpha(0.16)),
+            (0.33, Color::TRANSPARENT),
+            (0.68, Color::BLACK.alpha(if vinyl { 0.60 } else { 0.36 })),
+            (1., Color::BLACK.alpha(0.68)),
+        ],
+    ))
+}
+
+pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool) -> El {
+    let phase = if reduced {
+        0.
+    } else {
+        let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+        (ms % 12_000) as f32 * TAU / 12_000.
+    };
+    let label = artwork(s, t, side * (1. - grow * 0.65));
+    disc(s.cover_id(s.selected), side, grow, phase, label)
+}
+
+pub(crate) fn preview_record(id: usize, side: f32) -> El {
+    let label = el().size(side * 0.35, side * 0.35).pixels(art::sleeve(id));
+    disc(id, side, 1., 0., label)
+}
+
+fn disc(id: usize, side: f32, grow: f32, phase: f32, artwork: El) -> El {
+    let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
+    let radius = side * 0.5;
+    let ink = dominant.mix(vivid, 0.6);
+    let highlight = light.mix(Color::WHITE, 0.28);
+    let dark = ink.mix(Color::BLACK, 0.55);
+    let face = el()
+        .size(side, side)
+        .absolute(0., 0.)
+        .radius(radius)
+        .shadow(10., 24., Color::BLACK.alpha(0.32))
+        .radial_gradient(
+            [0.5, 0.5],
+            radius,
+            [
+                (0., dark),
+                (0.34, dark),
+                (0.38, ink),
+                (0.42, dark.mix(ink, 0.42)),
+                (0.65, ink),
+                (0.9, ink.mix(light, 0.38)),
+                (0.97, ink),
+                (0.985, highlight),
+                (1., dark),
+            ],
+        )
+        .border(1., Color::WHITE.alpha(0.36));
+    let sheen = el()
+        .size(side, side)
+        .absolute(0., 0.)
+        .radius(radius)
+        .conic_gradient(
+            [0.5, 0.5],
+            -0.45 + phase.sin() * 0.08,
+            [
+                (0., highlight.alpha(0.50)),
+                (0.06, light.alpha(0.23)),
+                (0.19, dark.alpha(0.36)),
+                (0.31, dark.alpha(0.12)),
+                (0.43, light.alpha(0.17)),
+                (0.50, highlight.alpha(0.48)),
+                (0.56, light.alpha(0.20)),
+                (0.72, dark.alpha(0.34)),
+                (0.86, dark.alpha(0.12)),
+                (0.96, light.alpha(0.26)),
+                (1., highlight.alpha(0.50)),
+            ],
+        );
+    let mut grooves = face.child(sheen);
+    for i in 0..28 {
+        let r = radius * (0.40 + i as f32 * 0.020);
+        let ring = el()
+            .size(r * 2., r * 2.)
+            .absolute(radius - r, radius - r)
+            .radius(r)
+            .border(
+                0.65,
+                Color::WHITE.alpha(if i % 7 == 0 { 0.16 } else { 0.055 }),
+            );
+        grooves = grooves.child(ring);
+    }
+    // The mini-player's single picture becomes the printed label.
+    let label = side * (1. - grow * 0.65);
+    el().size(side, side)
+        .key("vinyl")
+        .center()
+        .child(
+            grooves
+                .opacity(grow)
+                .opacity_motion(rune::Spring::NONE)
+                .inert(),
+        )
+        .child(
+            artwork
+                .radius(label * (0.2 + 0.3 * grow))
+                .border(1., Color::BLACK.alpha(0.30))
+                .rotate(phase * grow)
+                .rotate_motion(rune::Spring::NONE),
+        )
+        .child(
+            el().size(8., 8.)
+                .absolute(radius - 4., radius - 4.)
+                .radius(4.)
+                .fill(Color::BLACK)
+                .border(1., Color::WHITE.alpha(0.65))
+                .opacity(grow)
+                .inert(),
+        )
+}
+
+pub(super) fn capsule(s: &State, reduced: bool) -> El {
+    let mut bars = row().center_y().gap(2.);
+    let active = s.status == Status::Playing && !reduced;
+    let time = (s.player.elapsed() % 1000) as f32 * TAU / 1000.;
+    for i in 0..5 {
+        let wave = if active {
+            (time + i as f32 * 1.8).sin()
+        } else {
+            0.
+        };
+        let height = [5., 11., 15., 9., 6.][i] + wave * 3.;
+        bars = bars.child(el().size(2., height).radius(1.).fill(Color::WHITE));
+    }
+    row()
+        .size(104., 34.)
+        .radius(17.)
+        .fill(Color::BLACK)
+        .center_y()
+        .px(6.)
+        .justify_between()
+        .child(
+            el().size(23., 23.)
+                .radius(6.)
+                .pixels(art::sleeve(s.cover_id(s.selected))),
+        )
+        .child(bars.mr(4.))
+        .inert()
+}

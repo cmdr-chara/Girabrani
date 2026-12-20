@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111620">
+  <title>Girabrani Live</title>
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <header>
+    <a href="./"><i class="record"></i>Girabrani</a>
+    <button id="invite" hidden></button>
+  </header>
+  <main hidden>
+    <section class="player">
+      <img id="cover" alt="" width="384" height="384">
+      <div class="info" aria-live="polite">
+        <h1 id="title"></h1>
+        <p id="artist"></p>
+      </div>
+      <div id="controls">
+        <div class="scrub">
+          <div id="wave"></div>
+          <input id="seek" type="range" min="0" step="0.1" value="0">
+        </div>
+        <div class="times"><span id="time">0:00</span><span id="length"></span></div>
+        <div class="transport">
+          <button id="restart"><span class="skip"></span></button>
+          <button id="play"><span></span></button>
+          <button id="next"><span class="skip"></span></button>
+        </div>
+      </div>
+    </section>
+    <section class="queue">
+      <h2 id="heading"></h2>
+      <p id="hint"></p>
+      <ol></ol>
+    </section>
+  </main>
+  <div class="feedback" role="status">
+    <span id="status"></span>
+    <a id="retry" hidden></a>
+    <input id="link" readonly hidden>
+  </div>
+  <audio preload="metadata"></audio>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

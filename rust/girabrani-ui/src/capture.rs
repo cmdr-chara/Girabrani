@@ -1,0 +1,411 @@
+use super::{Catalog, State, Style, Tab, view};
+use rune::App;
+use std::{cell::RefCell, rc::Rc, time::Instant};
+
+// Rune applies --prefer to offscreen captures, but a native window reads the OS.
+// Honour the same opt-out during interactive recordings without changing macOS.
+pub(super) fn apply_motion_preference(cx: &mut rune::Cx<State>) {
+    static REDUCE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        rune::tooling::Args::parse().prefer.reduce_motion == Some(true)
+    });
+    if *REDUCE {
+        cx.reduced_motion(true);
+    }
+}
+
+/// Exercise a held pointer crossing the entire bar, including the tab boundaries.
+/// This measures input and scene updates only. No GPU or presentation is involved.
+pub fn measure_dock() {
+    use rune::TouchPhase;
+    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+        let state = State {
+            style,
+            catalog: Catalog::album(),
+            ..State::default()
+        };
+        let mut rt = rune::Runtime::new(state, view, (360., 800.), rune::Env::default());
+        let dt = 1.0 / 120.0;
+        rt.frame(dt);
+        let (x, y) = rt.find("tab-home").unwrap();
+        let end = rt.find("tab-search").unwrap().0;
+        rt.touch(1, TouchPhase::Started, x, y, 0.);
+        let mut samples = Vec::with_capacity(1200);
+        for step in 1..=1320 {
+            let progress = (60 - (step % 120_i32 - 60).abs()) as f32 / 60.;
+            let start = Instant::now();
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x + progress * (end - x),
+                y,
+                f64::from(step) * dt,
+            );
+            rt.frame(dt);
+            let ns = start.elapsed().as_nanos();
+            if step > 120 {
+                samples.push(ns);
+            }
+            assert!(rt.state.dock_preview.is_some() || step < 3);
+            assert!(rt.state.tab == Tab::Library && !rt.state.settings.open);
+        }
+        rt.touch(1, TouchPhase::Ended, x, y, 1321. * dt);
+        rt.frame(dt);
+        assert!(rt.state.tab == Tab::Home && rt.panic_report().is_none());
+        for ns in samples {
+            println!("dock,{style:?},{ns}");
+        }
+    }
+}
+
+/// Optional desktop measurement. Keep wall-clock samples separate from virtual time.
+pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
+    // Drive the same live offset as the drag handler using the actual window layout.
+    let dock = std::env::var("GIRABRANI_DOCK").ok();
+    let preview = dock
+        .as_deref()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| (0.0..=2.0).contains(v));
+    let steps = match std::env::var("GIRABRANI_MEASURE").as_deref() {
+        Ok("startup") => 0,
+        Ok("scroll" | "list") => 600,
+        Err(_) if dock.as_deref() == Some("sweep") || preview.is_some() => 360,
+        _ => return app,
+    };
+    let handle = app.handle();
+    let mut drawn = Vec::with_capacity(steps + 4);
+    let presented = Rc::new(RefCell::new(Vec::with_capacity(steps + 8)));
+    let timestamps = presented.clone();
+    app.on_frame_presented(move |frame| {
+        let time = frame
+            .presented_at()
+            .map(|at| at.duration_since(start).as_nanos());
+        timestamps
+            .borrow_mut()
+            .push((frame.seq(), time, start.elapsed().as_nanos()));
+    })
+    .on_frame_drawn(move |rt| {
+        if rt.state.catalog.tracks().is_empty() {
+            return;
+        }
+        let offset = if rt.state.benchmark {
+            rt.scroll_offset_f64("viewport")
+                .expect("catalog viewport")
+                .1
+        } else {
+            let (Some((home, _)), Some((selection, _))) =
+                (rt.find("tab-home"), rt.find("selection"))
+            else {
+                return;
+            };
+            if preview.is_some() && !drawn.is_empty() {
+                return;
+            }
+            f64::from(selection - home)
+        };
+        if drawn.last().is_some_and(|&(_, y)| y == offset) {
+            return;
+        }
+        drawn.push((start.elapsed().as_nanos(), offset));
+        if drawn.len() <= steps && !rt.state.benchmark {
+            let width = rt.find("tab-library").unwrap().0 - rt.find("tab-home").unwrap().0;
+            let step = (drawn.len() - 1) % 120;
+            let pos = preview.unwrap_or_else(|| step.abs_diff(60) as f32 / 30.);
+            handle.update(move |s, tx| {
+                super::navigation::DockDrag::update(s, tx, pos.round() as usize, pos * width);
+            });
+        } else if drawn.len() <= steps {
+            let y = drawn.len() as f64 * 40.0;
+            handle.update(move |_, tx| {
+                tx.instant();
+                tx.scroll_to_y_f64("viewport", y);
+            });
+        } else {
+            for (time, offset) in &drawn {
+                println!("drawn,{time},{offset}");
+            }
+            // The last submissions may still be in flight when the window exits.
+            for (seq, time, callback) in presented.borrow().iter() {
+                if !rt.state.benchmark {
+                    println!("callback,{seq},{callback}");
+                }
+                println!(
+                    "presented,{seq},{}",
+                    time.map(|ns| ns.to_string()).unwrap_or_default()
+                );
+            }
+            handle.quit();
+        }
+    })
+}
+
+pub(super) fn preview(state: &mut State, route: &str) {
+    if std::env::var("GIRABRANI_LANGUAGE").as_deref() == Ok("it") {
+        state.settings.language = 1;
+    }
+    use super::pages::Route;
+    use girabrani_library::{Playlist, Rule};
+    if state.catalog.tracks().len() != girabrani_library::track_count() {
+        return;
+    }
+    let route = match route {
+        "search-detached" => {
+            state.settings.detached_search = true;
+            "search"
+        }
+        "sound-fade" => {
+            state.settings.auto_fade = 5;
+            state.settings.fade_between_albums = true;
+            "sound"
+        }
+        "appearance-detached" => {
+            super::settings::Settings::appearance_scene(state, state.style);
+            state.settings.detached_search = true;
+            return;
+        }
+        "album-square" | "list-square" | "player-square" => {
+            state.settings.artwork = super::settings::ArtworkStyle::Square;
+            route.trim_end_matches("-square")
+        }
+        "artist-full" => {
+            state.settings.artist_page = super::settings::ArtistPage::Full;
+            "artist"
+        }
+        "artist-cover" => {
+            state.settings.artist_page = super::settings::ArtistPage::AlbumCover;
+            "artist"
+        }
+        _ => route,
+    };
+    let page = match route {
+        "welcome-import" => {
+            state.welcome = Some(crate::welcome::Step::Music);
+            state.prepare_page(Route::ImportMusic);
+            return;
+        }
+        "welcome" => {
+            state.welcome = Some(crate::welcome::Step::Intro);
+            return;
+        }
+        "motion-cover" => {
+            state.collection = super::library::Page::Album;
+            Route::Motion
+        }
+        "desktop-lyrics" => {
+            state.desktop_lyrics = true;
+            state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+            state.collection = super::library::Page::Album;
+            return;
+        }
+        "lyric-break" => {
+            state.lyrics_scene(state.style);
+            state.settings.lyric_style = 1;
+            let cues = "[00:00]Luce\n[00:03]Sulla città<00:05.00>\n[00:12]Nel blu\n[00:14]Ancora";
+            state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+            return;
+        }
+        "upnext" => {
+            state.player.queue_scene();
+            return;
+        }
+        "player" | "player-blue" | "player-wave" | "player-vinyl" | "player-fullscreen"
+        | "player-plain" | "player-menu" | "player-queue" => {
+            use super::settings::PlayerView;
+            state.settings.hide_controls_panel =
+                matches!(route, "player-plain" | "player-menu" | "player-queue");
+            state.settings.player_view = match route {
+                "player-vinyl" => PlayerView::Vinyl,
+                "player-fullscreen" | "player-plain" | "player-menu" | "player-queue" => {
+                    PlayerView::Fullscreen
+                }
+                _ => PlayerView::Classic,
+            };
+            state.settings.wave_seek = route == "player-wave";
+            if route != "player" {
+                state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+            }
+            state.player.open = true;
+            if route == "player-menu" {
+                state.prepare_page(super::pages::Route::Track(state.selected));
+            } else if route == "player-queue" {
+                state.player.queue_scene();
+            }
+            return;
+        }
+        "metal" | "artwork-options" | "artist-options" | "style-options" | "blur-options"
+        | "finish-options" | "sound" | "player-options" | "library-options" | "sort-options"
+        | "queue-options" | "settings-search" | "player-views" | "lyric-styles" => {
+            state.settings.preview(route);
+            return;
+        }
+        "album" if girabrani_library::local_count() > 0 => Route::Release(state.selected),
+        "artists" | "albums" | "artist" | "album" | "songs" | "favorites" => {
+            use super::library::Page;
+            state.favorites[1] = true;
+            state.collection = match route {
+                "artists" => Page::Artists,
+                "albums" => Page::Albums,
+                "artist" => Page::Artist(state.catalog.artist(1)),
+                "album" => Page::Album,
+                "songs" => Page::Songs,
+                _ => Page::Favorites,
+            };
+            return;
+        }
+        "recent" | "recent-playing" => {
+            if route == "recent-playing" {
+                state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+            }
+            state.tab = Tab::Home;
+            state.recently_played = vec![1, 2, 3, 4, 5, 7];
+            state.pages.lists = [
+                ("Notte elettrica", vec![5, 1, 7]),
+                ("Sera", vec![1, 6, 4, 2]),
+                ("In viaggio", vec![3, 4, 7]),
+            ]
+            .into_iter()
+            .map(|(name, tracks)| Playlist {
+                name: name.into(),
+                tracks,
+                rule: None,
+            })
+            .collect();
+            return;
+        }
+        "empty" => {
+            state.tab = Tab::Search;
+            return;
+        }
+        "history" => {
+            state.tab = Tab::Search;
+            state.pages.searches = [
+                "Luce",
+                "Echo Park",
+                "Blue Hour",
+                "Vela",
+                "Faro",
+                "Cenere",
+                "Dune",
+                "Halo",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            return;
+        }
+        "search" => {
+            state.tab = Tab::Search;
+            state.search_query = rune::TextEdit::new("Luce");
+            state.pages.composers[2] = "Luce".into();
+            state.pages.lists.push(Playlist {
+                name: "Luce · Mix".into(),
+                tracks: vec![0, 2],
+                rule: None,
+            });
+            return;
+        }
+        "lists" => Route::Lists,
+        "list" => Route::List(0),
+        "delete" => Route::Delete(0),
+        "add" => Route::Add(1),
+        "new" => Route::Editor(None),
+        "edit-list" => Route::Editor(Some(0)),
+        "import-music" => Route::ImportMusic,
+        "folders" => Route::Folders,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "open-music" => Route::OpenMusic,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "local-tracks" => Route::LocalTracks,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "open-selection" => {
+            super::pages::music::preview(state);
+            Route::OpenMusic
+        }
+        "years" => Route::Facets(1),
+        "genres" => Route::Facets(4),
+        "credits" => Route::Facets(0),
+        "composers" => Route::Facets(2),
+        "group" => {
+            state.collection = super::library::Page::AlbumArtist(state.catalog.artist(1));
+            return;
+        }
+        "ratings" => Route::Ratings,
+        "stats" => Route::Stats,
+        "duplicates" => Route::Duplicates,
+        "artwork" => Route::Artwork(Some(1)),
+        "online" => Route::Online(Some(1)),
+        "profile" => Route::Profile(0),
+        "output" => Route::Output,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "output-device" | "output-rates" => {
+            state.system_device = Some("Studio DAC".into());
+            state.pages.preview_output();
+            state.choose_rate(Some(96_000));
+            if route == "output-rates" {
+                Route::OutputRate
+            } else {
+                Route::Output
+            }
+        }
+        "about" => Route::About,
+        "library-data" => Route::Library,
+        "lastfm" => Route::LastFm,
+        "cast" => Route::Cast,
+        "smart" | "smart-search" | "smart-rules" => Route::Editor(Some(1)),
+        "select-tracks" => {
+            state.pages.select_tracks(&[1, 6, 4, 2]);
+            Route::SelectTracks
+        }
+        "tags" => Route::Tags(Some(1)),
+        "bulk" => Route::Tags(None),
+        "review" => Route::ReviewTags,
+        "marks" => Route::Marks,
+        "track" => Route::Track(1),
+        "file" => Route::AudioFile(1),
+        "info" => Route::Info(1),
+        "processing" => Route::Processing,
+        "trackmarks" => Route::TrackMarks(1),
+        "visual" => Route::Visual,
+        "eq" => Route::Eq,
+        "queue" => Route::Queue,
+        "auto" => Route::AutoEq,
+        "backup" => Route::Backup,
+        "custom" => Route::Home,
+        "browse" => Route::Browse,
+        "library" | "" => return,
+        _ => panic!("Unknown GIRABRANI_PAGE: {route}"),
+    };
+    state.ratings[1] = 5;
+    state.play_counts[1] = 4;
+    state.play_counts[3] = 2;
+    if matches!(page, Route::Facets(_)) {
+        state.pages.composers[1] = "Luce".into();
+        state.pages.years[1] = "2025".into();
+    }
+    state.favorites[1] = true;
+    state.pages.lists = vec![
+        Playlist {
+            name: "Sera".into(),
+            tracks: vec![1, 6, 4, 2],
+            rule: None,
+        },
+        Playlist {
+            name: "Mix".into(),
+            tracks: vec![],
+            rule: Some(if route == "smart-search" {
+                Rule::Search("Luce".into())
+            } else {
+                Rule::Minimum(4)
+            }),
+        },
+    ];
+    state.pages.marked = vec![(1, 4250), (2, 11200)];
+    state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+    if page == Route::ReviewTags {
+        state.prepare_page(Route::Tags(None));
+        state.pages.preview_tags();
+    }
+    state.prepare_page(page);
+    if route == "smart-rules" {
+        state.prepare_page(Route::ListRule);
+    }
+}

@@ -1,0 +1,14 @@
+.DS_Store
+.gradle/
+.kotlin/
+build/
+local.properties
+.env
+.env.*
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+.idea/
+__pycache__/
+.taste-skill/

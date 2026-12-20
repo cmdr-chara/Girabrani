@@ -1,0 +1,2206 @@
+use super::look::PALETTE;
+use super::{Layout, State, look::Field, navigation, strings::Strings};
+use girabrani_library::Sort;
+use girabrani_themes::Style;
+use rune::{Color, El, Icon, ScrollSpec, TextEdit, Tx, col, el, prefs::Prefs, row};
+use std::{collections::BTreeMap, sync::mpsc};
+
+pub(super) const STYLES: [Style; 3] = [Style::Liquid, Style::Material, Style::Miuix];
+const MODES: [Option<bool>; 3] = [None, Some(false), Some(true)];
+// Storage IDs 0–3 predate the intermediate sizes. Keep them stable across upgrades.
+const SIZES: [(&str, f32); 7] = [
+    ("", 1.),
+    ("100%", 1.),
+    ("150%", 1.5),
+    ("200%", 2.),
+    ("85%", 0.85),
+    ("115%", 1.15),
+    ("130%", 1.3),
+];
+const SIZE_ORDER: [usize; 7] = [0, 4, 1, 5, 6, 2, 3];
+const STORE_KEY: &str = "demo-v1";
+use rune::{
+    prefs::{FromPrefsValue, ToPrefsValue},
+    rune_json::Value,
+};
+pub(super) type Snapshot = BTreeMap<String, Value>;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod outputs;
+mod session;
+mod storage;
+pub(crate) use storage::Backup;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ArtworkStyle {
+    #[default]
+    FullBleed,
+    Square,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PlayerView {
+    #[default]
+    Classic,
+    Vinyl,
+    Fullscreen,
+}
+
+const PLAYER_VIEWS: [PlayerView; 3] = [
+    PlayerView::Classic,
+    PlayerView::Vinyl,
+    PlayerView::Fullscreen,
+];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ArtistPage {
+    #[default]
+    Spotlight,
+    Full,
+    AlbumCover,
+}
+
+const ARTWORK_STYLES: [ArtworkStyle; 2] = [ArtworkStyle::FullBleed, ArtworkStyle::Square];
+const ARTIST_PAGES: [ArtistPage; 3] = [
+    ArtistPage::Spotlight,
+    ArtistPage::Full,
+    ArtistPage::AlbumCover,
+];
+const BLUR_SCALES: [f32; 4] = [0., 0.5, 1., 1.5];
+const DEFAULT_BLUR: usize = 2;
+
+#[derive(Default)]
+pub(super) struct Settings {
+    pub language: usize,
+    pub open: bool,
+    query: TextEdit,
+    pane: Option<Pane>,
+    direct_pane: bool,
+    overview_scroll: f32,
+    picker: Option<Picker>,
+    pub dark: Option<bool>,
+    pub metal: bool,
+    pub detached_search: bool,
+    pub artwork: ArtworkStyle,
+    pub player_view: PlayerView,
+    pub hide_controls_panel: bool,
+    pub artist_page: ArtistPage,
+    pub album_list: bool,
+    blur: Option<usize>,
+    pub opaque: bool,
+    pub reduce_dock_motion: bool,
+    pub hide_player_rating: bool,
+    pub filter: girabrani_library::LibraryFilter,
+    lyric_size: usize,
+    pub lyric_style: usize,
+    pub private_session: bool,
+    confirming_reset: bool,
+    pub hide_recent: bool,
+    pub hide_saved: bool,
+    pub hide_discover: bool,
+    pub hide_frequent: bool,
+    pub hide_lists: bool,
+    pub gains: [i8; 10],
+    pub preamp: i8,
+    pub tempo_delta: i8,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub device: Option<String>,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    output_eq: outputs::Profiles,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    output_rates: BTreeMap<String, u32>,
+    pub shuffle_mode: usize,
+    pub channel_mode: usize,
+    pub replay_gain: usize,
+    pub auto_fade: usize,
+    pub fade_between_albums: bool,
+    pub manual_fade: usize,
+    pub limiter: bool,
+    pub balance: i8,
+    pub width: u8,
+    pub reverb: u8,
+    pub eq_locked: bool,
+    pub offset_ms: i32,
+    pub line_only: bool,
+    pub pause_on_select: bool,
+    pub current_first: bool,
+    pub track_action: usize,
+    pub queue_start: usize,
+    pub resume_track: bool,
+    pub keep_shuffle: bool,
+    pub prefer_rare: bool,
+    pub random_add: bool,
+    pub replace_add: bool,
+    pub end_add: bool,
+    pub reduce_motion: bool,
+    pub hide_demo: bool,
+    pub auto_lyrics: bool,
+    pub center_lyrics: bool,
+    pub display_remaining: bool,
+    pub wave_seek: bool,
+    pub reverse_sort: bool,
+    pub hide_format: bool,
+    size: usize,
+    failed: bool,
+    writer: Option<mpsc::Sender<session::Save>>,
+}
+
+impl Settings {
+    pub(super) fn choose_order(&mut self) {
+        self.picker = Some(Picker::Order);
+    }
+
+    pub(super) fn previews_metal(&self) -> bool {
+        self.open && matches!(self.picker, Some(Picker::Finish))
+    }
+
+    pub fn blur_scale(&self) -> f32 {
+        BLUR_SCALES[self.blur.unwrap_or(DEFAULT_BLUR)]
+    }
+
+    pub fn lyric_scale(&self) -> f32 {
+        [1., 1.25, 1.5, 1.75, 2.][self.lyric_size]
+    }
+
+    #[cfg(feature = "capture")]
+    pub(super) fn preview(&mut self, page: &str) {
+        self.open = true;
+        self.pane = match page {
+            "metal" => {
+                self.metal = true;
+                Some(Pane::Appearance)
+            }
+            "style-options" | "artwork-options" | "artist-options" | "blur-options"
+            | "finish-options" => {
+                self.picker = Some(match page {
+                    "style-options" => Picker::Style,
+                    "finish-options" => Picker::Finish,
+                    "artwork-options" => Picker::Artwork,
+                    "artist-options" => Picker::Artist,
+                    "blur-options" => Picker::Blur,
+                    _ => unreachable!(),
+                });
+                Some(Pane::Appearance)
+            }
+            "sound" => Some(Pane::Sound),
+            "player-options" => Some(Pane::Player),
+            "lyric-styles" => {
+                self.picker = Some(Picker::LyricStyle);
+                Some(Pane::Player)
+            }
+            "player-views" => {
+                self.picker = Some(Picker::PlayerView);
+                Some(Pane::Player)
+            }
+            "library-options" => Some(Pane::Library),
+            "sort-options" => {
+                self.choose_order();
+                Some(Pane::Library)
+            }
+            "queue-options" => Some(Pane::Queue),
+            "settings-search" => {
+                self.query = TextEdit::new("AutoEQ");
+                None
+            }
+            _ => unreachable!(),
+        };
+    }
+
+    #[cfg(feature = "capture")]
+    pub(super) fn appearance_scene(s: &mut State, style: Style) {
+        s.catalog = girabrani_library::Catalog::album();
+        s.style = style;
+        s.settings.open = true;
+        s.settings.pane = Some(Pane::Appearance);
+    }
+
+    pub fn scale(&self, system: f32) -> f32 {
+        if self.size == 0 {
+            system.clamp(0.85, 2.)
+        } else {
+            SIZES[self.size].1
+        }
+    }
+
+    pub(super) fn close(&mut self) {
+        self.confirming_reset = false;
+        self.open = false;
+        self.query = TextEdit::default();
+        self.pane = None;
+        self.direct_pane = false;
+        self.picker = None;
+    }
+
+    fn back(&mut self, tx: &mut Tx) {
+        tx.blur();
+        if std::mem::take(&mut self.confirming_reset) {
+            return;
+        }
+        if self.picker.take().is_some() {
+            return;
+        }
+        if self.pane.take().is_some() && !self.direct_pane {
+            tx.scroll_to_instant("preferences-list", 0., self.overview_scroll);
+        } else {
+            self.close();
+        }
+    }
+}
+
+pub(super) struct Loaded {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    system_device: Option<String>,
+    artwork: crate::pages::covers::Picker,
+    data: Snapshot,
+    writer: mpsc::Sender<session::Save>,
+    lyrics: crate::PerTrack<crate::lyrics::TrackLyrics>,
+    failed: bool,
+}
+
+pub(super) fn load(handle: rune::AppHandle<State>) -> Loaded {
+    let mut prefs = Prefs::open("dev.cmdrchara.girabrani");
+    let key = session::catalog_key();
+    let (data, lyrics) = session::load(&prefs, &key);
+    let artwork = crate::pages::covers::Picker::load(&prefs, &data);
+    let failed = !prefs.is_persistent();
+    let (writer, rx) = mpsc::channel::<session::Save>();
+    // Serialize writes off the UI thread and coalesce rapid changes.
+    std::thread::spawn(move || {
+        // Capture the restored defaults as well, even on a first launch.
+        let Ok(initial) = rx.recv() else { return };
+        let mut previous_shared = session::common_settings(&initial.into_snapshot());
+        let mut previous = failed;
+        while let Ok(first) = rx.recv() {
+            let latest = rx.try_iter().last().unwrap_or(first);
+            let error =
+                !latest.write(&mut prefs, &key, &mut previous_shared) || !prefs.is_persistent();
+            if error != previous {
+                handle.update(move |s, _| s.settings.failed = error);
+                previous = error;
+            }
+        }
+    });
+    Loaded {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        system_device: girabrani_platform::Output::default_device(),
+        artwork,
+        data,
+        lyrics,
+        writer,
+        failed,
+    }
+}
+
+impl Loaded {
+    pub(super) fn apply(self, s: &mut State) {
+        // Completing the welcome writes the first preferences snapshot. Existing
+        // sessions and windows launched with music go straight to their library.
+        s.welcome = (self.data.is_empty() && girabrani_library::local_count() == 0)
+            .then_some(crate::welcome::Step::Intro);
+        s.restore(&self.data);
+        s.pages.artwork = self.artwork;
+        s.pages.motion.load(&self.data);
+        #[cfg(target_os = "android")]
+        s.publish_artwork();
+        s.lyrics = self.lyrics;
+        s.restore_session(&self.data);
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        s.restore_outputs(&self.data, self.system_device);
+        if s.player.has_session
+            && !s.status.active()
+            && let Some(output) = &s.output
+        {
+            #[cfg(target_os = "android")]
+            output.restore(s.selected, s.player.elapsed(), &s.queue);
+            #[cfg(not(target_os = "android"))]
+            output.request_in_order(s.selected, false, Some(s.player.elapsed()), &s.queue);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        s.load_sidecar();
+        s.apply_audio_settings();
+        let _ = self.writer.send(session::Save::new(s));
+        s.settings.writer = Some(self.writer);
+        s.settings.failed = self.failed;
+    }
+}
+
+impl State {
+    pub(super) fn snapshot(&self) -> Snapshot {
+        let mut data = BTreeMap::<String, usize>::from([
+            ("hide_saved".into(), self.settings.hide_saved as usize),
+            ("hide_discover".into(), self.settings.hide_discover as usize),
+            ("hide_frequent".into(), self.settings.hide_frequent as usize),
+            ("hide_lists".into(), self.settings.hide_lists as usize),
+            ("style".into(), self.style as usize),
+            ("language".into(), self.settings.language),
+            (
+                "mode".into(),
+                self.settings.dark.map_or(0, |dark| 1 + dark as usize),
+            ),
+            ("size".into(), self.settings.size),
+            ("metal".into(), self.settings.metal as usize),
+            (
+                "detached_search".into(),
+                self.settings.detached_search as usize,
+            ),
+            ("artwork_style".into(), self.settings.artwork as usize),
+            ("player_view".into(), self.settings.player_view as usize),
+            (
+                "hide_controls_panel".into(),
+                self.settings.hide_controls_panel as usize,
+            ),
+            ("artist_page".into(), self.settings.artist_page as usize),
+            ("album_list".into(), self.settings.album_list as usize),
+            ("blur".into(), self.settings.blur.unwrap_or(DEFAULT_BLUR)),
+            ("opaque".into(), self.settings.opaque as usize),
+            (
+                "reduce_dock_motion".into(),
+                self.settings.reduce_dock_motion as usize,
+            ),
+            (
+                "hide_player_rating".into(),
+                self.settings.hide_player_rating as usize,
+            ),
+            ("lyric_size".into(), self.settings.lyric_size),
+            ("lyric_style".into(), self.settings.lyric_style),
+            (
+                "min_rating".into(),
+                self.settings.filter.minimum_rating as usize,
+            ),
+            (
+                "min_seconds".into(),
+                self.settings.filter.minimum_seconds as usize,
+            ),
+            ("hide_recent".into(), self.settings.hide_recent as usize),
+            ("line_only".into(), self.settings.line_only as usize),
+            (
+                "pause_on_select".into(),
+                self.settings.pause_on_select as usize,
+            ),
+            ("current_first".into(), self.settings.current_first as usize),
+            ("track_action".into(), self.settings.track_action),
+            ("limiter".into(), self.settings.limiter as usize),
+            ("shuffle_mode".into(), self.settings.shuffle_mode),
+            ("channel_mode".into(), self.settings.channel_mode),
+            ("replay_gain".into(), self.settings.replay_gain),
+            ("auto_fade".into(), self.settings.auto_fade),
+            (
+                "fade_between_albums".into(),
+                self.settings.fade_between_albums as usize,
+            ),
+            ("manual_fade".into(), self.settings.manual_fade),
+            (
+                "tempo".into(),
+                (100 + i16::from(self.settings.tempo_delta)) as usize,
+            ),
+            ("queue_start".into(), self.settings.queue_start),
+            ("resume_track".into(), self.settings.resume_track as usize),
+            ("keep_shuffle".into(), self.settings.keep_shuffle as usize),
+            ("prefer_rare".into(), self.settings.prefer_rare as usize),
+            ("random_add".into(), self.settings.random_add as usize),
+            ("replace_add".into(), self.settings.replace_add as usize),
+            ("end_add".into(), self.settings.end_add as usize),
+            ("reduce_motion".into(), self.settings.reduce_motion as usize),
+            ("hide_demo".into(), self.settings.hide_demo as usize),
+            ("auto_lyrics".into(), self.settings.auto_lyrics as usize),
+            ("center_lyrics".into(), self.settings.center_lyrics as usize),
+            (
+                "display_remaining".into(),
+                self.settings.display_remaining as usize,
+            ),
+            ("hide_format".into(), self.settings.hide_format as usize),
+            ("wave_seek".into(), self.settings.wave_seek as usize),
+            ("reverse_sort".into(), self.settings.reverse_sort as usize),
+            ("sort".into(), self.order as usize),
+        ]);
+        for i in 0..girabrani_library::track_count() {
+            data.insert(format!("favorite-{i}"), self.favorites[i] as usize);
+            data.insert(format!("rating-{i}"), self.ratings[i] as usize);
+        }
+        let mut snapshot: Snapshot = data
+            .into_iter()
+            .map(|(k, n)| (k, Value::Int(n as i64)))
+            .collect();
+        snapshot.insert("library-v1".into(), self.library_snapshot());
+        let p = &self.settings;
+        snapshot.insert(
+            "effects-v1".into(),
+            (p.preamp, p.balance, p.width, p.reverb, p.eq_locked)
+                .to_prefs_value()
+                .unwrap(),
+        );
+        let collections: Vec<_> = self
+            .pages
+            .pinned_collections
+            .iter()
+            .map(|page| match page {
+                crate::library::Page::Artist(name) => format!("artist:{name}"),
+                crate::library::Page::Release(i) => format!("release:{i}"),
+                _ => page.title(&crate::strings::EN).to_owned(),
+            })
+            .collect();
+        if !collections.is_empty() {
+            snapshot.insert(
+                "collection-pins".into(),
+                collections.to_prefs_value().unwrap(),
+            );
+        }
+        snapshot
+    }
+
+    pub(super) fn restore(&mut self, data: &Snapshot) {
+        let get = |key: &str| data.get(key).and_then(usize::from_prefs_value).unwrap_or(0);
+        let (preamp, balance, width, reverb, locked) = data
+            .get("effects-v1")
+            .and_then(<(i8, i8, u8, u8, bool)>::from_prefs_value)
+            .unwrap_or_default();
+        self.settings.preamp = preamp.clamp(-24, 12);
+        self.settings.balance = balance.clamp(-100, 100);
+        self.settings.width = width.min(100);
+        self.settings.reverb = reverb.min(100);
+        self.settings.eq_locked = locked;
+        self.settings.hide_saved = get("hide_saved") == 1;
+        self.settings.hide_frequent = get("hide_frequent") == 1;
+        self.settings.hide_discover = get("hide_discover") == 1;
+        self.settings.hide_lists = get("hide_lists") == 1;
+        if let Some(library) = data.get("library-v1") {
+            self.restore_library(library);
+        }
+        self.pages.pinned_collections.clear();
+        if let Some(pins) = data
+            .get("collection-pins")
+            .and_then(Vec::<String>::from_prefs_value)
+        {
+            for title in pins {
+                let page = if title == crate::library::ALBUM_TITLE {
+                    crate::library::Page::Album
+                } else if let Some(id) = title.strip_prefix("release:")
+                    && let Ok(i) = id.parse::<usize>()
+                    && let Some(&first) = crate::art::release_tracks(i).first()
+                {
+                    crate::library::Page::Release(first)
+                } else if let Some(artist) = title.strip_prefix("artist:")
+                    && let Some(name) = self.catalog.artists().find(|&name| name == artist)
+                {
+                    crate::library::Page::Artist(name)
+                } else if let Some(name) = (0..self.catalog.tracks().len())
+                    .map(|i| crate::library::album_artist(self, i))
+                    .find(|&name| name == title)
+                {
+                    crate::library::Page::AlbumArtist(name)
+                } else {
+                    continue;
+                };
+                if !self.pages.pinned_collections.contains(&page) {
+                    self.pages.pinned_collections.push(page);
+                }
+            }
+        }
+        self.style = STYLES.get(get("style")).copied().unwrap_or_default();
+        self.settings.language = get("language").min(2);
+        self.settings.dark = MODES.get(get("mode")).copied().flatten();
+        self.settings.size = get("size");
+        if self.settings.size >= SIZES.len() {
+            self.settings.size = 0;
+        }
+        self.settings.metal = get("metal") == 1;
+        self.settings.detached_search =
+            !data.contains_key("detached_search") || get("detached_search") == 1;
+        self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
+        self.settings.player_view = PLAYER_VIEWS
+            .get(get("player_view"))
+            .copied()
+            .unwrap_or_default();
+        self.settings.artwork = ARTWORK_STYLES
+            .get(get("artwork_style"))
+            .copied()
+            .unwrap_or_default();
+        self.settings.album_list = get("album_list") == 1;
+        self.settings.artist_page = ARTIST_PAGES
+            .get(get("artist_page"))
+            .copied()
+            .unwrap_or_default();
+        self.settings.blur = data
+            .get("blur")
+            .and_then(usize::from_prefs_value)
+            .filter(|&i| i < BLUR_SCALES.len());
+        self.settings.opaque = get("opaque") == 1;
+        self.settings.reduce_dock_motion = get("reduce_dock_motion") == 1;
+        self.settings.hide_player_rating = get("hide_player_rating") == 1;
+        self.settings.lyric_size = get("lyric_size").min(4);
+        self.settings.lyric_style = get("lyric_style").min(2);
+        self.settings.filter.minimum_rating = get("min_rating").min(5) as u8;
+        self.settings.filter.minimum_seconds = get("min_seconds").min(120) as u32;
+        self.settings.hide_recent = get("hide_recent") == 1;
+        self.settings.line_only = get("line_only") == 1;
+        self.settings.pause_on_select = get("pause_on_select") == 1;
+        self.settings.current_first = get("current_first") == 1;
+        self.settings.track_action = get("track_action").min(2);
+        self.settings.limiter = get("limiter") == 1;
+        self.settings.shuffle_mode = get("shuffle_mode").min(4);
+        self.settings.channel_mode = get("channel_mode").min(4);
+        self.settings.replay_gain = get("replay_gain").min(2);
+        self.settings.auto_fade = get("auto_fade").min(FADES.len() - 1);
+        self.settings.fade_between_albums = get("fade_between_albums") == 1;
+        self.settings.manual_fade = get("manual_fade").min(FADES.len() - 1);
+        self.settings.tempo_delta = match get("tempo") {
+            percent @ 50..=200 => (percent as i16 - 100) as i8,
+            _ => 0,
+        };
+        self.settings.queue_start = get("queue_start").min(2);
+        self.settings.resume_track = get("resume_track") == 1;
+        self.settings.keep_shuffle = get("keep_shuffle") == 1;
+        self.settings.prefer_rare = get("prefer_rare") == 1;
+        self.settings.random_add = get("random_add") == 1;
+        self.settings.replace_add = get("replace_add") == 1;
+        self.settings.end_add = get("end_add") == 1;
+        self.settings.reduce_motion = get("reduce_motion") == 1;
+        self.settings.hide_demo = get("hide_demo") == 1;
+        self.settings.auto_lyrics = get("auto_lyrics") == 1;
+        self.settings.center_lyrics = get("center_lyrics") == 1;
+        self.settings.display_remaining = get("display_remaining") == 1;
+        self.settings.wave_seek = get("wave_seek") == 1;
+        self.settings.reverse_sort = get("reverse_sort") == 1;
+        self.settings.hide_format = get("hide_format") == 1;
+        self.order = Sort::ALL.get(get("sort")).copied().unwrap_or_default();
+        for i in 0..girabrani_library::track_count() {
+            self.favorites[i] = get(&format!("favorite-{i}")) == 1;
+            self.ratings[i] = get(&format!("rating-{i}")).min(5) as u8;
+        }
+    }
+
+    fn apply_audio_settings(&mut self) {
+        if self.settings.wave_seek {
+            self.prepare_waveform();
+        }
+        if let Some(output) = &self.output {
+            let p = &self.settings;
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            output.set_crossfade(
+                FADES[p.auto_fade].0,
+                FADES[p.manual_fade].0,
+                p.fade_between_albums,
+            );
+            output.set_effects(girabrani_platform::Effects {
+                tempo_delta: p.tempo_delta,
+                replay_gain: p.replay_gain,
+                channel_mode: p.channel_mode,
+                limiter: p.limiter,
+                gains: p.gains,
+                preamp: p.preamp,
+                balance: p.balance,
+                width: p.width,
+                reverb: p.reverb,
+            });
+        }
+        self.update_tempo();
+    }
+
+    pub(super) fn save_settings(&mut self) {
+        self.update_pause_after();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.load_sidecar();
+        self.apply_audio_settings();
+        if let Some(writer) = &self.settings.writer
+            && writer.send(session::Save::new(self)).is_err()
+        {
+            self.settings.failed = true;
+        }
+    }
+
+    pub(super) fn change_style(&mut self, style: Style) {
+        self.style = style;
+        self.save_settings();
+    }
+
+    pub(super) fn toggle_favorite(&mut self, i: usize) {
+        self.favorites[i] ^= true;
+        self.save_settings();
+    }
+
+    fn reset_settings(&mut self) {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if matches!(self.settings.pane, None | Some(Pane::Sound))
+            && (self.settings.device.is_some() || !self.settings.output_rates.is_empty())
+        {
+            self.settings.output_rates.clear();
+            self.choose_device(None);
+        }
+        if let Some(pane) = self.settings.pane {
+            let p = &mut self.settings;
+            p.confirming_reset = false;
+            match pane {
+                Pane::Appearance => {
+                    self.style = Style::default();
+                    p.dark = None;
+                    p.language = 0;
+                    p.size = 0;
+                    p.metal = false;
+                    p.detached_search = true;
+                    p.artwork = ArtworkStyle::default();
+                    p.artist_page = ArtistPage::default();
+                    p.blur = None;
+                    p.opaque = false;
+                    p.reduce_dock_motion = false;
+                    p.reduce_motion = false;
+                }
+                Pane::Library => {
+                    self.order = Sort::default();
+                    p.reverse_sort = false;
+                    p.album_list = false;
+                    p.filter = Default::default();
+                    p.hide_recent = false;
+                    p.hide_saved = false;
+                    p.hide_frequent = false;
+                    p.hide_discover = false;
+                    p.hide_lists = false;
+                    p.hide_demo = false;
+                }
+                Pane::Sound => {
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                    p.output_eq.clear();
+                    p.pause_on_select = false;
+                    p.hide_format = false;
+                    p.gains = [0; 10];
+                    p.preamp = 0;
+                    p.tempo_delta = 0;
+                    p.limiter = false;
+                    p.channel_mode = 0;
+                    p.replay_gain = 0;
+                    p.auto_fade = 0;
+                    p.fade_between_albums = false;
+                    p.manual_fade = 0;
+                    p.balance = 0;
+                    p.width = 0;
+                    p.reverb = 0;
+                    p.eq_locked = false;
+                }
+                Pane::Player => {
+                    p.player_view = PlayerView::default();
+                    p.hide_controls_panel = false;
+                    p.offset_ms = 0;
+                    p.line_only = false;
+                    p.lyric_size = 0;
+                    p.lyric_style = 0;
+                    p.private_session = false;
+                    p.hide_player_rating = false;
+                    p.resume_track = false;
+                    p.auto_lyrics = false;
+                    p.center_lyrics = false;
+                    p.display_remaining = false;
+                    p.wave_seek = false;
+                }
+                Pane::Queue => {
+                    p.current_first = false;
+                    p.queue_start = 0;
+                    p.track_action = 0;
+                    p.keep_shuffle = false;
+                    p.shuffle_mode = 0;
+                    p.prefer_rare = false;
+                    p.random_add = false;
+                    p.replace_add = false;
+                    p.end_add = false;
+                }
+            }
+            self.save_settings();
+            return;
+        }
+        self.settings = Settings {
+            open: true,
+            writer: self.settings.writer.take(),
+            failed: self.settings.failed,
+            ..Settings::default()
+        };
+        self.order = Sort::default();
+        self.change_style(Style::default());
+    }
+}
+
+pub(super) const TUNE: Icon = Icon {
+    name: "song-settings",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h3m5 0h10"/><circle cx="8.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="8.5" cy="18" r="2.5"/></g>"#,
+};
+
+pub(super) fn show_overview(s: &mut State, tx: &mut Tx) {
+    tx.blur();
+    if s.settings.open {
+        s.settings.close();
+        tx.scroll_to_instant("preferences-list", 0., 0.);
+    }
+    s.settings.open = true;
+}
+
+pub(super) fn show_library(s: &mut State, tx: &mut Tx) {
+    show_overview(s, tx);
+    // Edit filters should return to the tab that opened it.
+    s.settings.direct_pane = true;
+    s.settings.pane = Some(Pane::Library);
+    tx.scroll_to_instant("preferences-list", 0., 0.);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Appearance,
+    Library,
+    Sound,
+    Player,
+    Queue,
+}
+
+impl Pane {
+    fn title(self, t: &Strings) -> &'static str {
+        match self {
+            Self::Appearance => t.appearance,
+            Self::Library => t.library,
+            Self::Sound => t.sound,
+            Self::Player => t.player,
+            Self::Queue => t.queue,
+        }
+    }
+}
+
+fn caption(value: &str, size: f32, layout: Layout, color: Color) -> El {
+    layout.preference_label(value, size, 590., color)
+}
+
+pub(super) fn entry(key: &str, title: &str, layout: Layout) -> El {
+    button(key, title, layout, rune::Align::Start)
+}
+
+pub(super) fn button(key: &str, title: &str, layout: Layout, align: rune::Align) -> El {
+    row()
+        .w_full()
+        .min_h(56.0)
+        .px(16.0)
+        .py(10.0)
+        .center_y()
+        .gap(12.0)
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .label(title)
+        .radius(layout.style.tokens(layout.dark).group_radius)
+        .press_fill(layout.accent.alpha(0.14))
+        .child(
+            caption(title, 16.0, layout, layout.primary)
+                .align(align)
+                .align_y(rune::Align::Center)
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
+pub(super) fn toggle(
+    key: &str,
+    title: &str,
+    active: bool,
+    layout: Layout,
+    change: fn(&mut Settings),
+) -> El {
+    entry(key, title, layout)
+        .role("switch")
+        .checked(active)
+        .on_press(move |s: &mut State| {
+            change(&mut s.settings);
+            s.save_settings();
+        })
+        .child(layout.switch(active))
+}
+
+fn choice(key: &str, title: &str, selected: bool, layout: Layout) -> El {
+    entry(key, title, layout)
+        .role("radio")
+        .checked(selected)
+        .child(layout.radio(selected))
+}
+
+#[derive(Clone, Copy)]
+enum Picker {
+    PlayerView,
+    LyricStyle,
+    Order,
+    Language,
+    Action,
+    Start,
+    ShuffleMode,
+    ChannelMode,
+    ReplayGain,
+    AutoFade,
+    ManualFade,
+    Style,
+    Mode,
+    Finish,
+    Artwork,
+    Artist,
+    Blur,
+    Size,
+}
+
+const FADES: [(u32, &str); 8] = [
+    (0, ""),
+    (250, "250 ms"),
+    (500, "500 ms"),
+    (1000, "1 s"),
+    (2000, "2 s"),
+    (3000, "3 s"),
+    (5000, "5 s"),
+    (10000, "10 s"),
+];
+
+impl Picker {
+    fn title(self, t: &Strings) -> &'static str {
+        match self {
+            Self::Style => t.ui_style,
+            Self::Order => t.sort,
+            Self::Language => t.language,
+            Self::Action => t.track_action,
+            Self::Start => t.queue_start,
+            Self::ShuffleMode => t.shuffle_mode,
+            Self::ChannelMode => t.channel_mode,
+            Self::AutoFade => t.auto_fade,
+            Self::ManualFade => t.manual_fade,
+            Self::ReplayGain => "ReplayGain",
+            Self::Mode => t.theme,
+            Self::Finish => t.finish,
+            Self::Artwork => t.artwork,
+            Self::PlayerView => t.player_view,
+            Self::LyricStyle => t.lyric_style,
+            Self::Artist => t.artist_page,
+            Self::Blur => t.blur,
+            Self::Size => t.text_size,
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::Style => "choose-style",
+            Self::Order => "sort",
+            Self::Language => "choose-language",
+            Self::Action => "track-action",
+            Self::Start => "queue-start",
+            Self::ShuffleMode => "shuffle-mode",
+            Self::ChannelMode => "channel-mode",
+            Self::AutoFade => "auto-fade",
+            Self::ManualFade => "manual-fade",
+            Self::ReplayGain => "replay-gain",
+            Self::Mode => "choose-mode",
+            Self::Finish => "choose-finish",
+            Self::Artwork => "choose-artwork",
+            Self::PlayerView => "choose-player-view",
+            Self::LyricStyle => "choose-lyric-style",
+            Self::Artist => "choose-artist-page",
+            Self::Blur => "choose-blur",
+            Self::Size => "text-size",
+        }
+    }
+    fn value(self, index: usize, t: &Strings) -> &'static str {
+        match self {
+            Self::Style => STYLES[index].tokens(false).name,
+            Self::Order => t.order[index],
+            Self::Language => [t.mode[0], "Italiano", "English"][index],
+            Self::Action => t.actions_song[index],
+            Self::Start => t.added_when[index],
+            Self::ShuffleMode => t.shuffle_modes[index],
+            Self::ChannelMode => t.channels[index],
+            Self::AutoFade if index == 0 => t.gapless,
+            Self::ManualFade if index == 0 => t.replay_modes[0],
+            Self::AutoFade | Self::ManualFade => FADES[index].1,
+            Self::ReplayGain => t.replay_modes[index],
+            Self::Finish => t.finishes[index],
+            Self::Mode => t.mode[index],
+            Self::Artwork => t.artwork_styles[index],
+            Self::PlayerView => t.player_views[index],
+            Self::LyricStyle => t.lettering[index],
+            Self::Artist => t.artist_styles[index],
+            Self::Blur => t.blur_levels[index],
+            Self::Size if index == 0 => t.mode[0],
+            Self::Size => SIZES[index].0,
+        }
+    }
+    fn current(self, s: &State) -> usize {
+        match self {
+            Self::Style => s.style as usize,
+            Self::Order => s.order as usize,
+            Self::Language => s.settings.language,
+            Self::Action => s.settings.track_action,
+            Self::Start => s.settings.queue_start,
+            Self::ShuffleMode => s.settings.shuffle_mode,
+            Self::ChannelMode => s.settings.channel_mode,
+            Self::AutoFade => s.settings.auto_fade,
+            Self::ManualFade => s.settings.manual_fade,
+            Self::ReplayGain => s.settings.replay_gain,
+            Self::Finish => s.settings.metal as usize,
+            Self::Mode => MODES
+                .iter()
+                .position(|&m| m == s.settings.dark)
+                .unwrap_or_default(),
+            Self::Size => s.settings.size,
+            Self::Artwork => s.settings.artwork as usize,
+            Self::PlayerView => s.settings.player_view as usize,
+            Self::LyricStyle => s.settings.lyric_style,
+            Self::Artist => s.settings.artist_page as usize,
+            Self::Blur => s.settings.blur.unwrap_or(DEFAULT_BLUR),
+        }
+    }
+    fn field(self, s: &State, layout: Layout, t: &Strings, width: f32) -> El {
+        let field = match self {
+            Self::Style => Field::Style,
+            Self::Order => Field::Value,
+            Self::Language => Field::Value,
+            Self::Mode => Field::Mode,
+            Self::Finish => Field::Finish,
+            Self::Artwork => Field::Artwork,
+            Self::PlayerView | Self::LyricStyle => Field::Value,
+            Self::Artist => Field::Artist,
+            Self::Size
+            | Self::Blur
+            | Self::Action
+            | Self::Start
+            | Self::ShuffleMode
+            | Self::ChannelMode
+            | Self::AutoFade
+            | Self::ManualFade
+            | Self::ReplayGain => Field::Value,
+        };
+        layout
+            .preference(self.title(t), self.value(self.current(s), t), field, width)
+            .key(self.key())
+            .on_press(move |s: &mut State| s.settings.picker = Some(self))
+    }
+    fn options(self, s: &State, layout: Layout, t: &Strings) -> impl Iterator<Item = (String, El)> {
+        let (prefix, count) = match self {
+            Self::Style => ("theme", STYLES.len()),
+            Self::Order => ("order", Sort::available().len()),
+            Self::Language => ("language", 3),
+            Self::Action => ("track-action", t.actions_song.len()),
+            Self::Start => ("queue-start", t.added_when.len()),
+            Self::ShuffleMode => (
+                "shuffle-mode",
+                if girabrani_library::local_count() == 0 {
+                    2
+                } else {
+                    t.shuffle_modes.len()
+                },
+            ),
+            Self::ChannelMode => ("channel-mode", t.channels.len()),
+            Self::AutoFade | Self::ManualFade => (self.key(), FADES.len()),
+            Self::ReplayGain => ("replay-gain", t.replay_modes.len()),
+            Self::Finish => ("finish", t.finishes.len()),
+            Self::Mode => ("mode", MODES.len()),
+            Self::Artwork => ("artwork-style", ARTWORK_STYLES.len()),
+            Self::PlayerView => ("player-view", PLAYER_VIEWS.len()),
+            Self::LyricStyle => ("lyric-style", t.lettering.len()),
+            Self::Artist => ("artist-page", ARTIST_PAGES.len()),
+            Self::Blur => ("blur", BLUR_SCALES.len()),
+            Self::Size => ("size", SIZES.len()),
+        };
+        let selected = self.current(s);
+        (0..count).map(move |position| {
+            let i = if matches!(self, Self::Size) {
+                SIZE_ORDER[position]
+            } else {
+                position
+            };
+            let value = self.value(i, t);
+            let title = if s.settings.open && s.settings.pane.is_none() {
+                format!("{} · {value}", self.title(t))
+            } else {
+                value.to_owned()
+            };
+            let key = format!("{prefix}-{i}");
+            let preview = match self {
+                Self::Style => Some(layout.style_preview(STYLES[i], s.cover_id(s.selected))),
+                Self::Finish => Some(layout.finish_preview(i == 1)),
+                Self::Artwork => {
+                    Some(layout.artwork_preview(s.cover_id(s.selected), ARTWORK_STYLES[i]))
+                }
+                Self::Artist => Some(layout.artist_preview(s, ARTIST_PAGES[i])),
+                _ => None,
+            };
+            let option = if matches!(self, Self::LyricStyle) {
+                layout.lettering_option(&key, &title, i, i == selected)
+            } else if let Some(preview) = preview {
+                layout.visual_choice(&key, &title, preview, i == selected)
+            } else {
+                choice(&key, &title, i == selected, layout)
+            };
+            let button = option.on_press(move |s: &mut State, tx: &mut Tx| {
+                // A new hierarchy or line layout must not morph from the old one.
+                if matches!(self, Self::Style | Self::Language | Self::Size) {
+                    tx.instant();
+                }
+                match self {
+                    Self::Style => s.style = STYLES[i],
+                    Self::Order => s.order = Sort::ALL[i],
+                    Self::Language => s.settings.language = i,
+                    Self::Action => s.settings.track_action = i,
+                    Self::Start => s.settings.queue_start = i,
+                    Self::ShuffleMode => s.settings.shuffle_mode = i,
+                    Self::ChannelMode => s.settings.channel_mode = i,
+                    Self::AutoFade => s.settings.auto_fade = i,
+                    Self::ManualFade => s.settings.manual_fade = i,
+                    Self::ReplayGain => s.settings.replay_gain = i,
+                    Self::Finish => s.settings.metal = i == 1,
+                    Self::Mode => s.settings.dark = MODES[i],
+                    Self::Artwork => s.settings.artwork = ARTWORK_STYLES[i],
+                    Self::PlayerView => s.settings.player_view = PLAYER_VIEWS[i],
+                    Self::LyricStyle => s.settings.lyric_style = i,
+                    Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
+                    Self::Blur => s.settings.blur = Some(i),
+                    Self::Size => s.settings.size = i,
+                }
+                s.settings.picker = None;
+                s.save_settings();
+            });
+            (title, button)
+        })
+    }
+}
+
+pub(super) const CLOSE: Icon = Icon {
+    name: "song-close",
+    view: 24.,
+    body: r#"<path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+
+fn reverse_sort(s: &State, t: &Strings, layout: Layout) -> El {
+    toggle(
+        "reverse-sort",
+        t.reverse_sort,
+        s.settings.reverse_sort,
+        layout,
+        |p| p.reverse_sort ^= true,
+    )
+}
+
+pub(super) fn with_picker(
+    root: El,
+    s: &State,
+    cx: &rune::Cx<State>,
+    layout: Layout,
+    t: &Strings,
+    width: f32,
+) -> El {
+    let Some(picker) = s.settings.picker else {
+        return root;
+    };
+    let close = |s: &mut State| s.settings.picker = None;
+    let header = row()
+        .center_y()
+        .w_full()
+        .pl(12.)
+        .gap(8.)
+        .child(
+            caption(picker.title(t), 19., layout, layout.primary)
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(
+            layout
+                .action(el().key("picker-close"), &CLOSE)
+                .focusable(true)
+                .role("button")
+                .label(t.close)
+                .on_press(close),
+        );
+    let [top, _, bottom, _] = cx.safe_area();
+    let height = (cx.window_height() - top - bottom - 48.).max(80.);
+    let mut options = col()
+        .key("choice-list")
+        .w_full()
+        .max_h(height - 20.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(header);
+    let hint = match picker {
+        Picker::Artwork => Some(t.artwork_hint),
+        Picker::Artist => Some(t.artist_hint),
+        _ => None,
+    };
+    if let Some(hint) = hint {
+        options = options.child(
+            layout
+                .preference_label(hint, 14., 440., layout.secondary)
+                .px(12.)
+                .pb(8.),
+        );
+    }
+    for (_, item) in picker.options(s, layout, t) {
+        options = options.child(item);
+    }
+    if matches!(picker, Picker::Order) {
+        options = options.child(reverse_sort(s, t, layout));
+    }
+    root.child(
+        layout
+            .choice_dialog(options, width, height, cx.is_reduced_motion())
+            .pt(top + 16.)
+            .pb(bottom + 16.)
+            .key("picker")
+            .modal(false, close)
+            .focus_return(picker.key())
+            .on_background_press(close)
+            .on_back_gesture(move |s: &mut State, event, _| {
+                if event == rune::BackGestureEvent::Committed {
+                    close(s);
+                }
+                true
+            }),
+    )
+}
+
+fn dock_motion(s: &State, t: &Strings, layout: Layout) -> El {
+    toggle(
+        "dock-motion",
+        t.dock_motion,
+        s.settings.reduce_dock_motion,
+        layout,
+        |p| p.reduce_dock_motion ^= true,
+    )
+}
+
+fn transparency(s: &State, t: &Strings, layout: Layout) -> El {
+    toggle("opaque", t.less_glass, s.settings.opaque, layout, |p| {
+        p.opaque ^= true
+    })
+}
+
+fn search_in_bar(s: &State, t: &Strings, layout: Layout) -> El {
+    toggle(
+        "search-in-bar",
+        t.search_in_bar,
+        !s.settings.detached_search,
+        layout,
+        |p| p.detached_search ^= true,
+    )
+}
+
+pub(super) fn page(
+    s: &State,
+    cx: &rune::Cx<State>,
+    layout: Layout,
+    t: &Strings,
+    width: f32,
+    reserved: f32,
+) -> El {
+    let [top, _, bottom, left] = cx.safe_area();
+    let pane = s.settings.pane;
+    let title = pane.map_or(t.settings, |p| p.title(t));
+    let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
+    let mut body = col()
+        .key("preferences-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .px(18.0)
+        .gap(if pane.is_none() { 16. } else { 10. })
+        .pb(12.);
+    if pane.is_none() {
+        let field = rune::text_input(&s.settings.query, layout.search_font())
+            .key("settings-query")
+            .label(t.search_short)
+            .single_line()
+            .color(layout.primary)
+            .placeholder(t.search_short, layout.secondary)
+            .on_edit(|s: &mut State| {
+                s.settings.confirming_reset = false;
+                &mut s.settings.query
+            });
+        body = body.child(layout.search_field(field).key("settings-search").w_full());
+    }
+    if s.settings.failed {
+        body = body.child(caption(t.save_failed, 15.0, layout, layout.primary).key("save-failed"));
+    }
+    let query = s.settings.query.text.trim().to_lowercase();
+    let overview = pane.is_none() && query.is_empty();
+    let mut found = false;
+    let mut links = Vec::new();
+    for (group, key, summary) in [
+        (
+            Pane::Appearance,
+            "appearance",
+            layout.style.tokens(layout.dark).name,
+        ),
+        (Pane::Library, "library", t.order[s.order as usize]),
+        (Pane::Sound, "sound", t.track_quality(s.selected)),
+        (Pane::Player, "player", t.lyrics),
+        (
+            Pane::Queue,
+            "queue",
+            if s.settings.current_first {
+                t.current_first
+            } else {
+                t.album_order
+            },
+        ),
+    ] {
+        if pane.is_some_and(|p| p != group) {
+            continue;
+        }
+        let name = group.title(t);
+        if overview {
+            let (symbol, color) = match group {
+                Pane::Appearance => (&PALETTE, 0x7150df),
+                Pane::Library => (&navigation::LIBRARY, 0x3282ee),
+                Pane::Sound => (&TUNE, 0xef5345),
+                Pane::Player => (&super::controls::PLAY, 0x24a96b),
+                Pane::Queue => (&super::player::LIST, 0xee912f),
+            };
+            let open = layout
+                .preference(name, summary, Field::Destination(symbol, color), width)
+                .key(format!("pane-{key}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.read_scroll_offset("preferences-list", |s: &mut State, pos, _| {
+                        s.settings.overview_scroll = pos.map_or(0., |p| p.offset[1]);
+                    });
+                    s.settings.pane = Some(group);
+                    s.settings.confirming_reset = false;
+                    tx.blur();
+                    tx.scroll_to_instant("preferences-list", 0., 0.);
+                });
+            links.push(open);
+            continue;
+        }
+        let mut options = Vec::new();
+        let destinations: &[super::pages::Route] = {
+            use super::pages::Route::*;
+            match group {
+                Pane::Library => &[
+                    Home,
+                    Library,
+                    Folders,
+                    Duplicates,
+                    Tags(None),
+                    Artwork(None),
+                ],
+                Pane::Sound => &[Processing, Eq, AutoEq, Output, Cast],
+                Pane::Player => &[Visual],
+                _ => &[],
+            }
+        };
+        let mut add = |label: &str, item: El| {
+            if query.is_empty()
+                || name.to_lowercase().contains(&query)
+                || label.to_lowercase().contains(&query)
+            {
+                options.push(item);
+            }
+        };
+        match group {
+            Pane::Appearance if pane.is_some() => {
+                found = true;
+                body = body
+                    .child(
+                        layout
+                            .appearance_group(
+                                Picker::Style.field(s, layout, t, width),
+                                Picker::Mode.field(s, layout, t, width),
+                                layout
+                                    .style
+                                    .offers_finish()
+                                    .then(|| Picker::Finish.field(s, layout, t, width)),
+                                Picker::Artwork.field(s, layout, t, width),
+                                Picker::Artist.field(s, layout, t, width),
+                            )
+                            .key(format!("appearance-{:?}", layout.style)),
+                    )
+                    .child(layout.preference_section(t.display))
+                    .child(layout.preference_group(
+                        vec![
+                            Picker::Size.field(s, layout, t, width),
+                            Picker::Blur.field(s, layout, t, width),
+                            Picker::Language.field(s, layout, t, width),
+                        ],
+                        16.,
+                    ));
+                if layout.style.offers_detached_search() {
+                    body = body
+                        .child(
+                            layout
+                                .preference_section(t.navigation)
+                                .key("navigation-title"),
+                        )
+                        .child(
+                            layout
+                                .preference_group(vec![search_in_bar(s, t, layout)], 16.)
+                                .key("navigation-options"),
+                        );
+                }
+                body = body
+                    .child(layout.preference_section(t.accessibility))
+                    .child(layout.preference_group(
+                        vec![
+                            transparency(s, t, layout),
+                            toggle(
+                                "reduce_motion",
+                                t.reduce_motion,
+                                s.settings.reduce_motion,
+                                layout,
+                                |p| p.reduce_motion ^= true,
+                            ),
+                            dock_motion(s, t, layout),
+                        ],
+                        16.,
+                    ));
+                continue;
+            }
+            Pane::Appearance => {
+                for picker in [
+                    Picker::Style,
+                    Picker::Mode,
+                    Picker::Finish,
+                    Picker::Artwork,
+                    Picker::Artist,
+                    Picker::Language,
+                    Picker::Size,
+                    Picker::Blur,
+                ] {
+                    if matches!(picker, Picker::Finish) && !layout.style.offers_finish() {
+                        continue;
+                    }
+                    for (title, button) in picker.options(s, layout, t) {
+                        add(&title, button);
+                    }
+                }
+                add(t.less_glass, transparency(s, t, layout));
+                add(
+                    t.reduce_motion,
+                    toggle(
+                        "reduce_motion",
+                        t.reduce_motion,
+                        s.settings.reduce_motion,
+                        layout,
+                        |p| p.reduce_motion ^= true,
+                    ),
+                );
+                add(t.dock_motion, dock_motion(s, t, layout));
+                if layout.style.offers_detached_search() {
+                    add(t.search_in_bar, search_in_bar(s, t, layout));
+                }
+            }
+            Pane::Library => {
+                let filter = s.settings.filter;
+                let rating = format!("{} · {}/5", t.minimum, filter.minimum_rating);
+                add(
+                    t.minimum,
+                    super::pages::tools::adjust(layout, t, "min-rating", &rating, |s, delta| {
+                        let rating = &mut s.settings.filter.minimum_rating;
+                        *rating = (i32::from(*rating) + delta).clamp(0, 5) as u8;
+                    }),
+                );
+                let duration = format!(
+                    "{} · {}",
+                    t.min_duration,
+                    super::player::time(filter.minimum_seconds)
+                );
+                add(
+                    t.min_duration,
+                    super::pages::tools::adjust(
+                        layout,
+                        t,
+                        "min-duration",
+                        &duration,
+                        |s, delta| {
+                            let seconds = &mut s.settings.filter.minimum_seconds;
+                            *seconds = seconds.saturating_add_signed(delta).min(120);
+                        },
+                    ),
+                );
+                if pane.is_some() {
+                    let count = s.library_ids().count();
+                    let visible = format!(
+                        "{} · {count}/{}",
+                        t.visible_songs,
+                        girabrani_library::track_count()
+                    );
+                    add(
+                        t.visible_songs,
+                        caption(&visible, 15., layout, layout.secondary)
+                            .px(16.)
+                            .py(10.),
+                    );
+                }
+                add(
+                    t.recent,
+                    toggle("recent", t.recent, !s.settings.hide_recent, layout, |p| {
+                        p.hide_recent ^= true
+                    }),
+                );
+                if pane.is_some() {
+                    add(t.sort, Picker::Order.field(s, layout, t, width));
+                } else {
+                    for (title, item) in Picker::Order.options(s, layout, t) {
+                        add(&title, item);
+                    }
+                    add(t.reverse_sort, reverse_sort(s, t, layout));
+                }
+                add(
+                    t.album_list,
+                    toggle(
+                        "album-list",
+                        t.album_list,
+                        s.settings.album_list,
+                        layout,
+                        |p| p.album_list ^= true,
+                    ),
+                );
+                if (1..girabrani_library::track_count()).contains(&girabrani_library::local_count())
+                {
+                    add(
+                        t.hide_demo,
+                        toggle(
+                            "hide_demo",
+                            t.hide_demo,
+                            s.settings.hide_demo,
+                            layout,
+                            |p| p.hide_demo ^= true,
+                        ),
+                    );
+                }
+            }
+            Pane::Sound => {
+                let speed = 100 + i16::from(s.settings.tempo_delta);
+                let terms = format!("{} tempo speed velocità", t.tempo);
+                add(
+                    &terms,
+                    super::pages::tools::adjust(
+                        layout,
+                        t,
+                        "tempo",
+                        &format!("{} · {speed}%", t.tempo),
+                        |s, d| {
+                            s.settings.tempo_delta =
+                                (s.settings.tempo_delta + 5 * d as i8).clamp(-50, 100);
+                        },
+                    ),
+                );
+                if girabrani_library::local_count() > 0
+                    || !cfg!(any(target_os = "ios", target_os = "android"))
+                {
+                    let replay = format!("ReplayGain {}", t.replay_modes.join(" "));
+                    add(&replay, Picker::ReplayGain.field(s, layout, t, width));
+                }
+                if !cfg!(any(target_os = "ios", target_os = "android")) {
+                    let auto = format!(
+                        "{} {} {} crossfade gapless",
+                        t.auto_fade, t.gapless, t.fade_between_albums
+                    );
+                    add(&auto, Picker::AutoFade.field(s, layout, t, width));
+                    if s.settings.auto_fade > 0 {
+                        add(
+                            &auto,
+                            toggle(
+                                "fade-between-albums",
+                                t.fade_between_albums,
+                                s.settings.fade_between_albums,
+                                layout,
+                                |p| p.fade_between_albums ^= true,
+                            ),
+                        );
+                    }
+                    let manual = format!("{} {} crossfade", t.manual_fade, t.replay_modes[0]);
+                    add(&manual, Picker::ManualFade.field(s, layout, t, width));
+                }
+                let channels = format!("{} {}", t.channel_mode, t.channels.join(" "));
+                add(&channels, Picker::ChannelMode.field(s, layout, t, width));
+                add(
+                    t.limiter,
+                    toggle("limiter", t.limiter, s.settings.limiter, layout, |p| {
+                        p.limiter ^= true
+                    }),
+                );
+                for (label, item) in super::pages::tools::effects(s, layout, t) {
+                    add(label, item);
+                }
+                add(
+                    t.autoplay,
+                    toggle(
+                        "autoplay",
+                        t.autoplay,
+                        !s.settings.pause_on_select,
+                        layout,
+                        |p| p.pause_on_select ^= true,
+                    ),
+                );
+                add(
+                    t.format,
+                    toggle("format", t.format, !s.settings.hide_format, layout, |p| {
+                        p.hide_format ^= true
+                    }),
+                );
+            }
+            Pane::Player => {
+                if pane.is_some() {
+                    add(t.player_view, Picker::PlayerView.field(s, layout, t, width));
+                } else {
+                    for (title, button) in Picker::PlayerView.options(s, layout, t) {
+                        add(&title, button);
+                    }
+                }
+                add(
+                    t.private_session,
+                    col()
+                        .key("private-listening")
+                        .w_full()
+                        .child(toggle(
+                            "private-session",
+                            t.private_session,
+                            s.settings.private_session,
+                            layout,
+                            |p| p.private_session ^= true,
+                        ))
+                        .child(
+                            layout
+                                .preference_label(t.private_hint, 14., 440., layout.secondary)
+                                .w_full()
+                                .px(16.)
+                                .pb(12.),
+                        ),
+                );
+                if pane.is_none() || s.settings.player_view == PlayerView::Fullscreen {
+                    add(
+                        t.controls_panel,
+                        toggle(
+                            "controls-panel",
+                            t.controls_panel,
+                            !s.settings.hide_controls_panel,
+                            layout,
+                            |p| p.hide_controls_panel ^= true,
+                        ),
+                    );
+                }
+                add(
+                    t.player_rating,
+                    toggle(
+                        "player-rating",
+                        t.player_rating,
+                        !s.settings.hide_player_rating,
+                        layout,
+                        |p| p.hide_player_rating ^= true,
+                    ),
+                );
+                add(
+                    t.resume_track,
+                    toggle(
+                        "resume_track",
+                        t.resume_track,
+                        s.settings.resume_track,
+                        layout,
+                        |p| p.resume_track ^= true,
+                    ),
+                );
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if girabrani_library::local_track(0).is_some() {
+                    add(
+                        t.auto_lyrics,
+                        toggle(
+                            "auto_lyrics",
+                            t.auto_lyrics,
+                            s.settings.auto_lyrics,
+                            layout,
+                            |p| p.auto_lyrics ^= true,
+                        ),
+                    );
+                }
+                add(
+                    t.center_lyrics,
+                    toggle(
+                        "center_lyrics",
+                        t.center_lyrics,
+                        s.settings.center_lyrics,
+                        layout,
+                        |p| p.center_lyrics ^= true,
+                    ),
+                );
+                add(
+                    t.wave_seek,
+                    toggle(
+                        "wave-seek",
+                        t.wave_seek,
+                        s.settings.wave_seek,
+                        layout,
+                        |p| {
+                            p.wave_seek ^= true;
+                        },
+                    ),
+                );
+                add(
+                    t.display_remaining,
+                    toggle(
+                        "display_remaining",
+                        t.display_remaining,
+                        s.settings.display_remaining,
+                        layout,
+                        |p| p.display_remaining ^= true,
+                    ),
+                );
+                let size = format!("{} · {:.0}%", t.lyric_size, s.settings.lyric_scale() * 100.);
+                add(
+                    t.lyric_size,
+                    super::pages::tools::adjust(layout, t, "lyric-size", &size, |s, delta| {
+                        s.settings.lyric_size = s
+                            .settings
+                            .lyric_size
+                            .saturating_add_signed(delta as isize)
+                            .min(4);
+                    }),
+                );
+                if pane.is_some() {
+                    add(t.lyric_style, Picker::LyricStyle.field(s, layout, t, width));
+                } else {
+                    for (title, button) in Picker::LyricStyle.options(s, layout, t) {
+                        add(&title, button);
+                    }
+                }
+                let offset = format!("{} · {:+} ms", t.timing, s.settings.offset_ms);
+                add(
+                    t.timing,
+                    super::pages::tools::adjust(layout, t, "offset", &offset, |s, delta| {
+                        s.settings.offset_ms =
+                            (s.settings.offset_ms + delta * 100).clamp(-5000, 5000);
+                    }),
+                );
+                add(
+                    t.word_highlight,
+                    toggle(
+                        "highlight",
+                        t.word_highlight,
+                        !s.settings.line_only,
+                        layout,
+                        |p| p.line_only ^= true,
+                    ),
+                );
+            }
+            Pane::Queue => {
+                add(
+                    t.manage,
+                    super::pages::Route::Queue.named("edit-queue", t.manage, layout),
+                );
+                add(
+                    t.current_first,
+                    toggle(
+                        "current-first",
+                        t.current_first,
+                        s.settings.current_first,
+                        layout,
+                        |p| p.current_first ^= true,
+                    ),
+                );
+                for (picker, choices) in [
+                    (Picker::Action, t.actions_song),
+                    (Picker::Start, t.added_when),
+                ] {
+                    let search = format!("{} {}", picker.title(t), choices.join(" "));
+                    add(&search, picker.field(s, layout, t, width));
+                }
+                let shuffle = format!("{} {}", t.shuffle_mode, t.shuffle_modes.join(" "));
+                add(&shuffle, Picker::ShuffleMode.field(s, layout, t, width));
+                add(
+                    t.keep_shuffle,
+                    toggle(
+                        "keep_shuffle",
+                        t.keep_shuffle,
+                        s.settings.keep_shuffle,
+                        layout,
+                        |p| p.keep_shuffle ^= true,
+                    ),
+                );
+                add(
+                    t.prefer_rare,
+                    toggle(
+                        "prefer_rare",
+                        t.prefer_rare,
+                        s.settings.prefer_rare,
+                        layout,
+                        |p| p.prefer_rare ^= true,
+                    ),
+                );
+                add(
+                    t.random_add,
+                    toggle(
+                        "random_add",
+                        t.random_add,
+                        s.settings.random_add,
+                        layout,
+                        |p| p.random_add ^= true,
+                    ),
+                );
+                add(
+                    t.replace_add,
+                    toggle(
+                        "replace_add",
+                        t.replace_add,
+                        s.settings.replace_add,
+                        layout,
+                        |p| p.replace_add ^= true,
+                    ),
+                );
+                add(
+                    t.end_add,
+                    toggle("end_add", t.end_add, s.settings.end_add, layout, |p| {
+                        p.end_add ^= true
+                    }),
+                );
+            }
+        }
+        for &route in destinations {
+            let title = route.title(t);
+            let terms: &[&str] = match route {
+                super::pages::Route::Eq => &[t.bass, t.voice, t.treble, t.bands, t.flat, t.eq_lock],
+                super::pages::Route::Home => &[t.frequent, t.favorites, t.explore, t.playlists],
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                super::pages::Route::Output => &[t.device, "USB", t.sample_rate, "Hz", "Hi-Res"],
+                #[cfg(any(target_os = "ios", target_os = "android"))]
+                super::pages::Route::Output => &[t.device, "USB"],
+                super::pages::Route::Artwork(_) => {
+                    &[t.online, "iTunes", t.pick_art, t.missing_covers]
+                }
+                _ => &[],
+            };
+            let matches = terms
+                .iter()
+                .any(|value| value.to_lowercase().contains(&query));
+            if pane.is_some() || matches || title.to_lowercase().contains(&query) {
+                options.push(route.link(&format!("settings-{route:?}"), layout, t));
+            }
+        }
+        if options.is_empty() {
+            continue;
+        }
+        found = true;
+        if pane.is_none() {
+            body = body.child(navigation::section(name, layout).key(format!("title-{key}")));
+        }
+        body = body.child(
+            layout
+                .preference_group(options, 16.)
+                .key(format!("options-{key}")),
+        );
+    }
+    if overview {
+        body = body.child(layout.settings_links(links).key("settings-links"));
+    }
+    if pane.is_none()
+        && let Some(extra) = super::pages::settings_links(layout, t, &query, width)
+    {
+        found = true;
+        body = body.child(extra.key("settings-extra"));
+    }
+    if overview || pane.is_some() {
+        let reset = if overview { t.reset } else { t.reset_section };
+        let control = if s.settings.confirming_reset {
+            layout.preference_group(
+                vec![
+                    caption(t.reset_question, 16., layout, layout.primary)
+                        .px(16.)
+                        .py(10.),
+                    entry("confirm-reset", reset, layout).on_press(State::reset_settings),
+                    entry("cancel-reset", t.close, layout)
+                        .on_press(|s: &mut State| s.settings.confirming_reset = false),
+                ],
+                16.,
+            )
+        } else {
+            entry("reset", reset, layout)
+                .on_press(|s: &mut State| s.settings.confirming_reset = true)
+        };
+        body = body.child(control);
+    } else if !found {
+        body = body.child(caption(t.empty, 16.0, layout, layout.secondary));
+    }
+    let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
+    let button = layout.back_button(t).key("settings-back").on_press(back);
+    let heading = layout.preferences_header(title, button, pane.is_some());
+    let content = col()
+        .key(if pane.is_some() {
+            "preferences-detail"
+        } else {
+            "preferences-overview"
+        })
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .child(heading)
+        .child(body);
+    col()
+        .key("preferences")
+        .transition(rune::Transition::none())
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(Color::srgb(layout.style.tokens(layout.dark).background))
+        .pt(top + 6.0)
+        .pb(bottom + reserved + 8.)
+        .pl(left + margin)
+        .pr(cx.window_width() - left - margin - width)
+        .modal_tx(false, back)
+        .focus_return("settings")
+        .on_back_gesture(move |s: &mut State, event, tx| {
+            if event == rune::BackGestureEvent::Committed {
+                back(s, tx);
+            }
+            true
+        })
+        .child(layout.preferences_content(content, pane.is_some(), cx.is_reduced_motion()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn animated_panes_replace_outgoing_rows_and_restore_overview_scroll() {
+        for style in STYLES {
+            let mut rt = album_runtime(390., 720., 1.);
+            rt.set_system_reduced_motion(false);
+            rt.core_mut().enable_motion_needs_cause();
+            rt.update(move |s, tx| {
+                s.style = style;
+                show_overview(s, tx);
+            });
+            rt.frame(0.016);
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 88.));
+            rt.frame(0.016);
+            let before = rt.scroll_offset_f64("preferences-list").unwrap().1;
+            assert!(before > 0.);
+            tap(&mut rt, "pane-player");
+            rt.frame(0.06);
+            assert!(rt.state.settings.pane == Some(Pane::Player));
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .any(|e| e.exiting && e.key.as_deref() == Some("pane-player"))
+            );
+            for _ in 0..30 {
+                rt.frame(0.016);
+            }
+            tap(&mut rt, "settings-back");
+            rt.frame(0.06);
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .any(|e| e.exiting && e.key.as_deref() == Some("private-session"))
+            );
+            assert_eq!(rt.scroll_offset_f64("preferences-list").unwrap().1, before);
+        }
+    }
+
+    #[test]
+    fn metal_is_a_saved_liquid_finish_independent_of_style() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            s.style = Style::Liquid;
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "settings");
+        tap(&mut rt, "pane-appearance");
+        tap(&mut rt, "choose-finish");
+        tap(&mut rt, "finish-1");
+        let value = |picker: Picker| picker.value(picker.current(&rt.state), &crate::strings::IT);
+        assert_eq!(value(Picker::Style), "Liquid Glass");
+        assert_eq!(value(Picker::Finish), "Liquid Metal");
+        let mut restored = State::default();
+        restored.restore(&rt.state.snapshot());
+        assert_eq!(restored.style, Style::Liquid);
+        assert!(restored.settings.metal);
+        for key in ["theme-1", "theme-2"] {
+            tap(&mut rt, "choose-style");
+            assert!(rt.find("theme-metal").is_none());
+            tap(&mut rt, key);
+            assert!(rt.find("choose-finish").is_none());
+        }
+        tap(&mut rt, "choose-style");
+        tap(&mut rt, "theme-0");
+        assert!(rt.state.settings.metal);
+        tap(&mut rt, "choose-finish");
+        tap(&mut rt, "finish-0");
+        assert!(!rt.state.settings.metal);
+        tap(&mut rt, "settings-back");
+        rt.update(|s, _| s.settings.query = TextEdit::new("metal"));
+        rt.frame(0.016);
+        tap(&mut rt, "finish-1");
+        assert!(rt.state.settings.metal);
+        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+    }
+
+    #[test]
+    fn search_and_panes_preserve_the_playback_and_library_filter() {
+        let mut rt = album_runtime(430.0, 840.0, 1.0);
+        rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8500));
+        rt.frame(0.016);
+        tap(&mut rt, "settings");
+        tap(&mut rt, "pane-appearance");
+        tap(&mut rt, "choose-style");
+        tap(&mut rt, "theme-2");
+        tap(&mut rt, "choose-mode");
+        tap(&mut rt, "mode-2");
+        assert_eq!(rt.state.settings.dark, Some(true));
+        tap(&mut rt, "settings-back");
+        rt.update(|s, _| s.settings.query = TextEdit::new("priva"));
+        rt.frame(0.016);
+        tap(&mut rt, "private-session");
+        assert!(rt.state.settings.private_session);
+        rt.update(|s, _| s.settings.query = TextEdit::new("mATerial"));
+        rt.frame(0.016);
+        assert!(rt.find("theme-2").is_none());
+        tap(&mut rt, "theme-1");
+        assert_eq!(rt.state.style, Style::Material);
+        assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+        rt.frame(0.016);
+        assert!(!rt.state.settings.open);
+        assert_eq!(rt.state.query.text, "echo park");
+        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+    }
+
+    #[test]
+    fn settings_controls_keep_the_player_and_back_stack_in_sync() {
+        for style in STYLES {
+            let mut rt = album_runtime(360., 780., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "settings");
+            tap(&mut rt, "pane-appearance");
+            tap(&mut rt, "choose-style");
+            assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+            rt.frame(0.016);
+            assert!(rt.state.settings.picker.is_none());
+            assert!(rt.state.settings.pane == Some(Pane::Appearance));
+            tap(&mut rt, "choose-artwork");
+            tap(&mut rt, "artwork-style-1");
+            tap(&mut rt, "choose-artist-page");
+            tap(&mut rt, "artist-page-2");
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 192.));
+            rt.frame(0.016);
+            tap(&mut rt, "choose-blur");
+            tap(&mut rt, "blur-1");
+            if style.offers_detached_search() {
+                tap(&mut rt, "search-in-bar");
+                assert!(rt.state.settings.detached_search);
+                assert!(rt.find("tab-search").unwrap().0 > rt.find("tab-library").unwrap().0);
+            } else {
+                assert!(rt.find("search-in-bar").is_none());
+            }
+            let mut restored = State::default();
+            restored.restore(&rt.state.snapshot());
+            assert_eq!(
+                restored.settings.detached_search,
+                style.offers_detached_search()
+            );
+            assert!(restored.settings.artwork == ArtworkStyle::Square);
+            assert!(restored.settings.artist_page == ArtistPage::AlbumCover);
+            assert_eq!(restored.settings.blur_scale(), 0.5);
+            tap(&mut rt, "opaque");
+            assert!(rt.state.settings.opaque);
+            tap(&mut rt, "text-size");
+            tap(&mut rt, "size-3");
+            assert_eq!(rt.state.settings.size, 3);
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open);
+            tap(&mut rt, "collapse");
+            assert!(!rt.state.player.open && rt.state.settings.open);
+            tap(&mut rt, "tab-home");
+            assert!(!rt.state.settings.open && rt.state.tab == navigation::Tab::Home);
+            tap(&mut rt, "tab-search");
+            assert!(rt.state.tab == navigation::Tab::Search);
+            assert_eq!(
+                rt.find("selection").is_none(),
+                style.offers_detached_search()
+            );
+            tap(&mut rt, "settings");
+            assert!(rt.state.settings.open);
+            assert_eq!(
+                rt.find("selection").is_none(),
+                style.offers_detached_search()
+            );
+            assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn library_limits_follow_sorted_search_and_keep_the_active_queue() {
+        for style in STYLES {
+            let mut rt = album_runtime(430., 1240., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.ratings[1] = 4;
+                s.ratings[6] = 5;
+                s.queue = vec![1, 6, 2];
+                s.settings.filter.minimum_seconds = 17;
+                show_overview(s, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "pane-library");
+            tap(&mut rt, "min-rating-1");
+            assert_eq!(rt.state.library_ids().collect::<Vec<_>>(), [1, 6]);
+            tap(&mut rt, "min-duration-1");
+            tap(&mut rt, "settings-back");
+            tap(&mut rt, "settings-back");
+            assert!(rt.find("result-1").is_none());
+            assert!(rt.find("result-6").is_some());
+            tap(&mut rt, "tab-search");
+            rt.update(|s, _| s.search_query = TextEdit::new("echo"));
+            rt.frame(0.016);
+            assert!(rt.find("result-1").is_none());
+            assert!(rt.find("result-6").is_some());
+            assert_eq!(rt.state.queue, [1, 6, 2]);
+            let mut restored = State::default();
+            restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.library_ids().collect::<Vec<_>>(), [6]);
+            tap(&mut rt, "settings");
+            tap(&mut rt, "pane-library");
+            tap(&mut rt, "reset");
+            tap(&mut rt, "confirm-reset");
+            assert_eq!(
+                rt.state.library_ids().count(),
+                girabrani_library::track_count()
+            );
+            assert_eq!(rt.state.ratings[1], 4);
+        }
+    }
+
+    #[test]
+    fn private_listening_excludes_tracks_and_ends_on_restart() {
+        use girabrani_platform::Status;
+        let mut rt = album_runtime(393., 852., 1.);
+        rt.update(|s, tx| {
+            s.sync_playback(0, Status::Playing, 0);
+            show_overview(s, tx);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "pane-player");
+        tap(&mut rt, "private-session");
+        rt.update(|s, _| {
+            s.sync_playback(1, Status::Playing, 0);
+            s.sync_playback(2, Status::Playing, 0);
+            s.sync_playback(2, Status::Paused, 3400);
+        });
+        assert_eq!(rt.state.recently_played, [0]);
+        assert_eq!(rt.state.play_counts[1], 0);
+        assert_eq!(rt.state.play_counts[2], 0);
+        let mut restored = State::default();
+        restored.restore(&rt.state.snapshot());
+        assert!(!restored.settings.private_session);
+        tap(&mut rt, "private-session");
+        rt.update(|s, _| s.sync_playback(3, Status::Playing, 0));
+        assert_eq!(rt.state.recently_played, [3, 0]);
+    }
+
+    #[test]
+    fn switching_player_views_preserves_the_song_and_optional_panel() {
+        for style in STYLES {
+            let mut rt = album_runtime(393., 852., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+                show_overview(s, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "pane-player");
+            tap(&mut rt, "choose-player-view");
+            tap(&mut rt, "player-view-2");
+            tap(&mut rt, "expand");
+            assert!(rt.find("player-controls-panel").is_some());
+            tap(&mut rt, "collapse");
+            tap(&mut rt, "controls-panel");
+            tap(&mut rt, "expand");
+            assert!(rt.find("player-controls-panel").is_none());
+            assert!(rt.find("player-output").is_none());
+            tap(&mut rt, "player-actions");
+            tap(&mut rt, "player-output");
+            tap(&mut rt, "page-back");
+            tap(&mut rt, "page-back");
+            tap(&mut rt, "collapse");
+            tap(&mut rt, "choose-player-view");
+            tap(&mut rt, "player-view-1");
+            tap(&mut rt, "expand");
+            assert!(rt.find("vinyl").is_some());
+            tap(&mut rt, "queue");
+            tap(&mut rt, "queue");
+            assert!(rt.find("vinyl").is_some());
+            assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+            let mut restored = State::default();
+            restored.restore(&rt.state.snapshot());
+            assert!(restored.settings.hide_controls_panel);
+            assert!(restored.settings.player_view == PlayerView::Vinyl);
+        }
+    }
+
+    #[test]
+    fn nested_search_and_player_preferences_survive_return_and_section_reset() {
+        for style in STYLES {
+            let mut rt = album_runtime(430., 1080., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                show_overview(s, tx);
+                s.settings.query = TextEdit::new("AutoEQ");
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "settings-AutoEq");
+            assert!(rt.find("model").is_some());
+            tap(&mut rt, "page-back");
+            assert_eq!(rt.state.settings.query.text, "AutoEQ");
+            rt.update(|s, _| s.settings.query = TextEdit::default());
+            rt.frame(0.016);
+            tap(&mut rt, "pane-appearance");
+            tap(&mut rt, "dock-motion");
+            tap(&mut rt, "settings-back");
+            tap(&mut rt, "pane-player");
+            tap(&mut rt, "player-rating");
+            tap(&mut rt, "lyric-size-1");
+            tap(&mut rt, "expand");
+            assert!(rt.find("now-playing").is_some());
+            assert!(rt.find("rating").is_none());
+            tap(&mut rt, "collapse");
+            let mut restored = State::default();
+            restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.settings.lyric_scale(), 1.25);
+            assert!(restored.settings.hide_player_rating);
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 2000.));
+            rt.frame(0.016);
+            tap(&mut rt, "reset");
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 2000.));
+            rt.frame(0.016);
+            tap(&mut rt, "cancel-reset");
+            assert!(rt.state.settings.hide_player_rating);
+            tap(&mut rt, "reset");
+            tap(&mut rt, "confirm-reset");
+            assert!(rt.state.settings.reduce_dock_motion);
+            assert_eq!(rt.state.settings.lyric_scale(), 1.);
+            tap(&mut rt, "expand");
+            assert!(rt.find("rating").is_some());
+        }
+    }
+
+    #[test]
+    fn reopening_prefs_preserves_scores_and_reset_only_changes_preferences() {
+        let path = std::env::temp_dir()
+            .join(format!("girabrani-test-{}", std::process::id()))
+            .join("prefs.json");
+        let mut s = State::default();
+        s.settings.opaque = true;
+        s.settings.size = 3;
+        s.settings.current_first = true;
+        s.change_style(Style::Miuix);
+        s.order = Sort::Rating;
+        s.ratings[2] = 4;
+        s.toggle_favorite(1);
+        Prefs::at(&path).set(STORE_KEY, &s.snapshot()).unwrap();
+        let mut restored = State::default();
+        restored.restore(&Prefs::at(&path).get(STORE_KEY).unwrap());
+        assert_eq!(s.snapshot(), restored.snapshot());
+        restored.reset_settings();
+        assert!(restored.favorites[1]);
+        assert_eq!(restored.ratings[2], 4);
+        assert!(!restored.settings.opaque);
+        assert_eq!(restored.style, Style::Liquid);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}

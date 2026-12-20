@@ -1,0 +1,267 @@
+//! Desktop sessions have independent media IDs, artwork caches and audio outputs.
+use std::{
+    io::{self, BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "m4a", "mp4", "ogg", "oga", "opus", "wav", "aif", "aiff", "aac", "webm", "mka",
+    "mkv",
+];
+
+fn supported(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|s| ext.eq_ignore_ascii_case(s)))
+}
+
+pub fn folder_tracks(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    let mut pending = vec![folder.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for result in dir.read_dir()? {
+            let entry = result?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() && supported(&entry.path()) {
+                paths.push(entry.path());
+            }
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+/// Local UTF-8 playlists, in file order. The queue uses unique track IDs.
+pub fn playlist_tracks(file: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(read_playlist(file)?.0)
+}
+
+pub fn read_playlist(file: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
+    let mut paths = Vec::new();
+    let mut skipped = 0;
+    let mut seen = std::collections::HashSet::new();
+    let folder = file.parent().unwrap_or(Path::new("."));
+    let text = std::fs::read_to_string(file)?;
+    for line in girabrani_library::m3u::entries(&text) {
+        let Some(line) = line else {
+            skipped += 1;
+            continue;
+        };
+        let path = folder.join(line);
+        // A Windows playlist can accompany a folder copied to macOS or Linux.
+        #[cfg(unix)]
+        let path = if line.contains('\\') && !path.is_file() {
+            folder.join(line.replace('\\', "/"))
+        } else {
+            path
+        };
+        if !supported(&path) || !path.is_file() {
+            skipped += 1;
+        } else if let Ok(canonical) = path.canonicalize() {
+            if seen.insert(canonical) {
+                paths.push(path);
+            }
+        } else {
+            skipped += 1;
+        }
+    }
+    Ok((paths, skipped))
+}
+
+/// Resolve relative entries against the playlist, then match full paths.
+/// Identical titles in separate folders must never select the wrong file.
+pub fn import_playlist(file: &Path) -> io::Result<(Vec<usize>, usize)> {
+    let (paths, mut skipped) = read_playlist(file)?;
+    let mut catalog = std::collections::HashMap::new();
+    for i in 0..girabrani_library::local_count() {
+        if let Some(track) = girabrani_library::local_track(i)
+            && let Ok(path) = track.path.canonicalize()
+        {
+            catalog.entry(path).or_insert(i);
+        }
+    }
+    let mut ids = Vec::new();
+    for path in paths {
+        if let Ok(canonical) = path.canonicalize()
+            && let Some(&id) = catalog.get(&canonical)
+        {
+            ids.push(id);
+        } else {
+            skipped += 1;
+        }
+    }
+    Ok((ids, skipped))
+}
+
+fn playlist_path(folder: &Path, file: &Path) -> PathBuf {
+    for (up, base) in folder.ancestors().enumerate() {
+        if let Ok(rest) = file.strip_prefix(base) {
+            let mut relative = PathBuf::new();
+            for _ in 0..up {
+                relative.push("..");
+            }
+            return relative.join(rest);
+        }
+    }
+    // Different drive letters on Windows have no common root.
+    file.to_owned()
+}
+
+pub fn export_playlist(file: &Path, ids: &[usize]) -> io::Result<()> {
+    use std::fs::{self, File};
+    use std::io::ErrorKind::InvalidInput;
+    let file = std::path::absolute(file)?;
+    let folder = file.parent().ok_or(InvalidInput)?.canonicalize()?;
+    if !file
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("m3u"))
+    {
+        return Err(InvalidInput.into());
+    }
+    let mut text = String::from("#EXTM3U\n");
+    for &id in ids {
+        let track = girabrani_library::local_track(id).ok_or(InvalidInput)?;
+        let absolute = track.path.canonicalize()?;
+        let path = playlist_path(&folder, &absolute);
+        let line = path.to_str().ok_or(InvalidInput)?;
+        girabrani_library::m3u::push_entry(&mut text, line)?;
+    }
+    // Stage beside the destination so a failed write preserves an older list.
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging = folder.join(format!(".girabrani-{}-{serial}.tmp", std::process::id()));
+    let mut output = File::create_new(&staging)?;
+    let result = output
+        .write_all(text.as_bytes())
+        .and_then(|_| output.sync_all());
+    drop(output);
+    let result = result.and_then(|_| fs::rename(&staging, file));
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
+}
+
+// Pass paths through a pipe so opening a collection is independent of
+// command-line size limits. Preserve native file names, including newlines.
+fn write_selection(mut writer: impl Write, files: &[PathBuf]) -> io::Result<()> {
+    for file in files {
+        #[cfg(unix)]
+        let bytes = {
+            use std::os::unix::ffi::OsStrExt;
+            file.as_os_str().as_bytes()
+        };
+        #[cfg(windows)]
+        let bytes = {
+            use std::os::windows::ffi::OsStrExt;
+            file.as_os_str()
+                .encode_wide()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        writer.write_all(bytes.as_ref())?;
+    }
+    writer.write_all(&0u32.to_le_bytes())
+}
+
+pub fn read_selection(mut reader: impl io::Read) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    loop {
+        let mut size = [0; 4];
+        reader.read_exact(&mut size)?;
+        let len = u32::from_le_bytes(size) as usize;
+        if len == 0 {
+            return Ok(paths);
+        }
+        if len > 131072 || cfg!(windows) && !len.is_multiple_of(2) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = vec![0; len];
+        reader.read_exact(&mut bytes)?;
+        #[cfg(unix)]
+        let path = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(bytes)
+        };
+        #[cfg(windows)]
+        let path = {
+            use std::os::windows::ffi::OsStringExt;
+            let (pairs, _) = bytes.as_chunks::<2>();
+            let wide: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+            std::ffi::OsString::from_wide(&wide)
+        };
+        paths.push(PathBuf::from(path));
+    }
+}
+
+const READY: &str = "girabrani-catalog-ready";
+const INVALID: &str = "girabrani-invalid-track ";
+const WINDOW: &str = "GIRABRANI_LOCAL_WINDOW";
+
+pub fn launched_window() -> bool {
+    std::env::var_os(WINDOW).is_some()
+}
+
+pub fn ready() {
+    // The opener may already have closed its window.
+    let _ = writeln!(io::stdout().lock(), "{READY}");
+}
+
+pub fn invalid_track(index: usize) {
+    if launched_window() {
+        let _ = writeln!(io::stdout().lock(), "{INVALID}{index}");
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    Failed,
+    InvalidTrack(usize),
+}
+
+impl From<io::Error> for OpenError {
+    fn from(_: io::Error) -> Self {
+        Self::Failed
+    }
+}
+
+/// Run on a worker. A successful spawn alone does not mean all files decoded.
+pub fn open_window(files: &[PathBuf]) -> Result<(), OpenError> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--open")
+        .env(WINDOW, "1")
+        .env_remove("GIRABRANI_PAGE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    if let Err(error) = write_selection(child.stdin.take().expect("piped stdin"), files) {
+        let _ = child.wait();
+        return Err(error.into());
+    }
+    let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut line = String::new();
+    while reader.read_line(&mut line)? != 0 {
+        if let Some(index) = line
+            .trim_end()
+            .strip_prefix(INVALID)
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|&i| i < files.len())
+        {
+            child.wait()?;
+            return Err(OpenError::InvalidTrack(index));
+        }
+        if line.trim_end() == READY {
+            std::thread::spawn(move || {
+                let _ = io::copy(&mut reader, &mut io::sink());
+                let _ = child.wait();
+            });
+            return Ok(());
+        }
+        line.clear();
+    }
+    child.wait()?;
+    Err(OpenError::Failed)
+}

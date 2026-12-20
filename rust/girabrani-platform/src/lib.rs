@@ -1,0 +1,142 @@
+//! Transport for the shared demo album. The production session stays in Kotlin.
+use std::sync::Arc;
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub mod glass;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Paused,
+    Buffering,
+    Playing,
+    Failed,
+}
+
+impl Status {
+    pub fn active(self) -> bool {
+        matches!(self, Self::Playing | Self::Buffering)
+    }
+}
+
+pub type Notify = Arc<dyn Fn(usize, Status, u32) + Send + Sync>;
+
+/// Use the native album order when there is no active selection.
+pub fn queue_step(order: &[usize], index: usize, step: girabrani_core::Step) -> usize {
+    queue_target(order, index, step, girabrani_core::Repeat::All).unwrap_or(index)
+}
+
+pub fn queue_target(
+    order: &[usize],
+    index: usize,
+    step: girabrani_core::Step,
+    repeat: girabrani_core::Repeat,
+) -> Option<usize> {
+    use girabrani_core::{Slot, navigate_queue};
+    let current = order.iter().position(|&id| id == index);
+    let (len, at) = match current {
+        Some(at) => (order.len(), at),
+        None => (girabrani_library::track_count(), index),
+    };
+    let next = navigate_queue(len, Some(at), repeat, step, |_| Slot {
+        available: true,
+        temporary: false,
+    })?;
+    Some(if current.is_some() { order[next] } else { next })
+}
+
+pub fn album_step(index: usize, step: girabrani_core::Step) -> usize {
+    queue_step(&[], index, step)
+}
+
+// Only the transport worker and completion callbacks read this snapshot.
+// The audio rendering callback never locks or allocates.
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct Order {
+    pause_after: std::sync::Mutex<Option<usize>>,
+    tracks: std::sync::Mutex<Vec<usize>>,
+    repeat: std::sync::Mutex<girabrani_core::Repeat>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl Order {
+    fn replace(&self, ids: &[usize]) {
+        let mut order = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
+        order.clear();
+        order.extend(
+            ids.iter()
+                .copied()
+                .filter(|&i| i < girabrani_library::track_count()),
+        );
+    }
+
+    fn set_repeat(&self, mode: girabrani_core::Repeat) {
+        *self.repeat.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn upcoming(&self, index: usize) -> Option<usize> {
+        if *self.pause_after.lock().unwrap_or_else(|e| e.into_inner()) == Some(index) {
+            return None;
+        }
+        let order = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = *self.repeat.lock().unwrap_or_else(|e| e.into_inner());
+        queue_target(&order, index, girabrani_core::Step::Ended, mode)
+    }
+
+    fn after(&self, index: usize) -> (usize, bool) {
+        let order = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = *self.repeat.lock().unwrap_or_else(|e| e.into_inner());
+        let next = queue_target(&order, index, girabrani_core::Step::Ended, mode);
+        let stop = self
+            .pause_after
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if(|id| *id == index)
+            .is_some();
+        (next.unwrap_or(index), next.is_some() && !stop)
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::{Output, session_artwork, show_output_switcher};
+
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::Output;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub use desktop::{DeviceInfo, Output, output_devices, output_info};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod music;
+
+mod artwork;
+mod dsp;
+mod profiles;
+pub use artwork::{artwork_image, artwork_search};
+pub use dsp::{Effects, replay_factor};
+pub use profiles::{BANDS, autoeq};
+
+#[cfg(not(target_os = "android"))]
+impl Output {
+    pub fn request_in_order(
+        &self,
+        index: usize,
+        play: bool,
+        seek: Option<u32>,
+        order: &[usize],
+    ) -> bool {
+        if index >= girabrani_library::track_count() {
+            return false;
+        }
+        // Publish the queue before the worker can observe the new track ending.
+        self.set_order(order);
+        self.request(index, play, seek)
+    }
+}
