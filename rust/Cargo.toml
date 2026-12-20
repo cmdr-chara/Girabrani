@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["girabrani-core", "girabrani-library", "girabrani-lyrics", "girabrani-audio", "girabrani-ui", "girabrani-themes", "girabrani-platform"]
+default-members = ["girabrani-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../LICENSE"
+
+[workspace.dependencies]
+rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "295c17c77be13f6477935de0b390af7b1debc760", default-features = false }
+girabrani-core = { path = "girabrani-core" }
+rune-time = { git = "https://github.com/anomalyco/rune", rev = "295c17c77be13f6477935de0b390af7b1debc760" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "295c17c77be13f6477935de0b390af7b1debc760", default-features = false, features = [
+    "accessibility", "embedded-sans", "virtual-list", "retained-paint", "cpu-boot",
+    "icons", "text-edit", "layer-effects", "metal-backend", "metal-wgsl-compiler", "x11", "json"
+] }
+girabrani-library = { path = "girabrani-library" }
+girabrani-lyrics = { path = "girabrani-lyrics" }
+girabrani-themes = { path = "girabrani-themes" }
+girabrani-platform = { path = "girabrani-platform" }
+girabrani-audio = { path = "girabrani-audio" }
+
+[profile.dev]
+debug = 0
+
+[profile.perf]
+inherits = "release"
+debug = "line-tables-only"

@@ -1,0 +1,644 @@
+//! A bounded, synthetic two-field slice of MusicLibrary for paired benchmarks.
+#![forbid(unsafe_code)]
+
+use std::{path::PathBuf, sync::OnceLock};
+
+pub mod m3u;
+
+/// Bundled studies. Position is the media ID in the demo playlist on both hosts.
+pub const ALBUM: [(&str, &str); 8] = [
+    ("Apertura", "Luce"),
+    ("Blue Hour", "Echo Park"),
+    ("Cenere", "Luce"),
+    ("Dune", "Tidal Lines"),
+    ("Estate", "Vela"),
+    ("Faro", "Tidal Lines"),
+    ("Glass Harbor", "Echo Park"),
+    ("Halo", "Vela"),
+];
+
+// Complete release tags in the demo album. A year alone is never an anniversary.
+const RELEASES: &[(usize, i32, u8, u8)] = &[(0, 2023, 12, 19), (1, 2022, 5, 7), (3, 2025, 8, 12)];
+
+pub fn anniversary() -> Option<usize> {
+    release_anniversary().map(|(track, _)| track)
+}
+
+/// Track and elapsed years for today's release anniversary.
+pub fn release_anniversary() -> Option<(usize, i32)> {
+    let today = rune_time::CivilDateTime::from_system_time(rune_time::SystemTime::now()).ok()?;
+    RELEASES.iter().find_map(|&(id, year, month, day)| {
+        (id < track_count()
+            && local_track(id).is_none()
+            && today.year > year
+            && (today.month, today.day) == (month, day))
+            .then_some((id, today.year - year))
+    })
+}
+
+const TITLES: [&str; 8] = [
+    "Aurora",
+    "Blue Hour",
+    "Cenere",
+    "Dune",
+    "Echo",
+    "Faro",
+    "Glass",
+    "Halo",
+];
+
+/// Original companion verses for the eight instrumental studies, one line per bar.
+pub const VERSES: [[&str; 8]; ALBUM.len()] = [
+    [
+        "La strada dorme",
+        "sotto i lampioni.",
+        "Apro le imposte,",
+        "lascio entrare",
+        "un filo di sole.",
+        "Sale sui muri,",
+        "trova il tuo viso",
+        "e si ferma lì.",
+    ],
+    [
+        "The last train",
+        "cuts the river",
+        "into blue lines.",
+        "For a moment",
+        "the whole city",
+        "fits in the palm",
+        "of your hand",
+        "against the glass.",
+    ],
+    [
+        "Sul davanzale",
+        "resta la cenere",
+        "di una lettera.",
+        "Il vento ha letto",
+        "prima di te",
+        "le ultime righe",
+        "e adesso sa",
+        "dove cercarmi.",
+    ],
+    [
+        "Footprints turn",
+        "toward the tide.",
+        "A grain of sand",
+        "inside my shoe",
+        "will make it home",
+        "across the sea,",
+        "a little piece",
+        "of this July.",
+    ],
+    [
+        "I panni stesi",
+        "sopra la via",
+        "fanno da vela.",
+        "Seguo la scia",
+        "della tua bici",
+        "fino al molo,",
+        "dove finisce",
+        "anche l’estate.",
+    ],
+    [
+        "Un giro di luce",
+        "sfiora la costa,",
+        "conta le barche,",
+        "torna da me.",
+        "Tra un lampo",
+        "e quello dopo",
+        "imparo il ritmo",
+        "dei tuoi passi.",
+    ],
+    [
+        "Under the pier",
+        "we count the stars",
+        "a second time.",
+        "A passing boat",
+        "shakes them loose",
+        "and for a while",
+        "the water holds",
+        "a thousand more.",
+    ],
+    [
+        "A silver ring",
+        "around the moon,",
+        "a little rain",
+        "before the dawn.",
+        "We leave our shoes",
+        "beside the door",
+        "and walk the roof",
+        "in borrowed light.",
+    ],
+];
+
+/// Local files occupy stable media IDs for the lifetime of one app session.
+pub struct LocalTrack {
+    /// Track and album attenuation factors, including peak protection.
+    pub replay_gain: [f32; 2],
+    pub path: PathBuf,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub genre: Option<String>,
+    pub composer: Option<String>,
+    pub year: Option<String>,
+    pub disc: Option<u32>,
+    pub number: Option<u32>,
+    pub quality: String,
+    pub mono: bool,
+    pub bit_depth: Option<u32>,
+    pub duration_ms: u32,
+}
+
+impl LocalTrack {
+    /// Keep display fallbacks out of artist grouping and online queries.
+    pub fn playback_credit(&self) -> &str {
+        if self.artist == "—" {
+            self.album_artist.as_deref().unwrap_or(&self.quality)
+        } else {
+            &self.artist
+        }
+    }
+}
+
+/// Slots never move, even when another import grows the library. Each block
+/// doubles the addressable range and is allocated only on first use.
+pub struct Slots<T>([OnceLock<Box<[T]>>; usize::BITS as usize]);
+
+impl<T> Slots<T> {
+    pub const fn empty() -> Self {
+        Self([const { OnceLock::new() }; usize::BITS as usize])
+    }
+}
+
+impl<T: Default> std::ops::Index<usize> for Slots<T> {
+    type Output = T;
+    fn index(&self, id: usize) -> &T {
+        let position = id + 1;
+        let block = position.ilog2() as usize;
+        let start = 1usize << block;
+        let slots = self.0[block].get_or_init(|| (0..start).map(|_| T::default()).collect());
+        &slots[position - start]
+    }
+}
+
+static FILES: Slots<OnceLock<LocalTrack>> = Slots::empty();
+static FILE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn start_session(files: Vec<LocalTrack>) -> Result<(), &'static str> {
+    append_tracks(0, files)
+}
+
+pub fn append_tracks(start: usize, files: Vec<LocalTrack>) -> Result<(), &'static str> {
+    static IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = IMPORT.lock().unwrap_or_else(|err| err.into_inner());
+    if files.is_empty() {
+        return Err("expected one or more audio files");
+    }
+    if local_count() != start {
+        return Err("catalog changed during import");
+    }
+    let count = start + files.len();
+    for (i, file) in files.into_iter().enumerate() {
+        FILES[start + i]
+            .set(file)
+            .map_err(|_| "session already loaded")?;
+    }
+    FILE_COUNT.store(count, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+pub fn local_track(index: usize) -> Option<&'static LocalTrack> {
+    if index >= local_count() {
+        return None;
+    }
+    FILES[index].get()
+}
+
+pub const ALBUM_TITLE: &str = "Girabrani Sessions";
+
+/// Shared release identity for browsing, shuffle and automatic crossfade.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct AlbumKey {
+    pub title: &'static str,
+    pub artist: Option<&'static str>,
+    folder: Option<&'static std::path::Path>,
+}
+
+pub fn album_key(index: usize) -> AlbumKey {
+    let Some(track) = local_track(index) else {
+        return AlbumKey {
+            title: ALBUM_TITLE,
+            artist: None,
+            folder: None,
+        };
+    };
+    let folder = track.path.parent();
+    let title = track
+        .album
+        .as_deref()
+        .or_else(|| folder?.file_name()?.to_str())
+        .unwrap_or("—");
+    let artist = track
+        .album_artist
+        .as_deref()
+        .or_else(|| track.album.as_ref().map(|_| track.artist.as_str()));
+    AlbumKey {
+        title,
+        artist,
+        folder: if track.album_artist.is_some() && track.album.is_some() {
+            None
+        } else {
+            folder
+        },
+    }
+}
+
+pub fn album_order(index: usize) -> (u32, u32) {
+    let track = local_track(index);
+    (
+        track.and_then(|t| t.disc).unwrap_or(1),
+        track.and_then(|t| t.number).unwrap_or(u32::MAX),
+    )
+}
+
+pub fn local_count() -> usize {
+    FILE_COUNT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Older sessions can reference the remaining demo slots in saved queues.
+pub fn track_count() -> usize {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if local_count() > 0 {
+        return local_count();
+    }
+    local_count().max(ALBUM.len())
+}
+
+pub fn duration_ms(index: usize) -> u32 {
+    local_track(index).map_or_else(|| study_duration_ms(index), |track| track.duration_ms)
+}
+
+/// Length of the 32 beats used to render a bundled study.
+pub fn study_duration_ms(index: usize) -> u32 {
+    (16 + (index % 4) as u32) * 1000
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct LibraryFilter {
+    pub minimum_rating: u8,
+    pub minimum_seconds: u32,
+}
+
+impl LibraryFilter {
+    pub fn includes(self, rating: u8, duration_ms: u32) -> bool {
+        rating >= self.minimum_rating
+            && (duration_ms == 0 || duration_ms / 1000 >= self.minimum_seconds)
+    }
+}
+
+pub struct Track {
+    pub id: u32,
+    pub key: String,
+    pub title: String,
+    artist_index: usize,
+    title_key: String,
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    tracks: Vec<Track>,
+    artists: Vec<Artist>,
+    local: Vec<LocalKeys>,
+}
+
+// Build the immutable search keys once, outside rendering. Edited tags come
+// from the current session, so clearing a tag removes its old matches too.
+struct LocalKeys {
+    file: String,
+    folder: String,
+    tags: Vec<String>,
+}
+
+impl LocalKeys {
+    fn new(track: &LocalTrack) -> Self {
+        let name = |path: &std::path::Path| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+        };
+        Self {
+            file: name(&track.path),
+            folder: track.path.parent().map(name).unwrap_or_default(),
+            tags: [&track.album, &track.album_artist, &track.genre]
+                .into_iter()
+                .flatten()
+                .map(|tag| tag.to_lowercase())
+                .collect(),
+        }
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        self.file.contains(needle)
+            || self.folder.contains(needle)
+            || self.tags.iter().any(|tag| tag.contains(needle))
+    }
+}
+
+struct Artist {
+    name: &'static str,
+    key: String,
+}
+
+#[derive(Default)]
+pub struct Matches {
+    pub tracks: Vec<usize>,
+    pub artists: Vec<&'static str>,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Title,
+    Artist,
+    Duration,
+    Rating,
+    Album,
+    Folder,
+    FileName,
+}
+
+impl Sort {
+    pub fn reverse_rows(self, rows: &mut [usize]) {
+        rows.reverse();
+        // Reverse the release order, keeping discs and tracks in playing order.
+        if self == Self::Album {
+            for release in rows.chunk_by_mut(|&a, &b| album_key(a) == album_key(b)) {
+                release.reverse();
+            }
+        }
+    }
+
+    // Positions are persisted in user preferences and backups.
+    pub const ALL: [Self; 7] = [
+        Self::Title,
+        Self::Artist,
+        Self::Duration,
+        Self::Rating,
+        Self::Album,
+        Self::Folder,
+        Self::FileName,
+    ];
+
+    pub fn available() -> &'static [Self] {
+        if local_count() == 0 {
+            &Self::ALL[..4]
+        } else {
+            &Self::ALL
+        }
+    }
+}
+
+impl Catalog {
+    pub fn album() -> Self {
+        let mut catalog = Self::default();
+        let mut credits = std::collections::HashMap::new();
+        let files = (0..local_count()).filter_map(local_track);
+        catalog.local = files.clone().map(LocalKeys::new).collect();
+        let entries = files
+            .map(|file| (file.title.as_str(), file.artist.as_str()))
+            .chain(ALBUM.into_iter().skip(local_count()))
+            .take(track_count());
+        for (i, (title, name)) in entries.enumerate() {
+            let artist_index = *credits.entry(name).or_insert_with(|| {
+                catalog.artists.push(Artist {
+                    name,
+                    key: name.to_lowercase(),
+                });
+                catalog.artists.len() - 1
+            });
+            catalog.tracks.push(Track {
+                id: i as u32,
+                key: format!("track-{i}"),
+                title: title.into(),
+                title_key: title.to_lowercase(),
+                artist_index,
+            });
+        }
+        catalog
+    }
+
+    pub fn fixture(count: usize) -> Self {
+        assert!((1..=50_000).contains(&count));
+        const ARTISTS: [&str; 16] = [
+            "Trio 00", "Trio 01", "Trio 02", "Trio 03", "Trio 04", "Trio 05", "Trio 06", "Trio 07",
+            "Trio 08", "Trio 09", "Trio 10", "Trio 11", "Trio 12", "Trio 13", "Trio 14", "Trio 15",
+        ];
+        let artists: Vec<_> = ARTISTS
+            .into_iter()
+            .take(count)
+            .map(|name| Artist {
+                name,
+                key: name.to_lowercase(),
+            })
+            .collect();
+        let mut tracks = Vec::with_capacity(count);
+        for id in 0..count {
+            let title = format!("{} {id:05}", TITLES[id % TITLES.len()]);
+            tracks.push(Track {
+                id: id as u32,
+                key: format!("track-{id}"),
+                title_key: title.to_lowercase(),
+                title,
+                artist_index: id % artists.len(),
+            });
+        }
+        tracks.sort_by(|a, b| a.title_key.cmp(&b.title_key));
+        Self {
+            tracks,
+            artists,
+            local: Vec::new(),
+        }
+    }
+
+    pub fn tracks(&self) -> &[Track] {
+        &self.tracks
+    }
+
+    pub fn artists(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.artists.iter().map(|a| a.name)
+    }
+
+    /// The display order never changes the media IDs used by the audio hosts.
+    pub fn album_rows(&self, query: &str, order: Sort, ratings: &[u8]) -> Vec<usize> {
+        self.rows_with_tags(query, order, ratings, &[], &[])
+    }
+
+    pub fn rows_with_tags(
+        &self,
+        query: &str,
+        order: Sort,
+        ratings: &[u8],
+        composers: &[String],
+        years: &[String],
+    ) -> Vec<usize> {
+        let mut rows = if query.trim().is_empty() {
+            (0..self.tracks.len()).collect()
+        } else {
+            self.search_with_tags(query, composers, years).tracks
+        };
+        match order {
+            Sort::Title => rows.sort_by_key(|&i| &self.tracks[i].title_key),
+            Sort::Artist => rows.sort_by_key(|&i| self.artist(i)),
+            Sort::Duration => rows.sort_by_key(|&i| duration_ms(i)),
+            Sort::Rating => {
+                rows.sort_by_key(|&i| std::cmp::Reverse(ratings.get(i).copied().unwrap_or(0)))
+            }
+            Sort::Album => rows.sort_by_key(|&i| (album_key(i), album_order(i))),
+            Sort::Folder => rows.sort_by_key(|&i| {
+                (
+                    self.local.get(i).map(|key| &key.folder),
+                    local_track(i).and_then(|track| track.path.parent()),
+                    self.local.get(i).map(|key| &key.file),
+                )
+            }),
+            Sort::FileName => rows.sort_by_key(|&i| self.local.get(i).map(|key| &key.file)),
+        }
+        rows
+    }
+
+    pub fn artist(&self, row: usize) -> &'static str {
+        self.artists[self.artist_index(row)].name
+    }
+
+    pub fn artist_index(&self, row: usize) -> usize {
+        self.tracks[row].artist_index
+    }
+
+    pub fn search(&self, query: &str) -> Matches {
+        self.search_with_tags(query, &[], &[])
+    }
+
+    fn search_with_tags(&self, query: &str, composers: &[String], years: &[String]) -> Matches {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Matches::default();
+        }
+        // Scan each distinct credit once, then reuse its match for all member tracks.
+        let mut results = Matches::default();
+        let artist_hits: Vec<_> = self
+            .artists
+            .iter()
+            .map(|artist| {
+                let hit = artist.key.contains(&needle);
+                if hit {
+                    results.artists.push(artist.name);
+                }
+                hit
+            })
+            .collect();
+        for (index, track) in self.tracks.iter().enumerate() {
+            let local = self.local.get(index);
+            let source = local.and_then(|_| local_track(index));
+            let composer = composers.get(index).or_else(|| source?.composer.as_ref());
+            let year = years.get(index).or_else(|| source?.year.as_ref());
+            if artist_hits[track.artist_index]
+                || track.title_key.contains(&needle)
+                || local.is_some_and(|keys| keys.matches(&needle))
+                || composer.is_some_and(|tag| tag.to_lowercase().contains(&needle))
+                || year.is_some_and(|tag| tag.contains(&needle))
+            {
+                results.tracks.push(index);
+            }
+        }
+        results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_preserves_title_order_and_field_boundaries() {
+        let library = Catalog::fixture(50_000);
+        let hits = library.search("  TRIo 12 ");
+        assert_eq!(hits.artists, ["Trio 12"]);
+        assert_eq!(hits.tracks.len(), 3125);
+        assert!(hits.tracks.windows(2).all(|items| items[0] < items[1]));
+        assert!(library.search("00000trio").tracks.is_empty());
+        assert!(library.search("  ").tracks.is_empty());
+        assert_eq!(library.search("AURORA").tracks.len(), 6250);
+    }
+}
+
+/// Manual playlists retain their order. Smart playlists resolve against the current library.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Playlist {
+    pub name: String,
+    pub tracks: Vec<usize>,
+    pub rule: Option<Rule>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Rule {
+    Favorites,
+    Minimum(u8),
+    Unrated,
+    NeverPlayed,
+    MostPlayed,
+    Recent,
+    Search(String),
+}
+
+impl Playlist {
+    pub fn resolve(
+        &self,
+        saved: &[bool],
+        ratings: &[u8],
+        plays: &[u32],
+        recent: &[usize],
+        search: impl FnOnce(&str) -> Vec<usize>,
+    ) -> Vec<usize> {
+        match &self.rule {
+            None => self.tracks.clone(),
+            Some(Rule::Favorites) => (0..saved.len()).filter(|&i| saved[i]).collect(),
+            Some(Rule::Minimum(score)) => (0..ratings.len())
+                .filter(|&i| ratings[i] >= *score)
+                .collect(),
+            Some(Rule::Unrated) => (0..ratings.len()).filter(|&i| ratings[i] == 0).collect(),
+            Some(Rule::NeverPlayed) => (0..plays.len()).filter(|&i| plays[i] == 0).collect(),
+            Some(Rule::MostPlayed) => {
+                let mut ids: Vec<_> = (0..plays.len()).filter(|&i| plays[i] > 0).collect();
+                ids.sort_by_key(|&i| std::cmp::Reverse(plays[i]));
+                ids
+            }
+            Some(Rule::Recent) => recent.to_vec(),
+            Some(Rule::Search(query)) => search(query),
+        }
+    }
+}
+
+impl Catalog {
+    pub fn rename(&mut self, index: usize, title: String) {
+        let track = &mut self.tracks[index];
+        track.title_key = title.trim().to_lowercase();
+        track.title = title;
+    }
+
+    pub fn possible_duplicates(&self, visible: impl Iterator<Item = usize> + Clone) -> Vec<usize> {
+        visible
+            .clone()
+            .filter(|&i| {
+                visible.clone().any(|j| {
+                    i != j
+                        && self.tracks[j].title_key == self.tracks[i].title_key
+                        && self.artist(i) == self.artist(j)
+                        && duration_ms(i).abs_diff(duration_ms(j)) <= 1000
+                })
+            })
+            .collect()
+    }
+}

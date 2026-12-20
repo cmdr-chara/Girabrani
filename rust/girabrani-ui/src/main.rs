@@ -1,0 +1,36 @@
+fn main() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open"))
+        && let Err(error) = open_files()
+    {
+        eprintln!("Girabrani: {error}");
+        std::process::exit(2);
+    }
+    #[cfg(feature = "capture")]
+    match std::env::args().nth(1).as_deref() {
+        Some("--bench-scroll") => return girabrani_ui::measure_scroll(),
+        Some("--bench-dock") => return girabrani_ui::measure_dock(),
+        _ => {}
+    }
+    girabrani_ui::start();
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn open_files() -> Result<(), String> {
+    let paths: Vec<_> = if girabrani_platform::music::launched_window() {
+        girabrani_platform::music::read_selection(std::io::stdin().lock())
+            .map_err(|e| e.to_string())?
+    } else {
+        std::env::args_os()
+            .skip(2)
+            .map(std::path::PathBuf::from)
+            .collect()
+    };
+    if paths.is_empty() {
+        return Err("usage: girabrani-ui --open <audio files>".into());
+    }
+    girabrani_ui::load_tracks(&paths).map_err(|(index, error)| {
+        girabrani_platform::music::invalid_track(index);
+        format!("{}: {error}", paths[index].display())
+    })
+}

@@ -1,0 +1,473 @@
+//! Bundled artwork and bounded, decoded covers for local media.
+use girabrani_library::Slots;
+use girabrani_themes::Artwork;
+use rune::Pixels;
+use std::sync::{Arc, OnceLock, RwLock};
+
+const TRACKS: usize = girabrani_library::ALBUM.len();
+#[derive(Default)]
+struct Original {
+    thumb: OnceLock<Pixels>,
+    full: OnceLock<Pixels>,
+    local: OnceLock<()>,
+    palette: OnceLock<Artwork>,
+    hero_palette: OnceLock<Artwork>,
+    custom: OnceLock<Cover>,
+    colors: std::sync::Mutex<Option<(Artwork, Artwork)>>,
+}
+
+static ORIGINALS: Slots<Original> = Slots::empty();
+static ARTIST_COVERS: RwLock<Vec<usize>> = RwLock::new(Vec::new());
+type Releases = std::collections::BTreeMap<crate::library::AlbumKey, Arc<[usize]>>;
+static RELEASE_TRACKS: RwLock<Releases> = RwLock::new(Releases::new());
+
+pub(super) fn release_tracks(index: usize) -> Arc<[usize]> {
+    RELEASE_TRACKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&crate::library::album_key(index))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn original(i: usize) -> &'static Original {
+    static STUDIES: Slots<Original> = Slots::empty();
+    if girabrani_library::local_track(i).is_some() {
+        &ORIGINALS[i]
+    } else {
+        &STUDIES[i]
+    }
+}
+
+pub(crate) fn has_local_cover(index: usize) -> bool {
+    original(index).local.get().is_some()
+}
+
+// Each original keeps its own slot. A separate mutable slot holds the user
+// override, so restoring the original never needs a decoder or network request.
+mod overrides {
+    use super::*;
+
+    pub(super) fn slot(i: usize) -> &'static Cover {
+        original(i).custom.get_or_init(|| Cover {
+            full: Pixels::default(),
+            thumb: Pixels::default(),
+        })
+    }
+
+    pub(super) fn colors(i: usize) -> (Artwork, Artwork) {
+        let mut cached = original(i).colors.lock().unwrap_or_else(|e| e.into_inner());
+        *cached.get_or_insert_with(|| {
+            let thumb = &slot(i).thumb;
+            let normal = extract(thumb);
+            (
+                normal,
+                thumb.with_rgba(Artwork::from_image).unwrap_or(normal),
+            )
+        })
+    }
+
+    pub(crate) fn install_cover(i: usize, cover: &Cover) {
+        let target = slot(i);
+        cover
+            .full
+            .with_rgba(|w, h, bytes| target.full.set(w, h, bytes.to_vec()));
+        cover
+            .thumb
+            .with_rgba(|w, h, bytes| target.thumb.set(w, h, bytes.to_vec()));
+        *original(i).colors.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+pub(crate) use overrides::install_cover;
+
+#[cfg(target_os = "android")]
+impl super::State {
+    pub(crate) fn publish_artwork(&self) {
+        // Stable pixel slots let the service encode just the requested track,
+        // independent of the UI thread and of subsequent catalog growth.
+        let sleeves: Vec<_> = (0..girabrani_library::track_count())
+            .map(|i| sleeve(self.cover_id(i)))
+            .collect();
+        girabrani_platform::session_artwork(Arc::new(move |index| {
+            sleeves
+                .get(index)?
+                .with_rgba(|w, h, rgba| rune::image::encode_png_rgba8(w, h, rgba).ok())?
+        }));
+    }
+}
+
+mod landscape;
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> {
+    let mut tracks = Vec::with_capacity(paths.len());
+    for (i, path) in paths.iter().enumerate() {
+        tracks.push(inspect_track(i, path).map_err(|e| (i, e))?);
+    }
+    girabrani_library::start_session(tracks).map_err(|error| (0, error.to_owned()))?;
+    index_covers(&girabrani_library::Catalog::album());
+    Ok(())
+}
+
+pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
+    let mut albums = crate::library::releases(0..girabrani_library::local_count());
+    let mut representatives = vec![0; girabrani_library::local_count()];
+    for ids in albums.values_mut() {
+        crate::library::sort_album(ids);
+        let cover = ids
+            .iter()
+            .copied()
+            .find(|&i| has_local_cover(i))
+            .unwrap_or(ids[0]);
+        for &i in ids.iter() {
+            representatives[i] = cover;
+        }
+    }
+    let mut covers = Vec::new();
+    for (i, cover) in representatives.into_iter().enumerate() {
+        let credit = catalog.artist_index(i);
+        if credit == covers.len() {
+            covers.push(cover);
+        } else if !has_local_cover(covers[credit]) && has_local_cover(cover) {
+            covers[credit] = cover;
+        }
+    }
+    *RELEASE_TRACKS.write().unwrap_or_else(|e| e.into_inner()) = albums
+        .into_iter()
+        .map(|(key, ids)| (key, ids.into()))
+        .collect();
+    *ARTIST_COVERS.write().unwrap_or_else(|e| e.into_inner()) = covers;
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub fn inspect_track(
+    index: usize,
+    path: &std::path::Path,
+) -> Result<girabrani_library::LocalTrack, String> {
+    let (track, original) = prepare_track(index, path)?;
+    install_original(index, original);
+    Ok(track)
+}
+
+pub(super) struct PreparedCover {
+    image: Cover,
+    local: bool,
+}
+
+pub(super) fn prepare_track(
+    index: usize,
+    path: &std::path::Path,
+) -> Result<(girabrani_library::LocalTrack, PreparedCover), String> {
+    let preview = index >= TRACKS;
+    let mut decoded = None;
+    let track =
+        girabrani_audio::inspect_with_cover(path, |bytes| decoded = decode_sized(bytes, preview))
+            .map_err(|error| error.to_string())?;
+    let cover = decoded.or_else(|| folder_cover(path, preview));
+    let local = cover.is_some();
+    let image = cover.unwrap_or_else(|| landscape::fallback(&track, preview));
+    Ok((track, PreparedCover { image, local }))
+}
+
+pub(super) fn install_original(index: usize, cover: PreparedCover) {
+    let slot = &ORIGINALS[index];
+    if cover.local {
+        slot.local.get_or_init(|| ());
+    }
+    slot.full.get_or_init(|| cover.image.full);
+    slot.thumb.get_or_init(|| cover.image.thumb);
+}
+
+// Keep the startup set ready. Beyond it, promote only the playing track,
+// replacing the previous full-size bitmap with its small preview.
+pub(super) fn promote(index: usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WANTED: AtomicUsize = AtomicUsize::new(0);
+    static WORKER: OnceLock<std::sync::mpsc::Sender<()>> = OnceLock::new();
+    if girabrani_library::local_count() <= TRACKS || WANTED.swap(index, Ordering::Relaxed) == index
+    {
+        return;
+    }
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut previous = None;
+            while rx.recv().is_ok() {
+                rx.try_iter().for_each(drop);
+                let i = WANTED.load(Ordering::Relaxed);
+                if let Some(old) = previous.take() {
+                    sleeve(old).with_rgba(|w, h, bytes| large(old).set(w, h, bytes.to_vec()));
+                }
+                if i < TRACKS {
+                    continue;
+                }
+                let Some(track) = girabrani_library::local_track(i) else {
+                    continue;
+                };
+                let mut image = None;
+                if has_local_cover(i) {
+                    let _ = girabrani_audio::inspect_with_cover(&track.path, |bytes| {
+                        image = decode_cover(bytes)
+                    });
+                    image = image.or_else(|| folder_cover(&track.path, false));
+                }
+                let cover = image.unwrap_or_else(|| landscape::fallback(track, false));
+                cover
+                    .full
+                    .with_rgba(|w, h, bytes| large(i).set(w, h, bytes.to_vec()));
+                previous = Some(i);
+            }
+        });
+        tx
+    });
+    let _ = worker.send(());
+}
+
+fn folder_cover(track: &std::path::Path, preview: bool) -> Option<Cover> {
+    use std::io::Read;
+    let folder = track.parent()?.join(".");
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let path = entry.path();
+        let Some(extension) = path.extension() else {
+            continue;
+        };
+        let Some(format) = ["jpg", "jpeg", "png"]
+            .iter()
+            .position(|ext| extension.eq_ignore_ascii_case(ext))
+        else {
+            continue;
+        };
+        let Some(stem) = path.file_stem() else {
+            continue;
+        };
+        let priority = if track
+            .file_stem()
+            .is_some_and(|name| stem.eq_ignore_ascii_case(name))
+        {
+            0
+        } else if let Some(index) = ["cover", "folder", "front", "albumart"]
+            .iter()
+            .position(|name| stem.eq_ignore_ascii_case(name))
+        {
+            index + 1
+        } else {
+            continue;
+        };
+        if path.is_file() {
+            candidates.push((priority, format, path));
+        }
+    }
+    candidates.sort_unstable();
+    candidates.into_iter().find_map(|(_, _, path)| {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        decode_sized(&bytes, preview)
+    })
+}
+
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+#[test]
+fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
+    use std::fs;
+    let folder = std::env::temp_dir().join(format!("girabrani-art-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let track = folder.join("song.flac");
+    let signature = |cover: Cover| {
+        cover
+            .thumb
+            .with_rgba(|_, _, pixels| pixels.to_vec())
+            .unwrap()
+    };
+    let album = include_bytes!("../assets/luce.png");
+    let song = include_bytes!("../assets/vela.png");
+    fs::write(folder.join("Cover.jpg"), b"corrupt").unwrap();
+    fs::write(folder.join("FoLdEr.PNG"), album).unwrap();
+    assert_eq!(
+        signature(folder_cover(&track, false).unwrap()),
+        signature(decode_cover(album).unwrap())
+    );
+    fs::write(folder.join("song.png"), song).unwrap();
+    assert_eq!(
+        signature(folder_cover(&track, false).unwrap()),
+        signature(decode_cover(song).unwrap())
+    );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+pub(crate) struct Cover {
+    pub full: Pixels,
+    pub thumb: Pixels,
+}
+
+pub(crate) fn decode_cover(bytes: &[u8]) -> Option<Cover> {
+    decode_sized(bytes, false)
+}
+
+fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
+    let limits = rune::image::ImageLimits::new()
+        .with_max_encoded_bytes(8 * 1024 * 1024)
+        .with_max_source_side(8192)
+        .with_max_source_pixels(16_777_216)
+        .with_max_source_alloc(96 * 1024 * 1024);
+    let square = |side| {
+        rune::image::raster_rgba_cover(bytes, side, limits)
+            .ok()
+            .map(|rgba| Pixels::from_rgba(side, side, rgba))
+    };
+    Some(Cover {
+        full: square(if preview { 128 } else { 640 })?,
+        thumb: square(128)?,
+    })
+}
+
+fn decode(bytes: &[u8]) -> Pixels {
+    let image = rune::image::png_rgba8(bytes).expect("valid bundled artwork");
+    Pixels::from_rgba(image.width(), image.height(), image.into_raw())
+}
+
+pub fn portrait(credit: usize) -> &'static Pixels {
+    if let Some(&i) = ARTIST_COVERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(credit)
+    {
+        return large(i);
+    }
+    const IMAGES: [&[u8]; 4] = [
+        include_bytes!("../assets/luce.png"),
+        include_bytes!("../assets/echo-park.png"),
+        include_bytes!("../assets/tidal-lines.png"),
+        include_bytes!("../assets/vela.png"),
+    ];
+    static PORTRAITS: [OnceLock<Pixels>; IMAGES.len()] = [const { OnceLock::new() }; IMAGES.len()];
+    let index = credit % IMAGES.len();
+    PORTRAITS[index].get_or_init(|| decode(IMAGES[index]))
+}
+
+fn extract(pixels: &Pixels) -> Artwork {
+    pixels
+        .with_rgba(|_, _, bytes| Artwork::from_rgba(bytes))
+        .unwrap_or_else(|| Artwork::from_rgba(&[]))
+}
+
+pub fn palette(index: usize) -> Artwork {
+    if index >= girabrani_library::track_count() {
+        return overrides::colors(index - girabrani_library::track_count()).0;
+    }
+    *original(index)
+        .palette
+        .get_or_init(|| extract(sleeve(index)))
+}
+
+pub fn hero_palette(index: usize) -> Artwork {
+    if index >= girabrani_library::track_count() {
+        return overrides::colors(index - girabrani_library::track_count()).1;
+    }
+    *original(index).hero_palette.get_or_init(|| {
+        sleeve(index)
+            .with_rgba(Artwork::from_image)
+            .unwrap_or_else(|| palette(index))
+    })
+}
+
+pub fn portrait_palette(credit: usize) -> Artwork {
+    if let Some(&i) = ARTIST_COVERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(credit)
+    {
+        return palette(i);
+    }
+    static PALETTES: [OnceLock<Artwork>; 4] = [const { OnceLock::new() }; 4];
+    *PALETTES[credit % PALETTES.len()].get_or_init(|| extract(portrait(credit)))
+}
+
+pub fn sleeve(index: usize) -> &'static Pixels {
+    if index >= girabrani_library::track_count() {
+        return &overrides::slot(index - girabrani_library::track_count()).thumb;
+    }
+    const THUMBNAILS: [&[u8]; TRACKS] = [
+        include_bytes!("../assets/apertura-thumb.png"),
+        include_bytes!("../assets/blue-hour-thumb.png"),
+        include_bytes!("../assets/cenere-thumb.png"),
+        include_bytes!("../assets/dune-thumb.png"),
+        include_bytes!("../assets/estate-thumb.png"),
+        include_bytes!("../assets/faro-thumb.png"),
+        include_bytes!("../assets/glass-harbor-thumb.png"),
+        include_bytes!("../assets/halo-thumb.png"),
+    ];
+    original(index)
+        .thumb
+        .get_or_init(|| decode(THUMBNAILS[index]))
+}
+
+pub fn large(index: usize) -> &'static Pixels {
+    if index >= girabrani_library::track_count() {
+        return &overrides::slot(index - girabrani_library::track_count()).full;
+    }
+    const COVERS: [&[u8]; TRACKS] = [
+        include_bytes!("../assets/apertura.png"),
+        include_bytes!("../assets/blue-hour.png"),
+        include_bytes!("../assets/cenere.png"),
+        include_bytes!("../assets/dune.png"),
+        include_bytes!("../assets/estate.png"),
+        include_bytes!("../assets/faro.png"),
+        include_bytes!("../assets/glass-harbor.png"),
+        include_bytes!("../assets/halo.png"),
+    ];
+    original(index).full.get_or_init(|| decode(COVERS[index]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use girabrani_themes::Style;
+
+    fn luminance(rgb: u32) -> f32 {
+        let linear = |shift: u32| {
+            let channel = ((rgb >> shift) & 255) as f32 / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    }
+
+    #[test]
+    fn album_text_contrasts_with_player_gradients() {
+        for i in 0..TRACKS {
+            for dark in [false, true] {
+                let colors = Style::Liquid.sheet_colors(hero_palette(i), dark, true);
+                let bg = luminance(colors.base);
+                let fg = luminance(colors.primary);
+                assert!((bg.max(fg) + 0.05) / (bg.min(fg) + 0.05) >= 7., "track {i}");
+            }
+            for style in [Style::Liquid, Style::Material, Style::Miuix] {
+                for dark in [false, true] {
+                    let colors = style.player_colors(palette(i), dark);
+                    let lights = style.player_lights(palette(i), dark);
+                    for bg in [colors.base, colors.top]
+                        .into_iter()
+                        .chain(lights)
+                        .map(luminance)
+                    {
+                        for fg in [colors.primary, colors.secondary, colors.accent].map(luminance) {
+                            let ratio = (bg.max(fg) + 0.05) / (bg.min(fg) + 0.05);
+                            assert!(
+                                ratio >= 4.5,
+                                "track {i}, {style:?}, dark={dark}, ratio={ratio}, bg={bg}, fg={fg}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

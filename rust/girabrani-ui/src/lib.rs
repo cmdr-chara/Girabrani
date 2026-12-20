@@ -1,0 +1,2284 @@
+//! Standalone workload. No production storage, permissions or playback session.
+#![forbid(unsafe_code)]
+
+mod art;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use art::{inspect_track, load_tracks};
+#[cfg(feature = "capture")]
+mod capture;
+#[cfg(feature = "capture")]
+pub use capture::measure_dock;
+mod controls;
+mod desktop;
+mod lens;
+mod library;
+mod look;
+mod lyrics;
+mod navigation;
+mod pages;
+mod player;
+mod search;
+mod settings;
+mod strings;
+mod welcome;
+
+use girabrani_library::Catalog;
+use girabrani_platform::{Output, Status};
+use girabrani_themes::Style;
+use navigation::Tab;
+use rune::{App, AppSpec, Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text};
+
+/// Per-track UI data shares the stable ID space of the active catalog.
+#[derive(Clone)]
+struct PerTrack<T>(Vec<T>);
+
+#[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+impl<T: Default> PerTrack<T> {
+    fn grow(&mut self) {
+        self.0
+            .resize_with(girabrani_library::track_count(), T::default);
+    }
+}
+
+impl<T: Default> Default for PerTrack<T> {
+    fn default() -> Self {
+        Self(
+            (0..girabrani_library::track_count())
+                .map(|_| T::default())
+                .collect(),
+        )
+    }
+}
+
+impl<T> std::ops::Deref for PerTrack<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for PerTrack<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
+
+#[derive(Default)]
+struct State {
+    #[cfg(feature = "capture")]
+    list_only: bool,
+    #[cfg(feature = "capture")]
+    baseline: bool,
+    pages: pages::Pages,
+    queue: Vec<usize>,
+    additions: Vec<usize>,
+    resume: crate::PerTrack<u32>,
+    before_shuffle: Option<Vec<usize>>,
+    repeat: girabrani_core::Repeat,
+    catalog: Catalog,
+    query: rune::TextEdit,
+    search_query: rune::TextEdit,
+    search_filter: search::Filter,
+    tab: Tab,
+    scroll_positions: [f32; 3],
+    dock_preview: Option<navigation::DockDrag>,
+    metal_motion: look::metal::Motion,
+    swipe_offset: f32,
+    benchmark: bool,
+    style: Style,
+    settings: settings::Settings,
+    #[cfg(target_os = "android")]
+    bar_scheme: rune::ColorScheme,
+    welcome: Option<welcome::Step>,
+    welcome_track: Option<usize>,
+    selected: usize,
+    output: Option<Output>,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    system_device: Option<String>,
+    status: Status,
+    player: player::Player,
+    lyrics: crate::PerTrack<lyrics::TrackLyrics>,
+    handle: Option<rune::AppHandle<State>>,
+    favorites: crate::PerTrack<bool>,
+    ratings: crate::PerTrack<u8>,
+    favorites_only: bool,
+    collection: library::Page,
+    album_scrolled: bool,
+    desktop_lyrics: bool,
+    desktop_queue_offset: f64,
+    desktop_verse: Option<lyrics::ScrollPosition>,
+    history: Vec<library::Visit>,
+    order: girabrani_library::Sort,
+    recently_played: Vec<usize>,
+    play_counts: crate::PerTrack<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    center_lyrics: bool,
+    lyric_style: usize,
+    style: Style,
+    background: Color,
+    player_glass: bool,
+    metal: bool,
+    dark: bool,
+    scale: f32,
+    primary: Color,
+    secondary: Color,
+    accent: Color,
+    height: f32,
+}
+
+fn label(value: &str, size: f32, weight: f32, color: Color) -> El {
+    text(value)
+        .font(TextStyle::new(size, weight))
+        .color(color)
+        .truncate()
+}
+
+fn cover(id: u32, radius: f32) -> El {
+    const TINTS: [(u32, u32); 6] = [
+        (0xffac83, 0x8d326e),
+        (0x82dccf, 0x1a4a76),
+        (0xafa1fe, 0x45316b),
+        (0xffce6a, 0xeb5959),
+        (0x82c0ff, 0x594ac0),
+        (0xf386a6, 0x8d2354),
+    ];
+    let (start, end) = TINTS[(id / 8 + id) as usize % TINTS.len()];
+    el().size(48.0, 48.0)
+        .radius(radius)
+        .gradient(Color::srgb(start), Color::srgb(end))
+        .center()
+        .child(
+            el().size(30.0, 30.0)
+                .radius(15.0)
+                .fill(Color::BLACK.alpha(0.56))
+                .center()
+                .child(el().size(11.0, 11.0).radius(5.5).fill(Color::srgb(start))),
+        )
+}
+
+fn artwork(s: &State, index: usize, layout: Layout) -> El {
+    let radius = layout.style.tokens(layout.dark).cover_radius;
+    if s.benchmark {
+        cover(s.catalog.tracks()[index].id, radius)
+    } else {
+        el().size(48.0, 48.0)
+            .radius(radius)
+            .pixels(art::sleeve(s.cover_id(index)))
+    }
+}
+
+fn track_row(s: &State, index: usize, layout: Layout) -> El {
+    let track = &s.catalog.tracks()[index];
+    let artist = s.track_credit(index);
+    let selected = index == s.selected && (s.benchmark || s.player.has_session);
+    let tint = if selected {
+        layout.accent
+    } else {
+        layout.primary
+    };
+    let line = |value: &str, size: f32, weight: f32, color: Color| {
+        if s.benchmark {
+            label(value, size * layout.scale, weight, color)
+        } else {
+            layout.preference_label(value, size, weight, color)
+        }
+    };
+    let caption = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(line(&track.title, 16., 600., tint))
+        .child(line(&artist, 13., 450., layout.secondary));
+    let item = if s.benchmark {
+        row().h(layout.height)
+    } else {
+        row()
+            .min_h(layout.height)
+            .py(6.)
+            .press_fill(layout.primary.alpha(0.08))
+    };
+    item.w_full()
+        .gap(14.0)
+        .px(12.0)
+        .center_y()
+        .radius(16.0)
+        .fill(
+            layout
+                .accent
+                .alpha(if selected && s.benchmark { 0.10 } else { 0.0 }),
+        )
+        .role("button")
+        .a11y_selected(selected)
+        .label(format!("{}, {}", track.title, artist))
+        .focusable(true)
+        .on_press(move |s: &mut State| {
+            if !s.benchmark {
+                if s.tab == Tab::Search
+                    && !s.settings.open
+                    && !s.player.open
+                    && s.pages.current().is_none()
+                {
+                    s.remember_search();
+                    let results = s.matching_tracks(&s.search_query.text);
+                    s.select_track(index, Some(results));
+                    return;
+                }
+                if s.player.open {
+                    s.request(index, !s.settings.pause_on_select);
+                } else {
+                    s.select_track(index, None);
+                }
+                return;
+            }
+            s.selected = index;
+        })
+        .child(artwork(s, index, layout))
+        .child(caption)
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if s.settings.reduce_motion {
+        cx.reduced_motion(true);
+    }
+    #[cfg(feature = "capture")]
+    capture::apply_motion_preference(cx);
+    s.metal_motion.provide(s, cx)
+}
+
+fn content(s: &State, cx: &mut Cx<State>) -> El {
+    let [top, right, bottom, left] = cx.safe_area();
+    let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
+    let scale = s.settings.scale(cx.system_text_scale());
+    let tokens = s.style.tokens(dark);
+    let italian = match s.settings.language {
+        1 => true,
+        2 => false,
+        _ => cx.locale().is_some_and(|tag| tag.starts_with("it")),
+    };
+    let strings = if italian { &strings::IT } else { &strings::EN };
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    if s.catalog.tracks().is_empty() {
+        return el()
+            .w_full()
+            .h_full()
+            .fill(Color::srgb(tokens.background))
+            .center()
+            .child(label(
+                strings.loading,
+                16. * scale,
+                500.,
+                Color::srgb(tokens.accent),
+            ));
+    }
+    let layout = Layout {
+        center_lyrics: s.settings.center_lyrics,
+        lyric_style: s.settings.lyric_style,
+        style: s.style,
+        background: Color::srgb(tokens.background),
+        player_glass: false,
+        metal: s.settings.metal && s.style.offers_finish(),
+        dark,
+        scale,
+        primary: Color::srgb(if dark { 0xf9f7fc } else { 0x211f29 }),
+        secondary: Color::srgb(if dark { 0xc1bccb } else { 0x615d6c }),
+        accent: Color::srgb(tokens.accent),
+        height: 68.0 + 42.0 * (scale - 1.0),
+    };
+    if let Some(step) = s.welcome {
+        return welcome::page(step, s, cx, layout, strings);
+    }
+    let searching = s.tab == Tab::Search;
+    let home = !s.benchmark && s.tab == Tab::Home;
+    let overview = !s.benchmark && s.tab == Tab::Library && s.collection == library::Page::Overview;
+    let landing = home || overview;
+    let home_layout = layout.home_palette();
+    let in_library = !s.benchmark && s.tab == Tab::Library;
+    let available = cx.window_width() - left - right;
+    let desktop = !s.benchmark && !s.settings.open && available >= 1080. * scale.max(1.);
+    let album_artist = in_library && matches!(s.collection, library::Page::AlbumArtist(_));
+    let album = in_library && (s.collection == library::Page::Album || album_artist);
+    // Keep a desktop album filter editable if the window narrows with a query.
+    let mobile_library = in_library && !desktop && s.query.text.is_empty() && !s.favorites_only;
+    let mobile_artist = mobile_library && matches!(s.collection, library::Page::Artist(_));
+    let mobile_album = mobile_artist
+        || (album
+            && (mobile_library || album_artist)
+            && s.query.text.is_empty()
+            && !s.favorites_only);
+    let artwork = match (mobile_artist, s.settings.artist_page) {
+        (true, settings::ArtistPage::AlbumCover) => settings::ArtworkStyle::Square,
+        (true, _) => settings::ArtworkStyle::FullBleed,
+        _ => s.settings.artwork,
+    };
+    let spotlight = if in_library
+        && s.settings.artist_page == settings::ArtistPage::Spotlight
+        && let library::Page::Artist(name) = s.collection
+    {
+        s.catalog.artists().position(|artist| artist == name)
+    } else {
+        None
+    };
+    let page_layout = if landing {
+        home_layout
+    } else if let Some(credit) = spotlight {
+        layout.artist_palette(credit)
+    } else if mobile_album {
+        layout.mobile_album_palette(s.collection.cover(s), artwork)
+    } else if album {
+        layout.album_palette(s.album_cover())
+    } else {
+        layout
+    };
+    let background = if landing && !s.settings.open {
+        home_layout.home_background()
+    } else if let Some(credit) = spotlight {
+        page_layout.artist_background(credit)
+    } else if mobile_album && !s.settings.open {
+        page_layout.background
+    } else if !s.benchmark && !s.settings.open {
+        layout.media_background()
+    } else {
+        Color::srgb(tokens.background)
+    };
+    let margin = if desktop {
+        (available * 0.22).min(310. * scale.max(1.))
+    } else {
+        ((cx.window_width() - 760.0) / 2.0).max(0.0)
+    };
+    let mut page = col()
+        .w_full()
+        .h_full()
+        .pt(if mobile_album { 0. } else { top + 12.0 })
+        .pb(bottom + 12.0)
+        .pl(left + margin)
+        .pr(right + margin)
+        .fill(background);
+    if desktop && album && !mobile_album {
+        page = page_layout.album_wash(page, s.album_cover());
+    }
+    let count = s.catalog.tracks().len();
+    if count == 0 {
+        return page
+            .center()
+            .child(label(strings.loading, 18.0 * scale, 500.0, layout.primary));
+    };
+    let nested = in_library && s.collection != library::Page::Overview;
+    let compact_toolbar = album || spotlight.is_some();
+    let name = if in_library {
+        s.collection.title(strings)
+    } else {
+        s.tab.title(strings)
+    };
+    let title = if landing {
+        home_layout.home_page_title(name)
+    } else {
+        text(name)
+            .font(layout.page_font(nested))
+            .color(layout.primary)
+            .wrap_anywhere()
+    };
+    let width = cx.window_width() - left - right - 2.0 * margin;
+    let switch = if desktop && !nested {
+        el().inert()
+    } else if !s.benchmark && !nested {
+        layout.settings_button(
+            el().key("settings")
+                .role("button")
+                .focusable(true)
+                .label(strings.settings)
+                .on_press(settings::show_overview),
+        )
+    } else {
+        let switch = row()
+            .key("style")
+            .h(48.0)
+            .center()
+            .radius(24.0 * scale)
+            .role("button")
+            .label(format!("{}, {}", strings.switch, tokens.name))
+            .focusable(true)
+            .fill(layout.accent.alpha(0.10))
+            .on_press(|s: &mut State| s.change_style(s.style.next()));
+        if s.benchmark && width >= 370.0 * scale {
+            switch
+                .px(14.0)
+                .child(label(tokens.name, 14.0 * scale, 600.0, layout.accent))
+        } else {
+            layout.action(switch, &player::THEME)
+        }
+    };
+    let stacked = width < 100.0 + 135.0 * scale || (nested && width < 420.0 * scale);
+    let header = if stacked {
+        col().gap(6.0)
+    } else {
+        row().center_y().justify_between()
+    };
+    let query = if searching { &s.search_query } else { &s.query };
+    let result_count = s.benchmark.then_some(count);
+    let list = if s.benchmark {
+        let list = col()
+            .key("tracks")
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                layout.height,
+                |s: &State, i| s.catalog.tracks()[i].key.as_str().into(),
+                move |s: &State, i| track_row(s, i, layout),
+            )
+            .virtual_rows_version(count);
+        #[cfg(feature = "capture")]
+        let baseline = s.baseline;
+        #[cfg(not(feature = "capture"))]
+        let baseline = false;
+        if baseline {
+            list
+        } else {
+            list.virtual_overscan(0.5, 0.25)
+        }
+    } else if s.tab == Tab::Home {
+        navigation::home(s, home_layout, strings, width)
+    } else if searching && query.text.trim().is_empty() {
+        navigation::artists(s, layout, strings, width)
+    } else if mobile_artist && spotlight.is_some() {
+        library::artist_detail(s, page_layout, strings, width)
+    } else if mobile_album {
+        library::collection_detail(s, page_layout, strings, width)
+    } else {
+        library::content(s, page_layout, strings, width, desktop, cx)
+    };
+    let mut list = col()
+        .key("results")
+        .w_full()
+        .px(if mobile_album { 0. } else { 10. })
+        .pb(8.0)
+        .child(list);
+    let mut viewport = col()
+        .key("viewport")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    #[cfg(feature = "capture")]
+    if s.list_only {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(Color::srgb(tokens.background))
+            .child(viewport.child(list));
+    }
+    let mut heading = col().gap(3.0).min_w(0.0).child(title);
+    if let Some(total) = result_count {
+        heading = heading.child(label(
+            &total.to_string(),
+            14.0 * scale,
+            500.0,
+            layout.secondary,
+        ));
+    }
+    let heading = if nested {
+        row()
+            .center_y()
+            .gap(10.0)
+            .child(layout.back_button(strings).on_press(library::Page::back))
+            .child(heading.grow(1.0))
+    } else {
+        heading
+    };
+    let split_tools = compact_toolbar && !mobile_album && width < 235. + 82. * scale;
+    let video = || {
+        if s.pages.current().is_none() {
+            pages::motion::layer(s, cx)
+        } else {
+            el().absolute(0., 0.).inert()
+        }
+    };
+    let (mut heading, search_switch) = if mobile_artist && let Some(credit) = spotlight {
+        (
+            page_layout.artist_banner(
+                credit,
+                name,
+                [width, cx.window_height()],
+                top,
+                video(),
+                pages::motion::centered(s),
+            ),
+            None,
+        )
+    } else if mobile_album {
+        (
+            page_layout.album_banner(
+                s.collection.cover(s),
+                artwork,
+                [width, cx.window_height()],
+                top,
+                strings.covers,
+                video(),
+            ),
+            None,
+        )
+    } else if mobile_library && nested {
+        (
+            layout.preferences_header(
+                name,
+                layout.back_button(strings).on_press(library::Page::back),
+                true,
+            ),
+            None,
+        )
+    } else if landing {
+        let mut actions = row().gap(8.).center_y();
+        if home && s.library_ids().next().is_some() {
+            let shuffle = el()
+                .key("shuffle-all")
+                .role("button")
+                .focusable(true)
+                .label(strings.shuffle_all)
+                .on_press(State::shuffle_library);
+            actions = actions.child(home_layout.action(shuffle, &look::SHUFFLE));
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if overview {
+            let open = el()
+                .key("open-music")
+                .role("button")
+                .focusable(true)
+                .label(strings.open_music)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(pages::Route::ImportMusic, tx));
+            actions = actions.child(home_layout.action(open, &pages::FOLDER));
+        }
+        (
+            home_layout.home_heading(heading, actions.child(switch), width),
+            None,
+        )
+    } else if split_tools {
+        let actions = row()
+            .w_full()
+            .px(16.)
+            .pb(8.)
+            .center_y()
+            .child(layout.back_button(strings).on_press(library::Page::back))
+            .child(el().grow(1.))
+            .child(switch);
+        (actions, None)
+    } else if compact_toolbar {
+        (el().h(0.), Some(switch))
+    } else if !s.benchmark && !nested && (searching || !stacked) {
+        layout.media_heading(heading, switch, name, searching)
+    } else {
+        (
+            header
+                .key("heading")
+                .w_full()
+                .px(18.)
+                .pb(12.)
+                .child(heading)
+                .child(switch),
+            None,
+        )
+    };
+    if !s.benchmark
+        && !mobile_album
+        && !mobile_library
+        && s.tab != Tab::Home
+        && !(in_library && matches!(s.collection, library::Page::Artists | library::Page::Albums))
+    {
+        let mut tools = row().center_y().gap(6.0).w_full().px(16.0).pb(12.0);
+        if compact_toolbar && !split_tools {
+            tools = tools.child(layout.back_button(strings).on_press(library::Page::back));
+        }
+        {
+            let field = rune::text_input(query, layout.search_font())
+                .key("search")
+                .label(if searching {
+                    strings.search_short
+                } else {
+                    strings.search
+                })
+                .single_line()
+                .color(layout.primary)
+                .placeholder(
+                    if compact_toolbar || width < 160.0 + 216.0 * scale {
+                        strings.search_short
+                    } else {
+                        strings.search
+                    },
+                    layout.secondary,
+                )
+                .on_edit(move |s: &mut State| {
+                    if searching {
+                        s.search_filter = search::Filter::All;
+                        &mut s.search_query
+                    } else {
+                        &mut s.query
+                    }
+                });
+            let field = field.on_submit(move |s: &mut State, tx: &mut rune::Tx| {
+                if searching {
+                    s.remember_search();
+                }
+                tx.blur();
+                tx.scroll_to_instant("viewport", 0., 0.);
+            });
+            let mut field = layout.search_field(field).grow(1.0).min_w(0.0);
+            if searching && !query.text.is_empty() {
+                let clear = el()
+                    .key("clear-search")
+                    .role("button")
+                    .label(strings.clear_search)
+                    .focusable(true)
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        s.search_query = rune::TextEdit::default();
+                        s.search_filter = search::Filter::All;
+                        tx.scroll_to_instant("viewport", 0., 0.);
+                        tx.focus("search", false);
+                    });
+                field = layout.clearable_search(field, clear);
+            }
+            tools = tools.child(field);
+        }
+        if !searching
+            && s.collection != library::Page::Favorites
+            && (!overview || !query.text.trim().is_empty() || s.favorites_only)
+        {
+            let filter = player::favorite(
+                "favorites",
+                strings.favorites,
+                s.favorites_only,
+                page_layout,
+            )
+            .on_press(|s: &mut State| s.favorites_only = !s.favorites_only);
+            tools = tools.child(filter);
+        }
+        if let Some(button) = search_switch {
+            tools = tools.child(button);
+        }
+        heading = col().key("tools").w_full().child(heading).child(tools);
+    }
+    // Let the header scroll away when it would crowd out the list and dock.
+    if !s.benchmark && (nested || cx.window_height() - top - bottom < 210.0 + 265.0 * scale) {
+        viewport = viewport.child(heading);
+    } else {
+        page = page.child(heading);
+    }
+    if s.benchmark {
+        return page.child(viewport.child(list));
+    }
+    s.schedule_progress(cx, desktop && s.desktop_lyrics && !s.player.open);
+    let browser = s
+        .pages
+        .current()
+        .filter(|route| route.shows_dock() && !desktop && !s.settings.open);
+    let dock_layout = if let Some(route) = browser {
+        route.palette(s, layout)
+    } else if s.settings.open {
+        layout
+    } else {
+        page_layout
+    };
+    let mut dock = navigation::DockLayout::new(cx, dock_layout, width, &s.settings);
+    if desktop {
+        dock.tab_height = 0.;
+    }
+    let idle_home = home && !desktop && !s.player.has_session && !s.player.open;
+    if idle_home {
+        dock.mini_height = 0.;
+        // Fade into the glass, but let the last action scroll clear of the dock.
+        viewport = viewport.scroll_edge_fade(52.);
+        list = list.pb(40.);
+    } else if desktop || overview || spotlight.is_some() || searching {
+        viewport = viewport.scroll_edge_fade(16.);
+    } else if home {
+        viewport = viewport.scroll_edge_fade(28.);
+    }
+    let clearance = if bottom > 0.0 || ((mobile_album || browser.is_some()) && dock.stacked) {
+        8.0
+    } else if desktop {
+        16.
+    } else {
+        28.0
+    };
+    let reserved = dock.height() + clearance;
+    let travel = (cx.window_height() - bottom - reserved).max(1.0);
+    let progress = s.player.progress(cx, dock.motion == rune::Spring::NONE);
+    if layout.metal || s.settings.previews_metal() {
+        // Freeze reflections during the handoff, then resume on the visible
+        // controls with the same phase as the mini-player.
+        let settled = if s.player.open {
+            progress == 1. && s.pages.current().is_none()
+        } else {
+            progress == 0.
+        };
+        s.metal_motion
+            .update(cx, dock.motion != rune::Spring::NONE && settled);
+    }
+    let bar = dock.draw(s, strings, travel, progress).pin(
+        Some(left + margin),
+        None,
+        None,
+        Some(bottom + clearance),
+    );
+    // Let the lens sample the scrolling page. Keep the same end position so
+    // the final row can still scroll fully above the floating controls.
+    // With two rows of transport controls, keep enlarged track labels
+    // entirely inside the scroll viewport above the player.
+    let keyboard = if searching && !s.settings.open && s.pages.current().is_none() {
+        cx.keyboard_inset()
+    } else {
+        0.
+    };
+    let inset = if keyboard > bottom + reserved {
+        // The native host draws edge to edge, including behind the IME.
+        // Leave the last result reachable without dismissing the keyboard.
+        keyboard - bottom + 8.
+    } else if (mobile_album || mobile_library) && dock.stacked {
+        reserved + 8.
+    } else if dock.liquid_glass() {
+        list = list.pb(reserved + 16.);
+        // Start the blur just above the mini-player so the next row's
+        // timestamps do not compete with the transport buttons.
+        viewport = dock.fade_under_dock(viewport, reserved);
+        0.
+    } else {
+        reserved + if idle_home { -24. } else { 8. }
+    };
+    if mobile_album && !mobile_artist {
+        let threshold = width.min(cx.window_height() * 0.4) / scale.max(1.);
+        viewport = library::watch_banner(viewport, false, threshold);
+    }
+    // Swap the header and rows as one surface. Only the matched sleeve should
+    // survive the route change, never the outgoing search results.
+    page = page
+        .key(if album {
+            "album-page"
+        } else if nested {
+            "collection-page"
+        } else {
+            "main-page"
+        })
+        .mount_whole()
+        .transition(rune::Transition::none())
+        .pb(bottom + inset);
+    let mut root = el()
+        .w_full()
+        .h_full()
+        .child(page.child(viewport.child(list)));
+    if mobile_album {
+        // Keep system icons readable as both the cover and tracks scroll behind them.
+        root = page_layout.shade_status_bar(root, top);
+        if s.album_scrolled && !mobile_artist {
+            let tracks = s
+                .library_ids()
+                .filter(|&i| match s.collection {
+                    library::Page::AlbumArtist(artist) => library::album_artist(s, i) == artist,
+                    _ => true,
+                })
+                .collect();
+            root = root.child(
+                library::compact_header(s, page_layout, strings, name, tracks, width)
+                    .absolute(left + margin, top),
+            );
+        }
+        root = root.child(
+            page_layout
+                .album_back(strings)
+                .absolute(left + margin + 8., top + 4.)
+                .on_press(library::Page::back),
+        );
+        if mobile_artist && spotlight.is_some() {
+            root = root.child(library::artist_tools(s, page_layout, strings).pin(
+                None,
+                Some(top + 4.),
+                Some(right + margin + 8.),
+                None,
+            ));
+        } else if !s.album_scrolled || mobile_artist {
+            root = root.child(pages::motion::button(page_layout, strings).pin(
+                None,
+                Some(top + 4.),
+                Some(right + margin + 8.),
+                None,
+            ));
+        }
+    }
+    if desktop {
+        root = root
+            .child(desktop::sidebar(s, page_layout, strings).w(margin).pin(
+                Some(left),
+                Some(top),
+                None,
+                Some(bottom),
+            ))
+            .child(
+                desktop::panel(
+                    s,
+                    page_layout,
+                    strings,
+                    margin,
+                    cx.window_height() - top - bottom,
+                    s.lyric_effects(cx),
+                    progress > 0. || s.player.open,
+                )
+                .w(margin)
+                .pin(None, Some(top), Some(right), Some(bottom)),
+            );
+    }
+    if let Some(route) = browser {
+        let panel = pages::page(
+            s,
+            route,
+            cx,
+            dock_layout,
+            strings,
+            width,
+            Some((dock, reserved)),
+        )
+        .child(bar);
+        root = root.child(panel);
+    } else if s.settings.open {
+        let prefs = settings::page(s, cx, layout, strings, width, reserved).child(bar);
+        root = root.child(prefs);
+    } else {
+        root = root.child(bar);
+    }
+    let root = if s.player.open || progress > 0.0 {
+        root.child(player::sheet(s, cx, dock, strings, travel, progress))
+    } else if nested && browser.is_none() && !s.settings.open {
+        root.on_escape(library::Page::back)
+            .on_back_gesture(|s: &mut State, event, tx| {
+                if event == rune::BackGestureEvent::Committed {
+                    library::Page::back(s, tx);
+                }
+                true
+            })
+    } else {
+        root
+    };
+    let root = if let Some(route) = s.pages.current().filter(|_| browser.is_none()) {
+        root.child(pages::page(
+            s,
+            route,
+            cx,
+            route.palette(s, layout),
+            strings,
+            available.min(760.),
+            None,
+        ))
+    } else {
+        root
+    };
+    settings::with_picker(root, s, cx, layout, strings, width)
+}
+
+fn album_scene(s: &mut State, style: Style) {
+    s.catalog = Catalog::album();
+    s.style = style;
+    s.settings.detached_search = true;
+    // Offscreen snapshots run scene setup but skip the native on_ready callback.
+    #[cfg(feature = "capture")]
+    if let Ok(route) = std::env::var("GIRABRANI_PAGE") {
+        capture::preview(s, &route);
+        if let Some(path) = std::env::var_os("GIRABRANI_CLIP") {
+            pages::motion::preview(s, std::path::Path::new(&path));
+        }
+    }
+}
+
+fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
+    // Android's system bars otherwise follow the OS even when the app
+    // overrides its theme. The intro and immersive player have dark headers.
+    #[cfg(target_os = "android")]
+    {
+        use rune::ColorScheme;
+        let immersive = s.player.open && s.pages.current().is_none() && s.player.dark_header.get();
+        let scheme = if s.welcome == Some(welcome::Step::Intro) || immersive {
+            ColorScheme::Dark
+        } else {
+            match s.settings.dark {
+                Some(true) => ColorScheme::Dark,
+                Some(false) => ColorScheme::Light,
+                None => ColorScheme::System,
+            }
+        };
+        if s.bar_scheme != scheme {
+            s.bar_scheme = scheme;
+            tx.set_color_scheme(scheme);
+        }
+    }
+    s.checkpoint();
+    // Native Rune snaps clock-driven scroll requests unless the frame opts into motion
+    // before layout. The lyrics list issues a request only when the cue changes.
+    if s.following_lyrics() {
+        tx.animated();
+    }
+    look::metal::Motion::poll(s, now, tx)
+}
+
+pub fn start() {
+    #[cfg(feature = "capture")]
+    let started = std::time::Instant::now();
+    let spec = AppSpec::<State> {
+        poll: Some(poll),
+        min_size: Some((320.0, 440.0)),
+        scenes: &[
+            #[cfg(feature = "capture")]
+            ("appearance", |s| {
+                settings::Settings::appearance_scene(s, Style::Liquid)
+            }),
+            #[cfg(feature = "capture")]
+            ("appearance-material", |s| {
+                settings::Settings::appearance_scene(s, Style::Material)
+            }),
+            #[cfg(feature = "capture")]
+            ("appearance-miuix", |s| {
+                settings::Settings::appearance_scene(s, Style::Miuix)
+            }),
+            #[cfg(feature = "capture")]
+            ("settings", |s| {
+                s.catalog = Catalog::album();
+                s.settings.open = true;
+            }),
+            #[cfg(feature = "capture")]
+            ("settings-material", |s| {
+                s.catalog = Catalog::album();
+                s.settings.open = true;
+                s.style = Style::Material;
+            }),
+            #[cfg(feature = "capture")]
+            ("settings-miuix", |s| {
+                s.catalog = Catalog::album();
+                s.settings.open = true;
+                s.style = Style::Miuix;
+            }),
+            #[cfg(feature = "capture")]
+            ("home", |s| {
+                s.catalog = Catalog::album();
+                s.tab = Tab::Home;
+            }),
+            #[cfg(feature = "capture")]
+            ("home-material", |s| {
+                s.catalog = Catalog::album();
+                s.tab = Tab::Home;
+                s.style = Style::Material;
+            }),
+            #[cfg(feature = "capture")]
+            ("home-miuix", |s| {
+                s.catalog = Catalog::album();
+                s.tab = Tab::Home;
+                s.style = Style::Miuix;
+            }),
+            ("liquid", |s| album_scene(s, Style::Liquid)),
+            ("material", |s| album_scene(s, Style::Material)),
+            ("miuix", |s| album_scene(s, Style::Miuix)),
+            #[cfg(feature = "capture")]
+            ("lyrics", |s| s.lyrics_scene(Style::Liquid)),
+            #[cfg(feature = "capture")]
+            ("lyrics-material", |s| s.lyrics_scene(Style::Material)),
+            #[cfg(feature = "capture")]
+            ("lyrics-miuix", |s| s.lyrics_scene(Style::Miuix)),
+            #[cfg(feature = "capture")]
+            ("halfway", |s| {
+                s.catalog = Catalog::album();
+                s.sync_playback(0, Status::Paused, 8000);
+            }),
+            #[cfg(feature = "capture")]
+            ("player", |s| {
+                s.catalog = Catalog::album();
+                s.player.open = true;
+            }),
+            #[cfg(feature = "capture")]
+            ("player-material", |s| {
+                s.catalog = Catalog::album();
+                s.style = Style::Material;
+                s.player.open = true;
+            }),
+            #[cfg(feature = "capture")]
+            ("player-miuix", |s| {
+                s.catalog = Catalog::album();
+                s.style = Style::Miuix;
+                s.player.open = true;
+            }),
+        ],
+        ..AppSpec::new("Girabrani", (430.0, 840.0), initial_state, view)
+    };
+    let app = App::new(spec)
+        .on_frame_drawn(look::metal::Motion::observe_scroll)
+        .effect_compositor(lens::Glass::default())
+        .chrome(rune::Chrome {
+            full_size_content: false,
+            ..rune::Chrome::DEFAULT
+        });
+    #[cfg(feature = "capture")]
+    let app = capture::instrument(app, started);
+    let handle = app.handle();
+    app.on_ready(move |_| {
+        let worker = handle.clone();
+        handle.update(move |state, _| {
+            state.handle = Some(worker.clone());
+            #[cfg(all(feature = "capture", target_os = "ios"))]
+            if std::env::var_os("GIRABRANI_PAGE").is_some() {
+                album_scene(state, Style::Liquid);
+            }
+            let needs_catalog = state.catalog.tracks().is_empty();
+            let benchmark = state.benchmark;
+            std::thread::spawn(move || {
+                #[cfg(any(target_os = "ios", target_os = "android"))]
+                let restored = !needs_catalog || benchmark || pages::imports::restore();
+                let local = girabrani_library::local_track(0).is_some();
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                let new_window = local && girabrani_platform::music::launched_window();
+                let prefs = (needs_catalog && !benchmark).then(|| settings::load(worker.clone()));
+                let catalog = needs_catalog.then(|| {
+                    if benchmark {
+                        Catalog::fixture(50_000)
+                    } else {
+                        Catalog::album()
+                    }
+                });
+                let output = (!benchmark).then(|| {
+                    let sink = worker.clone();
+                    Output::new(std::sync::Arc::new(move |index, status, position_ms| {
+                        let source = girabrani_library::local_track(index);
+                        sink.update(move |s, _| {
+                            if index < s.catalog.tracks().len()
+                                && source.is_some()
+                                    == girabrani_library::local_track(index).is_some()
+                            {
+                                s.sync_playback(index, status, position_ms);
+                            }
+                        });
+                    }))
+                });
+                worker.update(move |s, tx| {
+                    tx.instant();
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
+                    if local && needs_catalog {
+                        *s = State {
+                            handle: s.handle.take(),
+                            ..initial_state()
+                        };
+                    } else if !restored {
+                        s.pages.import = pages::imports::Progress::Failed;
+                    }
+                    if let Some(catalog) = catalog {
+                        s.catalog = catalog;
+                    }
+                    s.output = output;
+                    if let Some(prefs) = prefs {
+                        prefs.apply(s);
+                    }
+                    if local && !s.player.has_session {
+                        let ids = 0..girabrani_library::local_count();
+                        s.set_queue(ids.collect());
+                        s.sync_playback(0, Status::Paused, 0);
+                    }
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                    if new_window {
+                        s.show(pages::Route::LocalTracks, tx);
+                        girabrani_platform::music::ready();
+                    }
+                });
+            });
+        });
+    })
+    .run();
+}
+
+rune::android_main!(start);
+
+fn initial_state() -> State {
+    let mut state = State {
+        #[cfg(feature = "capture")]
+        benchmark: std::env::var_os("GIRABRANI_MEASURE").is_some(),
+        #[cfg(feature = "capture")]
+        list_only: std::env::var("GIRABRANI_MEASURE").as_deref() == Ok("list"),
+        #[cfg(feature = "capture")]
+        baseline: std::env::var_os("GIRABRANI_BASELINE").is_some(),
+        ..State::default()
+    };
+    state.populate_tags(0);
+    state
+}
+
+impl State {
+    fn populate_tags(&mut self, start: usize) {
+        for i in start..girabrani_library::local_count() {
+            if let Some(track) = girabrani_library::local_track(i) {
+                self.pages.years[i] = track.year.clone().unwrap_or_default();
+                self.pages.composers[i] = track.composer.clone().unwrap_or_default();
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "capture"))]
+fn runtime(count: usize, style: Style, dark: bool, width: f32, scale: f32) -> rune::Runtime<State> {
+    let state = State {
+        catalog: Catalog::fixture(count),
+        benchmark: true,
+        style,
+        ..initial_state()
+    };
+    let mut runtime = rune::Runtime::new(
+        state,
+        view,
+        (width, 844.0),
+        rune::Env {
+            system_dark: dark,
+            scale: 2.0,
+        },
+    );
+    runtime.set_system_text_scale(scale);
+    runtime.frame(0.0);
+    runtime
+}
+
+/// Timings include input and scene construction. There is no display or GPU submission.
+#[cfg(feature = "capture")]
+pub fn measure_scroll() {
+    use std::time::Instant;
+    let dark = std::env::var_os("GIRABRANI_DARK").is_some();
+    let scale = if std::env::var_os("GIRABRANI_LARGE").is_some() {
+        2.0
+    } else {
+        1.0
+    };
+    for size in [10_000, 50_000] {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for hz in [60, 120] {
+                let mut rt = runtime(size, style, dark, 390.0, scale);
+                let dt = 1.0 / f64::from(hz);
+                let mut samples = Vec::with_capacity(600);
+                for frame in 0..660 {
+                    let start = Instant::now();
+                    rt.wheel(180.0, 400.0, -2400.0 / hz as f32);
+                    rt.frame(dt);
+                    let nanos = start.elapsed().as_nanos();
+                    if frame >= 60 {
+                        samples.push(nanos);
+                    }
+                }
+                let offset = rt.scroll_offset_f64("viewport").unwrap().1;
+                assert!(offset > 10_000.0, "scroll stalled at {offset}");
+                assert!(rt.panic_report().is_none());
+                if std::env::var_os("GIRABRANI_COUNT_ROWS").is_some() {
+                    let mounted = rt
+                        .elements()
+                        .iter()
+                        .filter(|el| {
+                            el.key
+                                .as_deref()
+                                .is_some_and(|key| key.starts_with("track-"))
+                        })
+                        .count();
+                    eprintln!("{size},{style:?},{hz},{offset},{mounted}");
+                }
+                for nanos in samples {
+                    println!("scroll,{size},{style:?},{nanos},{hz}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn album_runtime(width: f32, height: f32, scale: f32) -> rune::Runtime<State> {
+        let state = State {
+            catalog: Catalog::album(),
+            selected: 1,
+            query: rune::TextEdit::new("echo park"),
+            ..State::default()
+        };
+        let mut rt = rune::Runtime::new(state, view, (width, height), rune::Env::default());
+        rt.set_system_text_scale(scale);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        rt
+    }
+
+    pub(super) fn tap(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.panic_report().is_none());
+    }
+
+    #[test]
+    fn search_and_editor_carets_stay_centered_at_both_text_scales() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for scale in [1., 2.] {
+                let mut rt = album_runtime(430., 920., scale);
+                rt.update(move |s, _| s.style = style);
+                rt.frame(0.016);
+                for key in ["search", "settings-query", "tag-title", "tag-composer"] {
+                    match key {
+                        "settings-query" => rt.update(settings::show_overview),
+                        "tag-title" => rt.update(|s, tx| s.show(pages::Route::Tags(Some(1)), tx)),
+                        _ => {}
+                    }
+                    rt.frame(0.016);
+                    tap(&mut rt, key);
+                    let (_, center) = rt.find(key).unwrap();
+                    let [_, top, _, height] = rt.ime_area().expect("focused text input");
+                    assert!(
+                        (top + height * 0.5 - center).abs() <= 1.,
+                        "{style:?} {scale} {key}: {top} {height} {center}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn featured_song_respects_library_filters_and_enqueue_preference() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(360., 800., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.tab = Tab::Home;
+                s.query = rune::TextEdit::default();
+                s.sync_playback(1, Status::Paused, 8500);
+                s.queue = vec![1, 0];
+                s.settings.track_action = 2;
+                s.settings.filter.minimum_rating = 5;
+                s.ratings[2] = 5;
+                s.recently_played = vec![0, 2];
+            });
+            rt.frame(0.016);
+            assert!(rt.find("recent-0").is_none());
+            assert!(rt.find("shuffle-all").is_some());
+            tap(&mut rt, "recent-2");
+            assert_eq!(rt.state.additions, vec![2]);
+            assert_eq!(rt.state.selected, 1);
+            assert_eq!(rt.state.player.elapsed(), 8500);
+            rt.update(|s, _| s.settings.hide_recent = true);
+            rt.frame(0.016);
+            assert!(rt.find("tile-2").is_some());
+            assert!(rt.find("tile-0").is_none());
+        }
+    }
+
+    #[test]
+    fn filtered_home_and_search_link_to_library_settings() {
+        for tab in [Tab::Home, Tab::Search] {
+            let mut rt = album_runtime(360., 800., 2.);
+            rt.update(move |s, _| {
+                s.tab = tab;
+                s.query = rune::TextEdit::default();
+                s.settings.filter.minimum_rating = 5;
+            });
+            rt.frame(0.016);
+            assert!(rt.find("shuffle-all").is_none());
+            rt.update(|_, tx| tx.scroll_center_in("viewport", "review-filters"));
+            rt.frame(0.016);
+            tap(&mut rt, "review-filters");
+            assert!(rt.state.settings.open);
+            assert!(rt.find("min-rating--1").is_some());
+            assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+            rt.frame(0.016);
+            assert!(!rt.state.settings.open);
+            assert!(rt.state.tab == tab);
+            assert!(rt.find("review-filters").is_some());
+        }
+    }
+
+    #[test]
+    fn search_heading_opens_full_collection_and_back_restores_search() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(360., 800., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.tab = Tab::Search;
+                s.query = rune::TextEdit::default();
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "search-artists");
+            assert_eq!(rt.state.collection, library::Page::Artists);
+            tap(&mut rt, "back");
+            assert!(rt.state.tab == Tab::Search);
+            assert!(rt.find("search-artists").is_some());
+            assert_eq!(rt.state.selected, 1);
+            assert_eq!(rt.state.player.elapsed(), 8500);
+        }
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn home_collections_return_to_the_same_idle_home() {
+        use pages::Route;
+        let mut rt = album_runtime(376., 798., 1.);
+        rt.update(|s, _| {
+            s.style = Style::Miuix;
+            capture::preview(s, "recent");
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "settings");
+        assert!(rt.state.settings.open);
+        assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+        rt.frame(0.016);
+        let select = |rt: &mut rune::Runtime<State>, key: &str| {
+            rt.update(|_, tx| tx.scroll_center_in("viewport", key.to_owned()));
+            rt.frame(0.016);
+            tap(rt, key);
+        };
+        select(&mut rt, "page-Stats");
+        assert_eq!(rt.state.pages.current(), Some(Route::Stats));
+        tap(&mut rt, "page-back");
+        for i in 0..3 {
+            select(&mut rt, &format!("shortcut-list-{i}"));
+            assert_eq!(rt.state.pages.current(), Some(Route::List(i)));
+            tap(&mut rt, "page-back");
+        }
+        for i in [0, 1, 3] {
+            select(&mut rt, &format!("shortcut-artist-{i}"));
+            assert_eq!(
+                rt.state.collection,
+                library::Page::Artist(rt.state.catalog.artist(i))
+            );
+            tap(&mut rt, "back");
+        }
+        assert!(rt.state.tab == Tab::Home && rt.find("expand").is_none());
+        rt.update(|s, _| s.sync_playback(1, Status::Paused, 8500));
+        rt.frame(0.016);
+        assert!(rt.find("expand").is_some());
+    }
+
+    #[test]
+    fn library_drill_down_and_home_links_keep_the_original_track_and_view() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(430.0, 840.0, 1.0);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.query = rune::TextEdit::default();
+                s.sync_playback(1, Status::Paused, 8500);
+                tx.scroll_to_instant("viewport", 0.0, 26.0);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "artists");
+            tap(&mut rt, "credit-Luce");
+            assert_eq!(rt.state.collection, library::Page::Artist("Luce"));
+            assert!(rt.find("track-2").is_some() && rt.find("track-1").is_none());
+            rt.update(|_, tx| tx.scroll_center_in("viewport", "more-2"));
+            rt.frame(0.016);
+            tap(&mut rt, "more-2");
+            tap(&mut rt, "track-favorite");
+            assert!(rt.state.favorites[2]);
+            tap(&mut rt, "page-back");
+            rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 0.));
+            rt.frame(0.016);
+            tap(&mut rt, "artist-info");
+            tap(&mut rt, "sort");
+            tap(&mut rt, "order-1");
+            assert_eq!(rt.state.order, girabrani_library::Sort::Artist);
+            tap(&mut rt, "page-back");
+            tap(&mut rt, "back");
+            tap(&mut rt, "back");
+            assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 26.0);
+            tap(&mut rt, "albums");
+            tap(&mut rt, "album");
+            assert_eq!(rt.state.collection, library::Page::Album);
+            assert!(rt.find("search").is_none());
+            tap(&mut rt, "tab-search");
+            assert!(rt.find("search").is_some());
+            tap(&mut rt, "tab-library");
+            assert!(rt.find("album-art").is_some());
+            let back = rt.find("back").unwrap();
+            rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 180.));
+            rt.frame(0.016);
+            assert!(rt.scroll_offset_f64("viewport").unwrap().1 > 0.);
+            assert_eq!(rt.find("back"), Some(back));
+            tap(&mut rt, "back");
+            tap(&mut rt, "back");
+            tap(&mut rt, "saved");
+            assert!(rt.find("track-2").is_some() && rt.find("track-0").is_none());
+            tap(&mut rt, "tab-home");
+            rt.update(|_, tx| tx.scroll_center_in("viewport", "home-artist"));
+            rt.frame(0.016);
+            tap(&mut rt, "home-artist");
+            assert_eq!(rt.state.collection, library::Page::Artist("Echo Park"));
+            tap(&mut rt, "back");
+            assert!(rt.state.tab == Tab::Home);
+            tap(&mut rt, "home-album");
+            assert_eq!(rt.state.collection, library::Page::Album);
+            tap(&mut rt, "back");
+            tap(&mut rt, "tab-library");
+            assert_eq!(rt.state.collection, library::Page::Favorites);
+            assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn navigation_restores_scroll_filters_playback_and_open_queue() {
+        for scale in [1.0, 2.0] {
+            let mut rt = album_runtime(360.0, 684.0, scale);
+            rt.update(|s, tx| {
+                s.query = rune::TextEdit::new("e");
+                s.sync_playback(1, Status::Paused, 8500);
+                tx.scroll_to_instant("viewport", 0.0, 56.0);
+            });
+            rt.frame(0.016);
+            let offset = |rt: &rune::Runtime<State>| rt.scroll_offset_f64("viewport").unwrap().1;
+            let library = offset(&rt);
+            assert!(library > 0.0);
+            tap(&mut rt, "tab-home");
+            assert!(rt.find("tile-0").is_some());
+            assert_eq!(offset(&rt), 0.0);
+            rt.update(|_, tx| tx.scroll_to_instant("viewport", 0.0, 82.0));
+            rt.frame(0.016);
+            rt.update(|s, _| s.change_style(Style::Material));
+            rt.frame(0.016);
+            assert_eq!(rt.state.style, Style::Material);
+            assert_eq!(offset(&rt), 82.0);
+            tap(&mut rt, "tab-search");
+            assert_eq!(offset(&rt), 0.0);
+            if scale == 2.0 {
+                rt.wheel(120.0, 380.0, -228.0);
+                rt.frame(0.016);
+            }
+            tap(&mut rt, "artist-1");
+            assert_eq!(rt.state.search_query.text, "Echo Park");
+            tap(&mut rt, "tab-library");
+            assert_eq!(offset(&rt), library);
+            assert_eq!(rt.state.query.text, "e");
+            tap(&mut rt, "tab-home");
+            assert_eq!(offset(&rt), 82.0);
+            tap(&mut rt, "tab-search");
+            assert!(rt.find("track-6").is_some());
+            assert!(rt.find("track-0").is_none());
+            tap(&mut rt, "expand");
+            if scale == 2.0 {
+                rt.update(|_, tx| tx.scroll_to_instant("player-body", 0.0, 220.0));
+                rt.frame(0.016);
+            }
+            tap(&mut rt, "queue");
+            tap(&mut rt, "player-actions");
+            tap(&mut rt, "player-style");
+            assert_eq!(rt.state.style, Style::Miuix);
+            assert!(rt.find("queue-1").is_some());
+            tap(&mut rt, "collapse");
+            assert_eq!(rt.state.selected, 1);
+            assert_eq!(rt.state.player.elapsed(), 8500);
+            assert!(rt.state.tab == Tab::Search);
+        }
+    }
+
+    #[test]
+    fn dragging_the_dock_previews_then_commits_or_cancels() {
+        use rune::TouchPhase;
+
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(360.0, 800.0, 1.0);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            let (x, y) = rt.find("tab-library").unwrap();
+            let end = rt.find("tab-search").unwrap().0;
+            for (i, phase) in [TouchPhase::Cancelled, TouchPhase::Ended]
+                .into_iter()
+                .enumerate()
+            {
+                let t = i as f64;
+                rt.touch(1, TouchPhase::Started, x, y, t);
+                let middle = (x + end) / 2.;
+                rt.touch(1, TouchPhase::Moved, middle + 4., y, t + 0.1);
+                rt.frame(0.016);
+                assert_eq!(rt.state.dock_preview.as_ref().unwrap().index, 2);
+                rt.touch(1, TouchPhase::Moved, middle + 12., y, t + 0.15);
+                rt.frame(0.016);
+                assert!((rt.find("selection").unwrap().0 - middle - 12.).abs() < 1.);
+                assert!(rt.state.tab == Tab::Library && !rt.state.settings.open);
+                rt.touch(1, phase, end, y, t + 0.2);
+                rt.frame(0.016);
+                assert!(rt.state.dock_preview.is_none());
+                assert_eq!(rt.state.tab == Tab::Search, phase == TouchPhase::Ended);
+                assert!(!rt.state.settings.open);
+            }
+            let home = rt.find("tab-home").unwrap().0;
+            for (t, reduced) in [(1.3, true), (1.6, false)] {
+                rt.set_system_reduced_motion(reduced);
+                rt.frame(0.016);
+                rt.touch(1, TouchPhase::Started, end, y, t);
+                rt.touch(1, TouchPhase::Moved, end + 28., y, t + 0.1);
+                rt.frame(0.016);
+                let edge = rt.find("selection").unwrap().0;
+                if reduced {
+                    assert_eq!(edge, end);
+                } else {
+                    assert!(edge > end && edge <= end + 4.);
+                }
+                rt.touch(1, TouchPhase::Cancelled, end + 28., y, t + 0.2);
+                rt.frame(0.016);
+                assert!(rt.state.tab == Tab::Search && rt.state.dock_preview.is_none());
+            }
+            rt.touch(1, TouchPhase::Started, end, y, 2.0);
+            rt.touch(1, TouchPhase::Moved, home, y, 2.1);
+            rt.touch(1, TouchPhase::Ended, home, y, 2.2);
+            rt.frame(0.016);
+            assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);
+            assert_eq!(rt.state.query.text, "echo park");
+            assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn dock_lens_tracks_the_drag_and_respects_accessibility() {
+        use rune::TouchPhase;
+        let mut rt = album_runtime(360., 800., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.016);
+        let marks =
+            |rt: &rune::Runtime<State>| rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>();
+        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE]);
+        let (x, y) = rt.find("tab-library").unwrap();
+        let search = rt.find("tab-search").unwrap().0;
+        rt.touch(1, TouchPhase::Started, x, y, 0.);
+        // Search is at the right edge, where the dock resists overshoot.
+        for (i, offset) in [-28., -12., 0.].into_iter().enumerate() {
+            let target = search + offset;
+            rt.touch(1, TouchPhase::Moved, target, y, 0.1 * (i + 1) as f64);
+            rt.frame(0.016);
+            let slot = rt
+                .effect_slots()
+                .find(|slot| slot.mark == lens::DOCK)
+                .unwrap();
+            assert!(slot.backdrop);
+            let [left, _, width, _] = slot.rect;
+            assert!((left + width * 0.5 - target).abs() < 1.);
+        }
+        use rune::gpu::{AdapterInfo, Backend, DeviceType};
+        let mut gpu = AdapterInfo::new(DeviceType::VirtualGpu, Backend::Vulkan);
+        gpu.name = "SwiftShader Device (LLVM 10.0.0)".into();
+        rt.core_mut().set_gpu_adapter_info(Some(gpu.clone().into()));
+        rt.frame(0.016);
+        assert_eq!(rt.effect_slots().count(), 0);
+        gpu.name = "Hardware-backed virtual GPU".into();
+        rt.core_mut().set_gpu_adapter_info(Some(gpu.into()));
+        rt.frame(0.016);
+        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE, lens::DOCK]);
+        rt.set_system_increased_contrast(true);
+        rt.frame(0.016);
+        assert_eq!(rt.effect_slots().count(), 0);
+        rt.set_system_increased_contrast(false);
+        rt.set_system_reduced_transparency(true);
+        rt.frame(0.016);
+        assert_eq!(rt.effect_slots().count(), 0);
+        rt.set_system_reduced_transparency(false);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.016);
+        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE]);
+        rt.touch(1, TouchPhase::Ended, search, y, 0.4);
+        rt.frame(0.016);
+        assert!(rt.state.tab == Tab::Search);
+    }
+
+    #[test]
+    fn cover_swipes_change_tracks_and_open_lyrics_without_stealing_seek() {
+        use rune::TouchPhase;
+
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(430., 840., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+                s.settings.wave_seek = true;
+                s.sync_playback(1, Status::Paused, 0);
+                s.player.expand();
+            });
+            rt.frame(0.016);
+            let mut clock = 0.;
+            let mut swipe = |rt: &mut rune::Runtime<State>, key, dx, dy| {
+                let (x, y) = rt.find(key).unwrap();
+                rt.touch(1, TouchPhase::Started, x, y, clock);
+                rt.touch(1, TouchPhase::Moved, x + dx, y + dy, clock + 0.12);
+                rt.touch(1, TouchPhase::Ended, x + dx, y + dy, clock + 0.18);
+                rt.frame(0.016);
+                clock += 0.3;
+            };
+            let key = if rt.find("cover-area").is_some() {
+                "cover-area"
+            } else {
+                "player-art"
+            };
+            swipe(&mut rt, key, -18., 0.);
+            assert_eq!(rt.state.selected, 1);
+            swipe(&mut rt, key, -120., 5.);
+            assert_eq!(rt.state.selected, 2, "{style:?}");
+            swipe(&mut rt, key, 120., 0.);
+            assert_eq!(rt.state.selected, 1);
+            rt.update(|s, _| {
+                s.settings.shuffle_mode = 1;
+                s.before_shuffle = Some((0..8).collect());
+                s.set_queue(vec![1, 6, 0, 2, 3, 5, 4, 7]);
+            });
+            swipe(&mut rt, key, -255., 0.);
+            assert_eq!(rt.state.selected, 0);
+            swipe(&mut rt, key, 255., 0.);
+            assert_eq!(rt.state.selected, 1);
+            assert_eq!(rt.state.queue, [1, 6, 0, 2, 3, 5, 4, 7]);
+            assert!(rt.state.status == Status::Paused);
+            assert!(rt.find("wave-rail").is_some());
+            swipe(&mut rt, "seek", 90., 0.);
+            assert!(rt.state.player.elapsed() > girabrani_library::duration_ms(1) / 2);
+            swipe(&mut rt, key, 2., -110.);
+            assert!(rt.find("lyrics-list").is_some(), "{style:?}");
+            tap(&mut rt, "audio-analysis");
+            assert_eq!(rt.state.pages.current(), Some(pages::Route::Visual));
+            swipe(&mut rt, "analysis-seek", -80., 0.);
+            assert!(rt.state.player.elapsed() < girabrani_library::duration_ms(1) / 2);
+            tap(&mut rt, "seek-peak");
+            assert_eq!(
+                rt.state.player.elapsed(),
+                girabrani_audio::analyze(1).unwrap().peak_ms
+            );
+        }
+    }
+
+    #[test]
+    fn dragging_player_tracks_vertical_travel_without_moving_library() {
+        use rune::TouchPhase;
+
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(430., 840., 1.);
+            rt.set_system_reduced_motion(false);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            let library = rt.find("settings").unwrap();
+            for (t, key, direction) in [(0., "expand", -1.), (1., "collapse", 1.)] {
+                let (x, y) = rt.find(key).unwrap();
+                rt.touch(1, TouchPhase::Started, x, y, t);
+                let mut previous = None;
+                for (step, distance) in [80., 240., 400., 320., 710.].into_iter().enumerate() {
+                    let time = t + (step + 1) as f64 * 0.08;
+                    rt.touch(1, TouchPhase::Moved, x, y + distance * direction, time);
+                    rt.frame(0.016);
+                    let handle = rt.find("collapse").expect("sheet follows the drag").1;
+                    let origin = handle - distance * direction;
+                    if distance < 700. {
+                        let first = *previous.get_or_insert(origin);
+                        assert!(
+                            (first - origin).abs() < 2.,
+                            "{style:?} {key}: {first} {origin}"
+                        );
+                    }
+                    assert_eq!(rt.find("settings").unwrap(), library);
+                }
+                rt.touch(1, TouchPhase::Ended, x, y + 710. * direction, t + 0.5);
+                rt.frame(0.016);
+                assert_eq!(rt.state.player.open, direction < 0.);
+                assert_eq!(rt.state.player.elapsed(), 8500);
+                assert_eq!(rt.state.status, Status::Paused);
+            }
+        }
+    }
+
+    #[test]
+    fn short_player_flick_respects_cancellation_and_reduced_motion() {
+        use rune::TouchPhase;
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for phase in [TouchPhase::Cancelled, TouchPhase::Ended] {
+                let mut rt = album_runtime(430., 840., 1.);
+                rt.set_system_reduced_motion(false);
+                rt.update(move |s, _| s.style = style);
+                rt.frame(0.016);
+                let (x, y) = rt.find("expand").unwrap();
+                rt.touch(1, TouchPhase::Started, x, y, 0.);
+                rt.touch(1, TouchPhase::Moved, x, y - 40., 0.025);
+                rt.frame(0.016);
+                rt.touch(1, phase, x, y - 80., 0.05);
+                rt.frame(0.016);
+                assert_eq!(rt.state.player.open, phase == TouchPhase::Ended);
+                rt.set_system_reduced_motion(true);
+                rt.frame(0.016);
+                let settled = rt.find("collapse");
+                rt.set_system_reduced_motion(false);
+                rt.frame(0.016);
+                assert_eq!(rt.find("collapse"), settled);
+            }
+        }
+    }
+
+    #[test]
+    fn swiping_the_mini_player_skips_without_opening_it() {
+        use rune::TouchPhase;
+        // No output is attached. Only a committed skip should attempt playback.
+        for (dx, expected) in [
+            (-110.0, Status::Failed),
+            (110.0, Status::Failed),
+            (28.0, Status::Paused),
+        ] {
+            let mut rt = album_runtime(360.0, 684.0, 1.0);
+            rt.set_system_reduced_motion(false);
+            rt.frame(0.016);
+            let (x, y) = rt.find("expand").unwrap();
+            rt.touch(1, TouchPhase::Started, x, y, 0.0);
+            rt.touch(1, TouchPhase::Moved, x + dx, y, 0.1);
+            rt.frame(0.016);
+            assert_eq!(rt.state.swipe_offset.signum(), dx.signum());
+            rt.touch(1, TouchPhase::Ended, x + dx, y, 0.2);
+            rt.frame(0.016);
+            assert!(!rt.state.player.open);
+            assert_eq!(rt.state.swipe_offset, 0.0);
+            assert_eq!(rt.state.status, expected);
+        }
+    }
+
+    #[test]
+    fn welcome_demo_can_retry_if_audio_is_unavailable() {
+        let mut rt = album_runtime(393., 852., 1.);
+        rt.update(|s, _| s.welcome = Some(welcome::Step::Intro));
+        rt.frame(0.016);
+        tap(&mut rt, "welcome-demo");
+        assert!(rt.state.welcome == Some(welcome::Step::Intro));
+        assert!(rt.state.status == Status::Failed);
+        assert!(!rt.state.player.open);
+        rt.state.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+        tap(&mut rt, "welcome-demo");
+        assert!(rt.state.welcome.is_none() && rt.state.player.open);
+        assert_eq!(rt.state.queue[0], 1);
+    }
+
+    #[test]
+    fn welcome_starts_demo_only_on_first_run_and_preserves_playback_on_replay() {
+        use rune::TouchPhase;
+
+        for replay in [false, true] {
+            let mut rt = album_runtime(393., 852., 1.);
+            rt.state.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+            rt.update(move |s, tx| {
+                if replay {
+                    s.set_queue(vec![6, 1]);
+                    s.sync_playback(1, Status::Paused, 8500);
+                    s.show(pages::Route::About, tx);
+                } else {
+                    s.welcome = Some(welcome::Step::Intro);
+                }
+            });
+            rt.frame(0.016);
+            if replay {
+                tap(&mut rt, "show-welcome");
+            }
+            tap(&mut rt, "welcome-start");
+            let (x, y) = rt.find("welcome-gallery").unwrap();
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            rt.touch(1, TouchPhase::Moved, x - 90., y, 0.12);
+            rt.touch(1, TouchPhase::Ended, x - 90., y, 0.18);
+            rt.frame(0.016);
+            assert_eq!(rt.state.welcome_track, Some(2));
+            for key in ["welcome-style-2", "welcome-next", "welcome-continue"] {
+                tap(&mut rt, key);
+            }
+            assert!(rt.state.welcome.is_none());
+            assert!(rt.state.welcome_track.is_none());
+            assert!(rt.state.style == Style::Miuix);
+            if replay {
+                assert_eq!(rt.state.pages.current(), Some(pages::Route::About));
+                assert_eq!(rt.state.queue, [6, 1]);
+                assert_eq!(rt.state.selected, 1);
+                assert_eq!(rt.state.player.elapsed(), 8500);
+                assert!(rt.state.status == Status::Paused);
+            } else {
+                assert!(rt.state.player.open && rt.state.tab == Tab::Home);
+                assert_eq!(rt.state.selected, 2);
+                let expected = (2..girabrani_library::ALBUM.len()).chain(0..2);
+                assert!(rt.state.queue.iter().copied().eq(expected));
+                assert!(rt.state.status == Status::Buffering);
+            }
+        }
+    }
+
+    #[test]
+    fn short_windows_scroll_the_header_and_keep_transport_in_view() {
+        for (width, height) in [(320.0, 440.0), (720.0, 320.0)] {
+            let mut rt = album_runtime(width, height, 2.0);
+            let (_, play) = rt.find("play").unwrap();
+            assert!(play + 24.0 <= height);
+            rt.wheel(120.0, 80.0, -360.0);
+            rt.frame(0.016);
+            assert!(rt.scroll_offset_f64("viewport").unwrap().1 > 0.0);
+            assert_eq!(rt.find("play").unwrap().1, play);
+            assert!(rt.find("track-1").unwrap().1 < play);
+        }
+    }
+
+    #[test]
+    fn player_modes_preserve_the_paused_track_and_respect_queue_boundaries() {
+        use girabrani_core::Step;
+        let mut rt = album_runtime(360., 684., 1.);
+        rt.state.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+        rt.update(|s, _| {
+            s.sync_playback(1, Status::Paused, 8500);
+            s.set_queue(vec![6, 1]);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "expand");
+        tap(&mut rt, "player-shuffle");
+        assert_eq!(rt.state.queue, [1, 6]);
+        tap(&mut rt, "player-shuffle");
+        assert_eq!(rt.state.queue, [6, 1]);
+        assert_eq!(rt.state.step(Step::Ended), None);
+        tap(&mut rt, "player-repeat");
+        assert_eq!(rt.state.step(Step::Ended), Some(6));
+        tap(&mut rt, "player-repeat");
+        assert_eq!(rt.state.step(Step::Ended), Some(1));
+        assert_eq!(rt.state.step(Step::Next), Some(6));
+        tap(&mut rt, "player-repeat");
+        assert_eq!(rt.state.step(Step::Ended), None);
+        tap(&mut rt, "player-next");
+        tap(&mut rt, "player-repeat");
+        assert_eq!(rt.state.step(Step::Ended), Some(6));
+        tap(&mut rt, "timer");
+        tap(&mut rt, "timer-15");
+        tap(&mut rt, "timer");
+        tap(&mut rt, "timer-0");
+        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        assert_eq!(rt.state.status, Status::Paused);
+
+        tap(&mut rt, "player-previous");
+        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 0));
+        tap(&mut rt, "player-previous");
+        assert_eq!(rt.state.selected, 6);
+        tap(&mut rt, "player-repeat");
+        tap(&mut rt, "player-repeat");
+        assert_eq!(rt.state.step(Step::Previous), None);
+        rt.state.seek(2_000);
+        tap(&mut rt, "player-previous");
+        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (6, 0));
+        tap(&mut rt, "player-next");
+        assert_eq!(rt.state.selected, 1);
+        assert_eq!(rt.state.status, Status::Paused);
+    }
+
+    #[test]
+    fn fullscreen_queue_handle_opens_on_swipe_and_tap_without_seeking() {
+        use rune::TouchPhase;
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for scale in [1., 2.] {
+                let mut rt = album_runtime(393., 852., scale);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.settings.player_view = settings::PlayerView::Fullscreen;
+                    s.settings.hide_controls_panel = true;
+                    s.sync_playback(1, Status::Paused, 8500);
+                    s.player.expand();
+                });
+                rt.frame(0.016);
+                assert!(rt.find("timer").is_none());
+                tap(&mut rt, "player-actions");
+                tap(&mut rt, "timer");
+                tap(&mut rt, "timer-15");
+                assert!(rt.find("timer-options").is_none());
+                tap(&mut rt, "player-actions");
+                tap(&mut rt, "lyrics");
+                assert!(rt.find("lyrics-panel").is_some());
+                tap(&mut rt, "panel-art");
+                let (x, y) = rt.find("queue").unwrap();
+                assert!(y < 852., "{style:?} {scale} {y}");
+                rt.touch(1, TouchPhase::Started, x, y, 0.);
+                rt.touch(1, TouchPhase::Moved, x, y - 80., 0.1);
+                rt.touch(1, TouchPhase::Ended, x, y - 110., 0.2);
+                rt.frame(0.016);
+                assert!(rt.find("panel-reorder").is_some(), "{style:?} {scale}");
+                tap(&mut rt, "panel-art");
+                tap(&mut rt, "queue");
+                assert!(rt.find("panel-reorder").is_some());
+                assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+            }
+        }
+    }
+
+    #[test]
+    fn panel_reorders_the_visible_queue_around_the_paused_song() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(430., 840., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.sync_playback(1, Status::Paused, 8500);
+                s.settings.current_first = true;
+                s.set_queue(vec![0, 1, 6, 2]);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "expand");
+            let play = rt.find("player-play");
+            tap(&mut rt, "queue");
+            assert_eq!(rt.find("player-play"), play);
+            assert!(rt.find("queue-item-1").is_none());
+            tap(&mut rt, "panel-reorder");
+            tap(&mut rt, "shift-0--1");
+            assert_eq!(rt.state.queue, [2, 1, 6, 0]);
+            tap(&mut rt, "shift-6-1");
+            assert_eq!(rt.state.queue, [2, 1, 0, 6]);
+            tap(&mut rt, "player-shuffle");
+            assert_eq!(rt.state.queue[0], 1);
+            tap(&mut rt, "player-shuffle");
+            assert_eq!(rt.state.queue, [2, 1, 0, 6]);
+            tap(&mut rt, "lyrics");
+            assert_eq!(rt.find("player-play"), play);
+            tap(&mut rt, "panel-art");
+            assert!(rt.find("player-art").is_some());
+            assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+            assert_eq!(rt.state.status, Status::Paused);
+        }
+    }
+
+    #[test]
+    fn rating_favorite_and_query_survive_back_and_theme_switch() {
+        for (width, height, scale) in [
+            (360.0, 684.0, 1.0),
+            (360.0, 800.0, 1.0),
+            (430.0, 840.0, 2.0),
+            (1024.0, 720.0, 1.0),
+        ] {
+            let mut rt = album_runtime(width, height, scale);
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open);
+            tap(&mut rt, "favorite");
+            assert!(rt.state.favorites[1]);
+            tap(&mut rt, "rating");
+            let (_, favorite_y) = rt.find("favorite").unwrap();
+            for score in 1..=5 {
+                let (x, y) = rt.find(&format!("score-{score}")).unwrap();
+                assert!(
+                    x >= 24. && x <= width - 24.,
+                    "score {score} at {x} on {width}"
+                );
+                assert!(
+                    y >= favorite_y + 48.,
+                    "score {score} overlaps the title row"
+                );
+            }
+            let (_, queue_center) = rt.find("queue").unwrap();
+            assert!(
+                queue_center + 24.0 <= height - 16.0,
+                "{width}x{height}, queue center {queue_center}"
+            );
+            tap(&mut rt, "score-4");
+            assert_eq!(rt.state.ratings[1], 4);
+            tap(&mut rt, "queue");
+            assert!(rt.find("queue-0").is_some());
+            assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+            rt.frame(0.016);
+            assert!(rt.find("player-art").is_some());
+            tap(&mut rt, "collapse");
+            assert!(!rt.state.player.open);
+            tap(&mut rt, "favorites");
+            tap(&mut rt, "expand");
+            tap(&mut rt, "player-actions");
+            tap(&mut rt, "player-style");
+            tap(&mut rt, "collapse");
+            assert_eq!(rt.state.style, Style::Material);
+            assert_eq!(rt.state.query.text, "echo park");
+            assert!(rt.find("track-1").is_some());
+            assert!(rt.find("track-6").is_none());
+            tap(&mut rt, "expand");
+            tap(&mut rt, "rating");
+            tap(&mut rt, "score-4");
+            assert_eq!(rt.state.ratings[1], 0);
+            assert!(rt.state.favorites[1]);
+            assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+            assert!(!rt.state.player.open);
+        }
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn dragging_seek_while_paused_commits_once_on_release() {
+        use rune::TouchPhase;
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+        let mut rt = album_runtime(360.0, 800.0, 1.0);
+        let (tx, rx) = mpsc::channel();
+        rt.state.output = Some(Output::new(Arc::new(move |index, status, ms| {
+            let _ = tx.send((index, status, ms));
+        })));
+        tap(&mut rt, "expand");
+        let (x, y) = rt.find("seek").unwrap();
+        rt.touch(1, TouchPhase::Started, x - 50.0, y, 0.0);
+        rt.touch(1, TouchPhase::Moved, x, y, 0.1);
+        rt.frame(0.016);
+        assert!(rx.try_recv().is_err());
+        rt.touch(1, TouchPhase::Ended, x, y, 0.2);
+        rt.frame(0.016);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok((1, Status::Paused, 8500))
+        );
+        tap(&mut rt, "collapse");
+        tap(&mut rt, "expand");
+        assert_eq!(rt.state.player.elapsed(), 8500);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn playback_glides_to_the_next_verse() {
+        let mut rt = album_runtime(510., 1040., 1.);
+        rt.core_mut().enable_motion_needs_cause();
+        rt.poll = Some(poll);
+        tap(&mut rt, "expand");
+        rt.state.sync_playback(0, Status::Paused, 0);
+        tap(&mut rt, "lyrics");
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.016);
+        let offset = |rt: &rune::Runtime<State>| rt.scroll_offset_f64("lyrics-list").unwrap().1;
+        let start = offset(&rt);
+        rt.update(|s, _| s.sync_playback(0, Status::Playing, 2000));
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        let midway = offset(&rt);
+        assert!(rt.find("active-0-1-0").is_some());
+        for _ in 0..15 {
+            rt.frame(0.016);
+        }
+        assert!(start < midway && midway < offset(&rt));
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn lyrics_follow_seeks_and_preserve_transport_across_panels() {
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+        for width in [360.0, 768.0, 1200.0] {
+            let mut rt = album_runtime(width, 800.0, 1.0);
+            let (tx, rx) = mpsc::channel();
+            rt.state.output = Some(Output::new(Arc::new(move |index, status, ms| {
+                let _ = tx.send((index, status, ms));
+            })));
+            tap(&mut rt, "expand");
+            let play_y = rt.find("player-play").unwrap().1;
+            assert!(rt.find("lyric-preview").is_none());
+            rt.update(|s, _| s.sync_playback(1, Status::Playing, 0));
+            rt.frame(0.016);
+            if width < 720. {
+                assert!(rt.find("lyric-preview").is_none());
+                tap(&mut rt, "lyrics");
+            } else {
+                tap(&mut rt, "lyric-preview");
+            }
+            rt.update(|s, _| s.sync_playback(1, Status::Paused, 0));
+            rt.frame(0.016);
+            assert!(rt.find("lyric-preview").is_none());
+            assert!(rt.find("active-1-0-0").is_some());
+            if width >= 720.0 {
+                assert!(rt.find("player-art").is_some());
+            } else {
+                assert_eq!(rt.find("player-play").unwrap().1, play_y);
+            }
+            tap(&mut rt, "lyric-2");
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2)),
+                Ok((1, Status::Paused, 4250))
+            );
+            assert!(rt.find("active-1-2-0").is_some());
+            rt.update(|s, _| s.sync_playback(1, Status::Paused, 16000));
+            rt.frame(0.016);
+            rt.frame(0.016);
+            assert!(rt.find("active-1-7-0").is_some());
+            if width == 360.0 {
+                assert!(rt.scroll_offset_f64("lyrics-list").unwrap().1 > 0.0);
+            }
+            tap(&mut rt, "player-actions");
+            tap(&mut rt, "player-style");
+            tap(&mut rt, "queue");
+            assert!(rt.find("lyrics-list").is_none());
+            assert!(rt.find("queue-1").is_some());
+            tap(&mut rt, "lyrics");
+            assert_eq!(rt.state.player.elapsed(), 16000);
+            assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+            rt.frame(0.016);
+            assert!(rt.find("player-art").is_some());
+            assert!(rt.find("lyrics-list").is_none());
+        }
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn lyrics_import_tracks_original_selection_and_preserves_last_good_document() {
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+        let size = (360.0, 800.0);
+        let app = App::new(AppSpec::new("Girabrani", size, initial_state, view));
+        let handle = app.handle();
+        let mut rt = app.headless_runtime(size, rune::Env::default());
+        rt.state.handle = Some(handle);
+        rt.state.catalog = Catalog::album();
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        tap(&mut rt, "expand");
+        tap(&mut rt, "lyrics");
+        tap(&mut rt, "open-lyrics");
+        assert!(rt.file_dialog_handles());
+        rt.update(|s, _| s.sync_playback(1, Status::Paused, 2300));
+        let answer = |rt: &mut rune::Runtime<State>, bytes: Vec<u8>| {
+            rt.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes("test.lrc", bytes)))
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                rt.frame(0.016);
+                if !rt.state.lyrics[0].loading {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        let mut document = String::new();
+        for second in 0..16 {
+            for tenth in 0..10 {
+                document.push_str(&format!(
+                    "[00:{second:02}.{tenth}]One <00:{second:02}.{tenth}50>two\n"
+                ));
+            }
+        }
+        answer(&mut rt, document.into_bytes());
+        assert_eq!(&*rt.state.lines()[0].text, "The last train");
+        rt.update(|s, _| s.sync_playback(0, Status::Paused, 12870));
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        assert_eq!(rt.state.lines().len(), 160);
+        assert!(rt.find("lyric-128").is_some());
+        assert!(rt.find("lyric-0").is_none());
+        assert_eq!(rt.state.lines()[128].word_at(12870).unwrap().bytes, 4..7);
+        let (tx, rx) = mpsc::channel();
+        rt.state.output = Some(Output::new(Arc::new(move |index, status, ms| {
+            let _ = tx.send((index, status, ms));
+        })));
+        tap(&mut rt, "lyric-127");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok((0, Status::Paused, 12700))
+        );
+        tap(&mut rt, "open-lyrics");
+        answer(&mut rt, vec![0xff]);
+        assert!(rt.find("lyrics-status").is_some());
+        assert_eq!(rt.state.lines().len(), 160);
+        tap(&mut rt, "open-lyrics");
+        answer(&mut rt, b"Plain text\n\nSecond stanza".to_vec());
+        rt.frame(0.016);
+        assert_eq!(rt.state.lines().len(), 3);
+        assert_eq!(rt.state.lines()[0].start_ms, None);
+        assert!(rt.find("lyric-0").is_some());
+        assert!(rt.find("lyrics-status").is_none());
+        tap(&mut rt, "open-lyrics");
+        rt.resolve_file_dialog_handle(None).unwrap();
+        rt.frame(0.016);
+        assert_eq!(rt.state.lines().len(), 3);
+        tap(&mut rt, "restore-lyrics");
+        assert_eq!(&*rt.state.lines()[0].text, "La strada dorme");
+        assert_eq!(rt.state.player.elapsed(), 12700);
+    }
+
+    #[test]
+    fn artist_filter_preserves_track_keys_and_current_song() {
+        let state = State {
+            catalog: Catalog::album(),
+            selected: 2,
+            query: rune::TextEdit::new("echo park"),
+            ..State::default()
+        };
+        let mut rt = rune::Runtime::new(
+            state,
+            view,
+            (360.0, 800.0),
+            rune::Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        for scale in [1.0, 2.0] {
+            rt.set_system_text_scale(scale);
+            rt.frame(0.0);
+            assert!(rt.find("track-1").is_some());
+            assert!(rt.find("track-6").is_some());
+            assert!(rt.find("track-2").is_none());
+            assert_eq!(rt.state.selected, 2);
+            for key in [
+                "search",
+                "tab-home",
+                "tab-library",
+                "tab-search",
+                "play",
+                "next",
+            ] {
+                let (x, y) = rt.find(key).unwrap();
+                assert!((0.0..360.0).contains(&x) && (0.0..800.0).contains(&y));
+            }
+        }
+    }
+
+    #[test]
+    fn fast_scroll_and_reversal_keep_visible_rows_mounted() {
+        for scale in [1.0, 2.0] {
+            let mut rt = runtime(50_000, Style::Liquid, false, 390.0, scale);
+            let height = 68.0 + 42.0 * (scale - 1.0);
+            for delta in [-640.0, -950.0, -380.0, 800.0, 420.0, -740.0] {
+                rt.wheel(180.0, 400.0, delta);
+                rt.frame(1.0 / 60.0);
+                let offset = rt.scroll_offset_f64("viewport").unwrap().1 as f32;
+                let elements = rt.elements();
+                let viewport = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("viewport"))
+                    .unwrap();
+                let first = (offset / height).floor() as usize;
+                let end = ((offset + viewport.rect[3]) / height).ceil() as usize;
+                for track in &rt.state.catalog.tracks()[first..end] {
+                    assert!(
+                        elements.iter().any(|el| {
+                            el.key.as_ref() == Some(&track.key)
+                                && el.focusable
+                                && el.role == "button"
+                        }),
+                        "missing row {} at {offset}",
+                        track.key
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mounted_nodes_stay_bounded_and_style_keeps_selection() {
+        for dark in [false, true] {
+            for scale in [1.0, 2.0] {
+                let mut rt = runtime(50_000, Style::Liquid, dark, 390.0, scale);
+                let (x, y) = rt.find("track-8").unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1.0 / 60.0);
+                for next in [Style::Material, Style::Miuix, Style::Liquid] {
+                    let (x, y) = rt.find("style").unwrap();
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                    rt.frame(1.0 / 60.0);
+                    assert_eq!(rt.state.style, next);
+                    assert_eq!(rt.state.selected, 1);
+                    assert!(rt.elements().len() < 1000);
+                    assert!(rt.find("track-49999").is_none());
+                    assert!(rt.panic_report().is_none());
+                }
+            }
+        }
+    }
+}

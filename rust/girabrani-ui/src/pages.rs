@@ -1,0 +1,1369 @@
+//! Secondary routes keep the originating tab, settings pane or player mounted.
+use super::{
+    Layout, State, art, library, navigation::section, player, settings::entry, strings::Strings,
+};
+use girabrani_library::{Playlist, Rule, duration_ms};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
+
+mod collections;
+pub(super) mod motion;
+pub(super) const FOLDER: rune::Icon = rune::Icon {
+    name: "song-music-folder",
+    view: 24.,
+    body: r#"<path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 9h20" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none"/>"#,
+};
+pub(crate) mod covers;
+#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+pub(crate) mod imports;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(super) mod music;
+mod playlists;
+pub(super) mod tools;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Route {
+    Motion,
+    ArtistInfo(&'static str),
+    Browse,
+    Folders,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    OpenMusic,
+    LocalTracks,
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    ImportMusic,
+    Facets(usize),
+    Group(usize, usize),
+    Release(usize),
+    Ratings,
+    Marks,
+    TrackMarks(usize),
+    Stats,
+    Duplicates,
+    Lists,
+    List(usize),
+    Editor(Option<usize>),
+    ListRule,
+    SelectTracks,
+    AddSelection,
+    Delete(usize),
+    Add(usize),
+    Track(usize),
+    Tags(Option<usize>),
+    ReviewTags,
+    Artwork(Option<usize>),
+    Online(Option<usize>),
+    Info(usize),
+    AudioFile(usize),
+    Processing,
+    Home,
+    Library,
+    Queue,
+    Backup,
+    About,
+    Output,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    OutputRate,
+    Eq,
+    Visual,
+    AutoEq,
+    Profile(usize),
+    LastFm,
+    Cast,
+}
+
+#[derive(Default)]
+pub(super) struct Pages {
+    pub(super) motion: motion::Covers,
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    pub(crate) import: imports::Progress,
+    tools_open: bool,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    devices: Option<Vec<girabrani_platform::DeviceInfo>>,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    device_request: u64,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    music: music::Picker,
+    playlist_transfer: playlists::Transfer,
+    pub(super) stack: Vec<(Route, f32)>,
+    pub lists: Vec<Playlist>,
+    draft: Playlist,
+    previous_rule: Option<Rule>,
+    list_query: TextEdit,
+    track_choices: Vec<(usize, bool)>,
+    name: TextEdit,
+    composer: TextEdit,
+    year: TextEdit,
+    selection: Vec<usize>,
+    tag_scope: Vec<usize>,
+    pub pinned_collections: Vec<library::Page>,
+    pub covers: crate::PerTrack<Option<usize>>,
+    pub composers: crate::PerTrack<String>,
+    pub years: crate::PerTrack<String>,
+    pub marked: Vec<(usize, u32)>,
+    pub pins: Vec<usize>,
+    model: TextEdit,
+    limit: usize,
+    pub searches: Vec<String>,
+    pub backup: Option<super::settings::Backup>,
+    pub transfer: Option<bool>,
+    pub busy: bool,
+    clear_history: bool,
+    pub(super) album_scrolled: bool,
+    pub artwork: covers::Picker,
+    profile: Option<(usize, tools::ProfileState)>,
+    envelopes: crate::PerTrack<Option<tools::Envelope>>,
+}
+
+impl Pages {
+    pub(super) fn select_tracks(&mut self, ids: &[usize]) {
+        self.track_choices = ids.iter().map(|&id| (id, true)).collect();
+    }
+
+    fn chosen_tracks(&self) -> Vec<usize> {
+        self.track_choices
+            .iter()
+            .filter_map(|&(id, checked)| checked.then_some(id))
+            .collect()
+    }
+
+    #[cfg(all(
+        any(test, feature = "capture"),
+        not(any(target_os = "ios", target_os = "android"))
+    ))]
+    pub(super) fn preview_output(&mut self) {
+        self.devices = Some(vec![girabrani_platform::DeviceInfo {
+            name: "Studio DAC".into(),
+            default_rate: 48_000,
+            rates: vec![44_100, 48_000, 88_200, 96_000, 176_400, 192_000],
+        }]);
+    }
+
+    #[cfg(feature = "capture")]
+    pub(super) fn preview_tags(&mut self) {
+        self.selection = vec![1, 3, 6];
+        self.years[1] = "2022".into();
+        self.years[3] = "2025".into();
+        self.year = TextEdit::new("2025");
+    }
+
+    pub fn current(&self) -> Option<Route> {
+        self.stack.last().map(|v| v.0)
+    }
+    pub fn clear(&mut self) {
+        self.motion.cancel();
+        self.stack.clear();
+        self.backup = None;
+    }
+}
+
+impl State {
+    pub(super) fn save_search_as_list(&mut self, tx: &mut Tx) {
+        self.remember_search();
+        self.show(Route::Editor(None), tx);
+        let query = self.search_query.text.trim();
+        self.pages.name = TextEdit::new(query);
+        self.pages.list_query = TextEdit::new(query);
+        self.pages.draft.rule = Some(Rule::Search(query.into()));
+    }
+
+    pub(super) fn album_cover(&self) -> usize {
+        if self.pages.artwork.saved[0].is_some() || girabrani_library::local_track(0).is_some() {
+            return self.cover_id(0);
+        }
+        // Glass Harbor supplies the default cover for Girabrani Sessions.
+        self.pages.covers[0].unwrap_or(6)
+    }
+
+    pub(super) fn cover_id(&self, i: usize) -> usize {
+        if self.pages.artwork.saved[i].is_some() {
+            return girabrani_library::track_count() + i;
+        }
+        self.pages.covers[i].unwrap_or(i)
+    }
+
+    pub(super) fn show(&mut self, route: Route, tx: &mut Tx) {
+        if !self.pages.stack.is_empty() {
+            // Nested routes reuse the same opaque page. Crossfading its
+            // children would expose the outgoing text through the new grid.
+            tx.instant();
+            let parent = self.pages.stack.len() - 1;
+            tx.read_scroll_offset("page-body", move |s: &mut State, pos, _| {
+                if let (Some(entry), Some(pos)) = (s.pages.stack.get_mut(parent), pos) {
+                    entry.1 = pos.offset[1];
+                }
+            });
+        }
+        self.prepare_page(route);
+        tx.blur();
+        tx.scroll_to_instant("page-body", 0., 0.);
+    }
+
+    pub(super) fn prepare_page(&mut self, route: Route) {
+        if route == Route::Motion {
+            self.pages.motion.failed = false;
+        }
+        self.pages.clear_history = false;
+        self.pages.album_scrolled = false;
+        self.pages.playlist_transfer = playlists::Transfer::Idle;
+        match route {
+            Route::Artwork(_) => self.prepare_cover_grid(),
+            Route::Online(index) => self.prepare_artwork(index),
+            #[cfg(any(test, feature = "capture"))]
+            Route::Visual if self.handle.is_none() && (cfg!(test) || rune::is_headless()) => {
+                self.pages.envelopes[self.selected] = girabrani_audio::analyze(self.selected)
+                    .ok()
+                    .map(|data| tools::Envelope::Ready(Box::new(data)));
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Route::Output => self.refresh_outputs(),
+            Route::Tags(track) => {
+                self.pages.tag_scope =
+                    track.map_or_else(|| self.library_ids().collect(), |i| vec![i]);
+                self.pages.selection.clone_from(&self.pages.tag_scope);
+                self.pages.name =
+                    TextEdit::new(track.map_or("", |i| &self.catalog.tracks()[i].title));
+                self.pages.composer = TextEdit::new(track.map_or("", |i| &self.pages.composers[i]));
+                self.pages.year = TextEdit::new(track.map_or("", |i| &self.pages.years[i]));
+            }
+            Route::Editor(index) => {
+                self.pages.previous_rule = None;
+                self.pages.draft = index
+                    .map(|i| self.pages.lists[i].clone())
+                    .unwrap_or_default();
+                self.pages.name = TextEdit::new(&self.pages.draft.name);
+                self.pages.list_query = match &self.pages.draft.rule {
+                    Some(Rule::Search(query)) => TextEdit::new(query),
+                    _ => TextEdit::default(),
+                };
+            }
+            Route::AutoEq => {
+                self.pages.limit = 30;
+                self.pages.model = TextEdit::default();
+            }
+            Route::Backup => {
+                self.pages.backup = None;
+                self.pages.transfer = None;
+            }
+            _ => {}
+        }
+        self.pages.stack.push((route, 0.));
+        self.prepare_waveform();
+    }
+
+    pub(super) fn leave(&mut self, tx: &mut Tx) {
+        if self.pages.current() == Some(Route::Motion) {
+            self.pages.motion.cancel();
+        }
+        self.pages.stack.pop();
+        self.pages.playlist_transfer = playlists::Transfer::Idle;
+        self.prepare_waveform();
+        tx.blur();
+        if let Some((_, y)) = self.pages.stack.last() {
+            tx.instant();
+            tx.scroll_to_instant("page-body", 0., *y);
+        }
+    }
+
+    pub(super) fn edit_collection_tags(&mut self, tracks: &[usize], tx: &mut Tx) {
+        self.show(Route::Tags(None), tx);
+        self.pages.tag_scope = tracks.to_vec();
+        self.pages.selection = tracks.to_vec();
+    }
+}
+
+impl Route {
+    fn cover(self, s: &State) -> Option<usize> {
+        match self {
+            Self::List(i) => s
+                .playlist_ids(&s.pages.lists[i])
+                .first()
+                .map(|&id| s.cover_id(id)),
+            Self::Group(_, i) => Some(s.cover_id(i)),
+            Self::Release(i) => Some(s.release_cover(i)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn palette(self, s: &State, l: Layout) -> Layout {
+        if let Some(id) = self.cover(s) {
+            l.mobile_album_palette(id, s.settings.artwork)
+        } else if self.shows_dock() {
+            Layout {
+                background: l.media_background(),
+                ..l
+            }
+        } else {
+            l
+        }
+    }
+
+    pub(super) fn shows_dock(self) -> bool {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if self == Self::LocalTracks {
+            return true;
+        }
+        matches!(
+            self,
+            Self::Browse
+                | Self::Folders
+                | Self::Facets(_)
+                | Self::Group(..)
+                | Self::Release(_)
+                | Self::Lists
+                | Self::List(_)
+                | Self::Ratings
+                | Self::Stats
+                | Self::Marks
+        )
+    }
+
+    pub(super) fn title(self, t: &Strings) -> &'static str {
+        match self {
+            Self::Motion => t.motion_cover,
+            Self::ArtistInfo(_) => t.artist_info,
+            Self::Browse => t.browse,
+            Self::Folders => t.folders,
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::OpenMusic => t.open_music,
+            Self::LocalTracks => t.local_tracks,
+            #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+            Self::ImportMusic => t.open_music,
+            Self::Release(_) => t.album,
+            Self::Facets(k) | Self::Group(k, _) => [
+                t.album_artists,
+                t.years,
+                t.composers,
+                t.folders,
+                t.genres,
+                t.artist,
+            ][k],
+            Self::Ratings => t.ratings,
+            Self::Marks | Self::TrackMarks(_) => t.marks,
+            Self::Stats => t.stats,
+            Self::Duplicates => t.duplicates,
+            Self::Lists => t.playlists,
+            Self::List(_) => t.playlist,
+            Self::Editor(None) => t.new_list,
+            Self::Editor(Some(_)) => t.edit,
+            Self::ListRule => t.rule,
+            Self::SelectTracks => t.select_tracks,
+            Self::Delete(_) => t.delete,
+            Self::Add(_) | Self::AddSelection => t.add_to,
+            Self::Track(_) => t.more,
+            Self::Tags(None) => t.bulk,
+            Self::Tags(Some(_)) => t.tags,
+            Self::ReviewTags => t.review_tags,
+            Self::Artwork(_) => t.covers,
+            Self::Online(_) => t.online,
+            Self::Info(_) => t.info,
+            Self::AudioFile(_) => t.audio_file,
+            Self::Processing => t.processing,
+            Self::Home => t.custom,
+            Self::Library => t.library_data,
+            Self::Queue => t.queue,
+            Self::Backup => t.backup,
+            Self::About => t.about,
+            Self::Output => t.output,
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::OutputRate => t.sample_rate,
+            Self::Eq => t.eq,
+            Self::Visual => t.visual,
+            Self::AutoEq => "AutoEQ",
+            Self::Profile(_) => t.profile,
+            Self::LastFm => "Last.fm",
+            Self::Cast => "Chromecast",
+        }
+    }
+
+    pub fn link(self, key: &str, l: Layout, t: &Strings) -> El {
+        self.named(key, self.title(t), l)
+    }
+
+    pub fn named(self, key: &str, name: &str, l: Layout) -> El {
+        entry(key, name, l)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show(self, tx))
+            .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
+    }
+}
+
+fn note(value: &str, l: Layout) -> El {
+    l.preference_label(value, 15., 460., l.secondary)
+        .w_full()
+        .px(10.)
+        .py(8.)
+}
+
+fn action(key: &str, name: &str, l: Layout) -> El {
+    super::settings::button(key, name, l, rune::Align::Center).fill(l.accent.alpha(0.12))
+}
+
+fn field(
+    key: &str,
+    name: &str,
+    value: &TextEdit,
+    l: Layout,
+    edit: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    let input = rune::text_input(value, l.search_font())
+        .key(key)
+        .label(name)
+        .single_line()
+        .color(l.primary)
+        .placeholder(name, l.secondary)
+        .on_edit(edit);
+    col()
+        .key(format!("{key}-field"))
+        .w_full()
+        .child(l.preference_section(name))
+        .child(l.input_field(input, false).w_full())
+}
+
+pub(super) fn routes(l: Layout, t: &Strings, items: &[Route]) -> El {
+    l.preference_group(
+        items
+            .iter()
+            .map(|&r| r.link(&format!("page-{r:?}"), l, t))
+            .collect(),
+        16.,
+    )
+}
+
+pub(super) const STATS: rune::Icon = rune::Icon {
+    name: "listening-stats",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" d="M5 13v7M12 5v15M19 10v10"/>"#,
+};
+
+pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) -> Option<El> {
+    use super::{look::Field, navigation, settings};
+    use Route::*;
+    const WAVE: rune::Icon = rune::Icon {
+        name: "audio-wave",
+        view: 24.,
+        body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M2 12h4l3-8 5 16 3-8h5"/>"#,
+    };
+    const SPEAKER: rune::Icon = rune::Icon {
+        name: "speaker",
+        view: 24.,
+        body: r#"<path fill="currentColor" d="M2 9h4l6-5v16l-6-5H2z"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M16 8q4 4 0 8M19 5q6 7 0 14"/>"#,
+    };
+    const CAST: rune::Icon = rune::Icon {
+        name: "cast-output",
+        view: 24.,
+        body: r#"<path fill="none" stroke="currentColor" stroke-width="2" d="M2 8V4h20v15h-7M2 11a9 9 0 0 1 9 9M2 15a5 5 0 0 1 5 5M2 19h2"/>"#,
+    };
+    const ARCHIVE: rune::Icon = rune::Icon {
+        name: "backup-archive",
+        view: 24.,
+        body: r#"<path fill="currentColor" fill-rule="evenodd" d="M2 3h20v5H2zM4 10h16v11H4zM9 12v2h6v-2z"/>"#,
+    };
+    const INFO: rune::Icon = rune::Icon {
+        name: "app-info",
+        view: 24.,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v2m0 2v6"/></g>"#,
+    };
+    let groups: &[&[(Route, &rune::Icon, u32)]] = &[
+        &[
+            (Home, &navigation::HOME, 0xe07619),
+            (Library, &library::ALBUM, 0x3479d8),
+            (Stats, &STATS, 0x169b7a),
+        ],
+        &[
+            (Eq, &settings::TUNE, 0x794ce8),
+            (Visual, &WAVE, 0xd33875),
+            (Output, &SPEAKER, 0x2979cb),
+            (AutoEq, &settings::TUNE, 0x168980),
+        ],
+        &[(Cast, &CAST, 0x4170c4), (LastFm, &WAVE, 0xd02c36)],
+        &[(Backup, &ARCHIVE, 0x3971c8), (About, &INFO, 0x6c7385)],
+    ];
+    let mut body = col().w_full().gap(12.);
+    let mut found = false;
+    for group in groups {
+        let mut links = Vec::new();
+        for &(route, symbol, color) in *group {
+            let title = route.title(t);
+            // Other search matches are supplied by the individual preference panes.
+            if !query.is_empty()
+                && (!matches!(route, Stats | LastFm | Backup | About)
+                    || (route == About && query == "brani")
+                    || !title.to_lowercase().contains(query))
+            {
+                continue;
+            }
+            let availability = if matches!(route, Cast | LastFm) {
+                t.not_connected
+            } else {
+                ""
+            };
+            links.push(
+                l.preference(
+                    title,
+                    availability,
+                    Field::Destination(symbol, color),
+                    width,
+                )
+                .key(format!("settings-{route:?}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx)),
+            );
+        }
+        if !links.is_empty() {
+            body = body.child(l.destination_group(links));
+            found = true;
+        }
+    }
+    found.then_some(body)
+}
+
+pub(super) const ADD: rune::Icon = rune::Icon {
+    name: "add-playlist",
+    view: 24.,
+    body: r#"<path d="M4 12h16M12 4v16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+
+fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let heading = l
+        .section_link(t.playlists)
+        .key("shortcut-Lists")
+        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx));
+    let mut body = col().w_full().gap(8.).child(heading);
+    if !s.pages.lists.is_empty() {
+        let side = l.shelf_side(width);
+        let mut shelf = row().w_full().gap(12.).scroll_x().scroll_mouse_drag(true);
+        for (i, list) in s.pages.lists.iter().enumerate().take(12) {
+            let ids = s.playlist_ids(list);
+            let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
+            let tile = l
+                .shelf_tile(
+                    &list.name,
+                    Some(&library::song_count(ids.len(), t)),
+                    l.playlist_art(&covers, side, l.style.tokens(l.dark).cover_radius),
+                    side,
+                )
+                .key(format!("library-list-{i}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx));
+            shelf = shelf.child(tile);
+        }
+        body = body.child(shelf);
+    }
+    let mut actions = Vec::new();
+    for (name, key, symbol, smart) in [
+        (t.new_list, "library-new", &ADD, false),
+        (t.smart, "library-smart", &STATS, true),
+    ] {
+        let button =
+            l.playlist_action(symbol, name)
+                .key(key)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.show(Route::Editor(None), tx);
+                    if smart {
+                        s.pages.draft.rule = Some(Rule::Favorites);
+                    }
+                });
+        actions.push(button);
+    }
+    body.child(l.shortcuts(actions, width))
+}
+
+pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let link = |route: Route, symbol, count: Option<usize>| {
+        let name = if route == Route::Browse {
+            t.browse_metadata
+        } else {
+            route.title(t)
+        };
+        let label = count.map_or_else(|| name.to_owned(), |n| format!("{name}, {n}"));
+        l.library_link(symbol, name, count)
+            .key(format!("shortcut-{route:?}"))
+            .role("button")
+            .focusable(true)
+            .label(label)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
+    };
+    let ratings = s.library_ids().filter(|&i| s.ratings[i] > 0).count();
+    let mut body = col()
+        .w_full()
+        .px(6.)
+        .pb(16.)
+        .gap(16.)
+        .child(playlist_shelf(s, l, t, width));
+    if girabrani_library::local_count() > 0 {
+        body = body.child(
+            l.library_link(&library::ALBUM, t.folders, None)
+                .key("library-folder")
+                .role("button")
+                .focusable(true)
+                .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Folders, tx)),
+        );
+    } else if let Some(first) = s.library_ids().next() {
+        let ids: Vec<_> = s.library_ids().collect();
+        let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
+        let folder = l
+            .media_row(
+                library::ALBUM_TITLE,
+                Some(&library::song_count(ids.len(), t)),
+                l.playlist_art(&covers, 52., 10.),
+            )
+            .key("library-folder")
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Group(3, first), tx));
+        body = body.child(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(l.home_title(t.folders))
+                .child(folder),
+        );
+    }
+    let toggle = l
+        .library_link(&MORE, t.library_tools, None)
+        .key("library-more")
+        .role("button")
+        .focusable(true)
+        .label(t.library_tools)
+        .checked(s.pages.tools_open)
+        .on_press(|s: &mut State| s.pages.tools_open = !s.pages.tools_open);
+    body = body.child(l.library_links(vec![toggle]));
+    if !s.pages.tools_open {
+        return body.child(note(t.library_tools_hint, l));
+    }
+    let saved = l.library_links(vec![
+        link(Route::Marks, &BOOKMARK, Some(s.pages.marked.len())),
+        link(Route::Ratings, &player::SAVED, Some(ratings)),
+    ]);
+    let tools = l.library_links(vec![
+        link(
+            Route::Browse,
+            &super::navigation::LIBRARY,
+            Some(s.library_ids().count()),
+        ),
+        link(Route::Duplicates, &super::navigation::SEARCH, None),
+        link(Route::Tags(None), &super::settings::TUNE, None),
+    ]);
+    body.child(saved).child(tools)
+}
+
+const BOOKMARK: rune::Icon = rune::Icon {
+    name: "bookmark",
+    view: 24.,
+    body: r#"<path fill="currentColor" d="M5 4q0-2 2-2h10q2 0 2 2v18l-7-4-7 4Z"/>"#,
+};
+pub(super) const MORE: rune::Icon = rune::Icon {
+    name: "track-more",
+    view: 24.,
+    body: r#"<g fill="currentColor"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></g>"#,
+};
+
+pub(super) fn more(i: usize, l: Layout, t: &Strings) -> El {
+    el().size(48., 48.)
+        .radius(24.)
+        .center()
+        .key(format!("more-{i}"))
+        .role("button")
+        .focusable(true)
+        .label(t.more)
+        .press_fill(l.accent.alpha(0.15))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+        .child(rune::icon(&MORE, 24.).color(l.primary))
+}
+
+pub(super) fn page(
+    s: &State,
+    r: Route,
+    cx: &rune::Cx<State>,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    dock: Option<(super::navigation::DockLayout, f32)>,
+) -> El {
+    use Route::*;
+    let [top, right, bottom, left] = cx.safe_area();
+    let margin = ((cx.window_width() - 760.) / 2.).max(0.);
+    let cover = r.cover(s);
+    let body = match r {
+        Motion => motion::editor(s, l, t, cx),
+        ArtistInfo(name) => library::artist_info(s, name, l, t),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        OpenMusic => music::picker(s, l, t, width),
+        LocalTracks => collections::browser(s, r, l, t, width),
+        #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+        ImportMusic => imports::page(s, l, t, width),
+        Browse => {
+            let mut destinations = vec![Folders, Facets(0), Facets(1), Facets(2)];
+            if girabrani_library::local_count() > 0 {
+                destinations.push(Facets(4));
+            }
+            destinations.extend([Stats, Duplicates, Tags(None)]);
+            routes(l, t, &destinations)
+        }
+        Folders | Facets(_) | Group(..) | Release(_) | Ratings | Marks | TrackMarks(_) | Stats
+        | Duplicates => collections::browser(s, r, l, t, width),
+        Lists | List(_) | Editor(_) | ListRule | Delete(_) | Add(_) | AddSelection => {
+            collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
+        }
+        Track(i) => collections::track(s, i, l, t, width),
+        SelectTracks => collections::track_selection(s, l, t),
+        Tags(index) => collections::tags(s, index, l, t),
+        ReviewTags => collections::review_tags(s, l, t),
+        Artwork(index) => collections::artwork(s, index, l, t, width),
+        _ => tools::content(s, r, l, t, width),
+    };
+    let mut scroll = col()
+        .key("page-body")
+        .grow(1.)
+        .min_h(0.)
+        .w_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .px(if cover.is_some() { 0. } else { 18. })
+        .pb(32.)
+        .gap(12.);
+    let mut inset = 0.;
+    let playlist = matches!(r, List(_));
+    if let Some((dock, reserved)) = dock {
+        // Keep playlist actions and their hit targets above the transport.
+        if !playlist && dock.liquid_glass() && !dock.stacked {
+            scroll = dock.fade_under_dock(scroll, reserved).pb(reserved + 16.);
+        } else {
+            inset = reserved + 8.;
+        }
+    }
+    let scroll_title = cx.window_height() - top - bottom - inset < 300. * l.scale;
+    let scroll = if let Some(id) = cover {
+        let release = match r {
+            Release(i) => Some(i),
+            _ => None,
+        };
+        let mut height = cx.window_height();
+        if playlist {
+            height -= bottom + inset;
+        }
+        scroll.gap(0.).child(
+            l.group_banner(
+                id,
+                release,
+                s.settings.artwork,
+                [width, height, top],
+                playlist,
+                if playlist || release.is_some() {
+                    motion::layer(s, cx)
+                } else {
+                    el().absolute(0., 0.).inert()
+                },
+            )
+            .key("collection-banner"),
+        )
+    } else if scroll_title {
+        scroll.child(section(r.title(t), l).key("scroll-title").px(0.))
+    } else {
+        scroll
+    };
+    let title = if scroll_title { "" } else { r.title(t) };
+    let mut page = col()
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .pt(if cover.is_some() { 0. } else { top + 6. })
+        .pb(bottom + inset)
+        .pl(left + margin)
+        .pr(right + margin)
+        .key("secondary-page")
+        .transition(l.page_transition(cx.is_reduced_motion()))
+        .fill(if r.shows_dock() {
+            l.background
+        } else {
+            rune::Color::srgb(l.style.tokens(l.dark).background)
+        })
+        .modal_tx(false, State::leave)
+        .on_back_gesture(|s: &mut State, event, tx| {
+            if event == rune::BackGestureEvent::Committed {
+                s.leave(tx);
+            }
+            true
+        });
+    if cover.is_some() {
+        let threshold = if playlist {
+            (cx.window_height() - bottom - inset) * 0.25
+        } else {
+            cx.window_height() * 0.4
+        };
+        let scroll = library::watch_banner(scroll, true, width.min(threshold) / l.scale.max(1.));
+        page = l.shade_status_bar(page.child(scroll.child(body.px(20.))), top);
+        if !s.pages.album_scrolled && matches!(r, Release(_) | List(_)) {
+            page = page.child(motion::button(l, t).pin(
+                None,
+                Some(top + 4.),
+                Some(right + margin + 8.),
+                None,
+            ));
+        }
+        if s.pages.album_scrolled {
+            let header = match r {
+                Release(i) => {
+                    let key = library::album_key(i);
+                    let mut ids: Vec<_> = s
+                        .library_ids()
+                        .filter(|&id| library::album_key(id) == key)
+                        .collect();
+                    library::sort_album(&mut ids);
+                    Some((key.title, ids))
+                }
+                List(i) => {
+                    let list = &s.pages.lists[i];
+                    Some((list.name.as_str(), s.playlist_ids(list)))
+                }
+                _ => None,
+            };
+            if let Some((title, tracks)) = header {
+                page = page.child(
+                    library::compact_header(s, l, t, title, tracks, width)
+                        .absolute(left + margin, top),
+                );
+            }
+        }
+        return page.child(
+            l.album_back(t)
+                .key("page-back")
+                .absolute(left + margin + 8., top + 4.)
+                .on_press(State::leave),
+        );
+    }
+    page = page.child(l.preferences_header(
+        title,
+        l.back_button(t).key("page-back").on_press(State::leave),
+        true,
+    ));
+    let page = page.child(scroll.child(body));
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if r == OpenMusic && !s.pages.music.files.is_empty() {
+        return page.child(music::footer(s, l, t, width));
+    }
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{album_runtime, tap};
+    use girabrani_platform::Status;
+
+    #[test]
+    fn playlist_end_scrolls_clear_of_transport() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            for scale in [1., 2.] {
+                let mut rt = album_runtime(390., 780., scale);
+                rt.update(move |s, tx| {
+                    s.style = style;
+                    s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+                    s.settings.pause_on_select = true;
+                    s.pages.lists.push(Playlist {
+                        name: "Luna".into(),
+                        tracks: (0..8).collect(),
+                        rule: None,
+                    });
+                    s.show(Route::List(0), tx);
+                });
+                rt.frame(0.016);
+                let play = rt.find("play").unwrap().1;
+                rt.wheel(180., 320., -3000.);
+                rt.frame(0.016);
+                assert!(rt.scroll_offset_f64("page-body").unwrap().1 > 0.);
+                rt.frame(0.016);
+                assert!(rt.find("collection-transport").is_some());
+                assert!(rt.find("delete-list").unwrap().1 + 50. < play);
+                assert_eq!(rt.find("play").unwrap().1, play);
+                tap(&mut rt, "detail-7");
+                assert_eq!(rt.state.selected, 7);
+            }
+        }
+    }
+
+    #[test]
+    fn save_upcoming_captures_order_while_playback_advances() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(390., 920., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.queue = vec![4, 1, 3, 0];
+                s.settings.current_first = true;
+                s.show(Route::Queue, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "save-upcoming");
+            assert_eq!(rt.state.pages.draft.tracks, [3, 0]);
+            rt.update(|s, _| {
+                s.pages.name = TextEdit::new(" Sera ");
+                s.sync_playback(3, Status::Paused, 1234);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "save-list");
+            assert_eq!(rt.state.pages.current(), Some(Route::Queue));
+            assert_eq!(rt.state.pages.lists[0].tracks, [3, 0]);
+            assert_eq!(rt.state.queue, [4, 1, 3, 0]);
+            assert_eq!(rt.state.player.elapsed(), 1234);
+            tap(&mut rt, "save-upcoming");
+            rt.update(|s, _| s.pages.name = TextEdit::new("sera"));
+            rt.frame(0.016);
+            assert!(rt.find("duplicate-name").is_some());
+            tap(&mut rt, "save-list");
+            assert_eq!(rt.state.pages.lists.len(), 1);
+            tap(&mut rt, "page-back");
+            rt.update(|s, _| s.sync_playback(0, Status::Paused, 0));
+            rt.frame(0.016);
+            tap(&mut rt, "save-upcoming");
+            assert_eq!(rt.state.pages.current(), Some(Route::Queue));
+        }
+    }
+
+    #[test]
+    fn collection_selection_moves_tracks_in_display_order_and_preserves_the_paused_song() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(430., 1150., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.sync_playback(1, Status::Paused, 4250);
+                s.queue = vec![3, 1, 5, 6];
+                s.pages.lists.push(Playlist {
+                    name: "Sera".into(),
+                    tracks: vec![1, 6, 4, 2],
+                    rule: None,
+                });
+                s.pages.lists.push(Playlist {
+                    name: "Luna".into(),
+                    tracks: vec![4, 7],
+                    rule: None,
+                });
+                s.show(Route::List(0), tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "select-tracks");
+            tap(&mut rt, "choose-track-4");
+            tap(&mut rt, "selection-next");
+            assert_eq!(rt.state.queue, [3, 1, 6, 2, 5]);
+            assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+            rt.update(|s, _| {
+                s.settings.queue_start = 1;
+                s.settings.replace_add = true;
+                s.enqueue(&[7]);
+                s.shuffle_queue();
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "select-tracks");
+            tap(&mut rt, "selection-toggle");
+            tap(&mut rt, "choose-track-2");
+            tap(&mut rt, "choose-track-4");
+            tap(&mut rt, "selection-add");
+            assert_eq!(rt.state.additions, [4, 2]);
+            assert!(rt.state.queue.ends_with(&[4, 2]));
+            rt.state.restore_queue();
+            assert_eq!(rt.state.queue, [3, 1, 6, 2, 5, 4]);
+            assert_eq!(rt.state.selected, 1);
+            assert_eq!(rt.state.player.elapsed(), 4250);
+            assert_eq!(rt.state.status, Status::Paused);
+            tap(&mut rt, "select-tracks");
+            tap(&mut rt, "choose-track-6");
+            tap(&mut rt, "selection-playlist");
+            tap(&mut rt, "playlist-1");
+            tap(&mut rt, "playlist-1");
+            assert_eq!(rt.state.pages.lists[1].tracks, [4, 7, 1, 2]);
+            tap(&mut rt, "create-list");
+            assert_eq!(rt.state.pages.draft.tracks, [1, 4, 2]);
+            tap(&mut rt, "raise-2");
+            assert_eq!(rt.state.pages.draft.tracks, [1, 2, 4]);
+            tap(&mut rt, "lower-1");
+            assert_eq!(rt.state.pages.draft.tracks, [2, 1, 4]);
+        }
+    }
+
+    #[test]
+    fn shuffle_restores_the_edited_selection_without_reinstating_removed_tracks() {
+        use girabrani_core::Step;
+        let mut rt = album_runtime(430., 1100., 1.);
+        rt.update(|s, tx| {
+            s.queue = vec![3, 1, 5];
+            s.show(Route::Queue, tx);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "move-0-1");
+        assert_eq!(rt.state.step(Step::Next), Some(3));
+        tap(&mut rt, "shuffle");
+        assert_eq!(rt.state.queue[0], 1);
+        tap(&mut rt, "drop-3");
+        tap(&mut rt, "unshuffle");
+        assert_eq!(rt.state.queue, [1, 5]);
+        rt.state.insert_next(&[4]);
+        assert_eq!(rt.state.step(Step::Next), Some(4));
+        assert_eq!(rt.state.step(Step::Previous), None);
+        rt.state.repeat = girabrani_core::Repeat::All;
+        assert_eq!(rt.state.step(Step::Previous), Some(5));
+    }
+
+    #[test]
+    fn equalizer_presets_and_catalog_search_survive_navigation() {
+        let mut rt = album_runtime(430., 990., 1.);
+        rt.update(|s, tx| s.show(Route::Eq, tx));
+        rt.frame(0.016);
+        tap(&mut rt, "bass");
+        tap(&mut rt, "band-0--1");
+        assert_eq!(rt.state.settings.gains[0], 5);
+        tap(&mut rt, "eq-catalog");
+        rt.update(|s, _| s.pages.model = TextEdit::new("1custom sa03"));
+        rt.frame(0.016);
+        assert!(rt.find("model-0").is_none());
+        tap(&mut rt, "model-1");
+        assert_eq!(rt.state.pages.current(), Some(Route::Profile(1)));
+        tap(&mut rt, "page-back");
+        assert_eq!(rt.state.pages.model.text, "1custom sa03");
+        tap(&mut rt, "page-back");
+        assert_eq!(rt.state.settings.gains[0], 5);
+    }
+
+    #[test]
+    fn artist_pins_stay_distinct_from_legacy_album_artist_pins() {
+        let mut rt = album_runtime(390., 868., 1.);
+        let album_artist = library::Page::AlbumArtist("Echo Park");
+        rt.update(move |s, _| {
+            s.query = TextEdit::default();
+            s.pages.pinned_collections.push(album_artist);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "albums");
+        tap(&mut rt, "album-list");
+        tap(&mut rt, "back");
+        tap(&mut rt, "artists");
+        tap(&mut rt, "credit-Echo Park");
+        tap(&mut rt, "collection-pin");
+        let mut restored = State::default();
+        restored.restore(&rt.state.snapshot());
+        assert!(restored.settings.album_list);
+        assert_eq!(
+            restored.pages.pinned_collections,
+            [album_artist, library::Page::Artist("Echo Park")]
+        );
+    }
+
+    #[test]
+    fn album_artist_scopes_tags_pins_and_playback_and_restores_the_browser() {
+        let mut rt = album_runtime(390., 868., 1.);
+        rt.update(|s, tx| {
+            s.query = TextEdit::default();
+            s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+            s.show(Route::Browse, tx);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "page-Facets(0)");
+        tap(&mut rt, "group-1");
+        let page = library::Page::AlbumArtist("Echo Park");
+        assert_eq!(rt.state.collection, page);
+        assert!(rt.find("search").is_none());
+        tap(&mut rt, "collection-pin");
+        let mut restored = State::default();
+        restored.restore(&rt.state.snapshot());
+        assert_eq!(restored.pages.pinned_collections, [page]);
+        tap(&mut rt, "collection-tags");
+        assert_eq!(rt.state.pages.selection, [1, 6]);
+        tap(&mut rt, "select-all");
+        assert!(rt.state.pages.selection.is_empty());
+        tap(&mut rt, "select-all");
+        assert_eq!(rt.state.pages.selection, [1, 6]);
+        assert!(rt.find("tag-0").is_none());
+        tap(&mut rt, "page-back");
+        tap(&mut rt, "more-1");
+        assert_eq!(rt.state.pages.current(), Some(Route::Track(1)));
+        tap(&mut rt, "page-back");
+        tap(&mut rt, "track-6");
+        assert_eq!(rt.state.selected, 6);
+        assert_eq!(rt.state.queue, [1, 6]);
+        tap(&mut rt, "tab-search");
+        tap(&mut rt, "tab-library");
+        tap(&mut rt, "back");
+        assert_eq!(rt.state.pages.current(), Some(Route::Facets(0)));
+        tap(&mut rt, "page-back");
+        tap(&mut rt, "page-back");
+        tap(&mut rt, "pinned-Echo Park");
+        assert_eq!(rt.state.collection, page);
+        tap(&mut rt, "collection-pin");
+        assert!(rt.state.pages.pinned_collections.is_empty());
+        tap(&mut rt, "shuffle-album");
+        assert_eq!(rt.state.before_shuffle, Some(vec![1, 6]));
+    }
+
+    #[test]
+    fn bulk_tags_and_covers_change_only_the_selection() {
+        let mut rt = album_runtime(430., 1140., 1.);
+        rt.update(|s, tx| s.show(Route::Tags(None), tx));
+        rt.frame(0.016);
+        tap(&mut rt, "select-all");
+        tap(&mut rt, "tag-1");
+        rt.update(|s, _| s.pages.year = TextEdit::new("202"));
+        rt.frame(0.016);
+        tap(&mut rt, "apply-tags");
+        assert_eq!(rt.state.pages.current(), Some(Route::Tags(None)));
+        rt.update(|s, _| s.pages.year = TextEdit::new("2025"));
+        rt.frame(0.016);
+        tap(&mut rt, "apply-tags");
+        assert!(rt.state.pages.years[1].is_empty());
+        tap(&mut rt, "confirm-tags");
+        assert_eq!(rt.state.pages.years[1], "2025");
+        assert!(rt.state.pages.years[0].is_empty());
+        rt.update(|s, tx| s.show(Route::Artwork(Some(1)), tx));
+        rt.frame(0.016);
+        tap(&mut rt, "cover-4");
+        assert_eq!(rt.state.cover_id(1), 4);
+        tap(&mut rt, "original");
+        assert_eq!(rt.state.cover_id(1), 1);
+        tap(&mut rt, "page-back");
+        rt.update(|s, tx| s.show(Route::Home, tx));
+        rt.frame(0.016);
+        tap(&mut rt, "show-recent");
+        let mut restored = State::default();
+        restored.restore(&rt.state.snapshot());
+        assert!(restored.settings.hide_recent);
+        assert_eq!(restored.pages.years[1], "2025");
+    }
+
+    #[test]
+    fn review_preserves_drafts_and_applies_only_changed_fields() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(390., 1150., 2.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.pages.years[1] = "2020".into();
+                s.pages.composers[1] = "Luce".into();
+                s.show(Route::Tags(None), tx);
+                s.pages.selection = vec![1, 3];
+                s.pages.year = TextEdit::new("2020");
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "apply-tags");
+            assert_eq!(rt.state.pages.current(), Some(Route::ReviewTags));
+            assert!(rt.find("unchanged-1").is_some());
+            assert!(rt.find("change-3-year").is_some());
+            tap(&mut rt, "page-back");
+            assert_eq!(rt.state.pages.year.text, "2020");
+            assert!(rt.state.pages.years[3].is_empty());
+            rt.update(|s, _| s.pages.year = TextEdit::new("2024"));
+            rt.frame(0.016);
+            tap(&mut rt, "apply-tags");
+            tap(&mut rt, "confirm-tags");
+            assert!(rt.state.pages.current().is_none());
+            let mut restored = State::default();
+            restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.pages.composers[1], "Luce");
+            assert_eq!(restored.pages.years[1], "2024");
+            assert_eq!(restored.pages.years[3], "2024");
+            assert!(restored.pages.years[2].is_empty());
+        }
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn bookmark_seek_and_lyric_offset_keep_playback_paused() {
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+        let mut rt = album_runtime(430., 940., 1.);
+        let (tx, rx) = mpsc::channel();
+        rt.state.output = Some(crate::Output::new(Arc::new(move |i, status, ms| {
+            let _ = tx.send((i, status, ms));
+        })));
+        rt.update(|s, tx| {
+            s.pages.marked = vec![(2, 100), (1, 4250)];
+            s.settings.offset_ms = 500;
+            s.show(Route::Marks, tx);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "remove-0");
+        tap(&mut rt, "jump-0");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok((1, Status::Paused, 4250))
+        );
+        tap(&mut rt, "lyrics");
+        tap(&mut rt, "lyric-2");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok((1, Status::Paused, 4750))
+        );
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn rate_picker_preserves_playback_and_returns_to_output() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(430., 930., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.sync_playback(1, Status::Paused, 8500);
+                s.system_device = Some("Studio DAC".into());
+                s.pages.preview_output();
+                s.show(Route::Output, tx);
+            });
+            rt.frame(0.016);
+            for rate in [Some(96_000), None] {
+                tap(&mut rt, "output-rate");
+                tap(
+                    &mut rt,
+                    &format!("sample-rate-{}", rate.unwrap_or_default()),
+                );
+                assert_eq!(rt.state.output_rate(), rate);
+                assert_eq!(rt.state.pages.current(), Some(Route::Output));
+                assert_eq!(rt.state.player.elapsed(), 8500);
+                assert_eq!(rt.state.selected, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn smart_list_updates_and_roundtrips_in_all_styles() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(430., 930., 1.);
+            rt.update(move |s, _| {
+                s.query = TextEdit::default();
+                s.style = style;
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "shortcut-Lists");
+            tap(&mut rt, "create-list");
+            rt.update(|s, _| s.pages.name = TextEdit::new("Notte"));
+            rt.frame(0.016);
+            tap(&mut rt, "smart");
+            tap(&mut rt, "choose-rule");
+            tap(&mut rt, "rule-minimum");
+            tap(&mut rt, "rule-4");
+            tap(&mut rt, "save-list");
+            tap(&mut rt, "playlist-0");
+            assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+            assert!(rt.find("detail-1").is_none());
+            rt.update(|s, _| s.ratings[1] = 5);
+            rt.frame(0.016);
+            assert!(rt.find("detail-1").is_some());
+            let mut restored = State::default();
+            restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.pages.lists, rt.state.pages.lists);
+            tap(&mut rt, "edit-list");
+            rt.update(|s, _| {
+                s.play_counts[2] = 3;
+                s.play_counts[3] = 1;
+                s.recently_played = vec![3, 2];
+            });
+            for (key, expected) in [
+                ("rule-frequent", vec![2, 3]),
+                ("rule-unplayed", vec![0, 1, 4, 5, 6, 7]),
+                ("rule-unrated", vec![0, 2, 3, 4, 5, 6, 7]),
+                ("rule-recent", vec![3, 2]),
+            ] {
+                tap(&mut rt, "choose-rule");
+                tap(&mut rt, key);
+                assert_eq!(rt.state.playlist_ids(&rt.state.pages.draft), expected);
+            }
+            tap(&mut rt, "save-list");
+            restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.pages.lists[0].rule, Some(Rule::Recent));
+            tap(&mut rt, "delete-list");
+            tap(&mut rt, "confirm-delete");
+            assert!(rt.state.pages.lists.is_empty());
+            tap(&mut rt, "page-back");
+            assert_eq!(rt.state.pages.current(), None);
+            assert_eq!(rt.state.player.elapsed(), 8500);
+        }
+    }
+
+    #[test]
+    fn track_menu_preserves_identity_and_filters_bookmarks_across_styles() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(430., 1380., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.pages.marked = vec![(3, 4500), (1, 8200), (1, 1000)];
+                s.show(Route::Track(1), tx);
+                s.sync_playback(3, Status::Paused, 2000);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "track-score-4");
+            tap(&mut rt, "track-favorite");
+            assert!(rt.state.favorites[1]);
+            assert_eq!(rt.state.ratings[1], 4);
+            assert_eq!(rt.state.ratings[3], 0);
+            tap(&mut rt, "track-marks");
+            assert!(rt.find("jump-0").is_none());
+            assert!(rt.find("jump-2").unwrap().1 < rt.find("jump-1").unwrap().1);
+            tap(&mut rt, "remove-2");
+            assert_eq!(rt.state.pages.marked, [(3, 4500), (1, 8200)]);
+            tap(&mut rt, "page-back");
+            tap(&mut rt, "page-Info(1)");
+            tap(&mut rt, "file-Group(5, 1)");
+            assert_eq!(rt.state.pages.current(), Some(Route::Group(5, 1)));
+            tap(&mut rt, "page-back");
+            tap(&mut rt, "file-Release(1)");
+            assert_eq!(rt.state.pages.current(), Some(Route::Release(1)));
+            tap(&mut rt, "page-back");
+            tap(&mut rt, "page-Processing");
+            assert!(rt.find("page-Eq").is_some());
+            tap(&mut rt, "page-back");
+            tap(&mut rt, "page-AudioFile(1)");
+            tap(&mut rt, "file-Group(5, 1)");
+            assert_eq!(rt.state.pages.current(), Some(Route::Group(5, 1)));
+            tap(&mut rt, "page-back");
+            assert_eq!(rt.state.selected, 3);
+            tap(&mut rt, "edit-file-tags");
+            assert_eq!(rt.state.pages.current(), Some(Route::Tags(Some(1))));
+            assert_eq!(rt.state.player.elapsed(), 2000);
+        }
+    }
+
+    #[test]
+    fn actions_return_to_the_player_and_keep_original_media_id() {
+        let mut rt = album_runtime(430., 900., 1.);
+        rt.update(|s, _| s.sync_playback(1, Status::Paused, 4250));
+        rt.frame(0.016);
+        tap(&mut rt, "expand");
+        tap(&mut rt, "player-actions");
+        tap(&mut rt, "bookmark");
+        assert_eq!(rt.state.pages.marked, vec![(1, 4250)]);
+        tap(&mut rt, "page-Tags(Some(1))");
+        rt.update(|s, _| {
+            s.pages.name = TextEdit::new("Blue Hour II");
+            s.pages.year = TextEdit::new("2026");
+            s.sync_playback(3, Status::Paused, 2000);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "apply-tags");
+        assert_eq!(rt.state.catalog.search("hour ii").tracks, [1]);
+        assert_eq!(rt.state.pages.years[1], "2026");
+        assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+        rt.frame(0.016);
+        assert!(rt.state.player.open && rt.state.pages.current().is_none());
+        assert_eq!(rt.state.selected, 3);
+    }
+}

@@ -1,0 +1,821 @@
+use super::navigation::DockLayout;
+use super::{Layout, State, strings::Strings};
+use girabrani_core::Step;
+use girabrani_platform::{Status, queue_target};
+use girabrani_themes::MiniPlay;
+use rune::{Color, El, Icon, col, el, icon, row};
+use std::collections::HashSet;
+
+const PREVIOUS: Icon = Icon {
+    name: "song-previous",
+    view: 24.0,
+    body: r#"<path fill="currentColor" d="M4 4h3v16H4zM20 4v16L8 12z"/>"#,
+};
+const NEXT: Icon = Icon {
+    name: "song-next",
+    view: 24.0,
+    body: r#"<path fill="currentColor" d="M17 4h3v16h-3zM4 4v16l12-8z"/>"#,
+};
+const SKIP_BACK: Icon = Icon {
+    name: "player-skip-back",
+    view: 24.,
+    body: r#"<path fill="currentColor" d="M21.5 5.5 12 12l9.5 6.5zM12 5.5 2.5 12l9.5 6.5z"/>"#,
+};
+const SKIP_FORWARD: Icon = Icon {
+    name: "player-skip-forward",
+    view: 24.,
+    body: r#"<path fill="currentColor" d="M2.5 5.5 12 12l-9.5 6.5zM12 5.5 21.5 12 12 18.5z"/>"#,
+};
+pub(super) const PLAYER_PLAY: Icon = Icon {
+    name: "player-play",
+    view: 24.,
+    body: r#"<path fill="currentColor" d="M7 4.5 20 12 7 19.5Z"/>"#,
+};
+const PLAYER_PAUSE: Icon = Icon {
+    name: "player-pause-rounded",
+    view: 24.,
+    body: r#"<rect x="5.5" y="4" width="4.5" height="16" rx="1.5" fill="currentColor"/><rect x="14" y="4" width="4.5" height="16" rx="1.5" fill="currentColor"/>"#,
+};
+pub(super) const PLAY: Icon = Icon {
+    name: "song-play",
+    view: 24.0,
+    body: r#"<path fill="currentColor" d="M6 3v18l15-9z"/>"#,
+};
+pub(super) const PAUSE: Icon = Icon {
+    name: "song-pause",
+    view: 24.0,
+    body: r#"<path fill="currentColor" d="M5 4h5v16H5zM14 4h5v16h-5z"/>"#,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum QueueGroup<'a> {
+    Artist(&'a str),
+    Album(girabrani_library::AlbumKey),
+    Folder(Option<&'a std::path::Path>),
+    Genre(Option<&'a str>),
+}
+
+impl State {
+    fn queue_group(&self, index: usize, mode: usize) -> QueueGroup<'_> {
+        let track = girabrani_library::local_track(index);
+        match mode {
+            1 => QueueGroup::Artist(self.catalog.artist(index)),
+            3 => QueueGroup::Folder(track.and_then(|file| file.path.parent())),
+            4 => QueueGroup::Genre(track.and_then(|file| file.genre.as_deref())),
+            _ => QueueGroup::Album(girabrani_library::album_key(index)),
+        }
+    }
+
+    // A group is a contiguous run in the actual play order. Never rebuild the
+    // queue from the library, which could bring back filtered or removed songs.
+    fn adjacent_group(&self, step: Step) -> Option<usize> {
+        let mode = if self.before_shuffle.is_some() {
+            self.settings.shuffle_mode
+        } else {
+            2
+        };
+        let order = self.queue_order();
+        let at = order.iter().position(|&id| id == self.selected)?;
+        let current = self.queue_group(self.selected, mode);
+        let different = |&id: &usize| self.queue_group(id, mode) != current;
+        let wrap = self.repeat != girabrani_core::Repeat::Off;
+        if step == Step::Next {
+            return order[at + 1..].iter().copied().find(different).or_else(|| {
+                if wrap {
+                    order[..at].iter().copied().find(different)
+                } else {
+                    None
+                }
+            });
+        }
+        let end = order[..at].iter().rposition(different).or_else(|| {
+            if wrap {
+                order.iter().rposition(different)
+            } else {
+                None
+            }
+        })?;
+        let previous = self.queue_group(order[end], mode);
+        let start = order[..end]
+            .iter()
+            .rposition(|&id| self.queue_group(id, mode) != previous)
+            .map_or(0, |i| i + 1);
+        Some(order[start])
+    }
+
+    pub(super) fn swipe_cover(&mut self, step: Step, long: bool) {
+        if long && let Some(index) = self.adjacent_group(step) {
+            self.command(index, self.status.active(), Some(self.resume_at(index)));
+        } else {
+            self.skip(step);
+        }
+    }
+
+    pub(super) fn step(&self, step: Step) -> Option<usize> {
+        queue_target(&self.queue, self.selected, step, self.repeat)
+    }
+
+    pub(super) fn skip(&mut self, step: Step) {
+        if let Some(index) = self.step(step) {
+            self.command(index, self.status.active(), Some(self.resume_at(index)));
+        } else if step == Step::Previous {
+            self.seek(0);
+        }
+    }
+
+    fn press_skip(&mut self, step: Step) {
+        if step == Step::Previous && self.player.elapsed() > girabrani_core::RESTART_THRESHOLD_MS {
+            self.seek(0);
+        } else {
+            self.skip(step);
+        }
+    }
+
+    pub(super) fn queue_order(&self) -> Vec<usize> {
+        if self.queue.is_empty() {
+            (0..self.catalog.tracks().len()).collect()
+        } else {
+            self.queue.clone()
+        }
+    }
+
+    pub(super) fn displayed_queue(&self) -> Vec<usize> {
+        let mut ids = self.queue_order();
+        if self.settings.current_first
+            && let Some(at) = ids.iter().position(|&i| i == self.selected)
+        {
+            ids.rotate_left(at);
+        }
+        ids
+    }
+
+    pub(super) fn set_queue(&mut self, ids: Vec<usize>) {
+        if let Some(output) = &self.output {
+            output.set_order(&ids);
+        }
+        if ids.is_empty() {
+            self.player.queue_playlist = None;
+        }
+        self.queue = ids;
+    }
+
+    pub(super) fn edit_queue(&mut self, edit: impl FnOnce(&mut Vec<usize>)) {
+        let mut ids = self.queue_order();
+        edit(&mut ids);
+        self.additions.retain(|id| ids.contains(id));
+        self.set_queue(ids);
+        self.save_settings();
+    }
+
+    pub(super) fn toggle_shuffle(&mut self) {
+        if self.before_shuffle.is_some() {
+            self.restore_queue();
+        } else {
+            self.shuffle_queue();
+        }
+    }
+
+    fn shuffle_tracks(&self, ids: &mut [usize], current: Option<usize>) {
+        use std::hash::{BuildHasher, RandomState};
+        let random = RandomState::new();
+        let count = |i: usize| {
+            if self.settings.prefer_rare {
+                self.play_counts[i]
+            } else {
+                0
+            }
+        };
+        if self.settings.shuffle_mode == 0 {
+            ids.sort_by_cached_key(|&i| (Some(i) != current, count(i), random.hash_one(i)));
+            return;
+        }
+        // Shuffle whole groups, keeping disc/track order within albums. Use
+        // the least played song in each group to prioritize unplayed music.
+        let group = |i| self.queue_group(i, self.settings.shuffle_mode);
+        let mut groups = std::collections::HashMap::new();
+        for &id in ids.iter() {
+            let key = group(id);
+            let entry = groups
+                .entry(key)
+                .or_insert((count(id), random.hash_one(key)));
+            entry.0 = entry.0.min(count(id));
+        }
+        let first = current.map(group);
+        ids.sort_by_cached_key(|&i| {
+            let key = group(i);
+            let order = (self.settings.shuffle_mode == 2).then(|| super::library::album_order(i));
+            (Some(i) != current, Some(key) != first, groups[&key], order)
+        });
+    }
+
+    pub(super) fn shuffle_queue(&mut self) {
+        if self.before_shuffle.is_none() {
+            self.before_shuffle = Some(self.queue_order());
+        }
+        let mut ids = self.queue_order();
+        self.shuffle_tracks(&mut ids, Some(self.selected));
+        self.set_queue(ids);
+        self.save_settings();
+    }
+
+    pub(super) fn restore_queue(&mut self) {
+        if let Some(original) = self.before_shuffle.take() {
+            self.set_queue(original);
+            self.save_settings();
+        }
+    }
+
+    fn publish_queue_edit(&mut self, order: Vec<usize>) {
+        if let Some(original) = &mut self.before_shuffle {
+            let mut remaining: HashSet<_> = order.iter().copied().collect();
+            original.retain(|id| remaining.remove(id));
+            original.extend(order.iter().copied().filter(|id| remaining.contains(id)));
+        }
+        self.set_queue(order);
+        self.save_settings();
+    }
+
+    pub(super) fn insert_next(&mut self, tracks: &[usize]) {
+        let mut incoming = HashSet::new();
+        let mut order = self.queue_order();
+        let tracks = tracks
+            .iter()
+            .copied()
+            .filter(|&id| id != self.selected && incoming.insert(id))
+            .collect::<Vec<_>>();
+        if tracks.is_empty() {
+            return;
+        }
+        order.retain(|id| !incoming.contains(id));
+        let Some(at) = order.iter().position(|&id| id == self.selected) else {
+            return;
+        };
+        self.additions.retain(|id| !incoming.contains(id));
+        order.splice(at + 1..at + 1, tracks);
+        self.publish_queue_edit(order);
+    }
+
+    pub(super) fn shuffle_library(&mut self) {
+        self.play_collection(self.library_ids().collect(), true);
+    }
+
+    pub(super) fn select_track(&mut self, index: usize, tracks: Option<Vec<usize>>) {
+        if self.settings.track_action == 2 {
+            self.enqueue(&[index]);
+            return;
+        }
+        let play = !self.settings.pause_on_select;
+        if let Some(tracks) = tracks {
+            let shuffle = self.settings.keep_shuffle && self.before_shuffle.is_some();
+            if self.start_collection(tracks, index, play, None) && shuffle {
+                self.shuffle_queue();
+            }
+        } else {
+            self.request(index, play);
+        }
+        if self.settings.track_action == 1 && self.status != Status::Failed {
+            self.pages.clear();
+            self.player.expand();
+        }
+    }
+
+    pub(super) fn enqueue(&mut self, tracks: &[usize]) {
+        use std::hash::{BuildHasher, RandomState};
+        let mut incoming = HashSet::new();
+        let tracks = tracks
+            .iter()
+            .copied()
+            .filter(|&id| (!self.player.has_session || id != self.selected) && incoming.insert(id))
+            .collect::<Vec<_>>();
+        let Some(&index) = tracks.first() else { return };
+        if !self.player.has_session {
+            self.start_collection(tracks, index, !self.settings.pause_on_select, None);
+            return;
+        }
+        let mut order = self.queue_order();
+        let prior: HashSet<_> = self.additions.iter().copied().collect();
+        order.retain(|id| !incoming.contains(id) && !prior.contains(id));
+        if self.settings.replace_add {
+            self.additions.clear();
+        }
+        self.additions.retain(|id| !incoming.contains(id));
+        self.additions.extend(tracks);
+        if self.settings.random_add {
+            let rng = RandomState::new();
+            self.additions.sort_by_key(|id| rng.hash_one(id));
+        }
+        let start = if self.settings.queue_start == 1 {
+            order.len()
+        } else {
+            order
+                .iter()
+                .position(|id| *id == self.selected)
+                .map_or(order.len(), |n| n + 1)
+        };
+        order.splice(start..start, self.additions.iter().copied());
+        self.publish_queue_edit(order);
+        if self.settings.queue_start == 2 {
+            self.request(index, true);
+        }
+    }
+
+    fn resume_at(&self, index: usize) -> u32 {
+        if self.settings.resume_track && index != self.selected {
+            self.resume[index]
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn play_collection(&mut self, mut tracks: Vec<usize>, shuffle: bool) -> bool {
+        if tracks.is_empty() {
+            return false;
+        }
+        let shuffle = shuffle || (self.settings.keep_shuffle && self.before_shuffle.is_some());
+        let original = shuffle.then(|| tracks.clone());
+        if shuffle {
+            self.shuffle_tracks(&mut tracks, None);
+        }
+        let first = tracks[0];
+        self.start_collection(tracks, first, true, original)
+    }
+
+    pub(super) fn start_collection(
+        &mut self,
+        tracks: Vec<usize>,
+        index: usize,
+        play: bool,
+        original: Option<Vec<usize>>,
+    ) -> bool {
+        let position = self.resume_at(index);
+        if !self.send_command(index, play, Some(position), &tracks) {
+            self.command_failed();
+            return false;
+        }
+        self.before_shuffle = original;
+        self.additions.clear();
+        self.player.playing_addition = false;
+        self.player.queue_playlist = match self.pages.current() {
+            Some(super::pages::Route::List(i)) => Some(self.pages.lists[i].name.clone()),
+            _ => None,
+        };
+        self.queue = tracks;
+        self.sync_playback(
+            index,
+            if play {
+                Status::Buffering
+            } else {
+                Status::Paused
+            },
+            position,
+        );
+        true
+    }
+
+    pub(super) fn request(&mut self, index: usize, play: bool) {
+        let position =
+            (index != self.selected && self.settings.resume_track).then(|| self.resume_at(index));
+        self.command(index, play, position);
+    }
+
+    pub(super) fn seek(&mut self, position_ms: u32) {
+        let target = position_ms.min(girabrani_library::duration_ms(self.selected));
+        self.command(self.selected, self.status.active(), Some(target));
+    }
+
+    fn send_command(
+        &self,
+        index: usize,
+        play: bool,
+        position: Option<u32>,
+        order: &[usize],
+    ) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.request_in_order(index, play, position, order))
+    }
+
+    fn command_failed(&mut self) {
+        // The backend rejected the command before changing tracks.
+        let position = self
+            .player
+            .elapsed()
+            .min(girabrani_library::duration_ms(self.selected));
+        self.sync_playback(self.selected, Status::Failed, position);
+    }
+
+    pub(super) fn command(&mut self, index: usize, play: bool, position: Option<u32>) {
+        let order = if self.queue.contains(&index) {
+            &self.queue[..]
+        } else {
+            &[]
+        };
+        if self.send_command(index, play, position, order) {
+            let target = position.unwrap_or_else(|| {
+                if self.selected == index {
+                    self.player.elapsed()
+                } else {
+                    0
+                }
+            });
+            let status = if play {
+                Status::Buffering
+            } else {
+                Status::Paused
+            };
+            self.sync_playback(index, status, target);
+        } else {
+            self.command_failed();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shuffle_by_artist_keeps_groups_contiguous_and_current_first() {
+    let mut s = State {
+        catalog: girabrani_library::Catalog::album(),
+        selected: 2,
+        ..Default::default()
+    };
+    s.settings.shuffle_mode = 1;
+    s.shuffle_queue();
+    assert_eq!(&s.queue[..2], &[2, 0]);
+    for pair in s.queue.as_chunks::<2>().0 {
+        assert_eq!(s.catalog.artist(pair[0]), s.catalog.artist(pair[1]));
+    }
+    s.restore_queue();
+    assert_eq!(s.queue, (0..8).collect::<Vec<_>>());
+}
+
+fn progress(s: &State) -> f32 {
+    let duration = girabrani_library::duration_ms(s.selected);
+    (s.player.elapsed() as f32 / duration.max(1) as f32).clamp(0.0, 1.0)
+}
+
+fn mini_play(s: &State, layout: Layout, symbol: &'static Icon) -> El {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let tokens = layout.style.tokens(layout.dark);
+    match tokens.dock.play {
+        MiniPlay::Plain => icon(symbol, 25.0).color(layout.primary),
+        MiniPlay::Rounded => el()
+            .size(46.0, 46.0)
+            .radius(16.0)
+            .continuous_corners()
+            .fill(layout.primary.alpha(0.08))
+            .center()
+            .child(icon(symbol, 26.0).color(layout.primary)),
+        MiniPlay::Ring => {
+            let track = rune::Path::arc([24.0, 24.0], 21.5, -FRAC_PI_2, TAU - FRAC_PI_2);
+            let mut ring = rune::Shape::new().stroke_path(
+                &track,
+                3.0,
+                rune::LineCap::Round,
+                layout.accent.alpha(0.16),
+            );
+            let amount = progress(s);
+            if amount > 0.0 {
+                let arc = rune::Path::arc([24.0, 24.0], 21.5, -FRAC_PI_2, TAU * amount - FRAC_PI_2);
+                ring = ring.stroke_path(&arc, 3.0, rune::LineCap::Round, layout.accent);
+            }
+            el().size(48.0, 48.0).shape(ring).center().child(
+                el().size(36.0, 36.0)
+                    .radius(18.0)
+                    .fill(layout.accent)
+                    .center()
+                    .child(icon(symbol, 20.0).color(Color::srgb(tokens.background))),
+            )
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Transport {
+    Compact,
+    Desktop,
+    Expanded,
+    Player(f32),
+    Fullscreen(f32),
+}
+
+impl DockLayout {
+    pub(super) fn wave_width(self) -> f32 {
+        let theme = self.layout.style.tokens(self.layout.dark).dock;
+        let actions = match self.transport() {
+            _ if self.stacked => 16., // Extra padding around the stacked title.
+            Transport::Desktop => 3. * 48. + 6.,
+            _ => 2. * 48. + 6.,
+        };
+        let width = self.width
+            - 2. * (DockLayout::INSET + theme.art_inset)
+            - theme.art_size
+            - 10.
+            - actions;
+        width.max(1.)
+    }
+
+    fn transport(self) -> Transport {
+        if self.tab_height == 0. {
+            Transport::Desktop
+        } else {
+            Transport::Compact
+        }
+    }
+}
+
+pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: Transport) -> El {
+    let expanded = !matches!(transport, Transport::Compact | Transport::Desktop);
+    let plain = matches!(transport, Transport::Fullscreen(_));
+    let tokens = layout.style.tokens(layout.dark);
+    let playing = s.status.active();
+    let full = &tokens.player;
+    let (side, play_width, gap) = match transport {
+        Transport::Fullscreen(width) => {
+            let side = (width * 0.24).clamp(48., 84.);
+            let play = (width * 0.36).clamp(48., 132.);
+            (
+                side,
+                play,
+                ((width - play - 2. * side) * 0.5).clamp(0., 36.),
+            )
+        }
+        Transport::Player(width) if full.immersive => {
+            let extra = width - 2. * full.side_size - full.play_width;
+            (full.side_size, full.play_width, (extra / 2.).clamp(0., 12.))
+        }
+        Transport::Player(width) => {
+            let max = full.side_size * 2. + full.play_width;
+            let buttons = (width - 8.).min(max);
+            let side = (buttons * full.side_size / max).max(48.);
+            (side, (buttons - 2. * side).max(48.), 4.)
+        }
+        Transport::Expanded => (full.side_size, full.play_width, 20.),
+        _ => (48., 48., 0.),
+    };
+    let button = |key: &'static str,
+                  name: &'static str,
+                  symbol: &'static Icon,
+                  step: Option<Step>| {
+        let primary = step.is_none();
+        let mut control = el().size(48.0, 48.0).radius(24.0).key(key);
+        let glyph = if expanded {
+            control = control.key(format!("player-{key}"));
+            control = if plain {
+                layout.fullscreen_button(control, if primary { play_width } else { side }, primary)
+            } else if primary {
+                control
+                    .size(play_width, full.side_size.max(60.0))
+                    .radius(full.play_radius)
+            } else {
+                control.size(side, side).radius(side / 2.0)
+            };
+            let filled = primary && (plain || full.play_fill);
+            if !plain {
+                if full.immersive && primary {
+                    control = control.size(play_width, play_width);
+                }
+                control =
+                    control.fill(
+                        layout
+                            .accent
+                            .alpha(if filled { 1. } else { full.side_fill }),
+                    );
+                if primary {
+                    control = layout.play_button(control, full.play_radius);
+                }
+            }
+            let symbol = match step {
+                Some(Step::Previous) => &SKIP_BACK,
+                Some(Step::Next | Step::Ended) => &SKIP_FORWARD,
+                None if playing => &PLAYER_PAUSE,
+                None => &PLAYER_PLAY,
+            };
+            let size = if plain {
+                if primary { 34. } else { 23. }
+            } else if primary {
+                full.play_icon
+            } else if full.immersive {
+                30.
+            } else {
+                24.
+            };
+            icon(symbol, size).color(if primary && plain {
+                Color::BLACK
+            } else if filled || (primary && full.immersive && !layout.metal) {
+                layout.background
+            } else {
+                layout.primary
+            })
+        } else if transport == Transport::Compact && tokens.dock.play == MiniPlay::Plain {
+            let symbol = if !primary {
+                &SKIP_FORWARD
+            } else if playing {
+                &PLAYER_PAUSE
+            } else {
+                &PLAYER_PLAY
+            };
+            icon(symbol, 24.).color(layout.primary)
+        } else if primary {
+            mini_play(s, layout, symbol)
+        } else {
+            icon(symbol, 24.0).color(layout.primary)
+        };
+        control
+            .center()
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .disabled(step == Some(Step::Next) && s.step(Step::Next).is_none())
+            .press_fill(layout.accent.alpha(0.17))
+            .press_scale(if expanded && full.immersive {
+                0.96
+            } else {
+                0.91
+            })
+            .press_scale_snap_reduced_motion(true)
+            .on_press(move |s: &mut State| {
+                if let Some(step) = step {
+                    s.press_skip(step);
+                } else {
+                    s.request(s.selected, !s.status.active());
+                }
+            })
+            .child(glyph)
+    };
+    let mut actions = row().gap(gap).center_y();
+    if transport != Transport::Compact {
+        actions = actions.child(button(
+            "previous",
+            strings.previous,
+            &PREVIOUS,
+            Some(Step::Previous),
+        ));
+    }
+    actions
+        .child(button(
+            "play",
+            if playing { strings.pause } else { strings.play },
+            if playing { &PAUSE } else { &PLAY },
+            None,
+        ))
+        .child(button("next", strings.next, &NEXT, Some(Step::Next)))
+}
+
+fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
+    if s.status == Status::Failed {
+        strings.failed
+    } else {
+        s.playback_credit(s.selected)
+    }
+}
+
+fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
+    let layout = dock.layout;
+    let track = &s.catalog.tracks()[s.selected];
+    let meta = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            Layout::player_text(&track.title, 15. * layout.scale, 650., layout.primary).truncate(),
+        )
+        .child(
+            Layout::player_text(
+                caption(s, strings),
+                13. * layout.scale,
+                400.,
+                layout.secondary,
+            )
+            .truncate(),
+        );
+    meta.child(super::player::progress_wave(
+        layout,
+        dock.wave_width(),
+        progress(s),
+        0.,
+    ))
+}
+
+// During lift the cover is painted by the sheet. Leave room for its moving
+// right edge and keep the same metadata and transport aligned beside it.
+pub(super) fn lifted_transport(
+    s: &State,
+    dock: DockLayout,
+    strings: &Strings,
+    edge: f32,
+    panel_header: bool,
+) -> El {
+    let layout = dock.layout;
+    let theme = layout.style.tokens(layout.dark).dock;
+    let info = if panel_header {
+        el().grow(1.).min_h(40. * layout.scale)
+    } else {
+        mini_info(s, dock, strings)
+    };
+    let actions = buttons(s, layout, strings, dock.transport());
+    let panel = if dock.stacked {
+        col()
+            .center()
+            .gap(4.)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .pl(edge + 10.)
+                    .pr(8.)
+                    .min_h(theme.art_size)
+                    .child(info),
+            )
+            .child(actions)
+    } else {
+        row()
+            .center_y()
+            .pl(edge + 10.)
+            .gap(6.)
+            .child(info)
+            .child(actions)
+    };
+    panel.h(dock.mini_height).pr(theme.art_inset).inert()
+}
+
+pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: bool) -> El {
+    let layout = dock.layout;
+    let theme = layout.style.tokens(layout.dark).dock;
+    let track = &s.catalog.tracks()[s.selected];
+    let caption = caption(s, strings);
+    // Use the same cached image for the dock and sheet so first lift doesn't
+    // need to decode and upload a new texture.
+    let cover = el()
+        .pixels(super::art::large(s.cover_id(s.selected)))
+        .key("mini-art")
+        .size(theme.art_size, theme.art_size)
+        .corners(theme.art_corners);
+    let mut info = row()
+        .key("expand")
+        .role("button")
+        .focusable(true)
+        .label(format!("{}, {}, {}", strings.expand, track.title, caption))
+        .a11y_action("previous", strings.previous, |s: &mut State, _| {
+            s.press_skip(Step::Previous)
+        })
+        .a11y_action("next", strings.next, |s: &mut State, _| s.skip(Step::Next))
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            tx.blur();
+            s.player.expand();
+        })
+        .center_y()
+        .gap(10.0)
+        .offset(s.swipe_offset, 0.0)
+        .offset_motion(if s.swipe_offset == 0.0 {
+            dock.motion
+        } else {
+            rune::Spring::NONE
+        })
+        .press_scale(0.98)
+        .press_scale_snap_reduced_motion(true)
+        .opacity(if lifted { 0. } else { 1. })
+        .opacity_motion(rune::Spring::NONE)
+        .child(cover)
+        .child(mini_info(s, dock, strings));
+    let panel = if dock.stacked {
+        info = info.w_full().px(8.0);
+        col().center().gap(4.0)
+    } else {
+        info = info.grow(1.0).min_w(0.0);
+        row().center_y().gap(6.0)
+    };
+    let panel = panel
+        .w_full()
+        .h(dock.mini_height)
+        .key("dock")
+        .padding(theme.art_inset)
+        .claims_drag_axis(true)
+        .touch_drag_axis(true)
+        .drag_threshold(10.0)
+        .on_drag(move |s: &mut State, drag, _| {
+            if drag.phase != rune::Phase::Up {
+                if dock.motion != rune::Spring::NONE {
+                    s.swipe_offset = (drag.dx * 0.32).clamp(-40.0, 40.0);
+                }
+                return;
+            }
+            s.swipe_offset = 0.0;
+            let fling = drag.velocity()[0] * drag.dx.signum() > 500.0;
+            if !drag.cancelled() && (drag.dx.abs() > drag.w * 0.25 || fling) {
+                let step = if drag.dx < 0.0 {
+                    Step::Next
+                } else {
+                    Step::Previous
+                };
+                s.skip(step);
+            }
+        })
+        .child(info)
+        .child(
+            buttons(s, layout, strings, dock.transport())
+                .key("mini-actions")
+                .opacity(if lifted { 0. } else { 1. })
+                .opacity_motion(rune::Spring::NONE),
+        );
+    dock.surface(panel, theme.mini_radius.min(dock.mini_height / 2.))
+}

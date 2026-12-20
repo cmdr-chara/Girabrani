@@ -1,0 +1,12 @@
+<lint>
+    <!-- Rune 295c17c handles SecurityException for optional user presence. The
+         probe never requests user presence and needs no biometric permission. -->
+    <issue id="MissingPermission">
+        <ignore path="**/dev/rune/RuneUserPresence.kt" />
+    </issue>
+    <!-- Rune registers OnBackInvokedCallback on 33, isolates the animation
+         callback behind SDK_INT >= 34 and keeps onBackPressed for older hosts. -->
+    <issue id="NewApi,GestureBackNavigation">
+        <ignore path="**/dev/rune/RuneActivity.kt" />
+    </issue>
+</lint>

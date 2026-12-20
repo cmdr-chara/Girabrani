@@ -1,0 +1,391 @@
+//! Library slots are meaningful only for the exact ordered set of media.
+use super::*;
+use crate::lyrics::TrackLyrics;
+use girabrani_core::Repeat;
+use girabrani_library::{duration_ms, local_track};
+use std::sync::Arc;
+
+const SHARED: &str = "preferences-v1";
+const SESSION: &str = "session-v1";
+const TUNING: &str = "tuning-v1";
+
+type Session = (
+    Option<(usize, u32)>,
+    Vec<usize>,
+    Option<Vec<usize>>,
+    u8,
+    Vec<usize>,
+    Vec<u32>,
+);
+
+pub(super) fn catalog_key() -> String {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    if girabrani_library::local_count() > 0 {
+        return "mobile-library-v1".to_owned();
+    }
+    let paths: Vec<_> = (0..girabrani_library::track_count())
+        .map_while(local_track)
+        .map(|track| {
+            (
+                track
+                    .path
+                    .canonicalize()
+                    .unwrap_or_else(|_| track.path.clone()),
+                track.duration_ms,
+            )
+        })
+        .collect();
+    if paths.is_empty() {
+        STORE_KEY.to_owned()
+    } else {
+        format!("local-v1-{paths:?}")
+    }
+}
+
+fn shared(key: &str) -> bool {
+    !matches!(
+        key,
+        "library-v1"
+            | "collection-pins"
+            | "cover-cache"
+            | "video-covers-v1"
+            | SESSION
+            | "queue-playlist"
+            | "lyrics-v1"
+            | "positions-v1"
+            | "playing-addition"
+    ) && !key.starts_with("favorite-")
+        && !key.starts_with("rating-")
+}
+
+pub(super) fn common_settings(data: &Snapshot) -> Snapshot {
+    data.iter()
+        .filter(|(k, _)| shared(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+// Other windows can keep checkpointing their playback after a preference
+// changes. Only publish fields edited since this window's last write.
+fn publish_changes(prefs: &mut Prefs, previous: &Snapshot, current: &Snapshot) -> bool {
+    if previous == current && prefs.contains(SHARED) {
+        return true;
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let _guard = if let Some(path) = prefs.path() {
+        // Rune locks individual keys. Serialize the entire read/merge/write here.
+        if let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return false;
+        }
+        let lock = std::fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path.with_extension("shared.lock"));
+        let Ok(file) = lock else { return false };
+        if file.lock().is_err() {
+            return false;
+        }
+        Some(file)
+    } else {
+        None
+    };
+    prefs.reload();
+    let mut merged = prefs
+        .get::<Snapshot>(SHARED)
+        .unwrap_or_else(|| previous.clone());
+    for key in previous.keys() {
+        if !current.contains_key(key) {
+            merged.remove(key);
+        }
+    }
+    for (key, value) in current {
+        if previous.get(key) != Some(value) {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    prefs.set(SHARED, &merged).is_ok()
+}
+
+pub(super) fn load(prefs: &Prefs, key: &str) -> (Snapshot, crate::PerTrack<TrackLyrics>) {
+    let mut data: Snapshot = prefs.get(key).unwrap_or_default();
+    if let Some(common) = prefs
+        .get::<Snapshot>(SHARED)
+        .or_else(|| prefs.get(STORE_KEY))
+    {
+        data.retain(|key, _| !shared(key));
+        data.extend(common.into_iter().filter(|(k, _)| shared(k)));
+    }
+    let lyrics = take_lyrics(&mut data);
+    (data, lyrics)
+}
+
+pub(super) fn take_lyrics(data: &mut Snapshot) -> crate::PerTrack<TrackLyrics> {
+    let mut lyrics = crate::PerTrack::<TrackLyrics>::default();
+    if let Some(sources) = data
+        .remove("lyrics-v1")
+        .as_ref()
+        .and_then(Vec::<Option<String>>::from_prefs_value)
+    {
+        for (track, source) in lyrics.iter_mut().zip(sources) {
+            if let Some(text) = source {
+                track.replace(girabrani_lyrics::read_document(text.as_bytes()));
+            }
+        }
+    }
+    lyrics
+}
+
+// Text conversion and disk I/O happen only after coalescing pending writes.
+pub(super) struct Save {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    local: bool,
+    data: Snapshot,
+    lyrics: Vec<Option<Arc<str>>>,
+}
+
+impl Save {
+    pub(super) fn new(s: &State) -> Self {
+        let mut data = s.snapshot();
+        if s.pages.artwork.saved.iter().any(Option::is_some) {
+            data.insert(
+                "cover-cache".into(),
+                s.pages.artwork.saved.0.to_prefs_value().unwrap(),
+            );
+        }
+        s.pages.motion.save(&mut data);
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        s.save_outputs(&mut data);
+        let current = s
+            .player
+            .has_session
+            .then(|| (s.selected, s.player.elapsed().min(duration_ms(s.selected))));
+        let session: Session = (
+            current,
+            s.queue.clone(),
+            s.before_shuffle.clone(),
+            s.repeat as u8,
+            s.recently_played.clone(),
+            s.play_counts.0.clone(),
+        );
+        data.insert(SESSION.into(), session.to_prefs_value().unwrap());
+        if let Some(name) = &s.player.queue_playlist {
+            data.insert("queue-playlist".into(), Value::String(name.clone()));
+        }
+        data.insert(
+            "playing-addition".into(),
+            Value::Bool(s.player.playing_addition),
+        );
+        data.insert(
+            "positions-v1".into(),
+            (&s.resume.0, &s.additions).to_prefs_value().unwrap(),
+        );
+        data.insert(
+            TUNING.into(),
+            (s.settings.gains, s.settings.offset_ms)
+                .to_prefs_value()
+                .unwrap(),
+        );
+        Self {
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            local: girabrani_library::local_count() > 0,
+            data,
+            lyrics: s.lyrics.iter().map(|t| t.source.clone()).collect(),
+        }
+    }
+
+    pub(super) fn into_snapshot(mut self) -> Snapshot {
+        if self.lyrics.iter().any(Option::is_some) {
+            let sources = self.lyrics.iter().map(|v| v.as_deref()).collect::<Vec<_>>();
+            self.data
+                .insert("lyrics-v1".into(), sources.to_prefs_value().unwrap());
+        }
+        self.data
+    }
+
+    pub(super) fn write(self, prefs: &mut Prefs, key: &str, previous: &mut Snapshot) -> bool {
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let key = if self.local { "mobile-library-v1" } else { key };
+        let data = self.into_snapshot();
+        let common = common_settings(&data);
+        if !publish_changes(prefs, previous, &common) {
+            return false;
+        }
+        *previous = common;
+        prefs.set(key, &data).is_ok()
+    }
+}
+
+impl State {
+    pub(super) fn restore_session(&mut self, data: &Snapshot) {
+        if let Some((gains, offset)) = data
+            .get(TUNING)
+            .and_then(<([i8; 10], i32)>::from_prefs_value)
+        {
+            self.settings.gains = gains.map(|gain| gain.clamp(-12, 12));
+            self.settings.offset_ms = offset.clamp(-5000, 5000);
+        }
+        let Some((current, order, original, repeat, recent, counts)) =
+            data.get(SESSION).and_then(Session::from_prefs_value)
+        else {
+            return;
+        };
+        let valid = |ids: &[usize]| {
+            let mut seen = std::collections::HashSet::new();
+            ids.len() <= girabrani_library::track_count()
+                && ids
+                    .iter()
+                    .all(|&id| id < girabrani_library::track_count() && seen.insert(id))
+        };
+        let queued: std::collections::HashSet<_> = order.iter().copied().collect();
+        if counts.len() != girabrani_library::track_count()
+            || !valid(&order)
+            || !valid(&recent)
+            || original.as_ref().is_some_and(|ids| {
+                !valid(ids) || ids.len() != order.len() || ids.iter().any(|id| !queued.contains(id))
+            })
+        {
+            return;
+        }
+        self.recently_played = recent;
+        self.play_counts.0 = counts;
+        self.repeat = match repeat {
+            1 => Repeat::All,
+            2 => Repeat::One,
+            _ => Repeat::Off,
+        };
+        if let Some(output) = &self.output {
+            output.set_repeat(self.repeat);
+        }
+        let (index, ms) = current.unwrap_or((self.selected, 0));
+        if index >= girabrani_library::track_count() || !order.is_empty() && !order.contains(&index)
+        {
+            return;
+        }
+        let live = self.player.has_session;
+        self.player.playing_addition = current.is_some()
+            && (!live || self.selected == index)
+            && data.get("playing-addition") == Some(&Value::Bool(true));
+        if !live || order.contains(&self.selected) {
+            self.before_shuffle = original;
+            self.player.queue_playlist = match data.get("queue-playlist") {
+                Some(Value::String(name)) if !order.is_empty() => Some(name.clone()),
+                _ => None,
+            };
+            self.queue = order;
+        }
+        if let Some((positions, additions)) = data
+            .get("positions-v1")
+            .and_then(<(Vec<u32>, Vec<usize>)>::from_prefs_value)
+        {
+            if positions.len() != self.resume.len() {
+                return;
+            }
+            self.resume.0 = (0..positions.len())
+                .map(|i| {
+                    if positions[i] < duration_ms(i) {
+                        positions[i]
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            if valid(&additions)
+                && additions.iter().all(|id| {
+                    self.queue.contains(id) && *id != if live { self.selected } else { index }
+                })
+            {
+                self.additions = additions;
+            }
+        }
+        if live || current.is_none() {
+            return;
+        }
+        self.selected = index;
+        let position = if ms >= duration_ms(index) { 0 } else { ms };
+        self.sync_playback(index, girabrani_platform::Status::Paused, position);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_checkpoint_does_not_reset_another_windows_preferences() {
+        let folder = std::env::temp_dir().join(format!("girabrani-windows-{}", std::process::id()));
+        let path = folder.join("prefs.json");
+        let mut first = Prefs::at(&path);
+        let mut second = Prefs::at(&path);
+        let mut a = State::default();
+        let mut b = State::default();
+        let mut baseline_a = common_settings(&Save::new(&a).into_snapshot());
+        let mut baseline_b = baseline_a.clone();
+        a.settings.wave_seek = true;
+        assert!(Save::new(&a).write(&mut first, "a", &mut baseline_a));
+        b.queue = vec![0, 2];
+        assert!(Save::new(&b).write(&mut second, "b", &mut baseline_b));
+        b.style = Style::Miuix;
+        assert!(Save::new(&b).write(&mut second, "b", &mut baseline_b));
+        a.queue = vec![2, 0];
+        assert!(Save::new(&a).write(&mut first, "a", &mut baseline_a));
+        let reopened = Prefs::at(&path);
+        for (key, queue) in [("a", [2, 0]), ("b", [0, 2])] {
+            let (data, _) = load(&reopened, key);
+            let mut restored = State::default();
+            restored.restore(&data);
+            restored.restore_session(&data);
+            assert!(restored.settings.wave_seek);
+            assert_eq!(restored.style, Style::Miuix);
+            assert_eq!(restored.queue, queue);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn local_sets_share_settings_but_keep_their_own_queue_and_lyrics() {
+        let mut prefs = Prefs::memory();
+        let mut s = State {
+            catalog: girabrani_library::Catalog::album(),
+            style: Style::Miuix,
+            queue: vec![2, 1],
+            ..Default::default()
+        };
+        s.sync_playback(2, girabrani_platform::Status::Paused, 1234);
+        s.player.queue_playlist = Some("Sera".into());
+        s.settings.auto_fade = 5;
+        s.settings.fade_between_albums = true;
+        s.settings.manual_fade = 2;
+        s.settings.shuffle_mode = 3;
+        s.settings.channel_mode = 1;
+        s.settings.limiter = true;
+        s.lyrics[2].replace(girabrani_lyrics::read_document(&b"[00:01]verse"[..]));
+        assert!(Save::new(&s).write(&mut prefs, "first", &mut Snapshot::new()));
+        for key in ["first", "other"] {
+            let (data, lyrics) = load(&prefs, key);
+            let mut restored = State::default();
+            restored.restore(&data);
+            restored.restore_session(&data);
+            assert_eq!(restored.style, Style::Miuix);
+            assert_eq!(restored.settings.auto_fade, 5);
+            assert!(restored.settings.fade_between_albums);
+            assert_eq!(restored.settings.manual_fade, 2);
+            assert_eq!(restored.settings.shuffle_mode, 3);
+            assert_eq!(restored.settings.channel_mode, 1);
+            assert!(restored.settings.limiter);
+            assert_eq!(lyrics[2].source.is_some(), key == "first");
+            assert_eq!(
+                restored.player.queue_playlist.as_deref(),
+                (key == "first").then_some("Sera")
+            );
+            if key == "first" {
+                assert_eq!(restored.queue, [2, 1]);
+                assert_eq!(restored.player.elapsed(), 1234);
+            } else {
+                assert!(!restored.player.has_session);
+            }
+        }
+    }
+}

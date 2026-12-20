@@ -1,0 +1,1051 @@
+use super::*;
+use crate::settings::toggle;
+use std::sync::OnceLock;
+
+const CATALOG: &str = include_str!("../../autoeq/catalog.tsv");
+const NOTICE: &str = include_str!("../../autoeq/autoeq-NOTICE.txt");
+const LICENSE: &str = include_str!("../../autoeq/autoeq-MIT.txt");
+
+fn catalog() -> &'static Vec<(&'static str, &'static str, &'static str)> {
+    static MODELS: OnceLock<Vec<(&str, &str, &str)>> = OnceLock::new();
+    MODELS.get_or_init(|| {
+        CATALOG
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                Some((fields.next()?, fields.next()?, fields.next()?))
+            })
+            .collect()
+    })
+}
+
+fn autoeq(s: &State, l: Layout, t: &Strings) -> El {
+    let query = s.pages.model.text.trim().to_lowercase();
+    let mut body =
+        col()
+            .w_full()
+            .gap(10.)
+            .child(field("model", t.search_short, &s.pages.model, l, |s| {
+                &mut s.pages.model
+            }));
+    let mut entries = Vec::new();
+    let mut count = 0;
+    for (i, &(name, source, _)) in catalog().iter().enumerate() {
+        if !query.is_empty()
+            && !name.to_lowercase().contains(&query)
+            && !source.to_lowercase().contains(&query)
+        {
+            continue;
+        }
+        count += 1;
+        if entries.len() < s.pages.limit {
+            entries.push(Route::Profile(i).named(
+                &format!("model-{i}"),
+                &format!("{name} · {source}"),
+                l,
+            ));
+        }
+    }
+    if count == 0 {
+        return body.child(note(t.empty, l));
+    }
+    body = body
+        .child(section(&format!("AutoEQ · {count}"), l))
+        .child(l.preference_group(entries, 16.));
+    if count > s.pages.limit {
+        body = body.child(
+            action("more-models", t.browse, l).on_press(|s: &mut State| s.pages.limit += 30),
+        );
+    }
+    body
+}
+
+pub(crate) fn adjust(
+    l: Layout,
+    t: &Strings,
+    key: &str,
+    value: &str,
+    update: impl Fn(&mut State, i32) + Copy + 'static,
+) -> El {
+    let button = |name: &str, delta: i32| {
+        el().key(format!("{key}-{delta}"))
+            .size(48., 48.)
+            .radius(24.)
+            .role("button")
+            .label(format!("{name} {value}"))
+            .focusable(true)
+            .center()
+            .fill(l.accent.alpha(0.10))
+            .press_fill(l.accent.alpha(0.22))
+            .on_press(move |s: &mut State| {
+                update(s, delta);
+                s.save_settings();
+            })
+            .child(crate::label(
+                if delta < 0 { "−" } else { "+" },
+                24.,
+                500.,
+                l.accent,
+            ))
+    };
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .py(4.)
+        .px(8.)
+        .child(button(t.speed_down, -1))
+        .child(
+            l.preference_label(value, 15., 580., l.primary)
+                .min_w(0.)
+                .grow(1.)
+                .align(rune::Align::Center),
+        )
+        .child(button(t.speed_up, 1))
+}
+
+pub(crate) fn effects(s: &State, l: Layout, t: &Strings) -> [(&'static str, El); 4] {
+    let p = &s.settings;
+    [
+        (
+            t.preamp,
+            adjust(
+                l,
+                t,
+                "preamp",
+                &format!("{} · {:+} dB", t.preamp, p.preamp),
+                |s, d| {
+                    s.settings.preamp = (s.settings.preamp + d as i8).clamp(-24, 12);
+                },
+            ),
+        ),
+        (
+            t.balance,
+            adjust(
+                l,
+                t,
+                "balance",
+                &format!("{} · {:+}%", t.balance, p.balance),
+                |s, d| {
+                    s.settings.balance = (s.settings.balance + d as i8 * 5).clamp(-100, 100);
+                },
+            ),
+        ),
+        (
+            t.width,
+            adjust(
+                l,
+                t,
+                "width",
+                &format!("{} · {}%", t.width, p.width),
+                |s, d| {
+                    s.settings.width = s.settings.width.saturating_add_signed(d as i8 * 5).min(100);
+                },
+            ),
+        ),
+        (
+            t.reverb,
+            adjust(
+                l,
+                t,
+                "reverb",
+                &format!("{} · {}%", t.reverb, p.reverb),
+                |s, d| {
+                    s.settings.reverb = s
+                        .settings
+                        .reverb
+                        .saturating_add_signed(d as i8 * 5)
+                        .min(100);
+                },
+            ),
+        ),
+    ]
+}
+
+fn equalizer(s: &State, l: Layout, t: &Strings) -> El {
+    let mut graph = row()
+        .w_full()
+        .h(140.)
+        .gap(4.)
+        .center_y()
+        .px(12.)
+        .radius(18.)
+        .fill(l.surface());
+    for gain in s.settings.gains {
+        let height = 60. + 4. * f32::from(gain);
+        graph = graph.child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .h(120.)
+                .child(el().h(120. - height))
+                .child(el().h(height).w_full().radius(6.).fill(l.accent)),
+        );
+    }
+    let mut body = col().w_full().gap(8.).child(graph);
+    let mut presets = Vec::new();
+    for (key, name, gains) in [
+        ("flat", t.flat, [0; 10]),
+        ("bass", t.bass, [6, 5, 4, 2, 1, 0, 0, 0, 0, 0]),
+        ("voice", t.voice, [-3, -2, 0, 1, 2, 3, 4, 2, 0, -2]),
+        ("treble", t.treble, [0, 0, 0, 0, 0, 1, 2, 4, 5, 6]),
+    ] {
+        let active = s.settings.gains == gains;
+        presets.push(
+            entry(key, name, l)
+                .role("radio")
+                .checked(active)
+                .child(l.radio(active))
+                .on_press(move |s: &mut State| {
+                    s.settings.gains = gains;
+                    s.save_settings();
+                }),
+        );
+    }
+    body = body
+        .child(l.preference_group(presets, 16.))
+        .child(Route::AutoEq.link("eq-catalog", l, t))
+        .child(section(t.bands, l))
+        .child(toggle(
+            "lock-bands",
+            t.eq_lock,
+            s.settings.eq_locked,
+            l,
+            |p| p.eq_locked ^= true,
+        ));
+    let mut bands = Vec::new();
+    for (i, hz) in girabrani_platform::BANDS.into_iter().enumerate() {
+        let value = format!("{hz} Hz · {:+} dB", s.settings.gains[i]);
+        if s.settings.eq_locked {
+            bands.push(
+                l.preference_label(&value, 15., 520., l.secondary)
+                    .padding(12.),
+            );
+            continue;
+        }
+        bands.push(adjust(
+            l,
+            t,
+            &format!("band-{i}"),
+            &value,
+            move |s, delta| {
+                s.settings.gains[i] = (s.settings.gains[i] + delta as i8).clamp(-12, 12);
+            },
+        ));
+    }
+    body.child(l.preference_group(bands, 0.))
+}
+
+pub(super) enum Envelope {
+    Loading,
+    Ready(Box<girabrani_audio::Analysis>),
+    Failed,
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+impl State {
+    fn selected_output(&self) -> Option<&girabrani_platform::DeviceInfo> {
+        let name = self
+            .settings
+            .device
+            .as_ref()
+            .or(self.system_device.as_ref())?;
+        self.pages
+            .devices
+            .as_ref()?
+            .iter()
+            .find(|device| device.name == *name)
+    }
+
+    pub(crate) fn refresh_outputs(&mut self) {
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        self.pages.devices = None;
+        self.pages.device_request += 1;
+        let request = self.pages.device_request;
+        std::thread::spawn(move || {
+            let devices = girabrani_platform::output_info();
+            handle.update(move |s, _| {
+                if s.pages.device_request == request {
+                    s.pages.devices = Some(devices);
+                }
+            });
+        });
+    }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn rate_label(rate: Option<u32>, device: &girabrani_platform::DeviceInfo, t: &Strings) -> String {
+    match rate {
+        None => format!("{} · {} Hz", t.output_choices[0], device.default_rate),
+        Some(hz) if device.rates.contains(&hz) => format!("{hz} Hz"),
+        Some(hz) => format!("{hz} Hz · {}", t.not_connected),
+    }
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn rate_picker(s: &State, l: Layout, t: &Strings) -> El {
+    let Some(device) = s.selected_output() else {
+        return note(
+            if s.pages.devices.is_none() {
+                t.loading
+            } else {
+                t.output_choices[2]
+            },
+            l,
+        );
+    };
+    let current = s.output_rate();
+    let choices = std::iter::once(None)
+        .chain(device.rates.iter().copied().map(Some))
+        .map(|rate| {
+            let selected = current == rate;
+            entry(
+                &format!("sample-rate-{}", rate.unwrap_or_default()),
+                &rate_label(rate, device, t),
+                l,
+            )
+            .role("radio")
+            .checked(selected)
+            .child(l.radio(selected))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.choose_rate(rate);
+                s.leave(tx);
+            })
+        })
+        .collect();
+    col()
+        .w_full()
+        .gap(10.)
+        .child(section(&device.name, l))
+        .child(l.preference_group(choices, 16.))
+}
+
+impl State {
+    pub(crate) fn prepare_waveform(&mut self) {
+        let i = self.selected;
+        let needs_file = self.settings.wave_seek && girabrani_library::local_track(i).is_some();
+        if (!needs_file && self.pages.current() != Some(Route::Visual))
+            || self.pages.envelopes[i].is_some()
+        {
+            return;
+        }
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        self.pages.envelopes[i] = Some(Envelope::Loading);
+        std::thread::spawn(move || {
+            let wave = girabrani_audio::analyze(i)
+                .map(Box::new)
+                .map_or(Envelope::Failed, Envelope::Ready);
+            handle.update(move |s, _| {
+                if let Some(slot @ Some(Envelope::Loading)) = s.pages.envelopes.get_mut(i) {
+                    *slot = Some(wave);
+                }
+            });
+        });
+    }
+}
+
+pub(crate) fn samples(s: &State) -> Option<&[f32; 64]> {
+    use girabrani_library::ALBUM;
+    static WAVES: [OnceLock<[f32; 64]>; ALBUM.len()] = [const { OnceLock::new() }; ALBUM.len()];
+    let i = s.selected;
+    if girabrani_library::local_track(i).is_some() {
+        match &s.pages.envelopes[i] {
+            Some(Envelope::Ready(result)) => Some(&result.peaks),
+            _ => None,
+        }
+    } else {
+        Some(WAVES[i].get_or_init(|| girabrani_audio::waveform(i)))
+    }
+}
+
+fn measurements(s: &State, l: Layout, t: &Strings) -> El {
+    let timestamp = |ms| format!("{}.{:03}", player::time(ms / 1000), ms % 1000);
+    let db = |value: f32| {
+        if value == 0. {
+            "−∞".to_owned()
+        } else {
+            format!("{:.1}", 20. * value.log10())
+        }
+    };
+    let mut rows = Vec::new();
+    let mut metric = |name: &str, value: String, target: Option<(&str, u32)>| {
+        let color = if target.is_some() {
+            l.accent
+        } else {
+            l.primary
+        };
+        let mut item = col()
+            .w_full()
+            .px(16.)
+            .py(10.)
+            .gap(3.)
+            .child(l.preference_label(name, 13., 500., l.secondary))
+            .child(l.preference_label(&value, 16., 580., color));
+        if let Some((key, ms)) = target {
+            let index = s.selected;
+            item = item
+                .key(key)
+                .role("button")
+                .focusable(true)
+                .label(format!("{name}, {value}, {} {}", t.seek, timestamp(ms)))
+                .press_fill(l.accent.alpha(0.12))
+                .on_press(move |s: &mut State| {
+                    if s.selected == index {
+                        s.seek(ms);
+                    }
+                });
+        }
+        rows.push(item);
+    };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let route = s.output.as_ref().and_then(|output| output.active_route());
+        metric(
+            t.output,
+            route.unwrap_or_else(|| t.not_connected.to_owned()),
+            None,
+        );
+    }
+    if girabrani_library::local_track(s.selected).is_some()
+        || cfg!(not(any(target_os = "ios", target_os = "android")))
+    {
+        let mode = s.settings.replay_gain;
+        let gain = girabrani_platform::replay_factor(s.selected, mode);
+        metric(
+            "ReplayGain",
+            format!("{} · {} dB", t.replay_modes[mode], db(gain)),
+            None,
+        );
+    }
+    let result = match &s.pages.envelopes[s.selected] {
+        Some(Envelope::Ready(result)) => result,
+        status => {
+            let message = if matches!(status, Some(Envelope::Failed)) {
+                t.file_failed
+            } else {
+                t.loading
+            };
+            rows.push(note(message, l));
+            return l.preference_group(rows, 16.);
+        }
+    };
+    metric(
+        t.peak,
+        format!("{} dBFS · {}", db(result.peak), timestamp(result.peak_ms)),
+        (result.peak > 0.).then_some(("seek-peak", result.peak_ms)),
+    );
+    metric("RMS", format!("{} dBFS", db(result.rms)), None);
+    let clipping = result.first_clip_ms.map_or_else(
+        || "0".to_owned(),
+        |ms| format!("{} · {}", result.clip_events, timestamp(ms)),
+    );
+    metric(
+        t.clipping,
+        clipping,
+        result.first_clip_ms.map(|ms| ("seek-clip", ms)),
+    );
+    let leading = result.leading_ms.map(|end| (0, end));
+    let interval = |(start, end)| format!("{} – {}", timestamp(start), timestamp(end));
+    if let Some(span) = leading {
+        metric(
+            t.leading_silence,
+            interval(span),
+            Some(("seek-intro", span.1)),
+        );
+    }
+    match result.silence_ms {
+        None => metric(t.silence, "—".to_owned(), None),
+        Some(span) if leading != Some(span) && result.trailing_ms != Some(span) => {
+            metric(t.silence, interval(span), Some(("seek-silence", span.0)));
+        }
+        _ => {}
+    }
+    if let Some(span) = result.trailing_ms {
+        metric(
+            t.trailing_silence,
+            interval(span),
+            Some(("seek-outro", span.0)),
+        );
+    }
+    l.preference_group(rows, 16.)
+}
+
+fn analysis_graph(s: &State, l: Layout, t: &Strings, elapsed: u32) -> El {
+    let Some(samples) = samples(s) else {
+        return el();
+    };
+    let mut graph = row().w_full().gap(1.).center_y().h(112.);
+    for (n, &amp) in samples.iter().enumerate() {
+        let active = n as u64 * u64::from(duration_ms(s.selected)) <= u64::from(elapsed) * 64;
+        graph = graph.child(
+            el().grow(1.)
+                .min_w(0.)
+                .h((amp * 96.).clamp(3., 96.))
+                .radius(3.)
+                .fill(if active {
+                    l.accent
+                } else {
+                    l.secondary.alpha(0.45)
+                }),
+        );
+    }
+    el().w_full().px(8.).radius(16.).fill(l.surface()).child(
+        player::seek_slider(t, elapsed, duration_ms(s.selected))
+            .key("analysis-seek")
+            .child(graph),
+    )
+}
+
+fn waveform(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let i = s.selected;
+    let elapsed = s
+        .player
+        .preview
+        .unwrap_or_else(|| s.player.elapsed())
+        .min(duration_ms(i));
+    let side = (width - 64.).clamp(64., 88.);
+    col()
+        .w_full()
+        .gap(12.)
+        .child(
+            el().size(side, side)
+                .radius(20.)
+                .pixels(art::large(s.cover_id(i)))
+                .self_center(),
+        )
+        .child(section(&s.catalog.tracks()[i].title, l))
+        .child(analysis_graph(s, l, t, elapsed))
+        .child(note(
+            &format!(
+                "{} · {} / {}",
+                t.waveform,
+                player::time(elapsed / 1000),
+                player::time(duration_ms(i) / 1000)
+            ),
+            l,
+        ))
+        .child(
+            crate::controls::buttons(s, l, t, crate::controls::Transport::Expanded).self_center(),
+        )
+        .child(measurements(s, l, t))
+}
+
+fn backup(s: &State, l: Layout, t: &Strings) -> El {
+    let mut body = col().w_full().gap(12.).child(note(t.backup_note, l));
+    if s.pages.busy {
+        return body.child(note(t.loading, l));
+    }
+    if s.pages.backup.is_some() {
+        return body
+            .child(
+                action("apply-backup", t.apply_data, l).on_press(|s: &mut State| {
+                    if let Some(data) = s.pages.backup.take() {
+                        s.apply_backup(data);
+                        s.pages.transfer = Some(true);
+                    }
+                }),
+            )
+            .child(
+                entry("discard-backup", t.close, l).on_press(|s: &mut State| s.pages.backup = None),
+            );
+    }
+    for (key, name, export) in [
+        ("export", t.export_data, true),
+        ("import", t.import_data, false),
+    ] {
+        body = body.child(
+            action(key, name, l).on_press(move |s: &mut State, tx: &mut Tx| s.transfer(tx, export)),
+        );
+    }
+    if let Some(success) = s.pages.transfer {
+        body = body.child(note(if success { t.done } else { t.file_failed }, l));
+    }
+    body
+}
+
+pub(crate) const MOVE_UP: rune::Icon = rune::Icon {
+    name: "queue-up",
+    view: 24.,
+    body: r#"<path d="M6 15l6-6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+pub(crate) const MOVE_DOWN: rune::Icon = rune::Icon {
+    name: "queue-down",
+    view: 24.,
+    body: r#"<path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let ids = s.queue_order();
+    // As in PlaybackQueue.upNext, the current song and previous slots are excluded.
+    let upcoming = ids
+        .iter()
+        .position(|&i| i == s.selected)
+        .map_or(&[][..], |at| &ids[at + 1..]);
+    let duration = upcoming
+        .iter()
+        .map(|&i| u64::from(duration_ms(i)))
+        .sum::<u64>();
+    let summary = format!(
+        "{} · {} · {}",
+        t.upcoming,
+        upcoming.len(),
+        player::time((duration / 1000) as u32)
+    );
+    let snapshot = upcoming.to_vec();
+    let save = action("save-upcoming", t.save_upcoming, l)
+        .disabled(snapshot.is_empty())
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.show(Route::Editor(None), tx);
+            s.pages.draft.tracks.clone_from(&snapshot);
+        });
+    let shuffle = action("shuffle", t.shuffle, l).on_press(State::shuffle_queue);
+    let restore = s
+        .before_shuffle
+        .as_ref()
+        .map(|_| action("unshuffle", t.restore_order, l).on_press(State::restore_queue));
+    let mut songs = l.song_group();
+    for (at, &i) in ids.iter().enumerate() {
+        let title = &s.catalog.tracks()[i].title;
+        let song = row()
+            .center_y()
+            .grow(1.)
+            .min_w(0.)
+            .gap(8.)
+            .key(format!("queue-entry-{i}"))
+            .role("button")
+            .focusable(true)
+            .label(format!("{title} · {}", t.more))
+            .a11y_selected(i == s.selected)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+            .child(crate::artwork(s, i, l))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(3.)
+                    .child(l.preference_label(
+                        title,
+                        16.,
+                        600.,
+                        if i == s.selected { l.accent } else { l.primary },
+                    ))
+                    .child(l.preference_label(s.playback_credit(i), 14., 430., l.secondary)),
+            );
+        let mut actions = row().gap(4.).center_y();
+        let button = |key: String, name: &str, icon| {
+            l.queue_action(key, icon)
+                .role("button")
+                .focusable(true)
+                .label(format!("{name} · {title}"))
+        };
+        for (name, delta, icon) in [(t.up, -1, &MOVE_UP), (t.down, 1, &MOVE_DOWN)] {
+            if let Some(to) = at.checked_add_signed(delta).filter(|&p| p < ids.len()) {
+                actions = actions.child(
+                    button(format!("move-{at}-{to}"), name, icon)
+                        .on_press(move |s: &mut State| s.edit_queue(|ids| ids.swap(at, to))),
+                );
+            }
+        }
+        if i != s.selected {
+            actions = actions.child(
+                button(format!("drop-{i}"), t.remove, &crate::settings::CLOSE).on_press(
+                    move |s: &mut State| {
+                        if let Some(original) = &mut s.before_shuffle {
+                            original.retain(|&id| id != i);
+                        }
+                        s.edit_queue(|ids| ids.retain(|&id| id != i));
+                    },
+                ),
+            );
+        }
+        let line = if width < 270. + 120. * l.scale {
+            col().child(song.w_full()).child(actions.self_center())
+        } else {
+            row().center_y().child(song).child(actions)
+        };
+        let line = line.w_full().gap(8.).px(10.).py(8.);
+        songs = l.append_song(songs, at, line);
+    }
+    col()
+        .w_full()
+        .gap(12.)
+        .child(section(&summary, l))
+        .child(l.queue_commands(save, shuffle, restore, width - 36.))
+        .child(songs)
+}
+
+#[derive(Copy, Clone)]
+pub(super) enum ProfileState {
+    Loading,
+    Ready(i8, [i8; 10]),
+    Failed,
+}
+
+fn profile_controls(s: &State, i: usize, revision: &'static str, l: Layout, t: &Strings) -> El {
+    let profile = s
+        .pages
+        .profile
+        .filter(|(id, _)| *id == i)
+        .map(|(_, state)| state);
+    match profile {
+        Some(ProfileState::Loading) => note(t.loading, l),
+        Some(ProfileState::Ready(preamp, gains)) => {
+            let values = gains
+                .iter()
+                .map(|g| format!("{g:+}"))
+                .collect::<Vec<_>>()
+                .join("  ");
+            col()
+                .gap(8.)
+                .child(note(&format!("{} {preamp:+} dB\n{values} dB", t.preamp), l))
+                .child(action("apply-eq", t.profile_actions[1], l).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        s.settings.gains = gains;
+                        s.settings.preamp = preamp;
+                        s.save_settings();
+                        s.show(Route::Eq, tx);
+                    },
+                ))
+        }
+        _ => {
+            let label = t.profile_actions[if profile.is_some() { 2 } else { 0 }];
+            action("download-eq", label, l).on_press(move |s: &mut State| {
+                let Some(handle) = s.handle.clone() else {
+                    return;
+                };
+                s.pages.profile = Some((i, ProfileState::Loading));
+                std::thread::spawn(move || {
+                    let value = girabrani_platform::autoeq(revision, catalog()[i].2)
+                        .map_or(ProfileState::Failed, |(preamp, gains)| {
+                            ProfileState::Ready(preamp, gains)
+                        });
+                    handle.update(move |s, _| {
+                        if matches!(s.pages.profile, Some((id, ProfileState::Loading)) if id == i) {
+                            s.pages.profile = Some((i, value));
+                        }
+                    });
+                });
+            })
+        }
+    }
+}
+
+fn file_details(s: &State, i: usize, l: Layout, t: &Strings, summary: bool) -> El {
+    let mut rows = Vec::new();
+    let mut field = |name: &str, value: &str, route: Option<Route>| {
+        if value.is_empty() {
+            return;
+        }
+        let text = col()
+            .min_w(0.)
+            .grow(1.)
+            .gap(3.)
+            .child(l.preference_label(name, 13., 500., l.secondary))
+            .child(l.preference_label(value, 17., 560., l.primary));
+        let mut item = row()
+            .w_full()
+            .center_y()
+            .px(16.)
+            .py(10.)
+            .gap(10.)
+            .child(text);
+        if let Some(route) = route {
+            item = item
+                .key(format!("file-{route:?}"))
+                .role("button")
+                .focusable(true)
+                .label(format!("{name}, {value}"))
+                .press_fill(l.accent.alpha(0.12))
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
+                .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary));
+        }
+        rows.push(item);
+    };
+    if !summary {
+        field(t.title, &s.catalog.tracks()[i].title, None);
+    }
+    field(
+        t.artist,
+        t.artist_name(s.catalog.artist(i)),
+        Some(Route::Group(5, i)),
+    );
+    field(t.album, library::track_album(i), Some(Route::Release(i)));
+    if summary {
+        return l.preference_group(rows, 16.);
+    }
+    let local = girabrani_library::local_track(i);
+    if let Some(track) = local {
+        if let Some(artist) = &track.album_artist {
+            field(t.album_artist, artist, Some(Route::Group(0, i)));
+        }
+        if let Some(genre) = &track.genre {
+            field(t.genre, genre, Some(Route::Group(4, i)));
+        }
+    }
+    field(t.composer, &s.pages.composers[i], Some(Route::Group(2, i)));
+    field(t.year, &s.pages.years[i], Some(Route::Group(1, i)));
+    if let Some(track) = local {
+        if let Some(disc) = track.disc {
+            field(t.disc, &disc.to_string(), None);
+        }
+        if let Some(number) = track.number {
+            field(t.track_number, &number.to_string(), None);
+        }
+        if let Some(folder) = track.path.parent().and_then(|p| p.file_name()) {
+            field(
+                t.folder,
+                &folder.to_string_lossy(),
+                Some(Route::Group(3, i)),
+            );
+        }
+        if let Some(name) = track.path.file_name() {
+            field(t.file_name, &name.to_string_lossy(), None);
+        }
+    }
+    field(t.audio_format, t.track_quality(i), None);
+    if let Some(track) = local {
+        field(t.channel_mode, &t.channel_info(track), None);
+    }
+    field(t.duration, &player::time(duration_ms(i) / 1000), None);
+    l.preference_group(rows, 16.)
+}
+
+pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -> El {
+    use Route::*;
+    let body = col().w_full().gap(10.);
+    match r {
+        Home => l.preference_group(
+            vec![
+                toggle("show-recent", t.recent, !s.settings.hide_recent, l, |p| {
+                    p.hide_recent ^= true
+                }),
+                toggle(
+                    "show-favorites",
+                    t.favorites,
+                    !s.settings.hide_saved,
+                    l,
+                    |p| p.hide_saved ^= true,
+                ),
+                toggle(
+                    "show-frequent",
+                    t.frequent,
+                    !s.settings.hide_frequent,
+                    l,
+                    |p| p.hide_frequent ^= true,
+                ),
+                toggle(
+                    "show-explore",
+                    t.explore,
+                    !s.settings.hide_discover,
+                    l,
+                    |p| p.hide_discover ^= true,
+                ),
+                toggle("show-lists", t.playlists, !s.settings.hide_lists, l, |p| {
+                    p.hide_lists ^= true
+                }),
+            ],
+            16.,
+        ),
+        Library if girabrani_library::local_count() > 0 => body
+            .child(section(
+                &library::song_count(girabrani_library::local_count(), t),
+                l,
+            ))
+            .child(routes(
+                l,
+                t,
+                &[
+                    Folders,
+                    Facets(4),
+                    Duplicates,
+                    Tags(None),
+                    Artwork(None),
+                    Backup,
+                ],
+            )),
+        Library => body
+            .child(section(library::ALBUM_TITLE, l))
+            .child(note(t.preview, l))
+            .child(routes(
+                l,
+                t,
+                &[Folders, Duplicates, Tags(None), Artwork(None), Backup],
+            )),
+        Queue => queue(s, l, t, width),
+        Backup => backup(s, l, t),
+        Eq => equalizer(s, l, t),
+        Visual => waveform(s, l, t, width),
+        AutoEq => autoeq(s, l, t),
+        Profile(i) => {
+            let (name, source, path) = catalog()[i];
+            let revision = CATALOG
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches("# revision=");
+            let body = body.child(section(name, l)).child(note(source, l)).child(
+                entry("source", "GitHub · AutoEQ", l).href(format!(
+                    "https://github.com/jaakkopasanen/AutoEq/tree/{revision}/results/{path}"
+                )),
+            );
+            body.child(profile_controls(s, i, revision, l, t))
+        }
+        Info(i) => {
+            let duration = player::time(duration_ms(i) / 1000);
+            let details = format!("{} · {duration}", t.track_quality(i));
+            let header = col()
+                .w_full()
+                .gap(5.)
+                .py(8.)
+                .child(crate::artwork(s, i, l).size(112., 112.).self_center())
+                .child(
+                    l.preference_label(&s.catalog.tracks()[i].title, 22., 680., l.primary)
+                        .w_full()
+                        .align(rune::Align::Center)
+                        .pt(8.),
+                )
+                .child(
+                    l.preference_label(&details, 14., 450., l.secondary)
+                        .w_full()
+                        .align(rune::Align::Center),
+                );
+            body.child(header)
+                .child(file_details(s, i, l, t, true))
+                .child(routes(l, t, &[AudioFile(i), Processing, Output]))
+        }
+        AudioFile(i) => body
+            .child(file_details(s, i, l, t, false))
+            .child(Tags(Some(i)).link("edit-file-tags", l, t)),
+        Processing => {
+            let body = body.child(section("PCM 2.0", l));
+            let body = body.child(l.preference_group(
+                effects(s, l, t).into_iter().map(|(_, item)| item).collect(),
+                16.,
+            ));
+            body.child(routes(l, t, &[Eq, AutoEq, Visual]))
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        OutputRate => rate_picker(s, l, t),
+        Output => {
+            let backend = if cfg!(target_os = "android") {
+                "Media3"
+            } else if cfg!(target_os = "ios") {
+                "AVFoundation"
+            } else {
+                "CPAL"
+            };
+            let body = body
+                .child(section(t.audio_format, l))
+                .child(note(
+                    if s.status == girabrani_platform::Status::Failed {
+                        t.failed
+                    } else {
+                        t.track_quality(s.selected)
+                    },
+                    l,
+                ))
+                .child(section(&format!("{} · {backend}", t.device), l));
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            let body = {
+                let devices = s.pages.devices.as_deref().unwrap_or_default();
+                let mut body = body;
+                if let Some(active) = s.output.as_ref().and_then(|output| output.active_route()) {
+                    body = body.child(note(&active, l));
+                }
+                if s.pages.devices.is_none() {
+                    body = body.child(note(t.loading, l));
+                } else if devices.is_empty() {
+                    body = body.child(note(t.output_choices[2], l));
+                }
+                if let Some(saved) = &s.settings.device
+                    && s.pages.devices.is_some()
+                    && !devices.iter().any(|device| device.name == *saved)
+                {
+                    body = body.child(note(&format!("{saved} · {}", t.failed), l));
+                }
+                let default_label = match &s.system_device {
+                    Some(name) => format!("{} · {name}", t.output_choices[0]),
+                    None => t.output_choices[0].to_owned(),
+                };
+                let choices = std::iter::once(None)
+                    .chain(devices.iter().map(|device| Some(device.name.clone())))
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let selected = s.settings.device == name;
+                        entry(
+                            &format!("output-{i}"),
+                            name.as_deref().unwrap_or(&default_label),
+                            l,
+                        )
+                        .role("radio")
+                        .checked(selected)
+                        .child(l.radio(selected))
+                        .on_press(move |s: &mut State| s.choose_device(name.clone()))
+                    })
+                    .collect();
+                body = body.child(l.preference_group(choices, 16.));
+                if let Some(device) = s.selected_output() {
+                    let label = rate_label(s.output_rate(), device, t);
+                    body = body
+                        .child(section(t.sample_rate, l))
+                        .child(l.preference_group(
+                            vec![OutputRate.named("output-rate", &label, l)],
+                            16.,
+                        ))
+                        .child(note(t.output_eq, l));
+                }
+                body.child(
+                    action("refresh-devices", t.output_choices[1], l)
+                        .on_press(State::refresh_outputs),
+                )
+            };
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let body = body.child(note(&format!("USB · {}", t.unavailable), l));
+            body.child(routes(l, t, &[Cast, Eq]))
+        }
+        About => body
+            .child(
+                el().size(120., 120.)
+                    .radius(28.)
+                    .pixels(art::large(0))
+                    .self_center(),
+            )
+            .child(section(
+                concat!("Girabrani · ", env!("CARGO_PKG_VERSION")),
+                l,
+            ))
+            .child(entry("show-welcome", t.show_welcome, l).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    tx.instant();
+                    tx.blur();
+                    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+                    if !s.pages.import.busy() {
+                        s.pages.import = super::imports::Progress::Idle;
+                    }
+                    s.welcome = Some(crate::welcome::Step::Intro);
+                },
+            ))
+            .child(note(t.preview, l))
+            .child(entry("repository", "GitHub", l).href("https://github.com/cmdr-chara/Girabrani"))
+            .child(note("Girabrani Source-Available License 1.0", l))
+            .child(note(NOTICE, l))
+            .child(note(LICENSE, l)),
+        Online(index) => covers::page(s, index, l, t),
+        LastFm => body
+            .child(note(t.unavailable, l))
+            .child(Stats.link("local-stats", l, t)),
+        Cast => {
+            let body = body.child(note(t.unavailable, l));
+            if s.pages.stack.iter().any(|(route, _)| *route == Output) {
+                body.child(entry("return-output", t.output, l).on_press(State::leave))
+            } else {
+                body.child(Output.link("local-output", l, t))
+            }
+        }
+        _ => unreachable!(),
+    }
+}
