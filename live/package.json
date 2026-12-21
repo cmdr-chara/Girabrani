@@ -6,9 +6,11 @@
     "album": "node album.mjs",
     "backend": "convex dev",
     "dev": "vite",
+    "deploy": "static-hosting deploy",
     "build": "npm run album && tsc --noEmit && vite build"
   },
   "dependencies": {
+    "@convex-dev/static-hosting": "0.2.2",
     "convex": "1.42.0"
   },
   "devDependencies": {
