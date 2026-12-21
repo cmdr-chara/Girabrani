@@ -7,7 +7,7 @@
   <a href="#desktop">Desktop</a> ·
   <a href="#android">Android</a> ·
   <a href="#ios-simulator">iOS simulator</a> ·
-  <a href="#web-player">Web player</a>
+  <a href="https://cautious-jay-922.convex.site">Open web player</a>
 </p>
 
 | Home | Now playing | Synced lyrics |
@@ -31,7 +31,7 @@ and displays [original verses](rust/girabrani-library/src/lib.rs) in time with t
 
 ## Web player
 
-Play the demo album in a browser and choose **Invite friends** to share a room.
+[Open Girabrani](https://cautious-jay-922.convex.site), play the demo album and choose **Invite friends** to share a room.
 Audio plays on the host’s device. Each browser can cast, change or withdraw one vote per round.
 Rooms expire after six hours.
 

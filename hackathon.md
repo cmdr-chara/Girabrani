@@ -3,17 +3,17 @@
 - **Project:** Girabrani
 - **Event:** Build Break
 - **What it does:** Girabrani plays local music and lets friends vote on the next song in a shared web demo.
-- **Live app:** not deployed
+- **Live app:** https://cautious-jay-922.convex.site
 - **Repo:** https://github.com/cmdr-chara/Girabrani
-- **Frontend:** not deployed
-- **Convex deployment:** not deployed
-- **Components:** none
+- **Frontend:** https://cautious-jay-922.convex.site
+- **Convex deployment:** https://cautious-jay-922.convex.cloud
+- **Components:** @convex-dev/static-hosting
 - **Partner stack:** convex, mastra
 - **Convex features:** schema, reactive queries, mutations, scheduled functions
 - **Auth:** none
 - **AI models:** none
 - **Started:** 2026-12-20T21:41:17Z
-- **Last updated:** 2026-12-20T23:54:32Z
+- **Last updated:** 2026-12-21T01:16:43Z
 
 ## Partner evidence
 
@@ -52,7 +52,7 @@ songs and favorites. Search opens a full collection from a section heading.
 I also updated playback controls across the three styles
 (`rust/girabrani-ui/src/look/home.rs`, `rust/girabrani-ui/src/player.rs`).
 
-### 2026-12-20 - working tree
+### 2026-12-20 - cc34719
 
 I renamed the player Girabrani and moved the Rust workspace into its own
 public repository. I gave the standalone Android and iOS builds their own
@@ -63,3 +63,11 @@ and waveforms. Friends vote while the host plays the music. I checked with
 two local Convex clients that changing a vote updates the order, ties follow
 the queue and advancing clears the votes for the next round
 (`live/album.mjs`, `live/queue.ts`, `live/convex/rooms.ts`, `live/src/main.ts`).
+
+### 2026-12-21 - b4c1f3d
+
+I published the web player and the room functions together on Convex
+(`live/convex/convex.config.ts`, `live/package.json`). I checked that all eight
+audio files and covers matched the build. With two clients connected to the
+production deployment, I verified that a guest vote changed the host’s queue
+and advancing selected the winner and cleared the votes.
