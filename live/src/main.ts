@@ -13,6 +13,7 @@ const invite = find<HTMLButtonElement>('#invite')
 const link = find<HTMLInputElement>('#link')
 const seek = find<HTMLInputElement>('#seek')
 const play = find<HTMLButtonElement>('#play')
+const restart = find<HTMLButtonElement>('#restart')
 const status = find('#status')
 const wave = find('#wave')
 const list = find('ol')
@@ -28,7 +29,8 @@ const host = savedHost || crypto.randomUUID()
 let queue = opening
 let current = -1
 let round = 0
-let resuming = false
+let playRequested = false
+let loading: AbortController | undefined
 let advancing = false
 let voting = false
 let creating: Promise<Id<'rooms'>> | undefined
@@ -36,7 +38,7 @@ let creating: Promise<Id<'rooms'>> | undefined
 find('#heading').textContent = t.heading
 find('#hint').textContent = guest ? t.guest : t.host
 find('#controls').hidden = guest
-find('#restart').ariaLabel = t.restart
+restart.ariaLabel = t.restart
 find('#next').ariaLabel = t.next
 seek.ariaLabel = t.seek
 link.ariaLabel = t.link
@@ -54,17 +56,61 @@ function position(seconds: number) {
 }
 
 function playback() {
-  play.ariaLabel = audio.paused ? t.play : t.pause
-  play.classList.toggle('playing', !audio.paused)
+  const playing = loading ? playRequested : !audio.paused
+  play.ariaLabel = playing ? t.pause : t.play
+  play.classList.toggle('playing', playing)
 }
 
 async function start() {
   status.textContent = ''
+  playRequested = true
+  if (!audio.hasAttribute('src')) {
+    if (!loading) void loadAudio(current)
+    playback()
+    return
+  }
+  const source = audio.src
   try {
     await audio.play()
   } catch {
-    resuming = false
-    status.textContent = t.audio
+    if (source === audio.src && playRequested) {
+      playRequested = false
+      status.textContent = t.audio
+      playback()
+    }
+  }
+}
+
+// Convex static hosting returns whole MP3s even for byte-range requests.
+// A local blob lets the browser seek within each short demo track.
+async function loadAudio(id: number) {
+  loading?.abort()
+  const request = new AbortController()
+  loading = request
+  seek.disabled = restart.disabled = true
+  if (audio.hasAttribute('src')) {
+    URL.revokeObjectURL(audio.src)
+    audio.removeAttribute('src')
+    audio.load()
+  }
+  try {
+    const response = await fetch(`./album/${id}.mp3`, { signal: request.signal })
+    if (!response.ok) throw Error(t.audio)
+    const data = await response.blob()
+    if (request.signal.aborted) return
+    audio.src = URL.createObjectURL(data)
+    seek.disabled = restart.disabled = false
+    if (playRequested) void start()
+  } catch {
+    if (!request.signal.aborted) {
+      playRequested = false
+      status.textContent = t.audio
+    }
+  } finally {
+    if (loading === request) {
+      loading = undefined
+      playback()
+    }
   }
 }
 
@@ -80,7 +126,7 @@ function track(id: number) {
   document.title = song.title + ' · Girabrani'
   if (guest) return
 
-  audio.src = `./album/${id}.mp3`
+  void loadAudio(id)
   seek.max = String(song.duration)
   position(0)
   find('#length').textContent = clock(song.duration)
@@ -90,14 +136,14 @@ function track(id: number) {
     return bar
   }))
   playback()
-  if (resuming) void start()
-  resuming = false
 }
 
 type View = FunctionReturnType<typeof api.rooms.view>
 
 function render(view: View) {
   if (!view) {
+    playRequested = false
+    loading?.abort()
     audio.pause()
     main.hidden = invite.hidden = link.hidden = true
     status.textContent = t.unavailable
@@ -172,7 +218,7 @@ async function vote(id: number | null) {
 async function next() {
   if (advancing) return
   advancing = true
-  resuming = audio.ended || !audio.paused
+  if (!loading) playRequested = audio.ended || !audio.paused
   try {
     if (creating) await creating
     if (room) {
@@ -182,7 +228,7 @@ async function next() {
       preview()
     }
   } catch {
-    resuming = false
+    if (!loading) playRequested = !audio.paused
     status.textContent = t.error
   } finally {
     advancing = false
@@ -212,8 +258,13 @@ invite.onclick = async () => {
   }
 }
 
-play.onclick = () => audio.paused ? start() : audio.pause()
-find('#restart').onclick = () => { audio.currentTime = 0 }
+play.onclick = () => {
+  if (loading ? !playRequested : audio.paused) return start()
+  playRequested = false
+  audio.pause()
+  playback()
+}
+restart.onclick = () => { audio.currentTime = 0 }
 find('#next').onclick = next
 seek.oninput = () => { audio.currentTime = Number(seek.value) }
 audio.ontimeupdate = () => position(audio.currentTime)
