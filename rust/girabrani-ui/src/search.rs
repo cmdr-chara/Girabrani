@@ -5,6 +5,10 @@ use super::{
     strings::Strings,
 };
 use rune::{El, Tx, col, row};
+use std::sync::Arc;
+
+mod index;
+pub(super) use index::Cache;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Filter {
@@ -50,11 +54,11 @@ pub(super) fn suggest_album(s: &State, layout: Layout, t: &Strings, width: f32) 
         s.library_ids().next().unwrap_or(0)
     };
     let key = library::album_key(first);
-    let tracks = s
+    let tracks: Vec<_> = s
         .library_ids()
         .filter(|&id| library::album_key(id) == key)
         .collect();
-    collection(s, layout, t, width, None, tracks)
+    collection(s, layout, t, width, None, &tracks)
 }
 
 fn collection(
@@ -63,7 +67,7 @@ fn collection(
     t: &Strings,
     width: f32,
     artist: Option<(usize, &'static str)>,
-    mut tracks: Vec<usize>,
+    tracks: &[usize],
 ) -> El {
     let first = tracks[0];
     let (key, name, kind, image) = match artist {
@@ -95,7 +99,7 @@ fn collection(
     let count = tracks.len();
     let songs = format!("{count} {}", t.song_count[usize::from(count != 1)]);
     let credit = (artist.is_none() && girabrani_library::local_track(first).is_some())
-        .then(|| library::album_credit(library::album_key(first), s, &tracks, t));
+        .then(|| library::album_credit(library::album_key(first), s, tracks, t));
     let description = format!("{} · {songs}", credit.unwrap_or(kind));
     let open = row()
         .key(key.clone())
@@ -110,9 +114,12 @@ fn collection(
                 s.open_album(first, tx);
             }
         });
-    if artist.is_none() && girabrani_library::local_count() > 0 {
+    // An artist or a demo release plays in Library's order, resolved on press.
+    let release = (artist.is_none() && girabrani_library::local_count() > 0).then(|| {
+        let mut tracks = tracks.to_vec();
         library::sort_album(&mut tracks);
-    }
+        tracks
+    });
     let play = row()
         .key(format!("play-{key}"))
         .role("button")
@@ -121,13 +128,11 @@ fn collection(
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.blur();
             s.remember_search();
-            let ids = if artist.is_some() || girabrani_library::local_count() == 0 {
+            let ids = release.clone().unwrap_or_else(|| {
                 let mut ids = s.matching_tracks("");
                 ids.retain(|&id| artist.is_none_or(|(i, _)| s.catalog.artist_index(id) == i));
                 ids
-            } else {
-                tracks.clone()
-            };
+            });
             s.play_collection(ids, false);
         });
     let subtitle = if let Some(credit) = credit {
@@ -166,9 +171,9 @@ fn result(
     l.search_result(button, name, kind, image)
 }
 
-pub(super) fn playback(tracks: &[usize], layout: Layout, t: &Strings) -> El {
+pub(super) fn playback(tracks: &Arc<[usize]>, layout: Layout, t: &Strings) -> El {
     let action = |key: &str, name: &str, symbol, shuffle| {
-        let ids = tracks.to_vec();
+        let ids = tracks.clone();
         row()
             .key(key)
             .size(48., 48.)
@@ -181,7 +186,7 @@ pub(super) fn playback(tracks: &[usize], layout: Layout, t: &Strings) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.blur();
                 s.remember_search();
-                s.play_collection(ids.clone(), shuffle);
+                s.play_collection(ids.to_vec(), shuffle);
             })
             .child(rune::icon(symbol, 21.).color(layout.accent))
     };
@@ -212,107 +217,108 @@ pub(super) fn playback(tracks: &[usize], layout: Layout, t: &Strings) -> El {
         .child(save)
 }
 
+/// One row above the songs, by position in what it names.
+#[derive(Clone, Copy, Debug, Hash)]
+enum Match {
+    Artist(usize),
+    Album(usize),
+    List(usize),
+    Metadata(usize),
+}
+
+/// Rows of one shape. Only those near the viewport are built.
+pub(super) struct Matches {
+    entries: Arc<index::Entries>,
+    items: Arc<[Match]>,
+    layout: Layout,
+    strings: &'static Strings,
+    width: f32,
+}
+
+impl Matches {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn version(&self) -> impl std::hash::Hash + use<> {
+        (self.entries.revision, self.items.clone())
+    }
+
+    pub fn key(&self, at: usize) -> String {
+        format!("{:?}", self.items[at])
+    }
+
+    pub fn row(&self, s: &State, at: usize) -> Option<El> {
+        let (l, t) = (self.layout, self.strings);
+        Some(match self.items[at] {
+            Match::Artist(i) => {
+                let entry = &self.entries.artists[i];
+                let artist = Some((entry.index, entry.name));
+                collection(s, l, t, self.width, artist, &entry.tracks)
+            }
+            Match::Album(i) => {
+                collection(s, l, t, self.width, None, &self.entries.albums[i].tracks)
+            }
+            Match::List(i) => {
+                let list = s.pages.lists.get(i)?;
+                result(
+                    &format!("found-list-{i}"),
+                    &list.name,
+                    t.playlist,
+                    Image::Playlist(s.playlist_ids(list).last().map(|&id| s.cover_id(id))),
+                    l,
+                    move |s, tx| s.show(Route::List(i), tx),
+                )
+            }
+            Match::Metadata(i) => {
+                let entry = &self.entries.metadata[i];
+                let (kind, track) = (entry.kind, entry.track);
+                let (key, label) = match kind {
+                    1 => (format!("found-meta-1-{track}"), t.year),
+                    2 => (format!("found-meta-2-{track}"), t.composer),
+                    3 => (format!("found-folder-{track}"), t.folder),
+                    _ => (format!("found-genre-{track}"), t.genres),
+                };
+                result(&key, &entry.name, label, Image::Credit, l, move |s, tx| {
+                    s.show(Route::Group(kind, track), tx)
+                })
+            }
+        })
+    }
+}
+
 /// Song rows share Library's sorting, favorites and transport controls.
-pub(super) fn groups(s: &State, l: Layout, t: &Strings, songs: bool, width: f32) -> (El, bool) {
+pub(super) fn groups(
+    s: &State,
+    l: Layout,
+    t: &'static Strings,
+    songs: bool,
+    width: f32,
+) -> (El, bool) {
     use Filter::*;
     let query = s.search_query.text.trim().to_lowercase();
-    let matches = |value: &str| value.to_lowercase().contains(&query);
-    let mut groups = Vec::new();
-    let mut artists = Vec::new();
-    let mut by_artist = std::collections::BTreeMap::new();
-    for id in s.library_ids() {
-        by_artist
-            .entry(s.catalog.artist_index(id))
-            .or_insert_with(Vec::new)
-            .push(id);
-    }
-    for (i, tracks) in by_artist {
-        let artist = s.catalog.artist(tracks[0]);
-        if matches(t.artist_name(artist)) {
-            artists.push(collection(s, l, t, width, Some((i, artist)), tracks));
-        }
-    }
-    groups.push((Artists, t.artists, artists));
-    let mut albums = Vec::new();
-    for (album, tracks) in library::releases(s.library_ids()) {
-        if matches(album.title) || album.artist.is_some_and(matches) {
-            albums.push(collection(s, l, t, width, None, tracks));
-        }
-    }
-    groups.push((Albums, t.albums, albums));
-    let mut playlists = Vec::new();
-    for (i, list) in s.pages.lists.iter().enumerate() {
-        if matches(&list.name) {
-            playlists.push(result(
-                &format!("found-list-{i}"),
-                &list.name,
-                t.playlist,
-                Image::Playlist(s.playlist_ids(list).last().map(|&id| s.cover_id(id))),
-                l,
-                move |s, tx| {
-                    s.show(Route::List(i), tx);
-                },
-            ));
-        }
-    }
-    groups.push((Playlists, t.playlists, playlists));
-    let mut metadata = Vec::new();
-    for (kind, label, values) in [
-        (1, t.year, &s.pages.years),
-        (2, t.composer, &s.pages.composers),
-    ] {
-        let mut seen = std::collections::HashSet::new();
-        for i in s.library_ids() {
-            let value = &values[i];
-            if !value.is_empty() && matches(value) && seen.insert(value) {
-                metadata.push(result(
-                    &format!("found-meta-{kind}-{i}"),
-                    value,
-                    label,
-                    Image::Credit,
-                    l,
-                    move |s, tx| {
-                        s.show(Route::Group(kind, i), tx);
-                    },
-                ));
-            }
-        }
-    }
-    let mut genres = std::collections::HashSet::new();
-    let mut folders = std::collections::HashSet::new();
-    for i in s.library_ids() {
-        let Some(track) = girabrani_library::local_track(i) else {
-            continue;
-        };
-        if let Some(folder) = track.path.parent()
-            && let Some(name) = folder.file_name()
-            && matches(&name.to_string_lossy())
-            && folders.insert(folder)
-        {
-            metadata.push(result(
-                &format!("found-folder-{i}"),
-                &name.to_string_lossy(),
-                t.folder,
-                Image::Credit,
-                l,
-                move |s, tx| s.show(Route::Group(3, i), tx),
-            ));
-        }
-        if let Some(genre) = track.genre.as_deref()
-            && matches(genre)
-            && genres.insert(genre)
-        {
-            metadata.push(result(
-                &format!("found-genre-{i}"),
-                genre,
-                t.genres,
-                Image::Credit,
-                l,
-                move |s, tx| s.show(Route::Group(4, i), tx),
-            ));
-        }
-    }
-    groups.push((Metadata, t.metadata, metadata));
+    let (entries, found) = s.found(t);
+    let positions = |items: &[usize], kind: fn(usize) -> Match| -> Vec<Match> {
+        items.iter().map(|&i| kind(i)).collect()
+    };
+    let playlists = s
+        .pages
+        .lists
+        .iter()
+        .enumerate()
+        .filter(|(_, list)| list.name.to_lowercase().contains(&query))
+        .map(|(i, _)| Match::List(i))
+        .collect();
+    let mut groups = vec![
+        (Artists, t.artists, positions(&found.artists, Match::Artist)),
+        (Albums, t.albums, positions(&found.albums, Match::Album)),
+        (Playlists, t.playlists, playlists),
+        (
+            Metadata,
+            t.metadata,
+            positions(&found.metadata, Match::Metadata),
+        ),
+    ];
     groups.retain(|(_, _, rows)| !rows.is_empty());
     let mut filters = vec![(All, t.all)];
     if songs {
@@ -362,7 +368,14 @@ pub(super) fn groups(s: &State, l: Layout, t: &Strings, songs: bool, width: f32)
         }
     }
     if !highlights.is_empty() || !details.is_empty() {
-        body = body.child(l.search_matches(highlights, details, width));
+        let rows = |items: Vec<Match>| Matches {
+            entries: entries.clone(),
+            items: items.into(),
+            layout: l,
+            strings: t,
+            width,
+        };
+        body = body.child(l.search_matches(s, rows(highlights), rows(details), width));
     }
     (body, empty || songs && matches!(active, All | Songs))
 }

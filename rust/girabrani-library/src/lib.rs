@@ -4,6 +4,8 @@
 use std::{path::PathBuf, sync::OnceLock};
 
 pub mod m3u;
+mod text_index;
+pub use text_index::TextIndex;
 
 /// Tracks for test fixtures, screenshots and the separate web demo.
 pub const ALBUM: [(&str, &str); 8] = [
@@ -327,7 +329,7 @@ pub fn study_duration_ms(index: usize) -> u32 {
     (16 + (index % 4) as u32) * 1000
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct LibraryFilter {
     pub minimum_rating: u8,
     pub minimum_seconds: u32,
@@ -350,6 +352,7 @@ pub struct Track {
 
 #[derive(Default)]
 pub struct Catalog {
+    revision: u64,
     tracks: Vec<Track>,
     artists: Vec<Artist>,
     local: Vec<LocalKeys>,
@@ -443,9 +446,23 @@ impl Sort {
     }
 }
 
+/// Process-wide, so a replaced value never repeats an earlier one's revision.
+pub fn next_revision() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 impl Catalog {
+    /// Changes whenever the tracks or their titles do.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn album() -> Self {
-        let mut catalog = Self::default();
+        let mut catalog = Self {
+            revision: next_revision(),
+            ..Self::default()
+        };
         let mut credits = std::collections::HashMap::new();
         let files = (0..local_count()).filter_map(local_track);
         catalog.local = files.clone().map(LocalKeys::new).collect();
@@ -503,6 +520,7 @@ impl Catalog {
         }
         tracks.sort_by(|a, b| a.title_key.cmp(&b.title_key));
         Self {
+            revision: next_revision(),
             tracks,
             artists,
             local: Vec::new(),
@@ -669,6 +687,7 @@ impl Playlist {
 
 impl Catalog {
     pub fn rename(&mut self, index: usize, title: String) {
+        self.revision = next_revision();
         let track = &mut self.tracks[index];
         track.title_key = title.trim().to_lowercase();
         track.title = title;

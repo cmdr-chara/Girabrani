@@ -1,5 +1,6 @@
 //! Alternate cover treatments use the same sheet, gestures and transport as Classic.
 use super::*;
+use rune::{Curve, Live, Tween};
 use std::f32::consts::{PI, TAU};
 
 pub(super) fn glass(content: El, width: f32, blur: bool, progress: f32) -> El {
@@ -116,23 +117,76 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
     ))
 }
 
+/// One turn of the record, in milliseconds of music.
+const TURN: u32 = 12_000;
+/// Longer than any track, so the turn never has to restart mid-song.
+const SPIN: Duration = Duration::from_secs(4 * 3600);
+/// How far the drawn turn may drift from playback before it restarts from the real position.
+const DRIFT: f32 = 60.;
+
+fn turned(ms: u32) -> f32 {
+    (ms % TURN) as f32 * TAU / TURN as f32
+}
+
+fn sheen_angle(phase: f32) -> f32 {
+    -0.45 + phase.sin() * 0.08
+}
+
+/// A playing record turns on the display's own clock, without rebuilding the player.
+pub(super) struct Spin {
+    turn: Tween<f32>,
+    sheen: Live<f32>,
+    began: Instant,
+    from_ms: u32,
+    speed: f32,
+}
+
+impl Spin {
+    fn new(from_ms: u32, speed: f32) -> Self {
+        let from = turned(from_ms);
+        let turns = SPIN.as_millis() as f32 * speed / TURN as f32;
+        Self {
+            turn: Tween::linear(from, from + turns * TAU, SPIN),
+            sheen: Live::new(sheen_angle(from)),
+            began: Instant::now(),
+            from_ms,
+            speed,
+        }
+    }
+
+    fn follows(&self, ms: u32, speed: f32) -> bool {
+        let played = self.began.elapsed();
+        let expected = self.from_ms as f32 + played.as_millis() as f32 * self.speed;
+        self.speed == speed && played < SPIN && (expected - ms as f32).abs() < DRIFT
+    }
+}
+
 pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool) -> El {
-    let phase = if reduced {
-        0.
-    } else {
-        let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
-        (ms % 12_000) as f32 * TAU / 12_000.
-    };
+    let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+    let phase = if reduced { 0. } else { turned(ms) };
     let label = artwork(s, t, side * (1. - grow * 0.65));
-    disc(s.cover_id(s.selected), side, grow, phase, label)
+    let id = s.cover_id(s.selected);
+    let playing = s.status == Status::Playing && s.player.preview.is_none();
+    let mut held = s.player.spin.borrow_mut();
+    if reduced || !playing || grow < 1. || s.pages.current().is_some() {
+        *held = None;
+        return disc(id, side, grow, phase, None, label);
+    }
+    let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
+    let spin = match held.take() {
+        Some(spin) if spin.follows(ms, speed) => spin,
+        _ => Spin::new(ms, speed),
+    };
+    spin.sheen.set(sheen_angle(phase));
+    disc(id, side, grow, phase, Some(held.insert(spin)), label)
 }
 
 pub(crate) fn preview_record(id: usize, side: f32) -> El {
     let label = el().size(side * 0.35, side * 0.35).pixels(art::sleeve(id));
-    disc(id, side, 1., 0., label)
+    disc(id, side, 1., 0., None, label)
 }
 
-fn disc(id: usize, side: f32, grow: f32, phase: f32, artwork: El) -> El {
+fn disc(id: usize, side: f32, grow: f32, phase: f32, spin: Option<&Spin>, artwork: El) -> El {
     let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
     let radius = side * 0.5;
     let ink = dominant.mix(vivid, 0.6);
@@ -165,7 +219,7 @@ fn disc(id: usize, side: f32, grow: f32, phase: f32, artwork: El) -> El {
         .radius(radius)
         .conic_gradient(
             [0.5, 0.5],
-            -0.45 + phase.sin() * 0.08,
+            sheen_angle(phase),
             [
                 (0., highlight.alpha(0.50)),
                 (0.06, light.alpha(0.23)),
@@ -180,6 +234,11 @@ fn disc(id: usize, side: f32, grow: f32, phase: f32, artwork: El) -> El {
                 (1., highlight.alpha(0.50)),
             ],
         );
+    let sheen = match spin {
+        // Between progress updates the sway glides instead of stepping.
+        Some(spin) => sheen.live_conic_angle(spin.sheen.smooth_with(Curve::linear(0.25))),
+        None => sheen,
+    };
     let mut grooves = face.child(sheen);
     for i in 0..28 {
         let r = radius * (0.40 + i as f32 * 0.020);
@@ -195,6 +254,9 @@ fn disc(id: usize, side: f32, grow: f32, phase: f32, artwork: El) -> El {
     }
     // The mini-player's single picture becomes the printed label.
     let label = side * (1. - grow * 0.65);
+    let artwork = artwork
+        .radius(label * (0.2 + 0.3 * grow))
+        .border(1., Color::BLACK.alpha(0.30));
     el().size(side, side)
         .key("vinyl")
         .center()
@@ -204,13 +266,12 @@ fn disc(id: usize, side: f32, grow: f32, phase: f32, artwork: El) -> El {
                 .opacity_motion(rune::Spring::NONE)
                 .inert(),
         )
-        .child(
-            artwork
-                .radius(label * (0.2 + 0.3 * grow))
-                .border(1., Color::BLACK.alpha(0.30))
+        .child(match spin {
+            Some(spin) => artwork.live_rotation(&spin.turn),
+            None => artwork
                 .rotate(phase * grow)
                 .rotate_motion(rune::Spring::NONE),
-        )
+        })
         .child(
             el().size(8., 8.)
                 .absolute(radius - 4., radius - 4.)

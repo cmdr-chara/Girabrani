@@ -10,6 +10,7 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--bench-scroll") => return girabrani_ui::measure_scroll(),
         Some("--bench-dock") => return girabrani_ui::measure_dock(),
+        Some("--bench-library") => return girabrani_ui::measure_library(),
         _ => {}
     }
     girabrani_ui::start();

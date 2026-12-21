@@ -7,7 +7,7 @@ pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "capture")]
-pub use capture::measure_dock;
+pub use capture::{measure_dock, measure_library};
 mod controls;
 mod desktop;
 mod lens;
@@ -31,36 +31,49 @@ use rune::{App, AppSpec, Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, 
 
 /// Per-track UI data shares the stable ID space of the active catalog.
 #[derive(Clone)]
-struct PerTrack<T>(Vec<T>);
+struct PerTrack<T> {
+    items: Vec<T>,
+    revision: u64,
+}
+
+impl<T> PerTrack<T> {
+    /// Changes on every mutable borrow, so results derived from the items can be reused.
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+}
 
 #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
 impl<T: Default> PerTrack<T> {
     fn grow(&mut self) {
-        self.0
+        self.revision = girabrani_library::next_revision();
+        self.items
             .resize_with(girabrani_library::track_count(), T::default);
     }
 }
 
 impl<T: Default> Default for PerTrack<T> {
     fn default() -> Self {
-        Self(
-            (0..girabrani_library::track_count())
+        Self {
+            items: (0..girabrani_library::track_count())
                 .map(|_| T::default())
                 .collect(),
-        )
+            revision: girabrani_library::next_revision(),
+        }
     }
 }
 
 impl<T> std::ops::Deref for PerTrack<T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
-        &self.0
+        &self.items
     }
 }
 
 impl<T> std::ops::DerefMut for PerTrack<T> {
     fn deref_mut(&mut self) -> &mut [T] {
-        &mut self.0
+        self.revision = girabrani_library::next_revision();
+        &mut self.items
     }
 }
 
@@ -81,6 +94,7 @@ struct State {
     query: rune::TextEdit,
     search_query: rune::TextEdit,
     search_filter: search::Filter,
+    search_cache: search::Cache,
     tab: Tab,
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
@@ -790,6 +804,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .child(page.child(viewport.child(list)));
+    if let Some(driver) = s.player.frame_driver(progress) {
+        root = root.child(driver);
+    }
     if mobile_album {
         // Keep system icons readable as both the cover and tracks scroll behind them.
         root = page_layout.shade_status_bar(root, top);
@@ -1972,14 +1989,84 @@ mod tests {
     }
 
     #[test]
+    fn a_settling_player_asks_for_every_display_frame() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.005);
+        rt.update(|s, _| s.player.expand());
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let before = rt.stats.commits;
+            rt.frame(0.005);
+            assert!(rt.animating());
+            assert!(rt.stats.commits > before, "the sheet skipped a frame");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        for _ in 0..120 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.frame(0.010);
+        }
+        assert!(rt.state.player.frame_driver(1.).is_none());
+        assert!(!rt.animating(), "the player keeps drawing after it settles");
+    }
+
+    #[test]
+    fn a_playing_record_turns_without_rebuilding() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, _| {
+            s.settings.player_view = settings::PlayerView::Vinyl;
+            s.sync_playback(0, Status::Playing, 0);
+            s.player.open = true;
+        });
+        for _ in 0..4 {
+            rt.frame(0.005);
+        }
+        let before = rt.stats.commits;
+        for _ in 0..20 {
+            rt.frame(0.005);
+            assert!(rt.animating());
+        }
+        assert!(rt.stats.commits - before <= 2);
+        rt.update(|s, _| s.sync_playback(0, Status::Paused, 1000));
+        for _ in 0..200 {
+            rt.frame(0.016);
+        }
+        assert!(!rt.animating(), "a paused record keeps drawing");
+    }
+
+    #[test]
+    fn search_results_follow_ratings_and_metadata_edits() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            assert!(s.matching_tracks("nadir").is_empty());
+            s.pages.composers[2] = "Nadir".into();
+            assert_eq!(s.matching_tracks("NADIR "), [2]);
+            s.pages.years[3] = "1907".into();
+            assert_eq!(s.matching_tracks("1907"), [3]);
+
+            s.settings.filter = Default::default();
+            s.order = girabrani_library::Sort::Rating;
+            for rating in s.ratings.iter_mut() {
+                *rating = 0;
+            }
+            s.ratings[4] = 5;
+            let best = s.matching_tracks("");
+            assert!(best[0] == 4 || best[best.len() - 1] == 4);
+            s.settings.reverse_sort ^= true;
+            assert_ne!(s.matching_tracks("")[0], best[0]);
+        });
+    }
+
+    #[test]
     fn long_song_list_keeps_playback_and_scroll_responsive() {
         let mut rt = album_runtime(390., 844., 1.);
         rt.update(|s, _| {
             s.catalog = Catalog::fixture(1000);
-            s.ratings.0.resize(1000, 0);
-            s.favorites.0.resize(1000, false);
-            s.pages.covers.0.resize(1000, None);
-            s.pages.artwork.saved.0.resize(1000, None);
+            s.ratings.items.resize(1000, 0);
+            s.favorites.items.resize(1000, false);
+            s.pages.covers.items.resize(1000, None);
+            s.pages.artwork.saved.items.resize(1000, None);
             s.query = Default::default();
             s.tab = Tab::Library;
             s.collection = library::Page::Songs;

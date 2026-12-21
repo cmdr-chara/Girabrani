@@ -41,18 +41,7 @@ impl State {
     }
 
     pub(super) fn matching_tracks(&self, query: &str) -> Vec<usize> {
-        let mut ids = self.catalog.rows_with_tags(
-            query,
-            self.order,
-            &self.ratings,
-            &self.pages.composers,
-            &self.pages.years,
-        );
-        ids.retain(|&i| self.visible_in_library(i));
-        if self.settings.reverse_sort {
-            self.order.reverse_rows(&mut ids);
-        }
-        ids
+        self.matching_rows(query).to_vec()
     }
 
     pub(super) fn visible_in_library(&self, index: usize) -> bool {
@@ -94,6 +83,9 @@ impl State {
 }
 
 pub(super) use girabrani_library::{ALBUM_TITLE, AlbumKey, album_key, album_order};
+
+/// An album and its visible tracks.
+pub(super) type Release = (AlbumKey, Vec<usize>);
 
 pub(super) fn releases(
     ids: impl Iterator<Item = usize>,
@@ -163,7 +155,7 @@ impl State {
     }
 }
 
-pub(super) fn related(s: &State, l: Layout, t: &Strings, width: f32, index: usize) -> El {
+pub(super) fn related(s: &State, l: Layout, t: &'static Strings, width: f32, index: usize) -> El {
     let key = album_key(index);
     let artist = album_artist(s, index);
     let mut others = s
@@ -179,15 +171,21 @@ pub(super) fn related(s: &State, l: Layout, t: &Strings, width: f32, index: usiz
         .pt(16.)
         .gap(12.)
         .child(section(&format!("{} {artist}", t.more_by), l))
-        .child(release_tiles(s, l, t, width, others))
+        .child(release_tiles(
+            s,
+            l,
+            t,
+            width,
+            releases(others).into_iter().collect(),
+        ))
 }
 
 fn release_tiles(
     s: &State,
     l: Layout,
-    t: &Strings,
+    t: &'static Strings,
     width: f32,
-    ids: impl Iterator<Item = usize>,
+    albums: Arc<[Release]>,
 ) -> El {
     let columns = if s.settings.album_list {
         1
@@ -195,15 +193,15 @@ fn release_tiles(
         (((width - 22.) / (150. * l.scale)).floor() as usize).clamp(1, 5)
     };
     let side = ((width - 26.) / columns as f32 - 14.).max(48.);
-    let mut body = col()
+    let body = col()
         .w_full()
         .gap(if s.settings.album_list { 0. } else { 20. });
-    let mut albums = releases(ids).into_iter();
-    while albums.len() > 0 {
+    let lines = albums.len().div_ceil(columns);
+    let line = move |s: &State, at: usize, albums: &[Release]| {
         let mut line = row().w_full().gap(14.);
-        for (key, tracks) in albums.by_ref().take(columns) {
+        for (key, tracks) in albums.iter().skip(at * columns).take(columns) {
             let first = tracks[0];
-            let credit = album_credit(key, s, &tracks, t);
+            let credit = album_credit(*key, s, tracks, t);
             let cover = s.release_cover(first);
             let tile = if s.settings.album_list {
                 l.media_row(
@@ -224,9 +222,36 @@ fn release_tiles(
                     .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx)),
             );
         }
-        body = body.child(line);
+        line
+    };
+    if lines <= 24 {
+        return body.children((0..lines).map(|at| line(s, at, &albums)));
     }
-    body
+    let gap = if s.settings.album_list { 0. } else { 20. };
+    let height = if s.settings.album_list {
+        l.height
+    } else {
+        side + 64. * l.scale
+    };
+    let first: Arc<[usize]> = albums.iter().map(|(_, tracks)| tracks[0]).collect();
+    let version = (first.clone(), columns);
+    col()
+        .key("release-rows")
+        .w_full()
+        .growth(rune::GrowthSpec::default())
+        .virtual_rows_version(version)
+        .virtual_rows(
+            lines,
+            height + gap,
+            move |_: &State, at| format!("releases-{}", first[at * columns]).into(),
+            move |s: &State, at| {
+                col()
+                    .w_full()
+                    .pt(if at > 0 { gap } else { 0. })
+                    .child(line(s, at, &albums))
+            },
+        )
+        .virtual_overscan(0.5, 0.25)
 }
 
 pub(super) fn track_album(index: usize) -> &'static str {
@@ -396,7 +421,7 @@ impl Page {
     }
 }
 
-fn albums(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+fn albums(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
     let mut toggle = row()
         .w_full()
         .gap(4.)
@@ -438,7 +463,7 @@ fn albums(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .px(10.)
             .gap(16.)
             .child(toggle)
-            .child(release_tiles(s, l, t, width, s.library_ids()));
+            .child(release_tiles(s, l, t, width, s.library_releases()));
     }
     let cover = s.album_cover();
     let tile = if s.settings.album_list {
@@ -517,28 +542,15 @@ pub(super) fn filtered_library(l: Layout, t: &Strings) -> El {
 }
 
 fn categories(s: &State, layout: Layout, strings: &Strings, width: f32) -> El {
-    let tracks = s.library_ids().count();
-    let favorites = s.library_ids().filter(|&i| s.favorites[i]).count();
+    let totals = s.library_totals();
     let items = [
-        (
-            "artists",
-            Page::Artists,
-            s.artist_rows().len(),
-            &ARTIST,
-            0xa484ff,
-        ),
-        (
-            "albums",
-            Page::Albums,
-            releases(s.library_ids()).len(),
-            &ALBUM,
-            0x62a6ff,
-        ),
-        ("songs", Page::Songs, tracks, &NOTE, 0x42cead),
+        ("artists", Page::Artists, totals.artists, &ARTIST, 0xa484ff),
+        ("albums", Page::Albums, totals.albums, &ALBUM, 0x62a6ff),
+        ("songs", Page::Songs, totals.songs, &NOTE, 0x42cead),
         (
             "saved",
             Page::Favorites,
-            favorites,
+            totals.favorites,
             &player::HEART,
             0xff708c,
         ),
@@ -743,14 +755,20 @@ pub(super) fn artist_info(s: &State, name: &str, l: Layout, t: &Strings) -> El {
         )
 }
 
-fn artist_albums(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+fn artist_albums(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
     if girabrani_library::local_count() > 0 {
         return col()
             .w_full()
             .px(10.)
             .py(8.)
             .child(section(t.albums, l))
-            .child(release_tiles(s, l, t, width, artist_tracks(s).into_iter()));
+            .child(release_tiles(
+                s,
+                l,
+                t,
+                width,
+                releases(artist_tracks(s).into_iter()).into_iter().collect(),
+            ));
     }
     let tile = l
         .album_tile(
@@ -768,7 +786,7 @@ fn artist_albums(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .child(el().pl(10.).child(tile))
 }
 
-pub(super) fn artist_detail(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
     const INFO: Icon = Icon {
         name: "artist-info",
         view: 24.,
@@ -957,7 +975,7 @@ pub(super) fn compact_header(
         )
 }
 
-pub(super) fn collection_detail(s: &State, layout: Layout, t: &Strings, width: f32) -> El {
+pub(super) fn collection_detail(s: &State, layout: Layout, t: &'static Strings, width: f32) -> El {
     let page = s.collection;
     let mut ids: Vec<_> = s.library_ids().collect();
     let albums;
@@ -1139,42 +1157,59 @@ pub(super) fn content(
                 if !desktop {
                     return rows;
                 }
-                let matches = desktop_tracks.insert(s.matching_tracks(query));
-                if let Some((mut strip, side)) = layout.library_strip(width)
+                let matches = desktop_tracks.insert(s.matching_rows(query));
+                if let Some((strip, side)) = layout.library_strip(width)
                     && !matches.is_empty()
                 {
-                    for &i in matches.iter() {
+                    let ids = matches.clone();
+                    let cover = move |s: &State, at: usize| {
+                        let i = ids[at];
                         let title = &s.catalog.tracks()[i].title;
-                        strip = strip.child(
-                            col()
-                                .w(side)
-                                .gap(4.)
-                                .key(format!("library-cover-{i}"))
-                                .role("button")
-                                .focusable(true)
-                                .label(format!("{title}, {}", s.playback_credit(i)))
-                                .press_scale(0.97)
-                                .press_scale_snap_reduced_motion(true)
-                                .on_press(move |s: &mut State| s.select_track(i, None))
-                                .child(
-                                    el().size(side, side)
-                                        .radius(10.)
-                                        .pixels(art::large(s.cover_id(i))),
+                        col()
+                            .w(side)
+                            .gap(4.)
+                            .key(format!("library-cover-{i}"))
+                            .role("button")
+                            .focusable(true)
+                            .label(format!("{title}, {}", s.playback_credit(i)))
+                            .press_scale(0.97)
+                            .press_scale_snap_reduced_motion(true)
+                            .on_press(move |s: &mut State| s.select_track(i, None))
+                            .child(
+                                el().size(side, side)
+                                    .radius(10.)
+                                    .pixels(art::large(s.cover_id(i))),
+                            )
+                            .child(label(title, 16. * layout.scale, 570., layout.primary).w_full())
+                            .child(
+                                label(
+                                    s.playback_credit(i),
+                                    14. * layout.scale,
+                                    420.,
+                                    layout.secondary,
                                 )
-                                .child(
-                                    label(title, 16. * layout.scale, 570., layout.primary).w_full(),
+                                .w_full(),
+                            )
+                    };
+                    let count = matches.len();
+                    let strip = if count <= 24 {
+                        strip.children((0..count).map(|at| cover(s, at)))
+                    } else {
+                        let keys = matches.clone();
+                        strip.child(
+                            row()
+                                .key("library-cover-row")
+                                .gap(14.)
+                                .virtual_rows_version(&keys)
+                                .virtual_cols(
+                                    count,
+                                    side + 14.,
+                                    move |_: &State, at| format!("cover-{}", keys[at]).into(),
+                                    cover,
                                 )
-                                .child(
-                                    label(
-                                        s.playback_credit(i),
-                                        14. * layout.scale,
-                                        420.,
-                                        layout.secondary,
-                                    )
-                                    .w_full(),
-                                ),
-                        );
-                    }
+                                .virtual_overscan(0.5, 0.25),
+                        )
+                    };
                     rows = rows.child(strip);
                 }
             }
@@ -1207,7 +1242,7 @@ pub(super) fn content(
             _ => {}
         }
     }
-    let mut matches = desktop_tracks.unwrap_or_else(|| s.matching_tracks(query));
+    let mut matches = desktop_tracks.unwrap_or_else(|| s.matching_rows(query));
     if searching {
         let (results, show_songs) =
             super::search::groups(s, layout, strings, !matches.is_empty(), width);
@@ -1218,7 +1253,11 @@ pub(super) fn content(
     }
     let favorite = !searching && (s.favorites_only || s.collection == Page::Favorites);
     if favorite {
-        matches.retain(|&i| s.favorites[i]);
+        matches = matches
+            .iter()
+            .copied()
+            .filter(|&i| s.favorites[i])
+            .collect();
     }
     if !desktop
         && !searching
@@ -1235,17 +1274,17 @@ pub(super) fn content(
             .py(8.)
             .child(el().w(0.).grow(1.).child(actions))
             .child(sort_button(s, layout, strings, true));
-        return rows.px(10.).child(toolbar).child(track_list(
-            s,
-            layout,
-            strings,
-            matches.into(),
-            false,
-            0.,
-        ));
+        return rows
+            .px(10.)
+            .child(toolbar)
+            .child(track_list(s, layout, strings, matches, false, 0.));
     }
     if !searching && let Page::Artist(name) = s.collection {
-        matches.retain(|&i| s.catalog.artist(i) == name);
+        matches = matches
+            .iter()
+            .copied()
+            .filter(|&i| s.catalog.artist(i) == name)
+            .collect();
         if s.settings.artist_page == ArtistPage::Spotlight
             && (!query.trim().is_empty() || matches.is_empty())
         {
@@ -1414,7 +1453,7 @@ pub(super) fn content(
     let songs = track_rows(
         s,
         layout.song_group(),
-        matches.into(),
+        matches,
         layout.height,
         move |songs, s, position, ids| {
             let index = ids[position];
