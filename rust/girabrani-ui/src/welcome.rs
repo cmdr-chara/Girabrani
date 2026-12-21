@@ -23,6 +23,8 @@ pub(super) fn finish(s: &mut State, tx: &mut Tx) {
 
 fn back(s: &mut State, tx: &mut Tx) {
     if importing(s) {
+        #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+        s.pages.import.cancel();
         return;
     }
     match s.welcome {
@@ -168,10 +170,7 @@ fn header(s: &State, step: Step, mut l: Layout, t: &Strings, top: f32) -> El {
     let back = if intro {
         el().size(48., 48.)
     } else {
-        l.back_button(t)
-            .key("welcome-back")
-            .disabled(importing(s))
-            .on_press(back)
+        l.back_button(t).key("welcome-back").on_press(back)
     };
     let mut line = row()
         .w_full()

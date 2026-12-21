@@ -91,6 +91,8 @@ pub struct Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub import_music: [&'static str; 4],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    pub import_status: [&'static str; 5],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub choose_folder: &'static str,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub no_audio: &'static str,
@@ -446,6 +448,14 @@ pub const IT: Strings = Strings {
     choose_folder: "Scegli cartella",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "Nessun file audio trovato. Prova un’altra cartella.",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    import_status: [
+        "Ricerca di brani e playlist…",
+        "File %1$d di %2$d",
+        "Annulla",
+        "La lettura si è interrotta. Riprova o scegli un’altra cartella.",
+        "Salvataggio della libreria…",
+    ],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_music: [
         "Scegli file audio",
@@ -809,6 +819,14 @@ pub const EN: Strings = Strings {
     choose_folder: "Choose folder",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "No audio files found. Try another folder.",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    import_status: [
+        "Looking for songs and playlists…",
+        "File %1$d of %2$d",
+        "Cancel",
+        "Reading stalled. Try again or choose another folder.",
+        "Saving library…",
+    ],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_music: [
         "Choose audio files",

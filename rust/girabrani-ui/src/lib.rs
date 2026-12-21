@@ -931,7 +931,10 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    look::metal::Motion::poll(s, now, tx)
+    let redraw = look::metal::Motion::poll(s, now, tx);
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    let redraw = s.pages.import.poll(tx) || redraw;
+    redraw
 }
 
 pub fn start() {

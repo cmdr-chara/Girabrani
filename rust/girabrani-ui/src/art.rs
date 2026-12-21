@@ -163,7 +163,11 @@ pub(super) fn prepare_track(
     let track =
         girabrani_audio::inspect_with_cover(path, |bytes| decoded = decode_sized(bytes, preview))
             .map_err(|error| error.to_string())?;
-    let cover = decoded.or_else(|| folder_cover(path, preview));
+    // Mobile storage contains only the copied audio. Scanning the same directory
+    // for sidecar images once per track makes a large folder quadratic.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let decoded = decoded.or_else(|| folder_cover(path, preview));
+    let cover = decoded;
     let local = cover.is_some();
     let image = cover.unwrap_or_else(|| landscape::fallback(&track, preview));
     Ok((track, PreparedCover { image, local }))
@@ -209,7 +213,10 @@ pub(super) fn promote(index: usize) {
                     let _ = girabrani_audio::inspect_with_cover(&track.path, |bytes| {
                         image = decode_cover(bytes)
                     });
-                    image = image.or_else(|| folder_cover(&track.path, false));
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                    {
+                        image = image.or_else(|| folder_cover(&track.path, false));
+                    }
                 }
                 let cover = image.unwrap_or_else(|| landscape::fallback(track, false));
                 cover
@@ -223,6 +230,7 @@ pub(super) fn promote(index: usize) {
     let _ = worker.send(());
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 fn folder_cover(track: &std::path::Path, preview: bool) -> Option<Cover> {
     use std::io::Read;
     let folder = track.parent()?.join(".");
@@ -319,10 +327,13 @@ fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
             .ok()
             .map(|rgba| Pixels::from_rgba(side, side, rgba))
     };
-    Some(Cover {
-        full: square(if preview { 128 } else { 640 })?,
-        thumb: square(128)?,
-    })
+    let thumb = square(128)?;
+    let full = if preview {
+        thumb.with_rgba(|w, h, rgba| Pixels::from_rgba(w, h, rgba.to_vec()))?
+    } else {
+        square(640)?
+    };
+    Some(Cover { full, thumb })
 }
 
 fn decode(bytes: &[u8]) -> Pixels {
