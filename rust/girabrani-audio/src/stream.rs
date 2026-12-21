@@ -18,11 +18,13 @@ static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     registry
 });
 
-pub(super) fn probe(path: &Path) -> Result<ProbeResult> {
+fn probe(path: &Path) -> Result<ProbeResult> {
     probe_source(Box::new(File::open(path)?))
 }
 
-fn probe_source(source: Box<dyn symphonia::core::io::MediaSource>) -> Result<ProbeResult> {
+pub(super) fn probe_source(
+    source: Box<dyn symphonia::core::io::MediaSource>,
+) -> Result<ProbeResult> {
     let stream = MediaSourceStream::new(source, Default::default());
     let options = FormatOptions {
         enable_gapless: true,
@@ -46,7 +48,11 @@ pub fn inspect(path: &Path) -> Result<LocalTrack> {
 }
 
 pub fn inspect_with_cover(path: &Path, cover: impl FnOnce(&[u8])) -> Result<LocalTrack> {
-    let mut media = probe(path)?;
+    inspect_file(path, File::open(path)?, cover)
+}
+
+pub fn inspect_file(path: &Path, file: File, cover: impl FnOnce(&[u8])) -> Result<LocalTrack> {
+    let mut media = probe_source(Box::new(file))?;
     let stream = AudioTrack::new(media.format.as_ref())?;
     let codec = CODECS
         .get_codec(stream.decoder.codec_params().codec)
@@ -127,6 +133,7 @@ pub fn inspect_with_cover(path: &Path, cover: impl FnOnce(&[u8])) -> Result<Loca
             factor(album_gain.or(track_gain), album_peak.or(track_peak)),
         ],
         path: path.to_owned(),
+        document: None,
         title: field(StandardTagKey::TrackTitle).unwrap_or_else(|| title.to_owned()),
         artist: field(StandardTagKey::Artist).unwrap_or_else(|| artist.to_owned()),
         album: field(StandardTagKey::Album),
@@ -216,6 +223,10 @@ impl AudioTrack {
 }
 
 impl FileStream {
+    pub(super) fn from_track(track: &LocalTrack) -> Result<Self> {
+        Self::from_reader(probe_source(Box::new(track.open()?))?.format, 0)
+    }
+
     pub fn open(path: &Path, start_ms: u32) -> Result<Self> {
         Self::from_reader(probe(path)?.format, start_ms)
     }

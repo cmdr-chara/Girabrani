@@ -67,7 +67,10 @@ pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_localTrack(
     let mut build = || -> jni::errors::Result<jobjectArray> {
         let array = env.new_object_array(4, "java/lang/String", JObject::null())?;
         let fields = [
-            track.path.to_str().unwrap_or_default(),
+            track.document.as_ref().map_or_else(
+                || track.path.to_str().unwrap_or_default(),
+                |document| document.uri.as_str(),
+            ),
             &track.title,
             track.playback_credit(),
             track.album.as_deref().unwrap_or_default(),
@@ -117,8 +120,12 @@ pub(super) fn host_action(method: &str) -> bool {
     call_host(method, "()Z", &[])
 }
 
-pub(super) fn choose_folder(request: i32) -> bool {
-    call_host("chooseFolder", "(I)Z", &[JValue::Int(request)])
+pub(super) fn choose_folder(request: i32, link: bool) -> bool {
+    call_host(
+        "chooseFolder",
+        "(IZ)Z",
+        &[JValue::Int(request), JValue::Bool(link.into())],
+    )
 }
 
 fn call_host(method: &str, signature: &str, args: &[JValue]) -> bool {

@@ -1,7 +1,7 @@
-//! Document providers may revoke a handle after the picker closes. Stream
-//! each selection into private storage and publish only validated tracks.
+//! Keep durable, seekable Android documents in place. Stage private copies
+//! for transient handles and publish only validated tracks.
 use super::*;
-use girabrani_library::{Catalog, LocalTrack, local_count};
+use girabrani_library::{Catalog, LinkedDocument, LocalTrack, local_count};
 use rune::{FileDialogOptions, FileHandle, prefs::Prefs};
 use std::{
     collections::HashMap,
@@ -13,6 +13,9 @@ use std::{
 };
 
 const MANIFEST: &str = "music-files-v1";
+const LINKED_MANIFEST: &str = "music-files-v2";
+// Stable slot, content URI and display data for a temporarily offline source.
+type Links = Vec<(usize, String, String, String, u32)>;
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "wav", "aac", "ogg", "oga", "opus"];
@@ -123,7 +126,13 @@ impl Staging {
         }
     }
 
-    fn commit(&mut self, prefs: &mut Prefs, names: &[String], start: usize) -> io::Result<()> {
+    fn commit(
+        &mut self,
+        prefs: &mut Prefs,
+        names: Vec<String>,
+        links: Links,
+        start: usize,
+    ) -> io::Result<()> {
         for name in &names[start..] {
             let staged = self.path.join("tracks").join(name);
             if !staged.try_exists()? {
@@ -134,7 +143,13 @@ impl Staging {
             fs::rename(staged, &target)?;
             self.rollback.push(target);
         }
-        prefs.set(MANIFEST, names).map_err(io::Error::other)?;
+        if links.is_empty() {
+            prefs.set(MANIFEST, &names).map_err(io::Error::other)?;
+        } else {
+            prefs
+                .set(LINKED_MANIFEST, &(names, links))
+                .map_err(io::Error::other)?;
+        }
         self.rollback.clear();
         Ok(())
     }
@@ -172,28 +187,76 @@ fn directory(prefs: &Prefs) -> io::Result<std::path::PathBuf> {
     Ok(root.join("Music"))
 }
 
-fn manifest(prefs: &Prefs) -> io::Result<Vec<String>> {
-    if !prefs.contains(MANIFEST) {
-        return Ok(Vec::new());
-    }
-    let names = prefs
-        .get::<Vec<String>>(MANIFEST)
-        .ok_or(io::ErrorKind::InvalidData)?;
-    if !names.iter().all(|name| valid_name(name)) {
+fn manifest(prefs: &Prefs) -> io::Result<(Vec<String>, Links)> {
+    let (names, links): (Vec<String>, Links) = if prefs.contains(LINKED_MANIFEST) {
+        prefs
+            .get(LINKED_MANIFEST)
+            .ok_or(io::ErrorKind::InvalidData)?
+    } else if prefs.contains(MANIFEST) {
+        (
+            prefs.get(MANIFEST).ok_or(io::ErrorKind::InvalidData)?,
+            Vec::new(),
+        )
+    } else {
+        return Ok(Default::default());
+    };
+    if !names.iter().all(|name| valid_name(name))
+        || links
+            .iter()
+            .any(|(id, uri, ..)| *id >= names.len() || !uri.starts_with("content://"))
+        || links.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+    {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(names)
+    Ok((names, links))
 }
 
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 fn read_library(prefs: &Prefs) -> io::Result<Batch> {
+    #[cfg(target_os = "android")]
+    return restore_tracks(prefs, girabrani_platform::folder::linked_document);
+    #[cfg(not(target_os = "android"))]
+    restore_tracks(prefs, |uri| LinkedDocument {
+        uri,
+        open: |_| Err(io::ErrorKind::Unsupported.into()),
+    })
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn restore_tracks(prefs: &Prefs, document: fn(String) -> LinkedDocument) -> io::Result<Batch> {
     let dir = directory(prefs)?;
     let mut covers = art::CoverCache::default();
-    manifest(prefs)?
+    let (names, links) = manifest(prefs)?;
+    let mut links = links.into_iter().peekable();
+    names
         .into_iter()
         .enumerate()
         .map(|(i, name)| {
-            art::prepare_track(i, &dir.join(name), &mut covers).map_err(io::Error::other)
+            let path = dir.join(name);
+            let Some((_, uri, title, artist, duration_ms)) = links.next_if(|entry| entry.0 == i)
+            else {
+                return art::prepare_track(i, &path, &mut covers).map_err(io::Error::other);
+            };
+            let doc = document(uri);
+            let prepared = (doc.open)(&doc.uri)
+                .ok()
+                .and_then(|file| art::prepare_file(i, &path, file, &mut covers).ok());
+            // A disconnected volume must not renumber playlists or hide other albums.
+            let (mut track, cover) = prepared.unwrap_or_else(|| {
+                let track = LocalTrack {
+                    path,
+                    title,
+                    artist,
+                    duration_ms,
+                    replay_gain: [1.; 2],
+                    quality: "—".into(),
+                    ..Default::default()
+                };
+                let cover = art::missing_cover(i, &track);
+                (track, cover)
+            });
+            track.document = Some(doc);
+            Ok((track, cover))
         })
         .collect()
 }
@@ -218,7 +281,13 @@ fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-type Selection = Vec<(PathBuf, FileHandle)>;
+type Selection = Vec<(PathBuf, FileHandle, Option<LinkedDocument>)>;
+
+enum Incoming {
+    Copy(bool),
+    Link(LinkedDocument, fs::File),
+    Known(usize),
+}
 
 struct Imported {
     batch: Batch,
@@ -278,17 +347,20 @@ fn copy_changed(
     }
 }
 
-fn prepare_copy(
+fn prepare_source(
     stage: &mut Staging,
     relative: &Path,
     temp: &Path,
-    changed: bool,
+    incoming: Incoming,
     index: usize,
     known: &HashMap<PathBuf, usize>,
     batch: &mut Batch,
 ) -> io::Result<usize> {
     let mut target = stage.library.join(relative);
-    if !changed {
+    if let Incoming::Known(id) = incoming {
+        return Ok(id);
+    }
+    if let Incoming::Copy(false) = incoming {
         if let Some(&id) = known.get(&target) {
             return Ok(id);
         }
@@ -298,15 +370,18 @@ fn prepare_copy(
         return Ok(index);
     }
     let mut staged = stage.path.join("tracks").join(relative);
-    fs::create_dir_all(staged.parent().unwrap())?;
     let mut suffix = 2;
-    while staged.try_exists()? || target.try_exists()? {
+    while known.contains_key(&target) || staged.try_exists()? || target.try_exists()? {
         let existing = if staged.try_exists()? {
             &staged
         } else {
             &target
         };
-        if (existing == &staged || suffix > 2) && same_file(temp, existing)? {
+        if matches!(incoming, Incoming::Copy(true))
+            && (existing == &staged || suffix > 2)
+            && existing.is_file()
+            && same_file(temp, existing)?
+        {
             fs::remove_file(temp)?;
             if let Some(&id) = known.get(&target) {
                 return Ok(id);
@@ -322,6 +397,14 @@ fn prepare_copy(
         staged.set_file_name(target.file_name().unwrap());
         suffix += 1;
     }
+    if let Incoming::Link(doc, file) = incoming {
+        let (mut track, cover) =
+            art::prepare_file(index, &target, file, &mut stage.covers).map_err(io::Error::other)?;
+        track.document = Some(doc);
+        batch.push((track, cover));
+        return Ok(index);
+    }
+    fs::create_dir_all(staged.parent().unwrap())?;
     fs::rename(temp, &staged)?;
     let mut track = art::prepare_track(index, &staged, &mut stage.covers)
         .inspect_err(|_| {
@@ -341,7 +424,7 @@ fn playlist_file(path: &Path) -> bool {
 fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::Result<Imported> {
     let dir = directory(prefs)?;
     let mut stage = Staging::new(dir.clone())?;
-    let mut names = manifest(prefs)?;
+    let (mut names, mut links) = manifest(prefs)?;
     if names.len() != start {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -351,6 +434,10 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
         .map(|(id, name)| (dir.join(name), id))
         .collect();
     let mut paths = HashMap::new();
+    let linked: HashMap<_, _> = links
+        .iter()
+        .map(|(i, uri, ..)| (uri.as_str(), *i))
+        .collect();
     let mut batch = Vec::new();
     let mut skipped = 0;
     // Overlap one provider read with one local decode. The rendezvous keeps
@@ -358,14 +445,14 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
     let scratch = stage.path.clone();
     let audio_files = std::thread::scope(|scope| -> io::Result<usize> {
         let (send, receive) =
-            std::sync::mpsc::sync_channel::<(&Path, PathBuf, io::Result<bool>)>(0);
-        let mut accept = |relative: &Path, temp: PathBuf, copied: io::Result<bool>| {
-            let result = copied.and_then(|changed| {
-                prepare_copy(
+            std::sync::mpsc::sync_channel::<(&Path, PathBuf, io::Result<Incoming>)>(0);
+        let mut accept = |relative: &Path, temp: PathBuf, source: io::Result<Incoming>| {
+            let result = source.and_then(|incoming| {
+                prepare_source(
                     &mut stage,
                     relative,
                     &temp,
-                    changed,
+                    incoming,
                     names.len(),
                     &known,
                     &mut batch,
@@ -399,36 +486,43 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
         let mut audio_files = 0;
         let mut buffer = vec![0; 256 * 1024];
         let mut compare = vec![0; buffer.len()];
-        for (relative, file) in files {
+        for (relative, file, document) in files {
             if playlist_file(relative) {
                 continue;
             }
             audio_files += 1;
             job.file(audio_files, files.len(), file.name())?;
             let temp = scratch.join(format!("incoming-{audio_files}"));
-            let copied = if relative.to_str().is_some_and(valid_name) {
-                file.reader().and_then(|input| {
-                    copy_changed(
-                        input,
-                        &dir.join(relative),
-                        &temp,
-                        job,
-                        &mut buffer,
-                        &mut compare,
-                    )
-                })
-            } else {
-                Err(io::ErrorKind::InvalidInput.into())
+            let mut source = || -> io::Result<Incoming> {
+                if !relative.to_str().is_some_and(valid_name) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let target = dir.join(relative);
+                let input: Box<dyn Read + Send> = if let Some(doc) = document {
+                    if let Some(&id) = linked.get(doc.uri.as_str()) {
+                        return Ok(Incoming::Known(id));
+                    }
+                    let mut input = (doc.open)(&doc.uri)?;
+                    if !target.try_exists()? && input.rewind().is_ok() {
+                        return Ok(Incoming::Link(doc.clone(), input));
+                    }
+                    Box::new(input)
+                } else {
+                    file.reader()?
+                };
+                copy_changed(input, &target, &temp, job, &mut buffer, &mut compare)
+                    .map(Incoming::Copy)
             };
-            send.send((relative, temp, copied))
+            let result = source();
+            send.send((relative, temp, result))
                 .map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
         Ok(audio_files)
     })?;
     let mut lists = Vec::new();
-    for (i, (relative, file)) in files
+    for (i, (relative, file, _)) in files
         .iter()
-        .filter(|(path, _)| playlist_file(path))
+        .filter(|(path, ..)| playlist_file(path))
         .enumerate()
     {
         job.file(audio_files + i + 1, files.len(), file.name())?;
@@ -454,7 +548,18 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
         return Err(io::ErrorKind::Interrupted.into());
     }
     if !batch.is_empty() {
-        stage.commit(prefs, &names, start)?;
+        for (offset, (track, _)) in batch.iter().enumerate() {
+            if let Some(doc) = &track.document {
+                links.push((
+                    start + offset,
+                    doc.uri.clone(),
+                    track.title.clone(),
+                    track.artist.clone(),
+                    track.duration_ms,
+                ));
+            }
+        }
+        stage.commit(prefs, names, links, start)?;
     }
     Ok(Imported {
         batch,
@@ -695,7 +800,7 @@ fn run_import(handle: rune::AppHandle<State>, files: Selection, job: Arc<Job>) {
 fn selection(files: Vec<FileHandle>) -> Selection {
     files
         .into_iter()
-        .map(|file| (PathBuf::from(file.name()), file))
+        .map(|file| (PathBuf::from(file.name()), file, None))
         .collect()
 }
 
@@ -740,7 +845,7 @@ impl rune::FileHandleProvider for FolderDocument {
 struct FolderDocument(girabrani_platform::folder::Document);
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn choose_folder(s: &mut State, tx: &mut Tx) {
+fn choose_folder(s: &mut State, tx: &mut Tx, link: bool) {
     if s.pages.import.busy() {
         return;
     }
@@ -750,6 +855,7 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
     let job = s.pages.import.start(tx);
     let scan = job.clone();
     let started = girabrani_platform::folder::choose(
+        link,
         move || scan.advance(0),
         move |result| match result {
             Ok(Some(mut documents)) => {
@@ -762,7 +868,12 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
                             return None;
                         }
                         let name = path.file_name()?.to_str()?.to_owned();
-                        Some((path, FileHandle::from_provider(name, FolderDocument(doc))))
+                        let document = doc.link();
+                        Some((
+                            path,
+                            FileHandle::from_provider(name, FolderDocument(doc)),
+                            document,
+                        ))
                     })
                     .collect();
                 run_import(handle, files, job);
@@ -786,7 +897,7 @@ fn choose_folder(s: &mut State, tx: &mut Tx) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn choose_folder(s: &mut State, tx: &mut Tx) {
+fn choose_folder(s: &mut State, tx: &mut Tx, _link: bool) {
     crate::welcome::finish(s, tx);
     s.show(Route::OpenMusic, tx);
 }
@@ -893,14 +1004,20 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
                     .grow(1.),
             )
     };
-    let mut body = col()
-        .w_full()
-        .gap(10.)
-        .child(
-            button("pick-folder", t.choose_folder, &FOLDER)
-                .fill(l.accent.alpha(0.16))
-                .on_press(choose_folder),
-        )
+    let body = col().w_full().gap(10.).child(
+        button("pick-folder", t.choose_folder, &FOLDER)
+            .fill(l.accent.alpha(0.16))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                choose_folder(s, tx, cfg!(target_os = "android"))
+            }),
+    );
+    #[cfg(target_os = "android")]
+    let body = body.child(
+        button("copy-folder", t.copy_folder, &FOLDER)
+            .fill(l.surface())
+            .on_press(|s: &mut State, tx: &mut Tx| choose_folder(s, tx, false)),
+    );
+    let mut body = body
         .child(
             button("pick-music", choose, &library::NOTE)
                 .fill(l.surface())
@@ -1027,13 +1144,62 @@ mod tests {
         let mut files = selection(vec![first, stop]);
         assert!(import(&mut prefs, 0, &files, &job).is_err());
         assert!(!root.join("Music/First.wav").exists());
-        assert!(manifest(&prefs).unwrap().is_empty());
+        assert!(manifest(&prefs).unwrap().0.is_empty());
         files.pop();
         let next = progress.start(&mut Tx::default());
         assert!(!progress.owns(&job));
         assert_eq!(import(&mut prefs, 0, &files, &next).unwrap().batch.len(), 1);
         assert!(!progress.cancel());
-        assert_eq!(manifest(&prefs).unwrap(), ["First.wav"]);
+        assert_eq!(manifest(&prefs).unwrap().0, ["First.wav"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn linked_folder_keeps_playlist_slots_without_copying_audio() {
+        fn document(uri: String) -> LinkedDocument {
+            LinkedDocument {
+                uri,
+                open: |uri| fs::File::open(uri.strip_prefix("content://").unwrap()),
+            }
+        }
+        let root = std::env::temp_dir().join(format!("girabrani-link-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("prefs.json");
+        let mut prefs = Prefs::at(&path);
+        let old = selection(vec![FileHandle::from_bytes(
+            "First.wav",
+            girabrani_audio::study_wav(0),
+        )]);
+        import(&mut prefs, 0, &old, &Job::new()).unwrap();
+        let source = root.join("Live.wav");
+        fs::write(&source, girabrani_audio::study_wav(1)).unwrap();
+        let files = vec![
+            (
+                "Show/Live.wav".into(),
+                FileHandle::from_bytes("Live.wav", vec![]),
+                Some(document(format!("content://{}", source.display()))),
+            ),
+            (
+                "Mix.m3u8".into(),
+                FileHandle::from_bytes("Mix.m3u8", b"Show/Live.wav\nFirst.wav".to_vec()),
+                None,
+            ),
+        ];
+        let result = import(&mut prefs, 1, &files, &Job::new()).unwrap();
+        assert_eq!(result.lists[0].tracks, [1, 0]);
+        assert!(!root.join("Music/Show/Live.wav").exists());
+        let mut prefs = Prefs::at(&path);
+        let restored = restore_tracks(&prefs, document).unwrap();
+        assert!(restored[0].0.document.is_none());
+        assert!(restored[1].0.document.is_some());
+        assert!(girabrani_audio::file_waveform(&restored[1].0).is_ok());
+        fs::remove_file(source).unwrap();
+        let offline = restore_tracks(&prefs, document).unwrap();
+        assert_eq!(offline[1].0.duration_ms, restored[1].0.duration_ms);
+        assert!(offline[0].0.open().is_ok());
+        let rescan = import(&mut prefs, 2, &files, &Job::new()).unwrap();
+        assert!(rescan.batch.is_empty());
+        assert_eq!(rescan.lists[0].tracks, [1, 0]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1048,14 +1214,17 @@ mod tests {
                     "Sera.M3U8",
                     b"#EXTM3U\n../Live/Intro.wav\n../Studio/Intro.wav\nmissing.wav\n".to_vec(),
                 ),
+                None,
             ),
             (
                 "Studio/Intro.wav".into(),
                 FileHandle::from_bytes("Intro.wav", girabrani_audio::study_wav(0)),
+                None,
             ),
             (
                 "Live/Intro.wav".into(),
                 FileHandle::from_bytes("Intro.wav", girabrani_audio::study_wav(1)),
+                None,
             ),
             (
                 "Preferiti.m3u".into(),
@@ -1063,6 +1232,7 @@ mod tests {
                     "Preferiti.m3u",
                     b"Studio\\Intro.wav\nLive/Intro.wav\nIntro.wav\n".to_vec(),
                 ),
+                None,
             ),
         ];
         for start in [0, 2] {

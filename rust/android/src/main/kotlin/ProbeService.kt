@@ -177,7 +177,7 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
         val (path, title, artist, album) = AudioHost.localTrack(index) ?: return null
         return MediaItem.Builder()
             .setMediaId(id)
-            .setUri(Uri.fromFile(File(path)))
+            .setUri(if (path.startsWith("content://")) Uri.parse(path) else Uri.fromFile(File(path)))
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album).build())
             .build()
     }
