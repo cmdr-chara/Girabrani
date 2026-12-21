@@ -106,8 +106,16 @@ p, small, .times { color: var(--soft) }
 .transport button { display: grid; place-items: center; width: 50px; height: 50px; border-radius: 50% }
 #play { background: #fff9f1; color: #171c2a; width: 66px; height: 66px }
 .transport span { width: 22px; height: 24px; background: currentColor }
-#play span { clip-path: polygon(14% 0, 100% 50%, 14% 100%) }
-#play.playing span { background: linear-gradient(90deg, currentColor 33%, transparent 33% 67%, currentColor 67%) }
+#play:not(.playing) span {
+  width: 20px;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transform: translateX(2px);
+}
+#play.playing span {
+  width: 18px;
+  background: transparent;
+  border-inline: 6px solid currentColor;
+}
 .transport .skip { clip-path: polygon(0 0, 83% 50%, 83% 0, 100% 0, 100% 100%, 83% 100%, 83% 50%, 0 100%) }
 #restart span { transform: scaleX(-1) }
 #hint { font-size: .95rem; line-height: 1.45; margin-top: .5rem }
