@@ -181,7 +181,7 @@ pub struct FileStream {
 
 /// Peak envelope for the visualization. Memory use is independent of track length.
 pub fn file_waveform(track: &LocalTrack) -> Result<[f32; 64]> {
-    Ok(super::analysis::analyze_file(track)?.peaks)
+    Ok(super::analysis::analyze_file(track, || true)?.peaks)
 }
 
 impl AudioTrack {

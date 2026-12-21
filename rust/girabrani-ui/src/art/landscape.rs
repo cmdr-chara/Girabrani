@@ -1,5 +1,5 @@
 //! A small series of landscape prints for local tracks without artwork.
-//! Render both sizes during import so the player and its thumbnail agree.
+//! Use the same seed when promoting a thumbnail to the player.
 use super::{Cover, Pixels};
 use girabrani_library::LocalTrack;
 
@@ -27,7 +27,7 @@ pub(super) fn fallback(track: &LocalTrack, preview: bool) -> Cover {
         });
     let thumb = render(seed, 128);
     let full = if preview {
-        super::copy_pixels(&thumb).expect("freshly rendered thumbnail")
+        Pixels::default()
     } else {
         render(seed, 512)
     };

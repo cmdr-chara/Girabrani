@@ -654,13 +654,17 @@ pub(super) const MORE: rune::Icon = rune::Icon {
 };
 
 pub(super) fn more(i: usize, l: Layout, t: &Strings) -> El {
+    more_button(i, l, t.more)
+}
+
+pub(super) fn more_button(i: usize, l: Layout, label: &'static str) -> El {
     el().size(48., 48.)
         .radius(24.)
         .center()
         .key(format!("more-{i}"))
         .role("button")
         .focusable(true)
-        .label(t.more)
+        .label(label)
         .press_fill(l.accent.alpha(0.15))
         .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
         .child(rune::icon(&MORE, 24.).color(l.primary))

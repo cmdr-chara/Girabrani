@@ -7,6 +7,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 const TRACKS: usize = girabrani_library::ALBUM.len();
 #[derive(Default)]
 struct Original {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    requested: std::sync::atomic::AtomicBool,
     thumb: OnceLock<Pixels>,
     full: OnceLock<Pixels>,
     local: OnceLock<()>,
@@ -85,13 +87,16 @@ impl super::State {
     pub(crate) fn publish_artwork(&self) {
         // Stable pixel slots let the service encode just the requested track,
         // independent of the UI thread and of subsequent catalog growth.
-        let sleeves: Vec<_> = (0..girabrani_library::track_count())
-            .map(|i| sleeve(self.cover_id(i)))
-            .collect();
+        let count = girabrani_library::track_count();
+        let sleeves: Vec<_> = (0..count).map(|i| self.cover_id(i)).collect();
         girabrani_platform::session_artwork(Arc::new(move |index| {
-            sleeves
-                .get(index)?
-                .with_rgba(|w, h, rgba| rune::image::encode_png_rgba8(w, h, rgba).ok())?
+            let id = *sleeves.get(index)?;
+            let image = if id >= count {
+                &overrides::slot(id - count).thumb
+            } else {
+                sleeve(id)
+            };
+            image.with_rgba(|w, h, rgba| rune::image::encode_png_rgba8(w, h, rgba).ok())?
         }));
     }
 }
@@ -110,8 +115,13 @@ pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> 
 }
 
 pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
-    let mut albums = crate::library::releases(0..girabrani_library::local_count());
-    let mut representatives = vec![0; girabrani_library::local_count()];
+    install_index(cover_index(catalog));
+}
+
+pub(super) fn cover_index(catalog: &girabrani_library::Catalog) -> (Releases, Vec<usize>) {
+    let count = catalog.tracks().len().min(girabrani_library::local_count());
+    let mut albums = crate::library::releases(0..count);
+    let mut representatives = vec![0; count];
     for ids in albums.values_mut() {
         crate::library::sort_album(ids);
         let cover = ids
@@ -132,10 +142,15 @@ pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
             covers[credit] = cover;
         }
     }
-    *RELEASE_TRACKS.write().unwrap_or_else(|e| e.into_inner()) = albums
+    let releases = albums
         .into_iter()
         .map(|(key, ids)| (key, ids.into()))
         .collect();
+    (releases, covers)
+}
+
+pub(super) fn install_index((releases, covers): (Releases, Vec<usize>)) {
+    *RELEASE_TRACKS.write().unwrap_or_else(|e| e.into_inner()) = releases;
     *ARTIST_COVERS.write().unwrap_or_else(|e| e.into_inner()) = covers;
 }
 
@@ -164,16 +179,15 @@ pub(super) struct CoverCache {
 
 impl CoverCache {
     fn decode(&mut self, bytes: &[u8], preview: bool) -> Option<Cover> {
-        if self.bytes != bytes {
+        if self.bytes != bytes || !preview {
             self.bytes.clear();
             self.bytes.extend_from_slice(bytes);
             self.image = decode_sized(bytes, preview);
         }
         let image = self.image.as_ref()?;
-        // Only the first TRACKS slots stay full-size. Other slots are mutable
-        // during playback, so they must not share the promoted image.
+        // Allocate the mutable player bitmap only when this track is shown.
         let full = if preview {
-            copy_pixels(&image.thumb)?
+            Pixels::default()
         } else {
             image.full.clone()
         };
@@ -219,66 +233,121 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
     if cover.local {
         slot.local.get_or_init(|| ());
     }
-    slot.full.get_or_init(|| cover.image.full);
+    if index < TRACKS {
+        slot.full.get_or_init(|| cover.image.full);
+    }
     slot.thumb.get_or_init(|| cover.image.thumb);
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
-pub(super) fn missing_cover(index: usize, track: &girabrani_library::LocalTrack) -> PreparedCover {
-    PreparedCover {
-        image: landscape::fallback(track, index >= TRACKS),
-        local: false,
+#[cfg(any(target_os = "android", target_os = "ios"))]
+static PREVIEWS: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<usize>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
+    let (send, receive) = std::sync::mpsc::sync_channel(48);
+    *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
+    std::thread::spawn(move || {
+        let mut covers = CoverCache::default();
+        while let Ok(i) = receive.recv() {
+            let Some(track) = girabrani_library::local_track(i) else {
+                continue;
+            };
+            if ORIGINALS[i].thumb.get().is_some() {
+                continue;
+            }
+            let cover = track
+                .open()
+                .ok()
+                .and_then(|file| prepare_file(i, &track.path, file, &mut covers).ok())
+                .map(|(_, cover)| cover)
+                .unwrap_or_else(|| PreparedCover {
+                    image: landscape::fallback(track, i >= TRACKS),
+                    local: false,
+                });
+            install_original(i, cover);
+            handle.update(move |s, tx| {
+                tx.instant();
+                #[cfg(target_os = "android")]
+                if s.player.has_session && s.cover_id(s.selected) == i {
+                    s.publish_artwork();
+                }
+                #[cfg(target_os = "ios")]
+                let _ = s;
+            });
+        }
+    });
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn pending_preview(index: usize) -> Option<&'static Pixels> {
+    use std::sync::atomic::Ordering;
+    if girabrani_library::local_track(index).is_none() || ORIGINALS[index].thumb.get().is_some() {
+        return None;
     }
+    let requested = &ORIGINALS[index].requested;
+    if !requested.swap(true, Ordering::AcqRel)
+        && !PREVIEWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|send| send.try_send(index).is_ok())
+    {
+        requested.store(false, Ordering::Release);
+    }
+    static PLACEHOLDER: OnceLock<Pixels> = OnceLock::new();
+    Some(PLACEHOLDER.get_or_init(|| landscape::fallback(&Default::default(), true).thumb))
 }
 
 // Keep the startup set ready. Beyond it, promote only the playing track,
 // replacing the previous full-size bitmap with its small preview.
 pub(super) fn promote(index: usize) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static WANTED: AtomicUsize = AtomicUsize::new(0);
-    static WORKER: OnceLock<std::sync::mpsc::Sender<()>> = OnceLock::new();
-    if girabrani_library::local_count() <= TRACKS || WANTED.swap(index, Ordering::Relaxed) == index
-    {
+    use crate::track_reader::TrackReader;
+    static WORKER: OnceLock<TrackReader> = OnceLock::new();
+    if girabrani_library::local_count() <= TRACKS {
         return;
     }
     let worker = WORKER.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut previous = None;
-            while rx.recv().is_ok() {
-                rx.try_iter().for_each(drop);
-                let i = WANTED.load(Ordering::Relaxed);
-                if let Some(old) = previous.take() {
-                    sleeve(old).with_rgba(|w, h, bytes| large(old).set(w, h, bytes.to_vec()));
+        let mut previous = None;
+        TrackReader::new(move |i, current| {
+            if let Some(old) = previous.take() {
+                sleeve(old).with_rgba(|w, h, bytes| large(old).set(w, h, bytes.to_vec()));
+            }
+            if i < TRACKS {
+                return;
+            }
+            let Some(track) = girabrani_library::local_track(i) else {
+                return;
+            };
+            let mut image = None;
+            if has_local_cover(i) || ORIGINALS[i].thumb.get().is_none() {
+                if let Ok(file) = track.open() {
+                    let _ = girabrani_audio::inspect_file(&track.path, file, |bytes| {
+                        if current() {
+                            image = decode_cover(bytes);
+                        }
+                    });
                 }
-                if i < TRACKS {
-                    continue;
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                {
+                    image = image.or_else(|| folder_cover(&track.path, false));
                 }
-                let Some(track) = girabrani_library::local_track(i) else {
-                    continue;
-                };
-                let mut image = None;
-                if has_local_cover(i) {
-                    if let Ok(file) = track.open() {
-                        let _ = girabrani_audio::inspect_file(&track.path, file, |bytes| {
-                            image = decode_cover(bytes)
-                        });
-                    }
-                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                    {
-                        image = image.or_else(|| folder_cover(&track.path, false));
-                    }
-                }
+            }
+            if current() {
+                let local = image.is_some();
                 let cover = image.unwrap_or_else(|| landscape::fallback(track, false));
+                if local {
+                    ORIGINALS[i].local.get_or_init(|| ());
+                }
+                ORIGINALS[i].thumb.get_or_init(|| cover.thumb);
                 cover
                     .full
                     .with_rgba(|w, h, bytes| large(i).set(w, h, bytes.to_vec()));
                 previous = Some(i);
             }
-        });
-        tx
+        })
     });
-    let _ = worker.send(());
+    worker.request(index);
 }
 
 #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
@@ -384,7 +453,7 @@ fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
     };
     let thumb = square(128)?;
     let full = if preview {
-        copy_pixels(&thumb)?
+        Pixels::default()
     } else {
         square(640)?
     };
@@ -436,6 +505,11 @@ pub fn palette(index: usize) -> Artwork {
     if index >= girabrani_library::track_count() {
         return overrides::colors(index - girabrani_library::track_count()).0;
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(placeholder) = pending_preview(index) {
+        static COLOR: OnceLock<Artwork> = OnceLock::new();
+        return *COLOR.get_or_init(|| extract(placeholder));
+    }
     *original(index)
         .palette
         .get_or_init(|| extract(sleeve(index)))
@@ -444,6 +518,10 @@ pub fn palette(index: usize) -> Artwork {
 pub fn hero_palette(index: usize) -> Artwork {
     if index >= girabrani_library::track_count() {
         return overrides::colors(index - girabrani_library::track_count()).1;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if pending_preview(index).is_some() {
+        return palette(index);
     }
     *original(index).hero_palette.get_or_init(|| {
         sleeve(index)
@@ -468,6 +546,10 @@ pub fn sleeve(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).thumb;
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(placeholder) = pending_preview(index) {
+        return placeholder;
+    }
     #[cfg(any(test, feature = "capture"))]
     {
         const THUMBNAILS: [&[u8]; TRACKS] = [
@@ -491,6 +573,15 @@ pub fn sleeve(index: usize) -> &'static Pixels {
 pub fn large(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).full;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let Some(placeholder) = pending_preview(index) {
+        return placeholder;
+    }
+    if index >= TRACKS && girabrani_library::local_track(index).is_some() {
+        return original(index)
+            .full
+            .get_or_init(|| copy_pixels(sleeve(index)).unwrap_or_default());
     }
     #[cfg(any(test, feature = "capture"))]
     {

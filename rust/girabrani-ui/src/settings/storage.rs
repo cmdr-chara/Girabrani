@@ -124,9 +124,9 @@ fn decode(value: &Value) -> Option<Library> {
                 && valid_ids(ids)
                 && decode_rule(rule).is_some()
         })
-        && marks
-            .iter()
-            .all(|&(i, pos)| i < girabrani_library::track_count() && pos <= duration_ms(i))
+        && marks.iter().all(|&(i, pos)| {
+            i < girabrani_library::track_count() && (duration_ms(i) == 0 || pos <= duration_ms(i))
+        })
         && valid_ids(pins)
         && history.len() <= 8
         && history.iter().all(|q| q.len() <= 256)

@@ -107,6 +107,9 @@ object AudioHost : Player.Listener {
     external fun artwork(index: Int, local: Boolean): ByteArray?
     @Volatile private var appContext: Context? = null
     private var pending: Command? = null
+    private var checkpoint: Command? = null
+    private val commandLock = Any()
+    private var posted: Command? = null
     private external fun connect(): Boolean
     private external fun changed(index: Int, status: Int, positionMs: Int, local: Boolean)
 
@@ -161,26 +164,47 @@ object AudioHost : Player.Listener {
         controller = null
     }
 
-    // Called by Rust on a transport action, never from the frame or audio callback.
+    private fun Command.after(earlier: Command?): Command {
+        val previous = earlier?.takeIf { it.local == local } ?: return this
+        return when {
+            index < 0 -> previous.copy(order = order)
+            seekMs < 0 && previous.index == index -> copy(seekMs = previous.seekMs)
+            else -> this
+        }
+    }
+
+    // Rust advances its cursor immediately. Keep at most one order array waiting
+    // for the controller looper, including while it is binding to the service.
     fun request(index: Int, play: Boolean, seekMs: Int, order: IntArray, restore: Boolean, local: Boolean) {
-        val command = Command(index, play, seekMs, order, restore, local)
+        synchronized(commandLock) {
+            val previous = posted
+            posted = Command(index, play, seekMs, order, restore, local).after(previous)
+            if (previous != null) return
+        }
         main.post {
-            localCatalog = local
+            val command = synchronized(commandLock) {
+                posted.also { posted = null }
+            } ?: return@post
+            localCatalog = command.local
             val player = controller
             if (player != null && player.isConnected) {
                 applyCommand(player, command)
             } else {
-                val previous = pending?.takeIf { it.local == local }
-                pending = when {
-                    index < 0 && previous != null -> previous.copy(order = order)
-                    seekMs < 0 && previous?.index == index -> command.copy(seekMs = previous.seekMs)
-                    else -> command
-                }
+                pending = command.after(pending)
             }
         }
     }
 
-    private fun applyCommand(player: Player, command: Command) {
+    private fun applyCommand(player: Player, request: Command) {
+        // On a cold launch the paused session is already visible in Rune.
+        // Resolve the playlist in Media3 when playback is actually requested.
+        if (request.restore && player.mediaItemCount == 0) {
+            checkpoint = request
+            return
+        }
+        if (request.index < 0 && player.mediaItemCount == 0) return
+        val command = request.after(checkpoint)
+        checkpoint = null
         // A live background session takes precedence over a checkpoint on disk.
         val sameCatalog = player.currentMediaItem?.mediaId?.startsWith(LOCAL_PREFIX) == command.local
         if (command.restore && sameCatalog && (player.playbackState != Player.STATE_IDLE || player.playWhenReady)) {
@@ -227,6 +251,7 @@ object AudioHost : Player.Listener {
     }
 
     private fun report(player: Player) {
+        if (synchronized(commandLock) { (posted?.index ?: -1) >= 0 }) return
         if (player.playbackState == Player.STATE_IDLE && !player.playWhenReady && player.playerError == null) return
         val item = player.currentMediaItem ?: return
         if (item.mediaId.startsWith(LOCAL_PREFIX) != localCatalog) return

@@ -20,7 +20,6 @@ pub(super) struct TrackLyrics {
     pub(super) source: Option<std::sync::Arc<str>>,
     imported: Option<Vec<Line>>,
     embedded: Option<Vec<Line>>,
-    embedded_requested: bool,
     sidecar: Option<Vec<Line>>,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     sidecar_requested: bool,
@@ -30,6 +29,12 @@ pub(super) struct TrackLyrics {
 }
 
 impl TrackLyrics {
+    pub(super) fn release_embedded(&mut self) {
+        if self.embedded.take().is_some() {
+            self.revision += 1;
+        }
+    }
+
     pub(crate) fn restore_import(&mut self, restored: Self) {
         self.revision += 1;
         self.source = restored.source;
@@ -51,32 +56,33 @@ impl TrackLyrics {
 impl State {
     pub(super) fn load_embedded_lyrics(&mut self) {
         let index = self.selected;
-        let Some(track) = self.lyrics.get_mut(index) else {
-            return;
-        };
-        if track.embedded_requested {
+        if girabrani_library::local_track(index).is_none() {
             return;
         }
-        let (Some(file), Some(handle)) =
-            (girabrani_library::local_track(index), self.handle.clone())
-        else {
+        let Some(handle) = self.handle.clone() else {
             return;
         };
-        track.embedded_requested = true;
-        std::thread::spawn(move || {
-            let Some(lines) = girabrani_audio::embedded_lyrics(file) else {
-                return;
-            };
-            handle.update(move |s, _| {
-                let Some(track) = s.lyrics.get_mut(index) else {
+        let reader = self.lyric_reader.get_or_insert_with(|| {
+            crate::track_reader::TrackReader::new(move |index, current| {
+                let Some(lines) = girabrani_library::local_track(index)
+                    .and_then(girabrani_audio::embedded_lyrics)
+                    .filter(|_| current())
+                else {
                     return;
                 };
-                track.embedded = Some(lines);
-                if !track.loading && track.imported.is_none() {
-                    track.revision += 1;
-                }
-            });
+                handle.update(move |s, _| {
+                    if s.selected == index
+                        && let Some(track) = s.lyrics.get_mut(index)
+                    {
+                        track.embedded = Some(lines);
+                        if !track.loading && track.imported.is_none() {
+                            track.revision += 1;
+                        }
+                    }
+                });
+            })
         });
+        reader.request(index);
     }
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -387,7 +393,9 @@ pub(super) fn panel(
             line_height,
             |_: &State, i| format!("lyric-{i}").into(),
             move |s: &State, i| {
-                let line = &s.lines()[i];
+                let Some(line) = s.lines().get(i) else {
+                    return el().h(line_height);
+                };
                 if current == Some(i)
                     && let Some(time) = countdown.as_deref()
                 {

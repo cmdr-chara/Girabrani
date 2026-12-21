@@ -83,9 +83,16 @@ fn collection_shortcuts(
             .enumerate()
             .take(6)
             .map(|(i, list)| {
-                let covers: Vec<_> = s
-                    .playlist_ids(list)
-                    .into_iter()
+                let resolved;
+                let tracks = if list.rule.is_some() {
+                    resolved = s.playlist_ids(list);
+                    &resolved
+                } else {
+                    &list.tracks
+                };
+                let covers: Vec<_> = tracks
+                    .iter()
+                    .copied()
                     .take(4)
                     .map(|id| s.cover_id(id))
                     .collect();
@@ -350,23 +357,38 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
             .child(section(strings.pinned, layout))
             .child(layout.shortcuts(pins, width).px(6.));
     }
-    if !s.settings.hide_saved && s.library_ids().any(|i| s.favorites[i]) {
-        feed = feed.child(section(strings.favorites, layout));
-        for (index, saved) in s.favorites.iter().enumerate() {
-            if *saved && s.visible_in_library(index) {
-                feed = feed.child(track_row(s, index, layout).key(format!("saved-{index}")));
-            }
+    if !s.settings.hide_saved {
+        let saved: Vec<_> = ids.iter().copied().filter(|&i| s.favorites[i]).collect();
+        if !saved.is_empty() {
+            feed = feed.child(section(strings.favorites, layout));
+            feed = super::library::track_rows(
+                s,
+                feed,
+                saved.into(),
+                layout.height,
+                move |rows, s, at, ids| {
+                    let index = ids[at];
+                    rows.child(track_row(s, index, layout).key(format!("saved-{index}")))
+                },
+            );
         }
     }
 
     if !s.settings.hide_frequent {
-        let mut frequent: Vec<_> = (0..s.play_counts.len())
-            .filter(|&i| s.play_counts[i] > 1 && s.visible_in_library(i))
+        let mut frequent: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&i| s.play_counts[i] > 1)
             .collect();
-        frequent.sort_by_key(|&i| std::cmp::Reverse(s.play_counts[i]));
+        let rank = |&i: &usize| (std::cmp::Reverse(s.play_counts[i]), i);
+        if frequent.len() > 3 {
+            frequent.select_nth_unstable_by_key(3, rank);
+            frequent.truncate(3);
+        }
+        frequent.sort_unstable_by_key(rank);
         if !frequent.is_empty() {
             feed = feed.child(section(strings.frequent, layout));
-            for index in frequent.into_iter().take(3) {
+            for index in frequent {
                 feed = feed.child(track_row(s, index, layout).key(format!("frequent-{index}")));
             }
         }

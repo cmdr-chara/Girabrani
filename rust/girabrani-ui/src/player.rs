@@ -141,10 +141,13 @@ impl State {
         if delta == self.player.tempo_delta {
             return;
         }
-        let position = self
-            .player
-            .elapsed()
-            .min(girabrani_library::duration_ms(self.selected));
+        let length = girabrani_library::duration_ms(self.selected);
+        let elapsed = self.player.elapsed();
+        let position = if length == 0 {
+            elapsed
+        } else {
+            elapsed.min(length)
+        };
         self.player.position_ms = position;
         self.player.started = (self.status == Status::Playing).then(Instant::now);
         self.player.tempo_delta = delta;
@@ -207,19 +210,20 @@ impl State {
             self.player.tapped_lyric = None;
         }
         if self.selected != index {
+            self.lyrics[self.selected].release_embedded();
             let elapsed = self.player.elapsed();
             // Manual skips update the selection while buffering. A playing-to-playing
             // transition comes from the desktop decoder, including a natural fade.
             let completed = cfg!(not(any(target_os = "ios", target_os = "android")))
                 && self.status == Status::Playing
                 && status == Status::Playing;
-            self.resume[self.selected] = if !completed
-                && elapsed.saturating_add(1000) < girabrani_library::duration_ms(self.selected)
-            {
-                elapsed
-            } else {
-                0
-            };
+            let length = girabrani_library::duration_ms(self.selected);
+            self.resume[self.selected] =
+                if !completed && (length == 0 || elapsed.saturating_add(1000) < length) {
+                    elapsed
+                } else {
+                    0
+                };
             self.player.playing_addition = self.additions.contains(&index);
             self.additions.retain(|&id| id != index);
             self.player.stop_after_song = false;
@@ -487,7 +491,14 @@ fn reorder_buttons(layout: Layout, t: &Strings, ids: &[usize], at: usize, title:
     actions
 }
 
-fn media(s: &State, layout: Layout, strings: &Strings, width: f32, side: f32, effects: bool) -> El {
+fn media(
+    s: &State,
+    layout: Layout,
+    strings: &'static Strings,
+    width: f32,
+    side: f32,
+    effects: bool,
+) -> El {
     if s.player.panel == Panel::Lyrics {
         let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
         let lyrics = super::lyrics::panel(s, layout, strings, width, side, position, effects);
@@ -535,32 +546,61 @@ fn media(s: &State, layout: Layout, strings: &Strings, width: f32, side: f32, ef
                     .preference_label(strings.queue_empty, 16., 500., layout.secondary)
                     .pt(16.),
             );
-        }
-        for (at, &index) in ids.iter().enumerate() {
-            if divider == Some(at) {
-                list =
-                    list.child(row().key("upcoming").center_y().h(divider_height).child(
-                        layout.preference_label(strings.upcoming, 15., 600., layout.secondary),
-                    ));
-            }
-            let actions = if s.player.reordering && ids.len() > 1 {
-                reorder_buttons(layout, strings, &ids, at, &s.catalog.tracks()[index].title)
-            } else {
-                super::pages::more(index, layout, strings)
-            };
-            let song = track_row(s, index, layout)
-                .py(5.)
-                .key(format!("queue-{index}"));
-            let entry = if s.player.reordering && width < 196. + 92. * layout.scale {
-                col().w_full().child(song).child(actions.self_center())
-            } else {
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(el().grow(1.).min_w(0.).child(song))
-                    .child(actions)
-            };
-            list = list.child(layout.queue_row(entry.key(format!("queue-item-{index}")), false));
+        } else {
+            let ids: std::sync::Arc<[usize]> = ids.into();
+            let keys = ids.clone();
+            let rows = col()
+                .key("queue-rows")
+                .w_full()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows_version(&ids)
+                .virtual_rows(
+                    ids.len(),
+                    layout.height + 4.,
+                    move |_: &State, at| format!("queue-item-{}", keys[at]).into(),
+                    move |s: &State, at| {
+                        let index = ids[at];
+                        let actions = if s.player.reordering && ids.len() > 1 {
+                            reorder_buttons(
+                                layout,
+                                strings,
+                                &ids,
+                                at,
+                                &s.catalog.tracks()[index].title,
+                            )
+                        } else {
+                            super::pages::more(index, layout, strings)
+                        };
+                        let song = track_row(s, index, layout)
+                            .py(5.)
+                            .key(format!("queue-{index}"));
+                        let entry = if s.player.reordering && width < 196. + 92. * layout.scale {
+                            col().w_full().child(song).child(actions.self_center())
+                        } else {
+                            row()
+                                .w_full()
+                                .center_y()
+                                .child(el().grow(1.).min_w(0.).child(song))
+                                .child(actions)
+                        };
+                        let mut item = col().w_full().gap(4.).pb(4.);
+                        if divider == Some(at) {
+                            item = item.child(
+                                row().key("upcoming").center_y().h(divider_height).child(
+                                    layout.preference_label(
+                                        strings.upcoming,
+                                        15.,
+                                        600.,
+                                        layout.secondary,
+                                    ),
+                                ),
+                            );
+                        }
+                        item.child(layout.queue_row(entry, false))
+                    },
+                )
+                .virtual_overscan(0.5, 0.25);
+            list = list.child(rows);
         }
         let queue = col()
             .size(width, side)
@@ -570,6 +610,41 @@ fn media(s: &State, layout: Layout, strings: &Strings, width: f32, side: f32, ef
         return layout.player_panel(queue);
     }
     cover(s, strings, layout, side)
+}
+
+#[test]
+fn large_queue_materializes_only_the_viewport_after_lyrics() {
+    let mut state = State {
+        benchmark: true,
+        catalog: girabrani_library::Catalog::fixture(50_000),
+        ..State::default()
+    };
+    state.player.panel = Panel::Lyrics;
+    let view = |s: &State, _: &mut Cx<State>| {
+        let layout = Layout {
+            center_lyrics: false,
+            lyric_style: 0,
+            style: s.style,
+            background: Color::BLACK,
+            player_glass: false,
+            metal: false,
+            dark: true,
+            scale: 1.,
+            primary: Color::WHITE,
+            secondary: Color::WHITE,
+            accent: Color::WHITE,
+            height: 68.,
+        };
+        media(s, layout, &crate::strings::IT, 360., 360., false).size(360., 360.)
+    };
+    let mut rt = rune::Runtime::new(state, view, (360., 360.), rune::Env::default());
+    rt.frame(0.);
+    assert!(rt.find("lyrics-panel").is_some());
+    rt.update(|s, _| s.player.panel = Panel::Queue);
+    rt.frame(0.016);
+    assert!(rt.panic_report().is_none());
+    assert!(rt.find("queue-1").is_some());
+    assert!(rt.find("queue-49999").is_none());
 }
 
 fn cover_gestures(visual: El) -> El {
@@ -1082,7 +1157,7 @@ pub(super) fn sheet(
     s: &State,
     cx: &mut Cx<State>,
     dock: DockLayout,
-    strings: &Strings,
+    strings: &'static Strings,
     travel: f32,
     progress: f32,
 ) -> El {

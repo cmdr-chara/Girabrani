@@ -158,10 +158,18 @@ impl Save {
         s.pages.motion.save(&mut data);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         s.save_outputs(&mut data);
-        let current = s
-            .player
-            .has_session
-            .then(|| (s.selected, s.player.elapsed().min(duration_ms(s.selected))));
+        let current = s.player.has_session.then(|| {
+            let length = duration_ms(s.selected);
+            let elapsed = s.player.elapsed();
+            (
+                s.selected,
+                if length == 0 {
+                    elapsed
+                } else {
+                    elapsed.min(length)
+                },
+            )
+        });
         let session: Session = (
             current,
             s.queue.clone(),
@@ -285,7 +293,7 @@ impl State {
             }
             self.resume.0 = (0..positions.len())
                 .map(|i| {
-                    if positions[i] < duration_ms(i) {
+                    if duration_ms(i) == 0 || positions[i] < duration_ms(i) {
                         positions[i]
                     } else {
                         0
@@ -304,7 +312,8 @@ impl State {
             return;
         }
         self.selected = index;
-        let position = if ms >= duration_ms(index) { 0 } else { ms };
+        let length = duration_ms(index);
+        let position = if length != 0 && ms >= length { 0 } else { ms };
         self.sync_playback(index, girabrani_platform::Status::Paused, position);
     }
 }

@@ -211,54 +211,60 @@ fn manifest(prefs: &Prefs) -> io::Result<(Vec<String>, Links)> {
     Ok((names, links))
 }
 
+// Keep the audio index out of the frequently rewritten playback preferences.
+// Slots are append-only. A stale or incomplete cache must never change a path
+// or grant access to a document outside the validated manifest.
+mod metadata;
+
 #[cfg(any(target_os = "android", target_os = "ios", test))]
-fn read_library(prefs: &Prefs) -> io::Result<Batch> {
-    #[cfg(target_os = "android")]
-    return restore_tracks(prefs, girabrani_platform::folder::linked_document);
-    #[cfg(not(target_os = "android"))]
-    restore_tracks(prefs, |uri| LinkedDocument {
-        uri,
-        open: |_| Err(io::ErrorKind::Unsupported.into()),
-    })
+struct Restored {
+    tracks: Vec<LocalTrack>,
+    missing: Vec<usize>,
 }
 
 #[cfg(any(target_os = "android", target_os = "ios", test))]
-fn restore_tracks(prefs: &Prefs, document: fn(String) -> LinkedDocument) -> io::Result<Batch> {
+fn read_library(prefs: &Prefs) -> io::Result<Restored> {
+    #[cfg(target_os = "android")]
+    let document = girabrani_platform::folder::linked_document;
+    #[cfg(not(target_os = "android"))]
+    let document = |uri| LinkedDocument {
+        uri,
+        open: |_| Err(io::ErrorKind::Unsupported.into()),
+    };
+    restore_tracks(prefs, document)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn restore_tracks(prefs: &Prefs, document: fn(String) -> LinkedDocument) -> io::Result<Restored> {
     let dir = directory(prefs)?;
-    let mut covers = art::CoverCache::default();
     let (names, links) = manifest(prefs)?;
     let mut links = links.into_iter().peekable();
-    names
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| {
-            let path = dir.join(name);
-            let Some((_, uri, title, artist, duration_ms)) = links.next_if(|entry| entry.0 == i)
-            else {
-                return art::prepare_track(i, &path, &mut covers).map_err(io::Error::other);
-            };
-            let doc = document(uri);
-            let prepared = (doc.open)(&doc.uri)
-                .ok()
-                .and_then(|file| art::prepare_file(i, &path, file, &mut covers).ok());
-            // A disconnected volume must not renumber playlists or hide other albums.
-            let (mut track, cover) = prepared.unwrap_or_else(|| {
-                let track = LocalTrack {
-                    path,
-                    title,
-                    artist,
-                    duration_ms,
-                    replay_gain: [1.; 2],
-                    quality: "—".into(),
-                    ..Default::default()
-                };
-                let cover = art::missing_cover(i, &track);
-                (track, cover)
-            });
-            track.document = Some(doc);
-            Ok((track, cover))
-        })
-        .collect()
+    let mut tracks = Vec::with_capacity(names.len());
+    let mut missing = Vec::new();
+    for (i, name) in names.into_iter().enumerate() {
+        let path = dir.join(name);
+        let mut track = LocalTrack {
+            replay_gain: [1.; 2],
+            quality: "—".into(),
+            artist: "—".into(),
+            title: path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path,
+            ..Default::default()
+        };
+        if let Some((_, uri, title, artist, duration_ms)) = links.next_if(|entry| entry.0 == i) {
+            track.document = Some(document(uri));
+            track.title = title;
+            track.artist = artist;
+            track.duration_ms = duration_ms;
+        }
+        tracks.push(track);
+    }
+    metadata::load(&dir, &mut tracks, &mut missing);
+    Ok(Restored { tracks, missing })
 }
 
 fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
@@ -560,6 +566,13 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
             }
         }
         stage.commit(prefs, names, links, start)?;
+        metadata::save(
+            &dir,
+            batch
+                .iter()
+                .enumerate()
+                .map(|(offset, (track, _))| (start + offset, track)),
+        );
     }
     Ok(Imported {
         batch,
@@ -581,16 +594,19 @@ fn publish(start: usize, batch: Batch) -> Result<Catalog, &'static str> {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) fn restore() -> bool {
+pub(crate) fn restore(prefs: &Prefs) -> io::Result<Vec<usize>> {
     if local_count() > 0 {
-        return true;
+        return Ok(Vec::new());
     }
-    let prefs = Prefs::open("dev.cmdrchara.girabrani");
-    match read_library(&prefs) {
-        Ok(batch) => batch.is_empty() || publish(0, batch).is_ok(),
-        Err(_) => false,
+    let Restored { tracks, missing } = read_library(prefs)?;
+    if !tracks.is_empty() {
+        girabrani_library::start_session(tracks).map_err(io::Error::other)?;
     }
+    Ok(missing)
 }
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) use metadata::recover;
 
 impl State {
     fn finish_import(&mut self, start: usize, imported: Imported, tx: &mut Tx) {
@@ -1155,6 +1171,84 @@ mod tests {
     }
 
     #[test]
+    fn stalled_provider_and_missing_copies_keep_their_slots() {
+        fn slow_document(uri: String) -> LinkedDocument {
+            LinkedDocument {
+                uri,
+                open: |_| panic!("startup must not contact the provider"),
+            }
+        }
+        let root = std::env::temp_dir().join(format!("girabrani-restore-{}", std::process::id()));
+        let mut prefs = Prefs::at(root.join("prefs.json"));
+        let names = vec!["Gone.wav", "Live.wav", "Last.wav"];
+        let links: Links = vec![
+            (
+                1,
+                "content://slow".into(),
+                "Live".into(),
+                "Band".into(),
+                43000,
+            ),
+            (
+                2,
+                "content://last".into(),
+                "Last".into(),
+                "Band".into(),
+                31000,
+            ),
+        ];
+        prefs.set(LINKED_MANIFEST, &(names, links)).unwrap();
+        let restored = restore_tracks(&prefs, slow_document).unwrap();
+        assert_eq!(restored.missing, [0, 1, 2]);
+        let batch = restored.tracks;
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0].title, "Gone");
+        assert_eq!(batch[1].duration_ms, 43000);
+        assert_eq!(batch[2].document.as_ref().unwrap().uri, "content://last");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cached_library_restores_without_audio_and_recovers_only_stale_slots() {
+        let root = std::env::temp_dir().join(format!("girabrani-index-{}", std::process::id()));
+        let path = root.join("prefs.json");
+        let mut prefs = Prefs::at(&path);
+        let dir = directory(&prefs).unwrap();
+        let mut names: Vec<_> = (0..1000).map(|i| format!("Album/{i}.wav")).collect();
+        let tracks: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| LocalTrack {
+                path: dir.join(name),
+                title: format!("Title {i}"),
+                artist: "Band".into(),
+                album: Some("Studio".into()),
+                number: Some(i as u32 + 1),
+                duration_ms: 93_000,
+                replay_gain: [0.8, 0.9],
+                ..Default::default()
+            })
+            .collect();
+        prefs.set(MANIFEST, &names).unwrap();
+        metadata::save(&dir, tracks.iter().enumerate());
+        let start = Instant::now();
+        let restored = read_library(&Prefs::at(&path)).unwrap();
+        eprintln!("Restored 1000 cached slots in {:?}", start.elapsed());
+        assert!(restored.missing.is_empty());
+        let last = &restored.tracks[999];
+        assert_eq!(last.title, "Title 999");
+        assert_eq!(last.album.as_deref(), Some("Studio"));
+        assert_eq!(last.number, Some(1000));
+        assert_eq!(last.replay_gain, [0.8, 0.9]);
+        names[512] = "New.wav".into();
+        prefs.set(MANIFEST, &names).unwrap();
+        let restored = read_library(&prefs).unwrap();
+        assert_eq!(restored.missing, [512]);
+        assert_eq!(restored.tracks[512].title, "New");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn linked_folder_keeps_playlist_slots_without_copying_audio() {
         fn document(uri: String) -> LinkedDocument {
             LinkedDocument {
@@ -1190,13 +1284,15 @@ mod tests {
         assert!(!root.join("Music/Show/Live.wav").exists());
         let mut prefs = Prefs::at(&path);
         let restored = restore_tracks(&prefs, document).unwrap();
-        assert!(restored[0].0.document.is_none());
-        assert!(restored[1].0.document.is_some());
-        assert!(girabrani_audio::file_waveform(&restored[1].0).is_ok());
+        assert!(restored.missing.is_empty());
+        let restored = restored.tracks;
+        assert!(restored[0].document.is_none());
+        assert!(restored[1].document.is_some());
+        assert!(girabrani_audio::file_waveform(&restored[1]).is_ok());
         fs::remove_file(source).unwrap();
-        let offline = restore_tracks(&prefs, document).unwrap();
-        assert_eq!(offline[1].0.duration_ms, restored[1].0.duration_ms);
-        assert!(offline[0].0.open().is_ok());
+        let offline = restore_tracks(&prefs, document).unwrap().tracks;
+        assert_eq!(offline[1].duration_ms, restored[1].duration_ms);
+        assert!(offline[0].open().is_ok());
         let rescan = import(&mut prefs, 2, &files, &Job::new()).unwrap();
         assert!(rescan.batch.is_empty());
         assert_eq!(rescan.lists[0].tracks, [1, 0]);
@@ -1243,7 +1339,7 @@ mod tests {
             assert_eq!(result.lists[1].tracks, [0, 1]);
             assert_eq!(result.skipped, 2 + start);
         }
-        assert_eq!(read_library(&prefs).unwrap().len(), 2);
+        assert_eq!(read_library(&prefs).unwrap().tracks.len(), 2);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1274,10 +1370,11 @@ mod tests {
                 .len(),
             8
         );
-        let restored = read_library(&Prefs::at(&path)).unwrap();
+        fs::remove_dir_all(root.join("Music")).unwrap();
+        let restored = read_library(&Prefs::at(&path)).unwrap().tracks;
         assert_eq!(restored.len(), 10);
-        assert_eq!(restored[1].0.title, "Notte (2)");
-        assert_eq!(restored[9].0.duration_ms, 19_000);
+        assert_eq!(restored[1].title, "Notte (2)");
+        assert_eq!(restored[9].duration_ms, 19_000);
         fs::remove_dir_all(root).unwrap();
     }
 }
