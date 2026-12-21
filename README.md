@@ -7,7 +7,7 @@
   <a href="#desktop">Desktop</a> ·
   <a href="#android">Android</a> ·
   <a href="#ios-simulator">iOS simulator</a> ·
-  <a href="#girabrani-live">Girabrani Live</a>
+  <a href="#web-player">Web player</a>
 </p>
 
 | Home | Now playing | Synced lyrics |
@@ -25,11 +25,11 @@
 
 ### About the demo
 
-The native app starts with an empty library. The screenshots and Girabrani Live use fictional artists and releases.
+The native app starts with an empty library. The screenshots and the web player use fictional artists and releases.
 The cover art and artist portraits are AI-generated. Girabrani [synthesizes eight instrumental tracks](rust/girabrani-audio/src/lib.rs)
 and displays [original verses](rust/girabrani-library/src/lib.rs) in time with the music.
 
-## Girabrani Live
+## Web player
 
 Play the demo album in a browser and choose **Invite friends** to share a room.
 Audio plays on the host’s device. Each browser can cast, change or withdraw one vote per round.
@@ -108,7 +108,7 @@ The simulator bundle is at `target/ios/Girabrani.app`.
 ### Web
 
 <details>
-<summary>Try a Girabrani Live room locally</summary>
+<summary>Try a shared room locally</summary>
 
 Install Node.js 24, npm and FFmpeg alongside Rust. A [Mastra](https://mastra.ai/) workflow
 runs the Rust audio generator and FFmpeg to prepare the web album.
@@ -127,6 +127,10 @@ browser window on the same computer to vote as a guest.
 For a web build, set `VITE_CONVEX_URL` to the backend the browsers can reach and run
 `npm run build` from `live/`. This regenerates the album, checks TypeScript and writes
 the static site to `live/dist/`.
+
+With a Convex cloud project configured in `live/`, run `npm run deploy` to publish
+the room functions and the web player together. Convex Static Hosting supplies
+the production backend URL during the build.
 
 </details>
 
