@@ -144,7 +144,7 @@ pub fn inspect_track(
     index: usize,
     path: &std::path::Path,
 ) -> Result<girabrani_library::LocalTrack, String> {
-    let (track, original) = prepare_track(index, path)?;
+    let (track, original) = prepare_track(index, path, &mut CoverCache::default())?;
     install_original(index, original);
     Ok(track)
 }
@@ -154,14 +154,45 @@ pub(super) struct PreparedCover {
     local: bool,
 }
 
+// Folder imports and restores visit album tracks together. Keep only the last
+// encoded cover, and compare bytes so distinct covers on the same album survive.
+#[derive(Default)]
+pub(super) struct CoverCache {
+    bytes: Vec<u8>,
+    image: Option<Cover>,
+}
+
+impl CoverCache {
+    fn decode(&mut self, bytes: &[u8], preview: bool) -> Option<Cover> {
+        if self.bytes != bytes {
+            self.bytes.clear();
+            self.bytes.extend_from_slice(bytes);
+            self.image = decode_sized(bytes, preview);
+        }
+        let image = self.image.as_ref()?;
+        // Only the first TRACKS slots stay full-size. Other slots are mutable
+        // during playback, so they must not share the promoted image.
+        let full = if preview {
+            copy_pixels(&image.thumb)?
+        } else {
+            image.full.clone()
+        };
+        Some(Cover {
+            full,
+            thumb: image.thumb.clone(),
+        })
+    }
+}
+
 pub(super) fn prepare_track(
     index: usize,
     path: &std::path::Path,
+    covers: &mut CoverCache,
 ) -> Result<(girabrani_library::LocalTrack, PreparedCover), String> {
     let preview = index >= TRACKS;
     let mut decoded = None;
     let track =
-        girabrani_audio::inspect_with_cover(path, |bytes| decoded = decode_sized(bytes, preview))
+        girabrani_audio::inspect_with_cover(path, |bytes| decoded = covers.decode(bytes, preview))
             .map_err(|error| error.to_string())?;
     // Mobile storage contains only the copied audio. Scanning the same directory
     // for sidecar images once per track makes a large folder quadratic.
@@ -316,6 +347,10 @@ pub(crate) fn decode_cover(bytes: &[u8]) -> Option<Cover> {
     decode_sized(bytes, false)
 }
 
+fn copy_pixels(image: &Pixels) -> Option<Pixels> {
+    image.with_rgba(|w, h, rgba| Pixels::from_rgba(w, h, rgba.to_vec()))
+}
+
 fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
     let limits = rune::image::ImageLimits::new()
         .with_max_encoded_bytes(8 * 1024 * 1024)
@@ -329,7 +364,7 @@ fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
     };
     let thumb = square(128)?;
     let full = if preview {
-        thumb.with_rgba(|w, h, rgba| Pixels::from_rgba(w, h, rgba.to_vec()))?
+        copy_pixels(&thumb)?
     } else {
         square(640)?
     };

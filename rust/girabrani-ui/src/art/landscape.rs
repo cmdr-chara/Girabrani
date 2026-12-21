@@ -25,10 +25,13 @@ pub(super) fn fallback(track: &LocalTrack, preview: bool) -> Cover {
         .fold(0x811c9dc5_u32, |hash, b| {
             (hash ^ u32::from(b)).wrapping_mul(16777619)
         });
-    Cover {
-        full: render(seed, if preview { 128 } else { 512 }),
-        thumb: render(seed, 128),
-    }
+    let thumb = render(seed, 128);
+    let full = if preview {
+        super::copy_pixels(&thumb).expect("freshly rendered thumbnail")
+    } else {
+        render(seed, 512)
+    };
+    Cover { full, thumb }
 }
 
 fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {

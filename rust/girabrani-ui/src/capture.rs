@@ -177,6 +177,17 @@ pub(super) fn preview(state: &mut State, route: &str) {
         _ => route,
     };
     let page = match route {
+        "welcome-ready" => {
+            state.tab = Tab::Home;
+            state.pages.import =
+                crate::pages::imports::Progress::Ready(crate::pages::imports::Summary {
+                    first: 0,
+                    added: state.catalog.tracks().len(),
+                    lists: 2,
+                    skipped: 0,
+                });
+            return;
+        }
         "welcome-import" | "welcome-copying" => {
             state.catalog = girabrani_library::Catalog::default();
             state.library_ready = true;

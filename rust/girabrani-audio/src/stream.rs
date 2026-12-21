@@ -18,7 +18,7 @@ static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
     registry
 });
 
-fn probe(path: &Path) -> Result<ProbeResult> {
+pub(super) fn probe(path: &Path) -> Result<ProbeResult> {
     probe_source(Box::new(File::open(path)?))
 }
 
