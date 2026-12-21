@@ -113,7 +113,7 @@ pub fn show_output_switcher() -> bool {
     host_action("showOutputSwitcher")
 }
 
-fn host_action(method: &str) -> bool {
+pub(super) fn host_action(method: &str) -> bool {
     let Some((vm, host)) = HOST.get() else {
         return false;
     };
@@ -130,6 +130,31 @@ fn host_action(method: &str) -> bool {
             false
         }
     }
+}
+
+pub(super) fn open_document(uri: &str) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::FromRawFd;
+    let (vm, host) = HOST.get().ok_or(ErrorKind::NotConnected)?;
+    let mut env = vm.attach_current_thread().map_err(Error::other)?;
+    let uri = env.auto_local(env.new_string(uri).map_err(Error::other)?);
+    let fd = env
+        .call_method(
+            host.as_obj(),
+            "openDocument",
+            "(Ljava/lang/String;)I",
+            &[JValue::Object(&uri)],
+        )
+        .and_then(|v| v.i())
+        .unwrap_or_else(|_| {
+            let _ = env.exception_clear();
+            -1
+        });
+    if fd < 0 {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    // openDocument transfers the detached descriptor to this File.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 type Listener = Weak<dyn Fn(usize, Status, u32) + Send + Sync>;

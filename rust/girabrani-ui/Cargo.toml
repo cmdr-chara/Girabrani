@@ -9,7 +9,10 @@ publish.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-capture = ["rune/tooling"]
+capture = ["rune/tooling", "girabrani-library/fixtures"]
+
+[dev-dependencies]
+girabrani-library = { workspace = true, features = ["fixtures"] }
 
 [dependencies]
 girabrani-core.workspace = true

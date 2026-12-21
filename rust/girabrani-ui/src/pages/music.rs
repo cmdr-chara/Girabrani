@@ -149,10 +149,18 @@ impl State {
     }
 }
 
-pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let p = &s.pages.music;
     let compact = width < 300. * l.scale;
-    let [files, folder, _, hint, empty] = t.music_picker;
+    let [files, folder, ..] = t.music_picker;
+    let show_picker = |s: &mut State, tx: &mut Tx| {
+        if s.welcome.is_some() {
+            crate::welcome::finish(s, tx);
+        }
+        if s.pages.current() != Some(Route::OpenMusic) {
+            s.show(Route::OpenMusic, tx);
+        }
+    };
     let choose = |key: &str, name: &'static str, short, symbol| {
         l.library_link(symbol, if compact { short } else { name }, None)
             .key(key)
@@ -164,7 +172,8 @@ pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let playlist = t.open_playlist;
     let options = vec![
         choose("pick-music", files, t.music_compact[0], &library::NOTE).on_press(
-            move |_: &mut State, tx: &mut Tx| {
+            move |s: &mut State, tx: &mut Tx| {
+                show_picker(s, tx);
                 let options = FileDialogOptions {
                     title: files.into(),
                     ..Default::default()
@@ -181,7 +190,8 @@ pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             },
         ),
         choose("pick-folder", folder, t.music_compact[1], &FOLDER).on_press(
-            move |_: &mut State, tx: &mut Tx| {
+            move |s: &mut State, tx: &mut Tx| {
+                show_picker(s, tx);
                 let options = FileDialogOptions {
                     title: folder.into(),
                     ..Default::default()
@@ -199,7 +209,8 @@ pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             t.playlist,
             &crate::player::LIST,
         )
-        .on_press(move |_: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            show_picker(s, tx);
             let options = FileDialogOptions {
                 title: playlist.into(),
                 ..Default::default()
@@ -212,7 +223,14 @@ pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             });
         }),
     ];
-    let mut body = col().w_full().child(l.library_links(options));
+    l.library_links(options)
+}
+
+pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let p = &s.pages.music;
+    let compact = width < 300. * l.scale;
+    let [_, _, _, hint, empty] = t.music_picker;
+    let mut body = col().w_full().child(actions(s, l, t, width));
     if p.skipped > 0 && !p.busy && p.error.is_none() {
         body = body.child(note(
             &t.playlist_skipped.replace("%1$d", &p.skipped.to_string()),

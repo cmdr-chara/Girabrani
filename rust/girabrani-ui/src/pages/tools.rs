@@ -349,16 +349,16 @@ impl State {
 }
 
 pub(crate) fn samples(s: &State) -> Option<&[f32; 64]> {
-    use girabrani_library::ALBUM;
-    static WAVES: [OnceLock<[f32; 64]>; ALBUM.len()] = [const { OnceLock::new() }; ALBUM.len()];
     let i = s.selected;
-    if girabrani_library::local_track(i).is_some() {
-        match &s.pages.envelopes[i] {
-            Some(Envelope::Ready(result)) => Some(&result.peaks),
-            _ => None,
-        }
-    } else {
-        Some(WAVES[i].get_or_init(|| girabrani_audio::waveform(i)))
+    #[cfg(any(test, feature = "capture"))]
+    if girabrani_library::local_track(i).is_none() {
+        use girabrani_library::ALBUM;
+        static WAVES: [OnceLock<[f32; 64]>; ALBUM.len()] = [const { OnceLock::new() }; ALBUM.len()];
+        return Some(WAVES.get(i)?.get_or_init(|| girabrani_audio::waveform(i)));
+    }
+    match s.pages.envelopes.get(i)? {
+        Some(Envelope::Ready(result)) => Some(&result.peaks),
+        _ => None,
     }
 }
 
@@ -867,14 +867,11 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                     Backup,
                 ],
             )),
-        Library => body
-            .child(section(library::ALBUM_TITLE, l))
-            .child(note(t.preview, l))
-            .child(routes(
-                l,
-                t,
-                &[Folders, Duplicates, Tags(None), Artwork(None), Backup],
-            )),
+        Library => body.child(section(library::ALBUM_TITLE, l)).child(routes(
+            l,
+            t,
+            &[Folders, Duplicates, Tags(None), Artwork(None), Backup],
+        )),
         Queue => queue(s, l, t, width),
         Backup => backup(s, l, t),
         Eq => equalizer(s, l, t),
@@ -1029,7 +1026,6 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                     s.welcome = Some(crate::welcome::Step::Intro);
                 },
             ))
-            .child(note(t.preview, l))
             .child(entry("repository", "GitHub", l).href("https://github.com/cmdr-chara/Girabrani"))
             .child(note("Girabrani Source-Available License 1.0", l))
             .child(note(NOTICE, l))

@@ -1,4 +1,4 @@
-use super::{Layout, State, Tab, art, pages::Route, player, settings, strings::Strings};
+use super::{Layout, State, art, pages::Route, player, settings, strings::Strings};
 use rune::{Align, Anim, Color, Curve, Cx, Easing, El, ScrollSpec, Transition, Tx, col, el, row};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,7 +115,14 @@ fn intro(s: &State, l: Layout, t: &Strings, width: f32, height: f32, top: f32) -
     let wave = (height_art * 0.23).min(118.);
     let art = el()
         .size(width, height_art)
-        .pixels_fit(art::large(s.cover_id(track(s))), rune::SurfaceFit::Fill)
+        .pixels_fit(
+            if s.catalog.tracks().is_empty() {
+                art::vinyl()
+            } else {
+                art::large(s.cover_id(track(s)))
+            },
+            rune::SurfaceFit::Fill,
+        )
         .child(el().absolute(0., 0.).w_full().h_full().linear_gradient(
             std::f32::consts::PI,
             [
@@ -129,13 +136,10 @@ fn intro(s: &State, l: Layout, t: &Strings, width: f32, height: f32, top: f32) -
         ))
         .child(reflection(l, width, wave).absolute(0., height_art - wave))
         .inert();
-    let mut actions = col().w_full().px(24.).pb(14.).child(
+    let actions = col().w_full().px(24.).pb(14.).child(
         primary("welcome-start", t.get_started, l)
             .on_press(|s: &mut State, tx: &mut Tx| navigate(s, tx, Step::Style)),
     );
-    if s.pages.current() != Some(Route::About) {
-        actions = actions.child(demo("welcome-demo", s, l, t, t.try_demo));
-    }
     col()
         .w_full()
         .min_h(height + top)
@@ -207,6 +211,13 @@ fn adjacent(s: &State, delta: isize) -> usize {
 }
 
 fn preview(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
+    if s.catalog.tracks().is_empty() {
+        let side = (height * 0.26 / l.scale.sqrt()).min(width * 0.52);
+        return col()
+            .w_full()
+            .center()
+            .child(l.preview_sleeve(el().pixels(art::vinyl()), side));
+    }
     let current = track(s);
     let side = (height * 0.285 / l.scale).clamp(92., width * 0.59);
     let mut gallery = el()
@@ -345,6 +356,15 @@ fn styles(s: &State, l: Layout, width: f32) -> El {
 }
 
 fn sleeves(s: &State, l: Layout, width: f32, height: f32) -> El {
+    if s.catalog.tracks().is_empty() {
+        let side = (height * 0.20 / l.scale.sqrt()).min(width * 0.42);
+        return col().center().w_full().child(
+            el().size(side, side)
+                .pixels(art::vinyl())
+                .radius(side * 0.24)
+                .shadow(6., 18., Color::BLACK.alpha(0.15)),
+        );
+    }
     let id = s.cover_id(track(s));
     let side = (height * 0.28 / l.scale.sqrt()).min(width * 0.64);
     el().size(width, side * 1.15)
@@ -374,90 +394,66 @@ fn importing(_s: &State) -> bool {
 }
 
 #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-fn mobile_picker(s: &State, l: Layout, t: &Strings) -> (&'static str, El) {
-    let [choose, hint, ..] = t.import_music;
-    let busy = importing(s);
-    let mut picker = col().w_full();
-    if let Some(message) = s.pages.import.message(t) {
-        picker = picker.child(center(l, &message, 15., 530., l.primary).mb(12.));
-    }
-    let button = primary("welcome-open", if busy { t.loading } else { choose }, l)
-        .disabled(busy)
-        .on_press(move |_: &mut State, tx: &mut Tx| {
-            crate::pages::imports::choose_audio(tx, choose);
-        });
-    (hint, picker.child(button))
+fn mobile_picker(s: &State, l: Layout, t: &Strings, _: f32) -> (&'static str, El) {
+    (t.import_music[1], crate::pages::imports::actions(s, l, t))
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 use mobile_picker as music_picker;
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn music_picker(_s: &State, l: Layout, t: &Strings) -> (&'static str, El) {
+fn music_picker(s: &State, l: Layout, t: &Strings, width: f32) -> (&'static str, El) {
     #[cfg(feature = "capture")]
-    if _s.pages.current() == Some(Route::ImportMusic) {
-        return mobile_picker(_s, l, t);
+    if s.pages.current() == Some(Route::ImportMusic) {
+        return mobile_picker(s, l, t, width);
     }
-    let button = primary("welcome-open", t.open_music, l).on_press(|s: &mut State, tx: &mut Tx| {
-        finish(s, tx);
-        s.show(Route::OpenMusic, tx);
-    });
-    (t.music_source_hint, button)
-}
-
-fn play_demo(s: &mut State, tx: &mut Tx) {
-    let mut order: Vec<_> = (0..s.catalog.tracks().len()).collect();
-    order.rotate_left(track(s));
-    if s.play_collection(order, false) {
-        finish(s, tx);
-        Tab::Home.select(s, tx);
-        s.player.expand();
-    }
-}
-
-fn demo(key: &str, s: &State, l: Layout, t: &Strings, label: &str) -> El {
-    let button = row()
-        .w_full()
-        .min_h(56.)
-        .center()
-        .py(10.)
-        .gap(5.)
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .radius(22.)
-        .press_fill(l.accent.alpha(0.1))
-        .on_press(play_demo)
-        .child(rune::icon(&crate::controls::PLAYER_PLAY, 23.).color(l.primary))
-        .child(
-            l.preference_label(label, 16., 590., l.primary)
-                .min_w(0.)
-                .align(Align::Center),
-        );
-    if s.status == girabrani_platform::Status::Failed {
-        col()
-            .w_full()
-            .child(center(l, t.failed, 15., 530., l.primary).mt(10.))
-            .child(button)
-    } else {
-        button
-    }
+    (
+        t.music_source_hint,
+        crate::pages::music::actions(s, l, t, width),
+    )
 }
 
 fn source(s: &State, l: Layout, t: &Strings, picker: El) -> El {
-    let secondary = if s.pages.current() == Some(Route::About) {
-        settings::button("welcome-continue", t.done, l, Align::Center).on_press(finish)
-    } else {
-        let label = t
-            .demo_track
-            .replace("%1$s", &s.catalog.tracks()[track(s)].title);
-        demo("welcome-continue", s, l, t, &label)
-    };
+    if s.pages.current() != Some(Route::About) {
+        return picker;
+    }
+    col().w_full().child(picker).child(
+        settings::button("welcome-continue", t.done, l, Align::Center)
+            .disabled(importing(s))
+            .on_press(finish),
+    )
+}
+
+pub(super) fn empty(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
+    let [top, right, bottom, left] = cx.safe_area();
+    let width = (cx.window_width() - left - right).clamp(208., 510.);
+    let height = cx.window_height() - top - bottom;
     col()
         .w_full()
-        .child(picker)
-        .child(secondary.disabled(importing(s)))
+        .h_full()
+        .fill(l.background)
+        .pt(top)
+        .pl(left)
+        .pr(right)
+        .pb(bottom)
+        .child(
+            col()
+                .key("welcome-scroll")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(col().w(width).self_center().child(setup(
+                    Step::Music,
+                    s,
+                    l,
+                    t,
+                    width,
+                    height + 56.,
+                ))),
+        )
 }
 
 fn setup(step: Step, s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
@@ -497,7 +493,7 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, width: f32, height: f32)
                 ),
             )
     } else {
-        let (hint, picker) = music_picker(s, l, t);
+        let (hint, picker) = music_picker(s, l, t, inner);
         sheet
             .px(24.)
             .child(sleeves(s, l, inner, height))
@@ -525,7 +521,7 @@ pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings
             .child(setup(step, s, l, t, width, height))
     };
     sheet = sheet.key(format!("welcome-step-{}", step as usize));
-    let background = if step == Step::Intro {
+    let background = if step == Step::Intro || s.catalog.tracks().is_empty() {
         l.background
     } else {
         let [vivid, _, dominant] = art::palette(s.cover_id(track(s))).vinyl_colors();

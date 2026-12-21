@@ -3,10 +3,14 @@
 use super::*;
 use girabrani_library::{Catalog, LocalTrack, local_count};
 use rune::{FileDialogOptions, FileHandle, prefs::Prefs};
-use std::{fs, io, path::Path};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
 
 const MANIFEST: &str = "music-files-v1";
-const EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "wav", "aac"];
+const EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "wav", "aac", "ogg", "oga", "opus"];
 type Batch = Vec<(LocalTrack, art::PreparedCover)>;
 
 #[derive(Default)]
@@ -14,13 +18,17 @@ pub(crate) enum Progress {
     #[default]
     Idle,
     Copying,
-    Done(usize, usize),
+    Done(usize, usize, usize),
+    NoMatch,
+    Empty,
     Failed,
 }
 
 fn valid_name(name: &str) -> bool {
     let path = Path::new(name);
-    path.file_name().is_some_and(|n| n == name)
+    path.components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        && !name.contains(['\\', '\0'])
         && path
             .extension()
             .and_then(|s| s.to_str())
@@ -83,70 +91,135 @@ fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+type Selection = Vec<(PathBuf, FileHandle)>;
+
+struct Imported {
+    batch: Batch,
+    lists: Vec<Playlist>,
+    skipped: usize,
+    audio_files: usize,
+}
+
 fn copy_track(
     dir: &Path,
+    relative: &Path,
     file: &FileHandle,
     index: usize,
-) -> io::Result<(LocalTrack, art::PreparedCover)> {
-    let name = file.name();
-    if !valid_name(name) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    known: &HashMap<PathBuf, usize>,
+    batch: &mut Batch,
+) -> io::Result<usize> {
     let temp = dir.join(".incoming");
     let mut out = fs::File::create(&temp)?;
     io::copy(&mut file.reader()?, &mut out)?;
     out.sync_all()?;
     drop(out);
-    let mut target = dir.join(name);
+    let mut target = dir.join(relative);
+    fs::create_dir_all(target.parent().unwrap())?;
     let mut suffix = 2;
     while target.try_exists()? {
         if same_file(&temp, &target)? {
-            return Err(io::ErrorKind::AlreadyExists.into());
+            if let Some(&id) = known.get(&target) {
+                return Ok(id);
+            }
+            // A previous import may have stopped before publishing its manifest.
+            batch.push(art::prepare_track(index, &target).map_err(io::Error::other)?);
+            return Ok(index);
         }
-        let stem = Path::new(name).file_stem().unwrap().to_string_lossy();
-        target = dir.join(format!("{stem} ({suffix}).{}", file.extension().unwrap()));
+        let stem = relative.file_stem().unwrap().to_string_lossy();
+        target.set_file_name(format!("{stem} ({suffix}).{}", file.extension().unwrap()));
         suffix += 1;
     }
     fs::rename(temp, &target)?;
-    art::prepare_track(index, &target).map_err(|error| {
-        let _ = fs::remove_file(target);
-        io::Error::other(error)
-    })
+    let track = art::prepare_track(index, &target)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&target);
+        })
+        .map_err(io::Error::other)?;
+    batch.push(track);
+    Ok(index)
 }
 
-fn import(prefs: &mut Prefs, start: usize, files: &[FileHandle]) -> io::Result<Batch> {
+fn playlist_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8"))
+}
+
+fn import(prefs: &mut Prefs, start: usize, files: &Selection) -> io::Result<Imported> {
     let dir = directory(prefs)?;
     fs::create_dir_all(&dir)?;
     let mut names = manifest(prefs)?;
     if names.len() != start {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let mut known: HashMap<_, _> = names
+        .iter()
+        .enumerate()
+        .map(|(id, name)| (dir.join(name), id))
+        .collect();
+    let mut paths = HashMap::new();
     let mut batch = Vec::new();
-    for file in files {
-        match copy_track(&dir, file, names.len()) {
-            Ok((track, cover)) => {
-                names.push(
-                    track
-                        .path
-                        .file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                batch.push((track, cover));
+    let mut skipped = 0;
+    let mut audio_files = 0;
+    for (relative, file) in files {
+        if playlist_file(relative) {
+            continue;
+        }
+        audio_files += 1;
+        if !relative.to_str().is_some_and(valid_name) {
+            skipped += 1;
+            continue;
+        }
+        let result = copy_track(&dir, relative, file, names.len(), &known, &mut batch);
+        let _ = fs::remove_file(dir.join(".incoming"));
+        match result {
+            Ok(id) => {
+                paths.insert(relative.clone(), id);
+                if id == names.len() {
+                    let target = &batch[id - start].0.path;
+                    names.push(
+                        target
+                            .strip_prefix(&dir)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                    known.insert(target.clone(), id);
+                } else {
+                    skipped += 1;
+                }
             }
-            Err(_) => {
-                let _ = fs::remove_file(dir.join(".incoming"));
-            }
+            Err(_) => skipped += 1,
         }
     }
     if !batch.is_empty() && prefs.set(MANIFEST, &names).is_err() {
-        for (track, _) in batch {
-            let _ = fs::remove_file(track.path);
-        }
         return Err(io::Error::other("could not save music library"));
     }
-    Ok(batch)
+    let mut lists = Vec::new();
+    for (relative, file) in files.iter().filter(|(path, _)| playlist_file(path)) {
+        let name = relative.file_stem().unwrap_or_default().to_string_lossy();
+        let result = file.reader().and_then(|input| {
+            girabrani_library::m3u::import_paths(input, relative, &names, &paths)
+        });
+        match result {
+            Ok((tracks, missing))
+                if !tracks.is_empty() && !name.trim().is_empty() && name.len() <= 256 =>
+            {
+                lists.push(Playlist {
+                    name: name.trim().into(),
+                    tracks,
+                    rule: None,
+                });
+                skipped += missing;
+            }
+            _ => skipped += 1,
+        }
+    }
+    Ok(Imported {
+        batch,
+        lists,
+        skipped,
+        audio_files,
+    })
 }
 
 fn publish(start: usize, batch: Batch) -> Result<Catalog, &'static str> {
@@ -173,21 +246,73 @@ pub(crate) fn restore() -> bool {
 }
 
 impl State {
-    fn finish_import(&mut self, start: usize, batch: Batch, total: usize, tx: &mut Tx) {
+    fn finish_import(&mut self, start: usize, imported: Imported, tx: &mut Tx) {
+        let Imported {
+            batch,
+            lists,
+            skipped,
+            audio_files,
+        } = imported;
         let added = batch.len();
-        if added == 0 {
-            self.pages.import = Progress::Done(0, total);
-            return;
-        }
-        let Ok(mut catalog) = publish(start, batch) else {
+        let onboarding = self.welcome == Some(crate::welcome::Step::Music);
+        let mut count = 0;
+        if added > 0 && !self.install_tracks(start, batch, tx) {
             self.pages.import = Progress::Failed;
             return;
+        }
+        'lists: for mut list in lists {
+            let original = list.name.clone();
+            let mut suffix = 2;
+            while let Some(existing) = self
+                .pages
+                .lists
+                .iter()
+                .find(|old| old.name.eq_ignore_ascii_case(&list.name))
+            {
+                if existing.rule.is_none() && existing.tracks == list.tracks {
+                    continue 'lists;
+                }
+                list.name = format!("{original} ({suffix})");
+                suffix += 1;
+            }
+            if list.name.len() <= 256 {
+                self.pages.lists.push(list);
+                count += 1;
+            }
+        }
+        self.pages.import = if audio_files == 0 && count == 0 {
+            if skipped == 0 {
+                Progress::Empty
+            } else {
+                Progress::NoMatch
+            }
+        } else {
+            Progress::Done(added, count, skipped)
+        };
+        if added == 0 && count == 0 {
+            return;
+        }
+        if onboarding {
+            crate::welcome::finish(self, tx);
+        } else {
+            self.save_settings();
+        }
+        if count > 0 {
+            self.show(Route::Lists, tx);
+        } else if start == 0 && skipped == 0 {
+            crate::Tab::Home.select(self, tx);
+            self.player.expand();
+        } else if self.pages.current() != Some(Route::ImportMusic) {
+            self.show(Route::ImportMusic, tx);
+        }
+    }
+
+    fn install_tracks(&mut self, start: usize, batch: Batch, tx: &mut Tx) -> bool {
+        let Ok(mut catalog) = publish(start, batch) else {
+            return false;
         };
         tx.instant();
-        let onboarding = self.welcome == Some(crate::welcome::Step::Music);
-        let first_run = onboarding && self.pages.current().is_none() && start == 0;
         if start == 0 {
-            let open = self.pages.current() == Some(Route::ImportMusic);
             let directory = self.pages.artwork.directory.take();
             *self = State {
                 settings: std::mem::take(&mut self.settings),
@@ -195,12 +320,10 @@ impl State {
                 handle: self.handle.take(),
                 output: self.output.take(),
                 catalog,
+                library_ready: true,
                 ..crate::initial_state()
             };
             self.pages.artwork.directory = directory;
-            if open && !onboarding {
-                self.show(Route::ImportMusic, tx);
-            }
             self.queue = (0..local_count()).collect();
             if let Some(output) = &self.output {
                 output.set_repeat(self.repeat);
@@ -224,22 +347,10 @@ impl State {
             self.pages.years.grow();
             self.pages.composers.grow();
             self.populate_tags(start);
-            if !onboarding {
-                self.save_settings();
-            }
         }
         #[cfg(target_os = "android")]
         self.publish_artwork();
-        self.pages.import = Progress::Done(added, total - added);
-        if onboarding {
-            crate::welcome::finish(self, tx);
-            if first_run && added == total {
-                crate::Tab::Home.select(self, tx);
-                self.player.expand();
-            } else {
-                self.show(Route::ImportMusic, tx);
-            }
-        }
+        true
     }
 }
 
@@ -250,8 +361,14 @@ impl Progress {
 
     pub(crate) fn message(&self, t: &Strings) -> Option<String> {
         match *self {
-            Self::Done(n, missed) => {
+            Self::Empty => Some(t.no_audio.into()),
+            Self::NoMatch => Some(t.playlist_no_match.into()),
+            Self::Copying => Some(t.loading.into()),
+            Self::Done(n, lists, missed) => {
                 let mut message = t.import_music[2].replace("%1$d", &n.to_string());
+                if lists > 0 {
+                    message.push_str(&format!("   ·   {} {}", t.playlists, lists));
+                }
                 if missed > 0 {
                     message.push_str("   ·   ");
                     message.push_str(&t.import_music[3].replace("%1$d", &missed.to_string()));
@@ -264,13 +381,34 @@ impl Progress {
     }
 }
 
-pub(crate) fn choose_audio(tx: &mut Tx, choose: &str) {
+fn run_import(handle: rune::AppHandle<State>, files: Selection) {
+    let start = local_count();
+    let mut prefs = Prefs::open("dev.cmdrchara.girabrani");
+    let result = import(&mut prefs, start, &files);
+    handle.update(move |s, tx| match result {
+        Ok(imported) => s.finish_import(start, imported, tx),
+        Err(_) => s.pages.import = Progress::Failed,
+    });
+}
+
+fn selection(files: Vec<FileHandle>) -> Selection {
+    files
+        .into_iter()
+        .map(|file| (PathBuf::from(file.name()), file))
+        .collect()
+}
+
+fn choose_files(tx: &mut Tx, title: &str, playlist: bool) {
     let options = FileDialogOptions {
-        title: choose.into(),
+        title: title.into(),
         ..Default::default()
-    }
-    .filter("Audio", EXTENSIONS);
-    tx.pick_files(options, |s: &mut State, result, _| {
+    };
+    let options = if playlist {
+        options.filter("M3U", &["m3u", "m3u8"])
+    } else {
+        options.filter("Audio", EXTENSIONS)
+    };
+    tx.pick_files(options, move |s: &mut State, result, _| {
         let files = match result {
             Ok(None) => return,
             Ok(Some(files)) => files,
@@ -279,38 +417,137 @@ pub(crate) fn choose_audio(tx: &mut Tx, choose: &str) {
                 return;
             }
         };
+        if s.pages.import.busy() {
+            return;
+        }
         let Some(handle) = s.handle.clone() else {
-            s.pages.import = Progress::Failed;
             return;
         };
         s.pages.import = Progress::Copying;
-        let start = local_count();
-        std::thread::spawn(move || {
-            let mut prefs = Prefs::open("dev.cmdrchara.girabrani");
-            let batch = import(&mut prefs, start, &files);
-            let total = files.len();
-            handle.update(move |s, tx| match batch {
-                Ok(batch) => s.finish_import(start, batch, total, tx),
-                Err(_) => s.pages.import = Progress::Failed,
-            });
-        });
+        std::thread::spawn(move || run_import(handle, selection(files)));
     });
 }
 
-pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    let [choose, explanation, ..] = t.import_music;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl rune::FileHandleProvider for FolderDocument {
+    fn reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
+        Ok(Box::new(self.0.open()?))
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct FolderDocument(girabrani_platform::folder::Document);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn choose_folder(s: &mut State, _: &mut Tx) {
+    if s.pages.import.busy() {
+        return;
+    }
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.pages.import = Progress::Copying;
+    let started = girabrani_platform::folder::choose(move |result| match result {
+        Ok(Some(mut documents)) => {
+            documents.sort_by(|a, b| a.relative.cmp(&b.relative));
+            let files = documents
+                .into_iter()
+                .filter_map(|doc| {
+                    let path = doc.relative.clone();
+                    if !valid_name(path.to_str()?) && !playlist_file(&path) {
+                        return None;
+                    }
+                    let name = path.file_name()?.to_str()?.to_owned();
+                    Some((path, FileHandle::from_provider(name, FolderDocument(doc))))
+                })
+                .collect();
+            run_import(handle, files);
+        }
+        Ok(None) => {
+            handle.update(|s, _| s.pages.import = Progress::Idle);
+        }
+        Err(_) => {
+            handle.update(|s, _| s.pages.import = Progress::Failed);
+        }
+    });
+    if !started {
+        s.pages.import = Progress::Failed;
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn choose_folder(s: &mut State, tx: &mut Tx) {
+    crate::welcome::finish(s, tx);
+    s.show(Route::OpenMusic, tx);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn link(l: Layout, t: &Strings) -> El {
+    l.library_link(&FOLDER, t.open_music, None)
+        .key("open-music")
+        .role("button")
+        .focusable(true)
+        .label(t.open_music)
+        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::ImportMusic, tx))
+}
+
+pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
     let busy = s.pages.import.busy();
-    let pick = action("pick-music", if busy { t.loading } else { choose }, l)
-        .disabled(busy)
-        .on_press(move |_: &mut State, tx: &mut Tx| choose_audio(tx, choose));
+    let choose = t.import_music[0];
+    let playlist = t.import_playlist;
+    let button = |key: &str, name: &str, icon| {
+        row()
+            .key(key)
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .disabled(busy)
+            .w_full()
+            .min_h(56.)
+            .px(18.)
+            .py(12.)
+            .gap(14.)
+            .center_y()
+            .radius(l.style.tokens(l.dark).group_radius)
+            .press_scale(0.98)
+            .press_scale_snap_reduced_motion(true)
+            .child(rune::icon(icon, 23.).color(l.accent))
+            .child(
+                l.preference_label(name, 17., 610., l.primary)
+                    .min_w(0.)
+                    .grow(1.),
+            )
+    };
     let mut body = col()
         .w_full()
-        .gap(12.)
-        .child(pick)
-        .child(note(explanation, l));
+        .gap(10.)
+        .child(
+            button("pick-folder", t.choose_folder, &FOLDER)
+                .fill(l.accent.alpha(0.16))
+                .on_press(choose_folder),
+        )
+        .child(
+            button("pick-music", choose, &library::NOTE)
+                .fill(l.surface())
+                .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
+        )
+        .child(
+            button("pick-playlist", playlist, &crate::player::LIST)
+                .fill(l.surface())
+                .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, playlist, true)),
+        );
     if let Some(message) = s.pages.import.message(t) {
         body = body.child(note(&message, l).key("result"));
     }
+    body
+}
+
+pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let mut body = col()
+        .w_full()
+        .gap(12.)
+        .child(actions(s, l, t))
+        .child(note(t.import_music[1], l));
     if local_count() > 0 {
         body = body
             .child(section(t.local_tracks, l).key("local-heading"))
@@ -324,26 +561,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nested_playlists_resolve_relative_tracks_in_order_on_first_import_and_rescan() {
+        let root = std::env::temp_dir().join(format!("girabrani-tree-{}", std::process::id()));
+        let mut prefs = Prefs::at(&root.join("prefs.json"));
+        let files = vec![
+            (
+                "Mix/Sera.M3U8".into(),
+                FileHandle::from_bytes(
+                    "Sera.M3U8",
+                    b"#EXTM3U\n../Live/Intro.wav\n../Studio/Intro.wav\nmissing.wav\n".to_vec(),
+                ),
+            ),
+            (
+                "Studio/Intro.wav".into(),
+                FileHandle::from_bytes("Intro.wav", girabrani_audio::study_wav(0)),
+            ),
+            (
+                "Live/Intro.wav".into(),
+                FileHandle::from_bytes("Intro.wav", girabrani_audio::study_wav(1)),
+            ),
+            (
+                "Preferiti.m3u".into(),
+                FileHandle::from_bytes(
+                    "Preferiti.m3u",
+                    b"Studio\\Intro.wav\nLive/Intro.wav\nIntro.wav\n".to_vec(),
+                ),
+            ),
+        ];
+        for start in [0, 2] {
+            let result = import(&mut prefs, start, &files).unwrap();
+            assert_eq!(result.batch.len(), 2 - start);
+            assert_eq!(result.lists[0].name, "Sera");
+            assert_eq!(result.lists[0].tracks, [1, 0]);
+            assert_eq!(result.lists[1].tracks, [0, 1]);
+            assert_eq!(result.skipped, 2 + start);
+        }
+        assert_eq!(read_library(&prefs).unwrap().len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn mobile_import_roundtrips_document_copies_and_skips_invalid_or_duplicate_tracks() {
         let root = std::env::temp_dir().join(format!("girabrani-import-{}", std::process::id()));
         let path = root.join("prefs.json");
         let mut prefs = Prefs::at(&path);
         let wav =
             |name: &str, index| FileHandle::from_bytes(name, girabrani_audio::study_wav(index));
-        let files = [
+        let files = selection(vec![
             wav("Notte.wav", 0),
             wav("Notte.wav", 0),
             FileHandle::from_bytes("bad.wav", vec![1, 2]),
             wav("Notte.wav", 1),
-        ];
-        let batch = import(&mut prefs, 0, &files).unwrap();
+        ]);
+        let batch = import(&mut prefs, 0, &files).unwrap().batch;
         assert_eq!(batch.len(), 2);
         assert_eq!(batch[0].0.title, "Notte");
         assert!(!valid_name("../outside.wav"));
         assert!(!root.join("Music/bad.wav").exists());
         assert!(import(&mut prefs, 0, &files).is_err());
-        let more: Vec<_> = (0..8).map(|i| wav(&format!("Track {i}.wav"), i)).collect();
-        assert_eq!(import(&mut prefs, 2, &more).unwrap().len(), 8);
+        let more = selection((0..8).map(|i| wav(&format!("Track {i}.wav"), i)).collect());
+        assert_eq!(import(&mut prefs, 2, &more).unwrap().batch.len(), 8);
         let restored = read_library(&Prefs::at(&path)).unwrap();
         assert_eq!(restored.len(), 10);
         assert_eq!(restored[1].0.title, "Notte (2)");

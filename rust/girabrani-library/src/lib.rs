@@ -1,11 +1,11 @@
-//! A bounded, synthetic two-field slice of MusicLibrary for paired benchmarks.
+//! Local music catalog, metadata, searches and playlists.
 #![forbid(unsafe_code)]
 
 use std::{path::PathBuf, sync::OnceLock};
 
 pub mod m3u;
 
-/// Bundled studies. Position is the media ID in the demo playlist on both hosts.
+/// Tracks for test fixtures, screenshots and the separate web demo.
 pub const ALBUM: [(&str, &str); 8] = [
     ("Apertura", "Luce"),
     ("Blue Hour", "Echo Park"),
@@ -216,7 +216,10 @@ pub fn local_track(index: usize) -> Option<&'static LocalTrack> {
     FILES[index].get()
 }
 
+#[cfg(any(test, feature = "fixtures"))]
 pub const ALBUM_TITLE: &str = "Girabrani Sessions";
+#[cfg(not(any(test, feature = "fixtures")))]
+pub const ALBUM_TITLE: &str = "";
 
 /// Shared release identity for browsing, shuffle and automatic crossfade.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -267,17 +270,25 @@ pub fn local_count() -> usize {
     FILE_COUNT.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Older sessions can reference the remaining demo slots in saved queues.
+/// Only tests and offscreen captures can start with a synthetic library.
 pub fn track_count() -> usize {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    if local_count() > 0 {
-        return local_count();
+    let count = local_count();
+    if cfg!(any(test, feature = "fixtures")) && count == 0 {
+        ALBUM.len()
+    } else {
+        count
     }
-    local_count().max(ALBUM.len())
 }
 
 pub fn duration_ms(index: usize) -> u32 {
-    local_track(index).map_or_else(|| study_duration_ms(index), |track| track.duration_ms)
+    if let Some(track) = local_track(index) {
+        return track.duration_ms;
+    }
+    if cfg!(any(test, feature = "fixtures")) {
+        study_duration_ms(index)
+    } else {
+        0
+    }
 }
 
 /// Length of the 32 beats used to render a bundled study.
@@ -407,10 +418,14 @@ impl Catalog {
         let mut credits = std::collections::HashMap::new();
         let files = (0..local_count()).filter_map(local_track);
         catalog.local = files.clone().map(LocalKeys::new).collect();
-        let entries = files
-            .map(|file| (file.title.as_str(), file.artist.as_str()))
-            .chain(ALBUM.into_iter().skip(local_count()))
-            .take(track_count());
+        let entries = files.map(|file| (file.title.as_str(), file.artist.as_str()));
+        #[cfg(any(test, feature = "fixtures"))]
+        let entries =
+            entries.chain(
+                ALBUM
+                    .into_iter()
+                    .take(if local_count() == 0 { ALBUM.len() } else { 0 }),
+            );
         for (i, (title, name)) in entries.enumerate() {
             let artist_index = *credits.entry(name).or_insert_with(|| {
                 catalog.artists.push(Artist {

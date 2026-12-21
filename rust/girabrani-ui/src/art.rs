@@ -1,4 +1,4 @@
-//! Bundled artwork and bounded, decoded covers for local media.
+//! Artwork for local media and offscreen captures.
 use girabrani_library::Slots;
 use girabrani_themes::Artwork;
 use rune::Pixels;
@@ -330,6 +330,11 @@ fn decode(bytes: &[u8]) -> Pixels {
     Pixels::from_rgba(image.width(), image.height(), image.into_raw())
 }
 
+pub fn vinyl() -> &'static Pixels {
+    static ICON: OnceLock<Pixels> = OnceLock::new();
+    ICON.get_or_init(|| decode(include_bytes!("../../../docs/images/vinyl.png")))
+}
+
 pub fn portrait(credit: usize) -> &'static Pixels {
     if let Some(&i) = ARTIST_COVERS
         .read()
@@ -338,15 +343,21 @@ pub fn portrait(credit: usize) -> &'static Pixels {
     {
         return large(i);
     }
-    const IMAGES: [&[u8]; 4] = [
-        include_bytes!("../assets/luce.png"),
-        include_bytes!("../assets/echo-park.png"),
-        include_bytes!("../assets/tidal-lines.png"),
-        include_bytes!("../assets/vela.png"),
-    ];
-    static PORTRAITS: [OnceLock<Pixels>; IMAGES.len()] = [const { OnceLock::new() }; IMAGES.len()];
-    let index = credit % IMAGES.len();
-    PORTRAITS[index].get_or_init(|| decode(IMAGES[index]))
+    #[cfg(any(test, feature = "capture"))]
+    {
+        const IMAGES: [&[u8]; 4] = [
+            include_bytes!("../assets/luce.png"),
+            include_bytes!("../assets/echo-park.png"),
+            include_bytes!("../assets/tidal-lines.png"),
+            include_bytes!("../assets/vela.png"),
+        ];
+        static PORTRAITS: [OnceLock<Pixels>; IMAGES.len()] =
+            [const { OnceLock::new() }; IMAGES.len()];
+        let index = credit % IMAGES.len();
+        PORTRAITS[index].get_or_init(|| decode(IMAGES[index]))
+    }
+    #[cfg(not(any(test, feature = "capture")))]
+    vinyl()
 }
 
 fn extract(pixels: &Pixels) -> Artwork {
@@ -391,36 +402,46 @@ pub fn sleeve(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).thumb;
     }
-    const THUMBNAILS: [&[u8]; TRACKS] = [
-        include_bytes!("../assets/apertura-thumb.png"),
-        include_bytes!("../assets/blue-hour-thumb.png"),
-        include_bytes!("../assets/cenere-thumb.png"),
-        include_bytes!("../assets/dune-thumb.png"),
-        include_bytes!("../assets/estate-thumb.png"),
-        include_bytes!("../assets/faro-thumb.png"),
-        include_bytes!("../assets/glass-harbor-thumb.png"),
-        include_bytes!("../assets/halo-thumb.png"),
-    ];
-    original(index)
-        .thumb
-        .get_or_init(|| decode(THUMBNAILS[index]))
+    #[cfg(any(test, feature = "capture"))]
+    {
+        const THUMBNAILS: [&[u8]; TRACKS] = [
+            include_bytes!("../assets/apertura-thumb.png"),
+            include_bytes!("../assets/blue-hour-thumb.png"),
+            include_bytes!("../assets/cenere-thumb.png"),
+            include_bytes!("../assets/dune-thumb.png"),
+            include_bytes!("../assets/estate-thumb.png"),
+            include_bytes!("../assets/faro-thumb.png"),
+            include_bytes!("../assets/glass-harbor-thumb.png"),
+            include_bytes!("../assets/halo-thumb.png"),
+        ];
+        original(index)
+            .thumb
+            .get_or_init(|| decode(THUMBNAILS[index]))
+    }
+    #[cfg(not(any(test, feature = "capture")))]
+    original(index).thumb.get().unwrap_or_else(|| vinyl())
 }
 
 pub fn large(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).full;
     }
-    const COVERS: [&[u8]; TRACKS] = [
-        include_bytes!("../assets/apertura.png"),
-        include_bytes!("../assets/blue-hour.png"),
-        include_bytes!("../assets/cenere.png"),
-        include_bytes!("../assets/dune.png"),
-        include_bytes!("../assets/estate.png"),
-        include_bytes!("../assets/faro.png"),
-        include_bytes!("../assets/glass-harbor.png"),
-        include_bytes!("../assets/halo.png"),
-    ];
-    original(index).full.get_or_init(|| decode(COVERS[index]))
+    #[cfg(any(test, feature = "capture"))]
+    {
+        const COVERS: [&[u8]; TRACKS] = [
+            include_bytes!("../assets/apertura.png"),
+            include_bytes!("../assets/blue-hour.png"),
+            include_bytes!("../assets/cenere.png"),
+            include_bytes!("../assets/dune.png"),
+            include_bytes!("../assets/estate.png"),
+            include_bytes!("../assets/faro.png"),
+            include_bytes!("../assets/glass-harbor.png"),
+            include_bytes!("../assets/halo.png"),
+        ];
+        original(index).full.get_or_init(|| decode(COVERS[index]))
+    }
+    #[cfg(not(any(test, feature = "capture")))]
+    original(index).full.get().unwrap_or_else(|| vinyl())
 }
 
 #[cfg(test)]

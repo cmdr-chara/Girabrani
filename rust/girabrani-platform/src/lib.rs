@@ -1,4 +1,4 @@
-//! Transport for the shared demo album. The production session stays in Kotlin.
+//! Platform playback and document access.
 use std::sync::Arc;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -103,6 +103,9 @@ impl Order {
 mod android;
 #[cfg(target_os = "android")]
 pub use android::{Output, session_artwork, show_output_switcher};
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub mod folder;
 
 #[cfg(target_os = "ios")]
 mod ios;

@@ -16,14 +16,15 @@
 
 ## Start listening
 
-- Browse albums, artists, folders and playlists. On desktop, scan a folder recursively or open an M3U or M3U8 playlist.
+- On Android and iOS, tap **Choose folder** on first launch or go to **Library → Add music**. Girabrani scans subfolders, copies audio to private storage and imports matching M3U and M3U8 playlists. You can also pick individual files.
+- On desktop, use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
 - Seek on the waveform. Tap the album name below the controls to open the queue.
 - Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing.
 - Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
 
 ### About the demo
 
-These screenshots show Girabrani running with its demo library. The artists and releases are fictional.
+The native app starts with an empty library. The screenshots and Girabrani Live use fictional artists and releases.
 The cover art and artist portraits are AI-generated. Girabrani [synthesizes eight instrumental tracks](rust/girabrani-audio/src/lib.rs)
 and displays [original verses](rust/girabrani-library/src/lib.rs) in time with the music.
 
@@ -82,7 +83,7 @@ rustup target add aarch64-linux-android
 bash bench/android.sh
 ```
 
-The debug APK is in `android/build/outputs/apk/debug/`. The Kotlin host connects Rune to Android and Media3.
+The debug APK is in `android/build/outputs/apk/debug/`. Run `ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh` to create an unsigned release APK in `android/build/outputs/apk/release/`. Sign it with your Android signing key before installing.
 
 </details>
 

@@ -1,10 +1,8 @@
 use super::{Layout, State, player::time, strings::Strings};
-use girabrani_library::{ALBUM, VERSES, duration_ms};
 use girabrani_lyrics::Line;
 use rune::{
     El, FileDialogOptions, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
 };
-use std::sync::OnceLock;
 
 const OPEN: Icon = Icon {
     name: "song-open-lyrics",
@@ -52,7 +50,9 @@ impl State {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub(super) fn load_sidecar(&mut self) {
         let index = self.selected;
-        let track = &mut self.lyrics[index];
+        let Some(track) = self.lyrics.get_mut(index) else {
+            return;
+        };
         if !self.settings.auto_lyrics || track.sidecar_requested {
             return;
         }
@@ -80,7 +80,6 @@ impl State {
     }
 
     pub(super) fn lines(&self) -> &[Line] {
-        static DEMOS: [OnceLock<Vec<Line>>; ALBUM.len()] = [const { OnceLock::new() }; ALBUM.len()];
         self.lyrics[self.selected]
             .imported
             .as_deref()
@@ -91,12 +90,21 @@ impl State {
                     .filter(|_| self.settings.auto_lyrics)
             })
             .unwrap_or_else(|| {
-                if girabrani_library::local_track(self.selected).is_some() {
-                    return &[];
+                #[cfg(any(test, feature = "capture"))]
+                {
+                    use girabrani_library::{ALBUM, VERSES, duration_ms};
+                    use std::sync::OnceLock;
+                    static DEMOS: [OnceLock<Vec<Line>>; ALBUM.len()] =
+                        [const { OnceLock::new() }; ALBUM.len()];
+                    if girabrani_library::local_track(self.selected).is_some() {
+                        return &[];
+                    }
+                    DEMOS[self.selected].get_or_init(|| {
+                        girabrani_lyrics::by_bar(&VERSES[self.selected], duration_ms(self.selected))
+                    })
                 }
-                DEMOS[self.selected].get_or_init(|| {
-                    girabrani_lyrics::by_bar(&VERSES[self.selected], duration_ms(self.selected))
-                })
+                #[cfg(not(any(test, feature = "capture")))]
+                &[]
             })
     }
 

@@ -55,12 +55,6 @@ impl State {
     }
 
     pub(super) fn visible_in_library(&self, index: usize) -> bool {
-        if self.settings.hide_demo
-            && girabrani_library::local_track(0).is_some()
-            && girabrani_library::local_track(index).is_none()
-        {
-            return false;
-        }
         self.settings
             .filter
             .includes(self.ratings[index], duration_ms(index))
@@ -1079,6 +1073,14 @@ pub(super) fn content(
     if !searching && query.trim().is_empty() && !s.favorites_only {
         match s.collection {
             Page::Overview => {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    rows = rows.child(super::pages::imports::link(layout, strings));
+                }
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                if !desktop {
+                    rows = rows.child(super::pages::music::link(layout, strings, false));
+                }
                 if !s.pages.pinned_collections.is_empty() {
                     rows = rows.child(pinned(s, layout, strings, width));
                 }
@@ -1088,10 +1090,6 @@ pub(super) fn content(
                 }
                 if !desktop && let Some(shelf) = library_shelf(s, layout, strings, width) {
                     rows = rows.child(shelf);
-                }
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                if !desktop {
-                    rows = rows.child(super::pages::music::link(layout, strings, false));
                 }
                 rows = rows
                     .child(super::pages::shortcuts(s, layout, strings, width).key("library-tools"));

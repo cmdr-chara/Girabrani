@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.MediaRouter2
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -15,14 +16,35 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import dev.rune.RuneActivity
+import java.lang.ref.WeakReference
 
 class ProbeActivity : RuneActivity() {
     override fun onStart() {
         super.onStart()
+        AudioHost.activity = WeakReference(this)
         AudioHost.attach(applicationContext)
     }
 
+    @Deprecated("RuneActivity routes document results by request code")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != FOLDER_REQUEST) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val tree = data?.data
+        if (resultCode != RESULT_OK || tree == null) {
+            AudioHost.folderResult(null, false)
+            return
+        }
+        val resolver = applicationContext.contentResolver
+        Thread({
+            val files = runCatching { scanTree(resolver, tree) }.getOrNull()
+            AudioHost.folderResult(files, files == null)
+        }, "Girabrani folder scan").start()
+    }
+
     override fun onStop() {
+        if (AudioHost.activity.get() === this) AudioHost.activity.clear()
         AudioHost.detach()
         super.onStop()
     }
@@ -33,6 +55,22 @@ internal fun MediaItem.trackIndex() = mediaId.removePrefix(LOCAL_PREFIX).toIntOr
 
 // Only the process singleton crosses JNI. Rebinding recovers the service's current state.
 object AudioHost : Player.Listener {
+    internal var activity = WeakReference<ProbeActivity>(null)
+    external fun folderResult(files: Array<String>?, failed: Boolean)
+
+    fun chooseFolder(): Boolean = main.post {
+        runCatching {
+            val host = checkNotNull(activity.get())
+            host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER_REQUEST)
+        }.onFailure { folderResult(null, true) }
+    }
+
+    // A folder import can continue while the Activity is in the background.
+    fun openDocument(uri: String): Int = runCatching {
+        resolver?.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() ?: -1
+    }.getOrDefault(-1)
+
+    @Volatile private var resolver: android.content.ContentResolver? = null
     private val main = Handler(Looper.getMainLooper())
     private var binding: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -69,6 +107,7 @@ object AudioHost : Player.Listener {
     }
 
     fun attach(app: Context) {
+        resolver = app.applicationContext.contentResolver
         appContext = app.applicationContext
         check(connect())
         val token = SessionToken(app, ComponentName(app, ProbeService::class.java))
@@ -163,7 +202,6 @@ object AudioHost : Player.Listener {
     }
 
     private fun report(player: Player) {
-        // The service preloads the demo playlist before the first playback request.
         if (player.playbackState == Player.STATE_IDLE && !player.playWhenReady && player.playerError == null) return
         val item = player.currentMediaItem ?: return
         if (item.mediaId.startsWith(LOCAL_PREFIX) != localCatalog) return

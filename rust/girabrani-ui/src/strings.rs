@@ -8,8 +8,6 @@ pub struct Strings {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub music_source_hint: &'static str,
     pub choose_style: &'static str,
-    pub try_demo: &'static str,
-    pub demo_track: &'static str,
     pub show_welcome: &'static str,
     pub album_layout: [&'static str; 2],
     pub library_tools: &'static str,
@@ -92,6 +90,10 @@ pub struct Strings {
     pub local_tracks: &'static str,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub import_music: [&'static str; 4],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    pub choose_folder: &'static str,
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    pub no_audio: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub music_picker: [&'static str; 5],
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -174,7 +176,6 @@ pub struct Strings {
     pub done: &'static str,
     pub file_failed: &'static str,
     pub about: &'static str,
-    pub preview: &'static str,
     pub covers: &'static str,
     pub waveform: &'static str,
     pub wave_seek: &'static str,
@@ -307,7 +308,6 @@ pub struct Strings {
     pub reduce_motion: &'static str,
     pub album_list: &'static str,
     pub clear_plays: &'static str,
-    pub hide_demo: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub auto_lyrics: &'static str,
     pub center_lyrics: &'static str,
@@ -363,8 +363,6 @@ pub const IT: Strings = Strings {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     music_source_hint: "Apri i brani dal computer, scegli una cartella o importa una playlist M3U.",
     choose_style: "Il tuo stile",
-    try_demo: "Ascolta la demo",
-    demo_track: "Demo · %1$s",
     show_welcome: "Rivedi il benvenuto",
     min_duration: "Durata minima",
     visible_songs: "Brani visibili",
@@ -439,15 +437,19 @@ pub const IT: Strings = Strings {
     folders: "Cartelle",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     open_playlist: "Apri playlist M3U",
-    import_playlist: "Importa playlist M3U",
+    import_playlist: "Importa playlist M3U / M3U8",
     export_playlist: "Esporta playlist M3U8",
     playlist_skipped: "Brani fuori dalla raccolta o non disponibili · %1$d",
-    playlist_no_match: "Nessun brano della playlist è nella raccolta aperta. Usa Apri musica per caricare i file.",
-    open_music: "Apri musica",
+    playlist_no_match: "Brani della playlist non trovati. Aggiungi la cartella con i file audio e riprova.",
+    open_music: "Aggiungi musica",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    choose_folder: "Scegli cartella",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    no_audio: "Nessun file audio trovato. Prova un’altra cartella.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_music: [
         "Scegli file audio",
-        "Girabrani salva sul dispositivo una copia privata dei brani che scegli.",
+        "Girabrani cerca brani e playlist anche nelle sottocartelle e copia la musica sul dispositivo.",
         "Brani aggiunti · %1$d",
         "File saltati · %1$d",
     ],
@@ -548,7 +550,6 @@ pub const IT: Strings = Strings {
     done: "Operazione completata",
     file_failed: "Operazione non riuscita. Controlla il file e riprova.",
     about: "Informazioni su Girabrani",
-    preview: "Edizione di prova · 8 brani originali",
     covers: "Scegli copertina",
     waveform: "Forma d’onda",
     wave_seek: "Usa la forma d’onda del brano",
@@ -695,7 +696,6 @@ pub const IT: Strings = Strings {
     reduce_motion: "Riduci movimento",
     album_list: "Album in elenco",
     clear_plays: "Cancella cronologia e conteggi",
-    hide_demo: "Nascondi i brani demo",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     auto_lyrics: "Carica testi accanto al brano",
     center_lyrics: "Centra il testo",
@@ -726,8 +726,6 @@ pub const EN: Strings = Strings {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     music_source_hint: "Open songs from your computer, choose a folder or import an M3U playlist.",
     choose_style: "Your style",
-    try_demo: "Play the demo",
-    demo_track: "Demo · %1$s",
     show_welcome: "Show welcome screen",
     min_duration: "Minimum duration",
     visible_songs: "Visible songs",
@@ -802,15 +800,19 @@ pub const EN: Strings = Strings {
     folders: "Folders",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     open_playlist: "Open M3U playlist",
-    import_playlist: "Import M3U playlist",
+    import_playlist: "Import M3U / M3U8 playlist",
     export_playlist: "Export M3U8 playlist",
     playlist_skipped: "Unavailable songs or songs outside this collection · %1$d",
-    playlist_no_match: "This collection contains none of the songs in the playlist. Use Open music to load the files.",
-    open_music: "Open music",
+    playlist_no_match: "Playlist tracks not found. Add the folder containing the audio files and try again.",
+    open_music: "Add music",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    choose_folder: "Choose folder",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    no_audio: "No audio files found. Try another folder.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_music: [
         "Choose audio files",
-        "Girabrani saves a private copy of the songs you choose on this device.",
+        "Girabrani finds songs and playlists in subfolders too and copies the music to this device.",
         "Songs added · %1$d",
         "Files skipped · %1$d",
     ],
@@ -907,7 +909,6 @@ pub const EN: Strings = Strings {
     done: "Done",
     file_failed: "Operation failed. Check the file and try again.",
     about: "About Girabrani",
-    preview: "Preview edition · 8 original songs",
     covers: "Choose artwork",
     waveform: "Waveform",
     wave_seek: "Use the song’s waveform",
@@ -1054,7 +1055,6 @@ pub const EN: Strings = Strings {
     reduce_motion: "Reduce motion",
     album_list: "List albums",
     clear_plays: "Clear play history and counts",
-    hide_demo: "Hide demo tracks",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     auto_lyrics: "Load lyrics alongside songs",
     center_lyrics: "Center lyrics",
