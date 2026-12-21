@@ -198,10 +198,14 @@ pub(super) fn preview(state: &mut State, route: &str) {
             }
             return;
         }
-        "welcome" => {
+        "welcome" | "welcome-style" => {
             state.catalog = girabrani_library::Catalog::default();
             state.library_ready = true;
-            state.welcome = Some(crate::welcome::Step::Intro);
+            state.welcome = Some(if route == "welcome-style" {
+                crate::welcome::Step::Style
+            } else {
+                crate::welcome::Step::Intro
+            });
             return;
         }
         "motion-cover" => {

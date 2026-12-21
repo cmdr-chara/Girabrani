@@ -10,6 +10,7 @@ pub(super) use home::SHUFFLE;
 pub(super) mod metal;
 mod playback;
 mod search;
+pub(super) mod welcome;
 
 const BACK: Icon = Icon {
     name: "song-back",

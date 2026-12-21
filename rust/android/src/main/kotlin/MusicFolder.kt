@@ -5,7 +5,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 
-internal val FOLDER_REQUESTS = 0x5000..0x5fff
+// Match folder.rs and leave RuneActivity's document picker (0x5255) to Rune.
+internal val FOLDER_REQUESTS = 0x6000..0x6fff
 private val musicTypes = setOf("mp3", "m4a", "flac", "wav", "aac", "ogg", "oga", "opus", "m3u", "m3u8")
 
 // Return relative path / content URI pairs. Open one stream at a time during import.

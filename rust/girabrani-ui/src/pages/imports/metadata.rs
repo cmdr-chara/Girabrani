@@ -66,6 +66,7 @@ pub(super) fn save<'a>(dir: &Path, tracks: impl Iterator<Item = (usize, &'a Loca
     }
 }
 
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(super) fn load(dir: &Path, tracks: &mut [LocalTrack], missing: &mut Vec<usize>) {
     for (number, chunk) in tracks.chunks_mut(PAGE).enumerate() {
         let entries: Vec<Option<Tags>> = page(dir, number).get("tags-v1").unwrap_or_default();

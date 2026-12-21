@@ -1818,6 +1818,64 @@ mod tests {
     }
 
     #[test]
+    fn welcome_artwork_wraps_without_adding_songs_or_changing_playback() {
+        let mut rt = album_runtime(393., 852., 1.);
+        rt.update(|s, _| {
+            s.catalog = Catalog::default();
+            s.library_ready = true;
+            s.welcome = Some(welcome::Step::Intro);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "welcome-start");
+        for (index, style) in settings::STYLES.into_iter().enumerate() {
+            tap(&mut rt, &format!("welcome-style-{index}"));
+            assert!(rt.state.style == style);
+            tap(&mut rt, "welcome-forward");
+            assert_eq!(
+                rt.state.welcome_track,
+                Some((index + 2) % art::PREVIEW_COVERS)
+            );
+        }
+        tap(&mut rt, "welcome-previous");
+        assert_eq!(rt.state.welcome_track, Some(0));
+        tap(&mut rt, "welcome-next");
+        assert!(rt.find("welcome-folder").is_some());
+        tap(&mut rt, "welcome-back");
+        assert_eq!(rt.state.welcome_track, Some(0));
+        tap(&mut rt, "welcome-previous");
+        assert_eq!(rt.state.welcome_track, Some(art::PREVIEW_COVERS - 1));
+        tap(&mut rt, "welcome-skip");
+        assert!(rt.state.welcome_track.is_none());
+        assert!(rt.state.catalog.tracks().is_empty());
+        assert!(rt.state.queue.is_empty());
+        assert!(!rt.state.player.open);
+    }
+
+    #[test]
+    fn welcome_actions_remain_reachable_with_large_text() {
+        let mut rt = album_runtime(320., 640., 2.);
+        rt.update(|s, _| {
+            s.catalog = Catalog::default();
+            s.library_ready = true;
+            s.settings.language = 1;
+            s.welcome = Some(welcome::Step::Intro);
+        });
+        rt.frame(0.016);
+        for key in ["welcome-start", "welcome-next"] {
+            rt.update(|_, tx| tx.scroll_to_instant("welcome-scroll", 0., 5000.));
+            rt.frame(0.016);
+            let (_, y) = rt.find(key).unwrap();
+            assert!((56.0..640.).contains(&y), "{key} is at {y}");
+            let (_, header_y) = rt.find("welcome-skip").unwrap();
+            assert!((0.0..56.).contains(&header_y));
+            tap(&mut rt, key);
+            let (_, y) = rt.find("welcome-back").unwrap();
+            assert!((0.0..64.).contains(&y), "missing back button at {y}");
+        }
+        assert!(rt.find("pick-music").is_some());
+    }
+
+    #[test]
     fn welcome_offers_import_and_preserves_playback_on_replay() {
         use rune::TouchPhase;
 

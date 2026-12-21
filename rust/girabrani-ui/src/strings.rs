@@ -3,7 +3,11 @@ pub struct Strings {
     pub get_started: &'static str,
     pub skip: &'static str,
     pub continue_setup: &'static str,
+    pub setup_step: &'static str,
     pub style_hint: &'static str,
+    pub style_descriptions: [&'static str; 3],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    pub source_hints: [&'static str; 4],
     pub music_source: &'static str,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub music_source_hint: &'static str,
@@ -360,15 +364,32 @@ impl Strings {
 }
 
 pub const IT: Strings = Strings {
-    welcome: "La tua musica, anche offline.\nAlbum, playlist e testi a tempo.",
+    welcome: "I tuoi album, le tue playlist e i testi a tempo. Anche offline.",
     get_started: "Inizia",
     skip: "Salta",
     continue_setup: "Continua",
-    style_hint: "Scorri le copertine e prova i temi.",
-    music_source: "La tua musica",
+    setup_step: "Passaggio %1$d di 3",
+    style_hint: "Scorri le copertine e prova i tre stili.",
+    style_descriptions: [
+        "Trasparenze e riflessi",
+        "Forme e colori decisi",
+        "Linee pulite e più spazio",
+    ],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    source_hints: [
+        if cfg!(target_os = "android") {
+            "Ascolta i brani dalla cartella. Solo i file che non puoi collegare vengono copiati."
+        } else {
+            "Copia anche i brani delle sottocartelle."
+        },
+        "Salva una copia della musica in Girabrani.",
+        "Seleziona uno o più brani.",
+        "Abbina la playlist ai brani della libreria.",
+    ],
+    music_source: "Aggiungi musica",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     music_source_hint: "Apri i brani dal computer, scegli una cartella o importa una playlist M3U.",
-    choose_style: "Il tuo stile",
+    choose_style: "Scegli lo stile",
     show_welcome: "Rivedi il benvenuto",
     min_duration: "Durata minima",
     visible_songs: "Brani visibili",
@@ -743,15 +764,32 @@ pub const IT: Strings = Strings {
 };
 
 pub const EN: Strings = Strings {
-    welcome: "Your music, even offline.\nAlbums, playlists and synced lyrics.",
+    welcome: "Your albums, playlists and synced lyrics, even offline.",
     get_started: "Get started",
     skip: "Skip",
     continue_setup: "Continue",
-    style_hint: "Swipe through covers and try each theme.",
-    music_source: "Your music",
+    setup_step: "Step %1$d of 3",
+    style_hint: "Swipe the covers and try each style.",
+    style_descriptions: [
+        "Glass and reflections",
+        "Bold shapes and colors",
+        "Clean lines and more space",
+    ],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    source_hints: [
+        if cfg!(target_os = "android") {
+            "Play songs from their folder. Only files that can’t be linked are copied."
+        } else {
+            "Copy songs from this folder and its subfolders."
+        },
+        "Save a separate copy of your music in Girabrani.",
+        "Select one or more songs.",
+        "Match the playlist to songs in your library.",
+    ],
+    music_source: "Add music",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     music_source_hint: "Open songs from your computer, choose a folder or import an M3U playlist.",
-    choose_style: "Your style",
+    choose_style: "Choose your style",
     show_welcome: "Show welcome screen",
     min_duration: "Minimum duration",
     visible_songs: "Visible songs",

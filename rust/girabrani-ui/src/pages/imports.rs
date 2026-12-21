@@ -828,7 +828,11 @@ fn choose_files(tx: &mut Tx, title: &str, playlist: bool) {
     let options = if playlist {
         options.filter("M3U", &["m3u", "m3u8"])
     } else {
-        options.filter("Audio", EXTENSIONS)
+        let audio = options.filter("Audio", EXTENSIONS);
+        // Android's media provider can label the same WAV as audio/x-wav.
+        #[cfg(target_os = "android")]
+        let audio = audio.filter("WAV", &["audio/x-wav"]);
+        audio
     };
     tx.pick_files(options, move |s: &mut State, result, tx| {
         let files = match result {
@@ -992,56 +996,69 @@ fn transfer(job: &Job, l: Layout, t: &Strings) -> El {
     panel
 }
 
-pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
+#[cfg(target_os = "android")]
+const COPY_FOLDER: rune::Icon = rune::Icon {
+    name: "copy-music-folder",
+    view: 24.,
+    body: r#"<path d="M3 16V5a2 2 0 0 1 2-2h5l2 2h6m-9 4h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1ZM11 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub(crate) fn actions(s: &State, l: Layout, t: &Strings, onboarding: bool) -> El {
     if let Progress::Working(job, _) = &s.pages.import {
         return transfer(job, l, t);
     }
     let choose = t.import_music[0];
     let playlist = t.import_playlist;
-    let button = |key: &str, name: &str, icon| {
-        row()
-            .key(key)
-            .role("button")
-            .label(name)
-            .focusable(true)
-            .w_full()
-            .min_h(56.)
-            .px(18.)
-            .py(12.)
-            .gap(14.)
-            .center_y()
-            .radius(l.style.tokens(l.dark).group_radius)
-            .press_scale(0.98)
-            .press_scale_snap_reduced_motion(true)
-            .child(rune::icon(icon, 23.).color(l.accent))
-            .child(
-                l.preference_label(name, 17., 610., l.primary)
-                    .min_w(0.)
-                    .grow(1.),
-            )
+    let button = |key: &str, name: &str, icon: &'static rune::Icon, index: usize| {
+        let control = if onboarding {
+            let hint = t.source_hints[index];
+            l.welcome_source(name, hint, icon, index == 0)
+                .label(format!("{name}. {hint}"))
+        } else {
+            row()
+                .label(name)
+                .w_full()
+                .min_h(56.)
+                .px(18.)
+                .py(12.)
+                .gap(14.)
+                .center_y()
+                .radius(l.style.tokens(l.dark).group_radius)
+                .fill(if index == 0 {
+                    l.accent.alpha(0.16)
+                } else {
+                    l.surface()
+                })
+                .press_scale(0.98)
+                .press_scale_snap_reduced_motion(true)
+                .child(rune::icon(icon, 23.).color(l.accent))
+                .child(
+                    l.preference_label(name, 17., 610., l.primary)
+                        .min_w(0.)
+                        .grow(1.),
+                )
+        };
+        control.key(key).role("button").focusable(true)
     };
-    let body = col().w_full().gap(10.).child(
-        button("pick-folder", t.choose_folder, &FOLDER)
-            .fill(l.accent.alpha(0.16))
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                choose_folder(s, tx, cfg!(target_os = "android"))
-            }),
-    );
+    let body =
+        col()
+            .w_full()
+            .gap(10.)
+            .child(button("pick-folder", t.choose_folder, &FOLDER, 0).on_press(
+                |s: &mut State, tx: &mut Tx| choose_folder(s, tx, cfg!(target_os = "android")),
+            ));
     #[cfg(target_os = "android")]
     let body = body.child(
-        button("copy-folder", t.copy_folder, &FOLDER)
-            .fill(l.surface())
+        button("copy-folder", t.copy_folder, &COPY_FOLDER, 1)
             .on_press(|s: &mut State, tx: &mut Tx| choose_folder(s, tx, false)),
     );
     let mut body = body
         .child(
-            button("pick-music", choose, &library::NOTE)
-                .fill(l.surface())
+            button("pick-music", choose, &library::NOTE, 2)
                 .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
         )
         .child(
-            button("pick-playlist", playlist, &crate::player::LIST)
-                .fill(l.surface())
+            button("pick-playlist", playlist, &crate::player::LIST, 3)
                 .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, playlist, true)),
         );
     if let Some(message) = s.pages.import.message(t) {
@@ -1054,7 +1071,7 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let mut body = col()
         .w_full()
         .gap(12.)
-        .child(actions(s, l, t))
+        .child(actions(s, l, t, false))
         .child(note(t.import_music[1], l));
     if local_count() > 0 {
         body = body
@@ -1152,7 +1169,7 @@ mod tests {
         }
 
         let root = std::env::temp_dir().join(format!("girabrani-stop-{}", std::process::id()));
-        let mut prefs = Prefs::at(&root.join("prefs.json"));
+        let mut prefs = Prefs::at(root.join("prefs.json"));
         let mut progress = Progress::Idle;
         let job = progress.start(&mut Tx::default());
         let first = FileHandle::from_bytes("First.wav", girabrani_audio::study_wav(0));
@@ -1302,7 +1319,7 @@ mod tests {
     #[test]
     fn nested_playlists_resolve_relative_tracks_in_order_on_first_import_and_rescan() {
         let root = std::env::temp_dir().join(format!("girabrani-tree-{}", std::process::id()));
-        let mut prefs = Prefs::at(&root.join("prefs.json"));
+        let mut prefs = Prefs::at(root.join("prefs.json"));
         let files = vec![
             (
                 "Mix/Sera.M3U8".into(),
