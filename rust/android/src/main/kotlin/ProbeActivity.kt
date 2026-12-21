@@ -27,19 +27,21 @@ class ProbeActivity : RuneActivity() {
 
     @Deprecated("RuneActivity routes document results by request code")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode != FOLDER_REQUEST) {
+        if (requestCode !in FOLDER_REQUESTS) {
             super.onActivityResult(requestCode, resultCode, data)
             return
         }
+        // Refresh the timer before Rune resumes after a long picker session.
+        if (!AudioHost.folderActive(requestCode)) return
         val tree = data?.data
         if (resultCode != RESULT_OK || tree == null) {
-            AudioHost.folderResult(null, false)
+            AudioHost.folderResult(requestCode, null, false)
             return
         }
         val resolver = applicationContext.contentResolver
         Thread({
-            val files = runCatching { scanTree(resolver, tree) }.getOrNull()
-            AudioHost.folderResult(files, files == null)
+            val files = runCatching { scanTree(resolver, tree, requestCode) }.getOrNull()
+            AudioHost.folderResult(requestCode, files, files == null)
         }, "Girabrani folder scan").start()
     }
 
@@ -56,13 +58,14 @@ internal fun MediaItem.trackIndex() = mediaId.removePrefix(LOCAL_PREFIX).toIntOr
 // Only the process singleton crosses JNI. Rebinding recovers the service's current state.
 object AudioHost : Player.Listener {
     internal var activity = WeakReference<ProbeActivity>(null)
-    external fun folderResult(files: Array<String>?, failed: Boolean)
+    external fun folderResult(requestCode: Int, files: Array<String>?, failed: Boolean)
+    external fun folderActive(requestCode: Int): Boolean
 
-    fun chooseFolder(): Boolean = main.post {
+    fun chooseFolder(requestCode: Int): Boolean = main.post {
         runCatching {
             val host = checkNotNull(activity.get())
-            host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER_REQUEST)
-        }.onFailure { folderResult(null, true) }
+            host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), requestCode)
+        }.onFailure { folderResult(requestCode, null, true) }
     }
 
     // A folder import can continue while the Activity is in the background.

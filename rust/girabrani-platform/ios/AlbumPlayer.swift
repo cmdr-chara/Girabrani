@@ -2,20 +2,20 @@ import AVFoundation
 import UIKit
 import UniformTypeIdentifiers
 
-typealias FolderResult = @convention(c) (UnsafePointer<CChar>?, Bool) -> Void
+typealias FolderResult = @convention(c) (Int32, UnsafePointer<CChar>?, Bool) -> Void
 
 @_cdecl("girabrani_choose_folder")
-func chooseFolder(_ result: @escaping FolderResult) {
+func chooseFolder(_ id: Int32, _ result: @escaping FolderResult) {
     DispatchQueue.main.async {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
         guard let host = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController,
               host.presentedViewController == nil else {
-            result(nil, true)
+            result(id, nil, true)
             return
         }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
-        FolderPicker.shared.result = result
+        FolderPicker.shared.result = { path, failed in result(id, path, failed) }
         picker.delegate = FolderPicker.shared
         host.present(picker, animated: true)
     }
@@ -23,7 +23,7 @@ func chooseFolder(_ result: @escaping FolderResult) {
 
 private final class FolderPicker: NSObject, UIDocumentPickerDelegate {
     static let shared = FolderPicker()
-    var result: FolderResult?
+    var result: ((UnsafePointer<CChar>?, Bool) -> Void)?
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         result?(nil, false)

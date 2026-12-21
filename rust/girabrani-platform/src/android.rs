@@ -114,6 +114,14 @@ pub fn show_output_switcher() -> bool {
 }
 
 pub(super) fn host_action(method: &str) -> bool {
+    call_host(method, "()Z", &[])
+}
+
+pub(super) fn choose_folder(request: i32) -> bool {
+    call_host("chooseFolder", "(I)Z", &[JValue::Int(request)])
+}
+
+fn call_host(method: &str, signature: &str, args: &[JValue]) -> bool {
     let Some((vm, host)) = HOST.get() else {
         return false;
     };
@@ -121,7 +129,7 @@ pub(super) fn host_action(method: &str) -> bool {
         return false;
     };
     match env
-        .call_method(host.as_obj(), method, "()Z", &[])
+        .call_method(host.as_obj(), method, signature, args)
         .and_then(|v| v.z())
     {
         Ok(sent) => sent,

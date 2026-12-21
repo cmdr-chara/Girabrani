@@ -17,33 +17,66 @@ impl Document {
 }
 
 type Selection = io::Result<Option<Vec<Document>>>;
-type Callback = Box<dyn FnOnce(Selection) + Send>;
-static PENDING: Mutex<Option<Callback>> = Mutex::new(None);
-
-fn finish(result: Selection) {
-    let callback = PENDING.lock().unwrap().take();
-    if let Some(import) = callback {
-        import(result);
-    }
+struct Request {
+    id: i32,
+    active: Box<dyn Fn() -> bool + Send>,
+    import: Box<dyn FnOnce(Selection) + Send>,
 }
 
-pub fn choose(import: impl FnOnce(Selection) + Send + 'static) -> bool {
+static PENDING: Mutex<Option<Request>> = Mutex::new(None);
+
+fn take(id: i32) -> Option<Request> {
+    PENDING.lock().unwrap().take_if(|request| request.id == id)
+}
+
+pub fn cancel() {
+    PENDING.lock().unwrap().take();
+}
+
+pub fn choose(
+    active: impl Fn() -> bool + Send + 'static,
+    import: impl FnOnce(Selection) + Send + 'static,
+) -> bool {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // Reserve this range in ProbeActivity. A late result from an abandoned
+    // provider must never be delivered to a subsequent picker.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let id = 0x5000 + (NEXT.fetch_add(1, Ordering::Relaxed) % 0x1000) as i32;
     let mut slot = PENDING.lock().unwrap();
     if slot.is_some() {
         return false;
     }
-    *slot = Some(Box::new(import));
+    *slot = Some(Request {
+        id,
+        active: Box::new(active),
+        import: Box::new(import),
+    });
     drop(slot);
     #[cfg(target_os = "android")]
-    if !super::android::host_action("chooseFolder") {
-        PENDING.lock().unwrap().take();
+    if !super::android::choose_folder(id) {
+        take(id);
         return false;
     }
     #[cfg(target_os = "ios")]
     unsafe {
-        girabrani_choose_folder(ios_result);
+        girabrani_choose_folder(id, ios_result);
     }
     true
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_folderActive(
+    _env: jni::JNIEnv,
+    _host: jni::objects::JObject,
+    id: i32,
+) -> jni::sys::jboolean {
+    PENDING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|request| request.id == id && (request.active)())
+        .into()
 }
 
 #[cfg(target_os = "android")]
@@ -51,9 +84,13 @@ pub fn choose(import: impl FnOnce(Selection) + Send + 'static) -> bool {
 pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_folderResult(
     mut env: jni::JNIEnv,
     _host: jni::objects::JObject,
+    id: i32,
     files: jni::objects::JObjectArray,
     failed: jni::sys::jboolean,
 ) {
+    let Some(Request { import: finish, .. }) = take(id) else {
+        return;
+    };
     if failed != 0 {
         return finish(Err(io::ErrorKind::PermissionDenied.into()));
     }
@@ -82,11 +119,22 @@ pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_folderResult(
 
 #[cfg(target_os = "ios")]
 unsafe extern "C" {
-    fn girabrani_choose_folder(callback: extern "C" fn(*const std::ffi::c_char, bool));
+    fn girabrani_choose_folder(
+        id: i32,
+        callback: extern "C" fn(i32, *const std::ffi::c_char, bool),
+    );
 }
 
 #[cfg(target_os = "ios")]
-extern "C" fn ios_result(path: *const std::ffi::c_char, failed: bool) {
+extern "C" fn ios_result(id: i32, path: *const std::ffi::c_char, failed: bool) {
+    let Some(Request {
+        import: finish,
+        active,
+        ..
+    }) = take(id)
+    else {
+        return;
+    };
     if failed {
         return finish(Err(io::ErrorKind::PermissionDenied.into()));
     }
@@ -100,6 +148,9 @@ extern "C" fn ios_result(path: *const std::ffi::c_char, failed: bool) {
         let mut pending = vec![root.clone()];
         let mut files = Vec::new();
         while let Some(folder) = pending.pop() {
+            if !active() {
+                return Ok(None);
+            }
             for entry in folder.read_dir()? {
                 let entry = entry?;
                 let kind = entry.file_type()?;

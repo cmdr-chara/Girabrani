@@ -177,11 +177,14 @@ pub(super) fn preview(state: &mut State, route: &str) {
         _ => route,
     };
     let page = match route {
-        "welcome-import" => {
+        "welcome-import" | "welcome-copying" => {
             state.catalog = girabrani_library::Catalog::default();
             state.library_ready = true;
             state.welcome = Some(crate::welcome::Step::Music);
             state.prepare_page(Route::ImportMusic);
+            if route == "welcome-copying" {
+                crate::pages::imports::preview(&mut state.pages.import);
+            }
             return;
         }
         "welcome" => {

@@ -5,11 +5,16 @@ use girabrani_library::{Catalog, LocalTrack, local_count};
 use rune::{FileDialogOptions, FileHandle, prefs::Prefs};
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const MANIFEST: &str = "music-files-v1";
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "wav", "aac", "ogg", "oga", "opus"];
 type Batch = Vec<(LocalTrack, art::PreparedCover)>;
 
@@ -17,11 +22,120 @@ type Batch = Vec<(LocalTrack, art::PreparedCover)>;
 pub(crate) enum Progress {
     #[default]
     Idle,
-    Copying,
+    Working(Arc<Job>, Instant),
+    Stalled,
     Done(usize, usize, usize),
     NoMatch,
     Empty,
     Failed,
+}
+
+// The worker never holds this lock while talking to a document provider.
+// Taking the final commit and cancelling a job are mutually exclusive.
+pub(crate) struct Job(Mutex<Transfer>);
+
+struct Transfer {
+    updated: Instant,
+    current: usize,
+    total: usize,
+    name: String,
+    bytes: u64,
+    closed: bool,
+}
+
+impl Job {
+    fn new() -> Self {
+        Self(Mutex::new(Transfer {
+            updated: Instant::now(),
+            current: 0,
+            total: 0,
+            name: String::new(),
+            bytes: 0,
+            closed: false,
+        }))
+    }
+
+    fn file(&self, current: usize, total: usize, name: &str) -> io::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        if state.closed {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        state.current = current;
+        state.total = total;
+        state.name = name.to_owned();
+        state.bytes = 0;
+        state.updated = Instant::now();
+        Ok(())
+    }
+
+    fn advance(&self, bytes: usize) -> bool {
+        let mut state = self.0.lock().unwrap();
+        state.updated = Instant::now();
+        state.bytes += bytes as u64;
+        !state.closed
+    }
+
+    fn close(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        state.updated = Instant::now();
+        !std::mem::replace(&mut state.closed, true)
+    }
+}
+
+// A stalled read can return after the user has already started another import.
+// Keep all uncommitted files isolated until every source has been processed.
+struct Staging {
+    path: PathBuf,
+    library: PathBuf,
+    rollback: Vec<PathBuf>,
+}
+
+impl Staging {
+    fn new(library: PathBuf) -> io::Result<Self> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        fs::create_dir_all(&library)?;
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = library.with_file_name(format!(".music-import-{id}"));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path,
+                        library,
+                        rollback: Vec::new(),
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn commit(&mut self, prefs: &mut Prefs, names: &[String], start: usize) -> io::Result<()> {
+        for name in &names[start..] {
+            let staged = self.path.join(name);
+            if !staged.try_exists()? {
+                continue; // Already on disk from an interrupted older import.
+            }
+            let target = self.library.join(name);
+            fs::create_dir_all(target.parent().unwrap())?;
+            fs::rename(staged, &target)?;
+            self.rollback.push(target);
+        }
+        prefs.set(MANIFEST, names).map_err(io::Error::other)?;
+        self.rollback.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        for file in &self.rollback {
+            let _ = fs::remove_file(file);
+        }
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -71,7 +185,6 @@ fn read_library(prefs: &Prefs) -> io::Result<Batch> {
 }
 
 fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
-    use io::Read;
     let mut a = fs::File::open(a)?;
     let mut b = fs::File::open(b)?;
     let mut left = a.metadata()?.len();
@@ -101,23 +214,43 @@ struct Imported {
 }
 
 fn copy_track(
-    dir: &Path,
+    stage: &Staging,
+    job: &Job,
     relative: &Path,
     file: &FileHandle,
     index: usize,
     known: &HashMap<PathBuf, usize>,
     batch: &mut Batch,
 ) -> io::Result<usize> {
-    let temp = dir.join(".incoming");
+    let temp = stage.path.join(".incoming");
+    let mut input = file.reader()?;
     let mut out = fs::File::create(&temp)?;
-    io::copy(&mut file.reader()?, &mut out)?;
-    out.sync_all()?;
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let n = match input.read(&mut buffer) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if !job.advance(n) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buffer[..n])?;
+    }
     drop(out);
-    let mut target = dir.join(relative);
-    fs::create_dir_all(target.parent().unwrap())?;
+    let mut target = stage.library.join(relative);
+    let mut staged = stage.path.join(relative);
+    fs::create_dir_all(staged.parent().unwrap())?;
     let mut suffix = 2;
-    while target.try_exists()? {
-        if same_file(&temp, &target)? {
+    while staged.try_exists()? || target.try_exists()? {
+        let existing = if staged.try_exists()? {
+            &staged
+        } else {
+            &target
+        };
+        if same_file(&temp, existing)? {
             if let Some(&id) = known.get(&target) {
                 return Ok(id);
             }
@@ -127,14 +260,16 @@ fn copy_track(
         }
         let stem = relative.file_stem().unwrap().to_string_lossy();
         target.set_file_name(format!("{stem} ({suffix}).{}", file.extension().unwrap()));
+        staged.set_file_name(target.file_name().unwrap());
         suffix += 1;
     }
-    fs::rename(temp, &target)?;
-    let track = art::prepare_track(index, &target)
+    fs::rename(temp, &staged)?;
+    let mut track = art::prepare_track(index, &staged)
         .inspect_err(|_| {
-            let _ = fs::remove_file(&target);
+            let _ = fs::remove_file(&staged);
         })
         .map_err(io::Error::other)?;
+    track.0.path = target;
     batch.push(track);
     Ok(index)
 }
@@ -144,9 +279,9 @@ fn playlist_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u") || ext.eq_ignore_ascii_case("m3u8"))
 }
 
-fn import(prefs: &mut Prefs, start: usize, files: &Selection) -> io::Result<Imported> {
+fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::Result<Imported> {
     let dir = directory(prefs)?;
-    fs::create_dir_all(&dir)?;
+    let mut stage = Staging::new(dir.clone())?;
     let mut names = manifest(prefs)?;
     if names.len() != start {
         return Err(io::ErrorKind::InvalidData.into());
@@ -165,12 +300,12 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection) -> io::Result<Impo
             continue;
         }
         audio_files += 1;
+        job.file(audio_files, files.len(), file.name())?;
         if !relative.to_str().is_some_and(valid_name) {
             skipped += 1;
             continue;
         }
-        let result = copy_track(&dir, relative, file, names.len(), &known, &mut batch);
-        let _ = fs::remove_file(dir.join(".incoming"));
+        let result = copy_track(&stage, job, relative, file, names.len(), &known, &mut batch);
         match result {
             Ok(id) => {
                 paths.insert(relative.clone(), id);
@@ -191,11 +326,13 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection) -> io::Result<Impo
             Err(_) => skipped += 1,
         }
     }
-    if !batch.is_empty() && prefs.set(MANIFEST, &names).is_err() {
-        return Err(io::Error::other("could not save music library"));
-    }
     let mut lists = Vec::new();
-    for (relative, file) in files.iter().filter(|(path, _)| playlist_file(path)) {
+    for (i, (relative, file)) in files
+        .iter()
+        .filter(|(path, _)| playlist_file(path))
+        .enumerate()
+    {
+        job.file(audio_files + i + 1, files.len(), file.name())?;
         let name = relative.file_stem().unwrap_or_default().to_string_lossy();
         let result = file.reader().and_then(|input| {
             girabrani_library::m3u::import_paths(input, relative, &names, &paths)
@@ -213,6 +350,12 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection) -> io::Result<Impo
             }
             _ => skipped += 1,
         }
+    }
+    if !job.close() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if !batch.is_empty() {
+        stage.commit(prefs, &names, start)?;
     }
     Ok(Imported {
         batch,
@@ -356,14 +499,58 @@ impl State {
 
 impl Progress {
     pub(crate) fn busy(&self) -> bool {
-        matches!(self, Self::Copying)
+        matches!(self, Self::Working(..))
+    }
+
+    fn start(&mut self, tx: &mut Tx) -> Arc<Job> {
+        let job = Arc::new(Job::new());
+        *self = Self::Working(job.clone(), Instant::now());
+        tx.wake_after(PROGRESS_INTERVAL);
+        job
+    }
+
+    fn owns(&self, job: &Arc<Job>) -> bool {
+        matches!(self, Self::Working(active, _) if Arc::ptr_eq(active, job))
+    }
+
+    pub(crate) fn cancel(&mut self) -> bool {
+        if let Self::Working(job, _) = self
+            && job.close()
+        {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            girabrani_platform::folder::cancel();
+            *self = Self::Idle;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn poll(&mut self, tx: &mut Tx) -> bool {
+        let Self::Working(job, last) = self else {
+            return false;
+        };
+        let mut state = job.0.lock().unwrap();
+        if !state.closed && state.updated.elapsed() >= STALL_TIMEOUT {
+            state.closed = true;
+            drop(state);
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            girabrani_platform::folder::cancel();
+            *self = Self::Stalled;
+            return true;
+        }
+        tx.wake_after(PROGRESS_INTERVAL);
+        if state.updated > *last && last.elapsed() >= PROGRESS_INTERVAL {
+            *last = Instant::now();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn message(&self, t: &Strings) -> Option<String> {
         match *self {
             Self::Empty => Some(t.no_audio.into()),
             Self::NoMatch => Some(t.playlist_no_match.into()),
-            Self::Copying => Some(t.loading.into()),
+            Self::Stalled => Some(t.import_status[3].into()),
             Self::Done(n, lists, missed) => {
                 let mut message = t.import_music[2].replace("%1$d", &n.to_string());
                 if lists > 0 {
@@ -381,13 +568,17 @@ impl Progress {
     }
 }
 
-fn run_import(handle: rune::AppHandle<State>, files: Selection) {
+fn run_import(handle: rune::AppHandle<State>, files: Selection, job: Arc<Job>) {
     let start = local_count();
     let mut prefs = Prefs::open("dev.cmdrchara.girabrani");
-    let result = import(&mut prefs, start, &files);
-    handle.update(move |s, tx| match result {
-        Ok(imported) => s.finish_import(start, imported, tx),
-        Err(_) => s.pages.import = Progress::Failed,
+    let result = import(&mut prefs, start, &files, &job);
+    handle.update(move |s, tx| {
+        if s.pages.import.owns(&job) {
+            match result {
+                Ok(imported) => s.finish_import(start, imported, tx),
+                Err(_) => s.pages.import = Progress::Failed,
+            }
+        }
     });
 }
 
@@ -408,7 +599,7 @@ fn choose_files(tx: &mut Tx, title: &str, playlist: bool) {
     } else {
         options.filter("Audio", EXTENSIONS)
     };
-    tx.pick_files(options, move |s: &mut State, result, _| {
+    tx.pick_files(options, move |s: &mut State, result, tx| {
         let files = match result {
             Ok(None) => return,
             Ok(Some(files)) => files,
@@ -423,8 +614,8 @@ fn choose_files(tx: &mut Tx, title: &str, playlist: bool) {
         let Some(handle) = s.handle.clone() else {
             return;
         };
-        s.pages.import = Progress::Copying;
-        std::thread::spawn(move || run_import(handle, selection(files)));
+        let job = s.pages.import.start(tx);
+        std::thread::spawn(move || run_import(handle, selection(files), job));
     });
 }
 
@@ -439,37 +630,46 @@ impl rune::FileHandleProvider for FolderDocument {
 struct FolderDocument(girabrani_platform::folder::Document);
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn choose_folder(s: &mut State, _: &mut Tx) {
+fn choose_folder(s: &mut State, tx: &mut Tx) {
     if s.pages.import.busy() {
         return;
     }
     let Some(handle) = s.handle.clone() else {
         return;
     };
-    s.pages.import = Progress::Copying;
-    let started = girabrani_platform::folder::choose(move |result| match result {
-        Ok(Some(mut documents)) => {
-            documents.sort_by(|a, b| a.relative.cmp(&b.relative));
-            let files = documents
-                .into_iter()
-                .filter_map(|doc| {
-                    let path = doc.relative.clone();
-                    if !valid_name(path.to_str()?) && !playlist_file(&path) {
-                        return None;
+    let job = s.pages.import.start(tx);
+    let scan = job.clone();
+    let started = girabrani_platform::folder::choose(
+        move || scan.advance(0),
+        move |result| match result {
+            Ok(Some(mut documents)) => {
+                documents.sort_by(|a, b| a.relative.cmp(&b.relative));
+                let files = documents
+                    .into_iter()
+                    .filter_map(|doc| {
+                        let path = doc.relative.clone();
+                        if !valid_name(path.to_str()?) && !playlist_file(&path) {
+                            return None;
+                        }
+                        let name = path.file_name()?.to_str()?.to_owned();
+                        Some((path, FileHandle::from_provider(name, FolderDocument(doc))))
+                    })
+                    .collect();
+                run_import(handle, files, job);
+            }
+            other => {
+                handle.update(move |s, _| {
+                    if s.pages.import.owns(&job) {
+                        s.pages.import = if other.is_err() {
+                            Progress::Failed
+                        } else {
+                            Progress::Idle
+                        };
                     }
-                    let name = path.file_name()?.to_str()?.to_owned();
-                    Some((path, FileHandle::from_provider(name, FolderDocument(doc))))
-                })
-                .collect();
-            run_import(handle, files);
-        }
-        Ok(None) => {
-            handle.update(|s, _| s.pages.import = Progress::Idle);
-        }
-        Err(_) => {
-            handle.update(|s, _| s.pages.import = Progress::Failed);
-        }
-    });
+                });
+            }
+        },
+    );
     if !started {
         s.pages.import = Progress::Failed;
     }
@@ -491,8 +691,74 @@ pub(crate) fn link(l: Layout, t: &Strings) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::ImportMusic, tx))
 }
 
+fn transfer(job: &Job, l: Layout, t: &Strings) -> El {
+    let state = job.0.lock().unwrap();
+    let [scanning, template, cancel, _, saving] = t.import_status;
+    let title = if state.closed {
+        saving.to_owned()
+    } else if state.total == 0 {
+        scanning.to_owned()
+    } else {
+        template
+            .replace("%1$d", &state.current.to_string())
+            .replace("%2$d", &state.total.to_string())
+    };
+    let mut panel = col()
+        .key("import-progress")
+        .w_full()
+        .gap(10.)
+        .px(16.)
+        .py(16.)
+        .radius(l.style.tokens(l.dark).group_radius)
+        .fill(l.surface())
+        .child(l.preference_label(&title, 17., 640., l.primary));
+    if state.total > 0 && !state.closed {
+        let size = format!("{:.1} MB", state.bytes as f64 / 1_000_000.);
+        panel = panel
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.)
+                    .center_y()
+                    .child(
+                        crate::label(&state.name, 14. * l.scale, 480., l.secondary)
+                            .truncate()
+                            .min_w(0.)
+                            .grow(1.),
+                    )
+                    .child(crate::label(&size, 14. * l.scale, 480., l.secondary)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .h(5.)
+                    .radius(3.)
+                    .fill(l.accent.alpha(0.16))
+                    .child(
+                        el().h_full()
+                            .radius(3.)
+                            .fill(l.accent)
+                            .grow((state.current - 1) as f32),
+                    )
+                    .child(el().grow((state.total - state.current + 1) as f32)),
+            );
+    }
+    if !state.closed {
+        panel = panel.child(
+            crate::settings::button("cancel-import", cancel, l, rune::Align::Center)
+                .fill(l.accent.alpha(0.14))
+                .on_press(|s: &mut State, _: &mut Tx| {
+                    s.pages.import.cancel();
+                }),
+        );
+    }
+    panel
+}
+
 pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
-    let busy = s.pages.import.busy();
+    if let Progress::Working(job, _) = &s.pages.import {
+        return transfer(job, l, t);
+    }
     let choose = t.import_music[0];
     let playlist = t.import_playlist;
     let button = |key: &str, name: &str, icon| {
@@ -501,7 +767,6 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
             .role("button")
             .label(name)
             .focusable(true)
-            .disabled(busy)
             .w_full()
             .min_h(56.)
             .px(18.)
@@ -556,9 +821,60 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     body
 }
 
+#[cfg(feature = "capture")]
+pub(crate) fn preview(progress: &mut Progress) {
+    let job = progress.start(&mut Tx::default());
+    job.file(37, 92, "Registrazione dal vivo.flac").unwrap();
+    job.advance(12_700_000);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_scan_releases_the_picker_and_ignores_late_progress() {
+        let mut progress = Progress::Idle;
+        let mut tx = Tx::default();
+        let job = progress.start(&mut tx);
+        job.0.lock().unwrap().updated -= STALL_TIMEOUT;
+        assert!(progress.poll(&mut tx));
+        assert!(matches!(progress, Progress::Stalled));
+        let retry = progress.start(&mut tx);
+        assert!(!job.advance(1024));
+        assert!(progress.owns(&retry));
+        assert!(progress.cancel());
+        assert!(!progress.busy());
+    }
+
+    #[test]
+    fn cancel_during_provider_read_discards_staged_audio_and_allows_retry() {
+        struct StopOnOpen(Arc<Job>);
+        impl rune::FileHandleProvider for StopOnOpen {
+            fn reader(&self) -> io::Result<Box<dyn Read + Send>> {
+                self.0.close();
+                Ok(Box::new(io::Cursor::new(vec![1, 2, 3])))
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("girabrani-stop-{}", std::process::id()));
+        let mut prefs = Prefs::at(&root.join("prefs.json"));
+        let mut progress = Progress::Idle;
+        let job = progress.start(&mut Tx::default());
+        let first = FileHandle::from_bytes("First.wav", girabrani_audio::study_wav(0));
+        let stop = FileHandle::from_provider("Stop.wav", StopOnOpen(job.clone()));
+        let mut files = selection(vec![first, stop]);
+        assert!(import(&mut prefs, 0, &files, &job).is_err());
+        assert!(!root.join("Music/First.wav").exists());
+        assert!(manifest(&prefs).unwrap().is_empty());
+        files.pop();
+        let next = progress.start(&mut Tx::default());
+        assert!(!progress.owns(&job));
+        assert_eq!(import(&mut prefs, 0, &files, &next).unwrap().batch.len(), 1);
+        assert!(!progress.cancel());
+        assert_eq!(manifest(&prefs).unwrap(), ["First.wav"]);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn nested_playlists_resolve_relative_tracks_in_order_on_first_import_and_rescan() {
@@ -589,7 +905,7 @@ mod tests {
             ),
         ];
         for start in [0, 2] {
-            let result = import(&mut prefs, start, &files).unwrap();
+            let result = import(&mut prefs, start, &files, &Job::new()).unwrap();
             assert_eq!(result.batch.len(), 2 - start);
             assert_eq!(result.lists[0].name, "Sera");
             assert_eq!(result.lists[0].tracks, [1, 0]);
@@ -613,14 +929,20 @@ mod tests {
             FileHandle::from_bytes("bad.wav", vec![1, 2]),
             wav("Notte.wav", 1),
         ]);
-        let batch = import(&mut prefs, 0, &files).unwrap().batch;
+        let batch = import(&mut prefs, 0, &files, &Job::new()).unwrap().batch;
         assert_eq!(batch.len(), 2);
         assert_eq!(batch[0].0.title, "Notte");
         assert!(!valid_name("../outside.wav"));
         assert!(!root.join("Music/bad.wav").exists());
-        assert!(import(&mut prefs, 0, &files).is_err());
+        assert!(import(&mut prefs, 0, &files, &Job::new()).is_err());
         let more = selection((0..8).map(|i| wav(&format!("Track {i}.wav"), i)).collect());
-        assert_eq!(import(&mut prefs, 2, &more).unwrap().batch.len(), 8);
+        assert_eq!(
+            import(&mut prefs, 2, &more, &Job::new())
+                .unwrap()
+                .batch
+                .len(),
+            8
+        );
         let restored = read_library(&Prefs::at(&path)).unwrap();
         assert_eq!(restored.len(), 10);
         assert_eq!(restored[1].0.title, "Notte (2)");
