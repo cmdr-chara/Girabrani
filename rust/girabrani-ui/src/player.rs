@@ -10,7 +10,7 @@ mod actions;
 pub(super) use actions::utilities;
 pub(super) mod motion;
 mod visuals;
-pub(super) use visuals::preview_record;
+pub(super) use visuals::{blank_record, preview_record};
 
 const ART_GAP: f32 = 16.0;
 
@@ -632,6 +632,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             style: s.style,
             background: Color::BLACK,
             player_glass: false,
+            glass: false,
             metal: false,
             dark: true,
             scale: 1.,

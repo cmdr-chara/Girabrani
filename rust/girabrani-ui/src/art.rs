@@ -590,10 +590,15 @@ fn decode(bytes: &[u8]) -> Pixels {
 }
 
 // These sleeves are just artwork. They never add tracks to the local catalog.
-const WELCOME_ART: [&[u8]; 3] = [
+const WELCOME_ART: [&[u8]; TRACKS] = [
     include_bytes!("../assets/apertura.png"),
     include_bytes!("../assets/blue-hour.png"),
+    include_bytes!("../assets/cenere.png"),
     include_bytes!("../assets/dune.png"),
+    include_bytes!("../assets/estate.png"),
+    include_bytes!("../assets/faro.png"),
+    include_bytes!("../assets/glass-harbor.png"),
+    include_bytes!("../assets/halo.png"),
 ];
 pub(super) const PREVIEW_COVERS: usize = WELCOME_ART.len();
 
@@ -602,6 +607,13 @@ pub(super) fn welcome_cover(index: usize) -> &'static Pixels {
     ART[index].get_or_init(|| decode(WELCOME_ART[index]))
 }
 
+pub(super) fn welcome_palette(index: usize) -> Artwork {
+    static COLORS: [OnceLock<Artwork>; PREVIEW_COVERS] =
+        [const { OnceLock::new() }; PREVIEW_COVERS];
+    *COLORS[index].get_or_init(|| extract(welcome_cover(index)))
+}
+
+#[cfg(not(any(test, feature = "capture")))]
 pub fn vinyl() -> &'static Pixels {
     static ICON: OnceLock<Pixels> = OnceLock::new();
     ICON.get_or_init(|| decode(include_bytes!("../../../docs/images/vinyl.png")))
@@ -722,17 +734,9 @@ pub fn large(index: usize) -> &'static Pixels {
     }
     #[cfg(any(test, feature = "capture"))]
     {
-        const COVERS: [&[u8]; TRACKS] = [
-            include_bytes!("../assets/apertura.png"),
-            include_bytes!("../assets/blue-hour.png"),
-            include_bytes!("../assets/cenere.png"),
-            include_bytes!("../assets/dune.png"),
-            include_bytes!("../assets/estate.png"),
-            include_bytes!("../assets/faro.png"),
-            include_bytes!("../assets/glass-harbor.png"),
-            include_bytes!("../assets/halo.png"),
-        ];
-        original(index).full.get_or_init(|| decode(COVERS[index]))
+        original(index)
+            .full
+            .get_or_init(|| decode(WELCOME_ART[index]))
     }
     #[cfg(not(any(test, feature = "capture")))]
     original(index).full.get().unwrap_or_else(|| vinyl())

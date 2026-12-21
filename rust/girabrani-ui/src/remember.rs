@@ -135,6 +135,7 @@ mod tests {
 
     #[test]
     fn an_offline_file_keeps_its_place_and_details() {
+        let path = std::path::absolute("gone/a.mp3").unwrap();
         let details = (
             Some("Sera".into()),
             None,
@@ -144,13 +145,18 @@ mod tests {
             (None, Some(3)),
         );
         let saved: Entry = (
-            ("/gone/a.mp3".into(), "Aria".into(), "Luce".into(), 9000),
+            (
+                path.to_string_lossy().into_owned(),
+                "Aria".into(),
+                "Luce".into(),
+                9000,
+            ),
             details,
         );
         let track = offline(&saved);
         assert_eq!(entry(&track), saved);
         assert_eq!(track.album.as_deref(), Some("Sera"));
-        assert_eq!(track.path, PathBuf::from("/gone/a.mp3"));
+        assert_eq!(track.path, path);
         assert_eq!(
             (&*track.title, &*track.artist, track.duration_ms),
             ("Aria", "Luce", 9000)

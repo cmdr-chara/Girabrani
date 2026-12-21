@@ -190,28 +190,43 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
         grow,
         engaged.then(|| (ms as f32 / duration as f32).min(1.)),
     );
-    if reduced || !playing || grow < 1. || s.pages.current().is_some() {
+    let spin = if reduced || !playing || grow < 1. || s.pages.current().is_some() {
         *held = None;
-        return turntable(side, disc(id, side, grow, phase, lag, None, label), arm);
-    }
-    let spin = match held.take() {
-        Some(spin) if spin.follows(ms, speed) => spin,
-        _ => Spin::new(ms, speed),
+        None
+    } else {
+        let spin = match held.take() {
+            Some(spin) if spin.follows(ms, speed) => spin,
+            _ => Spin::new(ms, speed),
+        };
+        spin.sheen.set(sheen_angle(phase));
+        Some(held.insert(spin))
     };
-    spin.sheen.set(sheen_angle(phase));
-    let record = disc(id, side, grow, phase, lag, Some(held.insert(spin)), label);
-    turntable(side, record, arm)
-}
-
-/// The arm stays put while one record is swapped for the next.
-fn turntable(side: f32, record: El, arm: El) -> El {
+    let colors = art::palette(id).vinyl_colors();
+    // The arm stays put while one record is swapped for the next.
+    let record =
+        disc(colors, side, grow, phase, lag, spin.as_deref(), label).key(format!("record-{id}"));
     el().size(side, side).key("vinyl").child(record).child(arm)
 }
 
-pub(crate) fn preview_record(id: usize, side: f32) -> El {
-    let label = el().size(side * 0.35, side * 0.35).pixels(art::sleeve(id));
+/// The onboarding turntable has its own needle. Spin the label when it drops.
+pub(crate) fn preview_record(id: usize, side: f32, playing: bool) -> El {
+    let colors = art::palette(id).vinyl_colors();
+    let label = el().size(side * 0.35, side * 0.35).pixels(art::large(id));
+    let label = if playing {
+        label.looping(rune::LoopSpec::rotation(1.8))
+    } else {
+        label
+    };
     el().size(side, side)
-        .child(disc(id, side, 1., 0., 0., None, label))
+        .child(disc(colors, side, 1., 0., 0., None, label))
+}
+
+/// Black vinyl, before it has any artwork to take its color from.
+pub(crate) fn blank_record(side: f32) -> El {
+    let colors = [0x34363f, 0x9a9dab, 0x15161a];
+    let label = el().size(side * 0.35, side * 0.35);
+    el().size(side, side)
+        .child(disc(colors, side, 1., 0., 0., None, label))
 }
 
 /// `played` is the fraction of the track under the needle, or `None` with the arm parked.
@@ -253,7 +268,7 @@ fn tonearm(side: f32, grow: f32, played: Option<f32>) -> El {
 }
 
 fn disc(
-    id: usize,
+    colors: [u32; 3],
     side: f32,
     grow: f32,
     phase: f32,
@@ -261,7 +276,7 @@ fn disc(
     spin: Option<&Spin>,
     artwork: El,
 ) -> El {
-    let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
+    let [vivid, light, dominant] = colors.map(Color::srgb);
     let radius = side * 0.5;
     let ink = dominant.mix(vivid, 0.6);
     let highlight = light.mix(Color::WHITE, 0.28);
@@ -332,7 +347,6 @@ fn disc(
         .radius(label * (0.2 + 0.3 * grow))
         .border(1., Color::BLACK.alpha(0.30));
     el().size(side, side)
-        .key(format!("record-{id}"))
         .absolute(0., 0.)
         .transition(rune::Transition::scale(0.9))
         .center()

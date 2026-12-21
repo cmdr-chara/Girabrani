@@ -729,6 +729,15 @@ impl State {
 }
 
 impl Progress {
+    /// Files finished and files found, once the scan has counted them.
+    pub(crate) fn copied(&self) -> Option<(usize, usize)> {
+        let Self::Working(job, _) = self else {
+            return None;
+        };
+        let state = job.0.lock().unwrap();
+        (state.total > 0).then(|| (state.current.saturating_sub(1), state.total))
+    }
+
     pub(crate) fn busy(&self) -> bool {
         matches!(self, Self::Working(..))
     }
@@ -924,12 +933,13 @@ fn choose_folder(s: &mut State, tx: &mut Tx, _link: bool) {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn link(l: Layout, t: &Strings) -> El {
-    l.library_link(&FOLDER, t.open_music, None)
+    let item = row()
         .key("open-music")
         .role("button")
         .focusable(true)
         .label(t.open_music)
-        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::ImportMusic, tx))
+        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::ImportMusic, tx));
+    l.library_actions(vec![(&FOLDER, t.open_music, item)])
 }
 
 fn transfer(job: &Job, l: Layout, t: &Strings) -> El {
@@ -1003,16 +1013,18 @@ const COPY_FOLDER: rune::Icon = rune::Icon {
     body: r#"<path d="M3 16V5a2 2 0 0 1 2-2h5l2 2h6m-9 4h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1ZM11 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub(crate) fn actions(s: &State, l: Layout, t: &Strings, onboarding: bool) -> El {
+pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32>) -> El {
     if let Progress::Working(job, _) = &s.pages.import {
         return transfer(job, l, t);
     }
     let choose = t.import_music[0];
     let playlist = t.import_playlist;
+    let tiled = setup_width.is_some_and(|width| width >= 264. * l.scale);
     let button = |key: &str, name: &str, icon: &'static rune::Icon, index: usize| {
-        let control = if onboarding {
+        let control = if setup_width.is_some() {
             let hint = t.source_hints[index];
-            l.welcome_source(name, hint, icon, index == 0)
+            let tile = tiled && index >= 2;
+            l.welcome_source(name, hint, icon, index == 0, tile)
                 .label(format!("{name}. {hint}"))
         } else {
             row()
@@ -1023,7 +1035,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, onboarding: bool) -> El
                 .py(12.)
                 .gap(14.)
                 .center_y()
-                .radius(l.style.tokens(l.dark).group_radius)
+                .radius(l.tokens().group_radius)
                 .fill(if index == 0 {
                     l.accent.alpha(0.16)
                 } else {
@@ -1040,27 +1052,34 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, onboarding: bool) -> El
         };
         control.key(key).role("button").focusable(true)
     };
-    let body =
-        col()
-            .w_full()
-            .gap(10.)
-            .child(button("pick-folder", t.choose_folder, &FOLDER, 0).on_press(
-                |s: &mut State, tx: &mut Tx| choose_folder(s, tx, cfg!(target_os = "android")),
-            ));
+    let pair = || if tiled { row() } else { col() }.w_full().gap(10.);
+    let folder = button("pick-folder", t.choose_folder, &FOLDER, 0)
+        .on_press(|s: &mut State, tx: &mut Tx| choose_folder(s, tx, cfg!(target_os = "android")));
     #[cfg(target_os = "android")]
-    let body = body.child(
+    let folder = col().w_full().gap(10.).child(folder).child(
         button("copy-folder", t.copy_folder, &COPY_FOLDER, 1)
             .on_press(|s: &mut State, tx: &mut Tx| choose_folder(s, tx, false)),
     );
-    let mut body = body
+    let files = pair()
         .child(
-            button("pick-music", choose, &library::NOTE, 2)
-                .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
+            button(
+                "pick-music",
+                if tiled { t.audio_files } else { choose },
+                &library::NOTE,
+                2,
+            )
+            .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
         )
         .child(
-            button("pick-playlist", playlist, &crate::player::LIST, 3)
-                .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, playlist, true)),
+            button(
+                "pick-playlist",
+                if tiled { t.playlist_file } else { playlist },
+                &crate::player::LIST,
+                3,
+            )
+            .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, playlist, true)),
         );
+    let mut body = col().w_full().gap(10.).child(folder).child(files);
     if let Some(message) = s.pages.import.message(t) {
         body = body.child(note(&message, l).key("result"));
     }
@@ -1071,7 +1090,7 @@ pub(super) fn page(s: &State, l: Layout, t: &'static Strings, width: f32) -> El 
     let mut body = col()
         .w_full()
         .gap(12.)
-        .child(actions(s, l, t, false))
+        .child(actions(s, l, t, None))
         .child(note(t.import_music[1], l));
     if local_count() > 0 {
         body = body
@@ -1140,6 +1159,38 @@ mod tests {
             assert!(rt.state.tab == crate::Tab::Home);
             assert_eq!(rt.state.pages.current(), destination);
             assert!(!rt.state.player.open);
+        }
+    }
+
+    #[test]
+    fn needle_plays_the_import_then_opens_the_player() {
+        use crate::tests::{album_runtime, tap};
+        for key in ["import-play", "needle"] {
+            let mut rt = album_runtime(393., 852., 1.);
+            rt.state.output = Some(crate::Output::new(Arc::new(|_, _, _| {})));
+            rt.update(|s, _| {
+                s.pages.import = Progress::Ready(Summary {
+                    first: 2,
+                    added: 3,
+                    lists: 0,
+                    skipped: 0,
+                });
+            });
+            rt.frame(0.016);
+            tap(&mut rt, key);
+            assert_eq!(rt.state.queue, [2, 3, 4]);
+            assert_eq!(rt.state.selected, 2);
+            let due = rt.state.needle.expect("the needle is landing");
+            assert!(matches!(rt.state.pages.import, Progress::Ready(_)));
+            rt.update(move |s, tx| {
+                assert!(!crate::welcome::poll(s, due - 0.1, tx));
+                assert!(!s.player.open);
+                assert!(crate::welcome::poll(s, due, tx));
+            });
+            rt.frame(0.016);
+            assert!(matches!(rt.state.pages.import, Progress::Idle));
+            assert!(rt.state.needle.is_none() && rt.state.player.open);
+            assert_eq!(rt.state.selected, 2);
         }
     }
 

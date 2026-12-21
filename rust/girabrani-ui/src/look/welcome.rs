@@ -1,7 +1,8 @@
-//! First-run visuals. The opening turntable uses the Girabrani launcher artwork.
-use super::{Color, El, Icon, Layout, Style, col, el, icon, row};
-use crate::{art, library};
-use std::f32::consts::{FRAC_PI_2, PI};
+//! First-run visuals, shared by the welcome flow and the empty library.
+use super::{Color, El, Icon, Layout, Style, TextStyle, col, el, icon, row};
+use crate::{controls, library, player};
+use rune::{Beat, Sequence};
+use std::f32::consts::PI;
 
 const NEXT: Icon = Icon {
     name: "welcome-arrow",
@@ -9,196 +10,162 @@ const NEXT: Icon = Icon {
     body: r#"<path d="M4 12h16M13 5l7 7-7 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" fill="none"/>"#,
 };
 
-pub(crate) fn opening_paint() -> El {
+const MARK: Icon = Icon {
+    name: "girabrani-record",
+    view: 28.,
+    body: r#"<path fill="currentColor" fill-rule="evenodd" d="M2.4 20a13 13 0 1 1 24.5-5C18 13 11 15 2.4 20ZM14 9.5a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 1 0 0-3.6ZM4 22c8-4 15-6.5 22.4-4.5A13 13 0 0 1 4 22Z"/>"#,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Cream,
+    Accent,
+    #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+    Ink,
+}
+
+/// One id per sleeve, so each cover travels between the screens that show it.
+pub(crate) fn sleeve_id(index: usize) -> String {
+    format!("welcome-sleeve-{index}")
+}
+
+pub(crate) fn wordmark(scale: f32, width: f32) -> El {
+    let size = (13. * scale.sqrt()).min(width * 0.045);
+    row()
+        .gap(8.)
+        .center_y()
+        .label("Girabrani")
+        .child(icon(&MARK, 31.).color(Color::WHITE))
+        .child(Layout::panel_text(
+            "GIRABRANI",
+            TextStyle::new(size, 780.).tracking(size * 0.09),
+            Color::WHITE,
+        ))
+}
+
+pub(crate) fn headline(title: &str, size: f32, ink: Color) -> El {
+    let font = TextStyle::new(size, 790.)
+        .tracking(-size * 0.055)
+        .lh(size * 0.98);
+    Layout::panel_text(title, font, ink)
+        .w_full()
+        .wrap_anywhere()
+}
+
+fn light(origin: [f32; 2], radius: [f32; 2], color: Color, strength: f32) -> El {
+    el().absolute(0., 0.).w_full().h_full().radial_gradient(
+        origin,
+        radius,
+        [
+            (0., color.alpha(strength)),
+            (0.44, color.alpha(strength * 0.64)),
+            (0.78, color.alpha(strength * 0.13)),
+            (1., color.alpha(0.)),
+        ],
+    )
+}
+
+/// The room takes its light from the sleeve in front.
+pub(crate) fn stage_paint(artwork: girabrani_themes::Artwork, base: Color, center: f32) -> El {
+    let [vivid, bright, dominant] = artwork.vinyl_colors().map(Color::srgb);
     el().absolute(0., 0.)
         .w_full()
         .h_full()
-        .linear_gradient(
-            PI,
-            [
-                (0., Color::srgb(0xb72a13)),
-                (0.25, Color::srgb(0xff431b)),
-                (0.48, Color::srgb(0xff5523)),
-                (0.73, Color::srgb(0x501412)),
-                (1., Color::srgb(0x200d12)),
-            ],
-        )
         .inert()
-}
-
-fn disc(size: f32) -> El {
-    let center = size * 0.5;
-    let charcoal = Color::srgb(0x121015);
-    let shine = Color::srgb(0xffe6d1);
-    let white = Color::WHITE;
-    let black = Color::BLACK;
-    let ring = |d: f32| {
-        el().size(d, d)
-            .radius(d / 2.)
-            .absolute(center - d / 2., center - d / 2.)
-    };
-    let mut surface = ring(size)
-        .shadow(size * 0.05, size * 0.075, black.alpha(0.52))
-        .fill(charcoal)
-        .border_gradient(1.6, white.alpha(0.56), black.alpha(0.9))
-        .child(ring(size * 0.98).conic_gradient(
-            [0.5, 0.5],
-            -0.8,
-            [
-                (0., shine.alpha(0.44)),
-                (0.036, white.alpha(0.18)),
-                (0.08, black.alpha(0.25)),
-                (0.19, black.alpha(0.62)),
-                (0.29, white.alpha(0.07)),
-                (0.36, black.alpha(0.52)),
-                (0.46, shine.alpha(0.16)),
-                (0.5, shine.alpha(0.39)),
-                (0.535, white.alpha(0.1)),
-                (0.66, black.alpha(0.6)),
-                (0.78, white.alpha(0.10)),
-                (0.9, black.alpha(0.4)),
-                (0.96, white.alpha(0.14)),
-                (1., shine.alpha(0.44)),
-            ],
-        ));
-    // Wider gaps between bands catch the reflection of the stylus.
-    for i in 0..36 {
-        let d = size * (0.422 + i as f32 * 0.0154);
-        let ink = if i % 9 == 0 {
-            white.alpha(0.26)
-        } else {
-            white.alpha(0.082)
-        };
-        surface = surface.child(ring(d).border(0.7, ink));
-    }
-    let label = size * 0.365;
-    surface
+        .fill(base.mix(dominant.mix(vivid, 0.4), 0.2))
+        .child(light([0.5, center], [620., 520.], vivid, 0.54))
+        .child(light([0.12, center + 0.22], [420., 420.], dominant, 0.44))
+        .child(light([0.9, center - 0.2], [380., 340.], bright, 0.24))
         .child(
-            ring(size * 0.399)
-                .fill(charcoal)
-                .border(1., white.alpha(0.15)),
-        )
-        .child(
-            ring(label)
-                .pixels(art::vinyl())
-                .border(1., shine.alpha(0.3)),
-        )
-        .child(
-            ring(size * 0.028)
-                .gradient(white, Color::srgb(0x767578))
-                .shadow(1., 2., black.alpha(0.76)),
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .gradient(base.alpha(0.), base.alpha(0.72)),
         )
 }
 
-// Dimensions are fractions of the deck width. The arm rotates around its bearing.
-fn tonearm(size: f32) -> El {
-    let steel = |w: f32, h: f32| {
-        el().size(w, h).radius(w * 0.24).linear_gradient(
-            FRAC_PI_2,
-            [
-                (0., Color::srgb(0x4c494b)),
-                (0.26, Color::srgb(0xe4ddca)),
-                (0.45, Color::WHITE),
-                (0.8, Color::srgb(0x9e9a98)),
-                (1., Color::srgb(0x555459)),
-            ],
-        )
+/// Sleeves on a wheel. The one in front faces you and the others lean away edge-on.
+/// `turn` is how far a finger has rolled the wheel, in sleeves.
+pub(crate) fn crate_wheel(
+    [width, height]: [f32; 2],
+    side: f32,
+    center: f32,
+    turn: f32,
+    covers: Vec<(isize, usize, &'static rune::Pixels)>,
+) -> El {
+    let motion = if turn == 0. {
+        rune::Spring::new(0.55, 0.14)
+    } else {
+        rune::Spring::NONE
     };
-    let dark = Color::srgb(0x1e1b1c);
-    let light = Color::srgb(0xf5ebdf);
-    let shadow = Color::BLACK.alpha(0.55);
-    let (x, y) = (size * 0.908, size * 0.144);
-    let length = size * 0.51;
-    let angle = 0.31f32;
-    let width = size * 0.062;
-    let arm = el()
-        .size(width, length)
-        .absolute(
-            x - width * 0.5 - length * angle.sin() * 0.5,
-            y - length * (1. - angle.cos()) * 0.5,
-        )
-        .rotate(angle)
-        .child(
-            steel(size * 0.024, length * 0.90)
-                .absolute(size * 0.019, 0.)
-                .shadow(4., 6., shadow),
-        )
-        .child(
-            el().size(width, size * 0.113)
-                .absolute(0., length - size * 0.113)
-                .radius(size * 0.012)
-                .rotate(0.32)
-                .gradient(Color::srgb(0x4c484a), dark)
-                .border(1., light.alpha(0.43))
-                .shadow(3., 6., shadow)
+    let mut wheel = el()
+        .size(width, height)
+        .inert()
+        .clip_rounded(0.)
+        .mask_linear(PI, [(0., 0.), (0.13, 1.), (0.88, 1.), (1., 0.)]);
+    for (slot, index, pixels) in covers {
+        let place = slot as f32 + turn;
+        let away = place.abs();
+        let lean = away.min(1.);
+        let drop = lean * side * 0.66 + (away - 1.).max(0.) * side * 0.235;
+        let scale = 1. - lean * 0.05 + (away - 1.).max(0.) * 0.035;
+        wheel = wheel.child(
+            el().key(format!("wheel-{index}"))
+                .size(side, side)
+                .absolute(
+                    (width - side) * 0.5,
+                    center - side * 0.5 + place.signum() * drop,
+                )
+                .scale(scale)
+                .scale_motion(motion)
+                .perspective(side * 2.6)
+                .rotate_x(-place.clamp(-1., 1.) * 1.13)
+                .rotate_x_motion(motion)
+                .frame_motion(motion)
+                .radius(side * 0.035)
+                .shadow(18., 40., Color::BLACK.alpha(0.5))
                 .child(
-                    el().absolute(size * 0.008, size * 0.087)
-                        .size(width - size * 0.016, size * 0.014)
-                        .radius(2.)
-                        .fill(Color::srgb(0xff532a)),
+                    el().size(side, side)
+                        .radius(side * 0.035)
+                        .matched(sleeve_id(index))
+                        .matched_in_place()
+                        .pixels(pixels)
+                        .border(1., Color::WHITE.alpha(0.16)),
+                )
+                .child(
+                    el().size(side, side)
+                        .absolute(0., 0.)
+                        .radius(side * 0.035)
+                        .fill(
+                            Color::BLACK.alpha((lean * 0.16 + (away - 1.).max(0.) * 0.13).min(0.8)),
+                        )
+                        .motion(motion),
                 ),
         );
-    let hub = |d: f32| {
-        el().size(d, d)
-            .absolute(x - d / 2., y - d / 2.)
-            .radius(d / 2.)
-    };
-    el().absolute(0., 0.)
-        .size(size, size)
-        .child(arm)
-        .child(
-            hub(size * 0.121)
-                .fill(dark)
-                .shadow(3., 8., shadow)
-                .border(1., light.alpha(0.5)),
-        )
-        .child(hub(size * 0.098).conic_gradient(
-            [0.5, 0.5],
-            -0.2,
-            [
-                (0., light),
-                (0.3, Color::srgb(0x655f60)),
-                (0.5, light),
-                (0.76, Color::srgb(0x777476)),
-                (1., light),
-            ],
-        ))
-        .child(hub(size * 0.058).fill(dark).border(1., Color::BLACK))
-        .child(hub(size * 0.022).gradient(light, Color::srgb(0x88868b)))
-}
-
-pub(crate) fn turntable(size: f32) -> El {
-    let diameter = size * 0.854;
-    el().key("welcome-turntable")
-        .size(size, size * 0.92)
-        .self_center()
-        .inert()
-        .child(
-            el().size(diameter, diameter)
-                .absolute(size * 0.027, size * 0.025)
-                .child(disc(diameter)),
-        )
-        .child(tonearm(size))
+    }
+    wheel
 }
 
 impl Layout {
-    pub fn welcome_action(self, label: &str, opening: bool) -> El {
-        let (bg, ink) = if opening {
-            (Color::srgb(0xfff8ed), Color::srgb(0x251310))
+    fn on_accent(self) -> Color {
+        if self.dark {
+            Color::srgb(0x0c101b)
         } else {
-            (
-                self.accent,
-                if self.dark {
-                    Color::srgb(0x0c101b)
-                } else {
-                    Color::WHITE
-                },
-            )
+            Color::WHITE
+        }
+    }
+
+    pub fn welcome_action(self, label: &str, tone: Tone) -> El {
+        let (bg, ink) = match tone {
+            Tone::Cream => (Color::srgb(0xfff8ed), Color::srgb(0x251310)),
+            #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+            Tone::Ink => (self.primary, self.background),
+            Tone::Accent => (self.accent, self.on_accent()),
         };
-        let radius = if opening {
+        let radius = if tone == Tone::Cream {
             34.
         } else {
-            self.style.tokens(self.dark).dock_radius
+            self.tokens().dock_radius
         };
         row()
             .w_full()
@@ -216,7 +183,84 @@ impl Layout {
                     .grow(1.)
                     .min_w(0.),
             )
-            .child(icon(&NEXT, 24.).color(ink))
+            .child(match tone {
+                #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+                Tone::Ink => icon(&controls::PLAYER_PLAY, 24.).color(ink),
+                _ => icon(&NEXT, 24.).color(ink),
+            })
+    }
+
+    /// The arm hangs from its pivot. `angle` turns it clockwise, onto the record.
+    pub fn tonearm(self, length: f32, angle: f32, held: bool, idle: bool) -> El {
+        const SWAY: &[Beat] = &[
+            Beat::new(0.),
+            Beat::new(1.6),
+            Beat::new(2.1).rotate(0.045),
+            Beat::new(2.7),
+            Beat::new(4.4),
+        ];
+        let [width, head] = [length * 0.2, length * 0.17];
+        let top = length * 0.17;
+        let tube = length * 0.022;
+        let arm = el()
+            .size(width, top + length)
+            .child(
+                el().size(length * 0.085, length * 0.11)
+                    .absolute((width - length * 0.085) * 0.5, 0.)
+                    .radius(length * 0.018)
+                    .gradient(Color::srgb(0x5b5d66), Color::srgb(0x24252b))
+                    .border(0.8, Color::WHITE.alpha(0.2)),
+            )
+            .child(
+                el().size(tube, length * 0.93)
+                    .absolute((width - tube) * 0.5, top * 0.4)
+                    .radius(tube * 0.5)
+                    .gradient(Color::srgb(0xf4f5f8), Color::srgb(0xa9acb8))
+                    .shadow(6., 10., Color::BLACK.alpha(0.4)),
+            )
+            .child(
+                el().size(length * 0.075, head)
+                    .absolute((width - length * 0.075) * 0.5, top + length - head)
+                    .radius(length * 0.016)
+                    .rotate(0.14)
+                    .gradient(Color::srgb(0x4a4c55), Color::srgb(0x17181c))
+                    .border(0.8, Color::WHITE.alpha(0.24))
+                    .shadow(6., 10., Color::BLACK.alpha(0.45))
+                    .child(
+                        el().size(length * 0.075, head * 0.13)
+                            .absolute(0., head * 0.7)
+                            .fill(self.accent),
+                    ),
+            );
+        let arm = if idle {
+            arm.sequence(Sequence::new(SWAY).repeating())
+        } else {
+            arm
+        };
+        el().size(width, top + length)
+            .child(arm.origin(0.5, top / (top + length)))
+            .origin(0.5, top / (top + length))
+            .rotate(angle)
+            .rotate_motion(if held {
+                rune::Spring::NONE
+            } else {
+                rune::Spring::new(0.6, 0.12)
+            })
+    }
+
+    pub fn tonearm_base(self, side: f32) -> El {
+        el().size(side, side)
+            .radius(side * 0.5)
+            .center()
+            .gradient(Color::srgb(0x44464f), Color::srgb(0x1b1c21))
+            .border_gradient(1., Color::WHITE.alpha(0.42), Color::WHITE.alpha(0.06))
+            .shadow(8., 18., Color::BLACK.alpha(0.42))
+            .child(
+                el().size(side * 0.52, side * 0.52)
+                    .radius(side * 0.26)
+                    .gradient(Color::srgb(0xd9dbe2), Color::srgb(0x83868f))
+                    .shadow(2., 5., Color::BLACK.alpha(0.4)),
+            )
     }
 
     pub fn welcome_title(self, label: &str) -> El {
@@ -229,16 +273,87 @@ impl Layout {
             .w_full()
     }
 
-    pub fn welcome_option(self, style: Style, hint: &str) -> El {
+    /// The active step stretches, so its position reads without counting.
+    pub fn welcome_progress(self, step: usize, total: usize) -> El {
+        let mut dots = row().gap(6.).center();
+        for i in 0..total {
+            let active = i == step;
+            dots = dots.child(
+                el().key(format!("welcome-dot-{i}"))
+                    .size(if active { 26. } else { 7. }, 7.)
+                    .radius(3.5)
+                    .fill(self.primary.alpha(match i.cmp(&step) {
+                        std::cmp::Ordering::Equal => 1.,
+                        std::cmp::Ordering::Less => 0.6,
+                        std::cmp::Ordering::Greater => 0.26,
+                    }))
+                    .motion(rune::Spring::new(0.36, 0.1)),
+            );
+        }
+        dots
+    }
+
+    /// The segments share one surface, so the three looks read as a single choice.
+    pub fn welcome_tray(self) -> El {
+        row()
+            .w_full()
+            .padding(5.)
+            .gap(4.)
+            .radius(self.option_radius() + 5.)
+            .continuous_corners()
+            .fill(self.surface().alpha(0.86))
+            .border(1., self.primary.alpha(0.07))
+    }
+
+    fn option_radius(self) -> f32 {
+        match self.style {
+            Style::Liquid => 19.,
+            Style::Material => 26.,
+            Style::Miuix => 14.,
+        }
+    }
+
+    /// A tray `segment` sets its label beside or below the sample. `None` draws a full row.
+    pub fn welcome_option(self, style: Style, hint: &str, segment: Option<bool>) -> El {
         let selected = self.style == style;
         let name = style.tokens(self.dark).name;
         let ink = self.accent;
         let fill = self.surface();
-        let radius = match self.style {
-            Style::Liquid => 19.,
-            Style::Material => 26.,
-            Style::Miuix => 14.,
-        };
+        let radius = self.option_radius();
+        if let Some(beside) = segment {
+            return if beside { row() } else { col() }
+                .w(0.)
+                .grow(1.)
+                .min_h(64.)
+                .px(5.)
+                .py(9.)
+                .center()
+                .gap(8.)
+                .radius(radius)
+                .continuous_corners()
+                .fill(ink.alpha(if selected { 0.17 } else { 0. }))
+                .border(1.6, ink.alpha(if selected { 1. } else { 0. }))
+                .press_scale(0.97)
+                .press_scale_snap_reduced_motion(true)
+                .child(
+                    el().size(28., 28.)
+                        .center()
+                        .child(self.style_sample(style, selected).scale(0.78)),
+                )
+                .child(
+                    self.preference_label(
+                        &name.replace(' ', "\n"),
+                        14.,
+                        if selected { 680. } else { 560. },
+                        self.primary,
+                    )
+                    .align(if beside {
+                        rune::Align::Start
+                    } else {
+                        rune::Align::Center
+                    }),
+                );
+        }
         let mark = el().size(22., 22.).radius(11.).center();
         let mark = if selected {
             mark.fill(ink)
@@ -270,94 +385,274 @@ impl Layout {
             .child(mark)
     }
 
-    pub fn welcome_folder(self, side: f32, covers: [&'static rune::Pixels; 3]) -> El {
-        let w = side * 1.26;
-        let radius = self.style.tokens(self.dark).cover_radius.clamp(9., 22.);
-        let ink = self.accent;
-        let mut folder = el()
-            .size(w, side)
-            .key("welcome-folder")
-            .inert()
-            .self_center()
-            .child(
-                el().absolute(w * 0.04, side * 0.23)
-                    .size(w * 0.92, side * 0.71)
-                    .radius(radius)
-                    .fill(ink.mix(Color::BLACK, 0.28)),
-            );
-        for (i, pixels) in covers.into_iter().enumerate() {
-            let tilt: f32 = [-1., 1., 0.][i];
-            let d = side * 0.62;
-            folder = folder.child(
-                el().size(d, d)
-                    .absolute(
-                        (w - d) * 0.5 + tilt * side * 0.22,
-                        side * (0.01 + 0.07 * tilt.abs()),
-                    )
-                    .rotate(tilt * 0.22)
-                    .radius(radius * 0.65)
-                    .pixels(pixels)
-                    .border(1., Color::WHITE.alpha(0.35))
-                    .shadow(3., 7., Color::BLACK.alpha(0.21)),
-            );
-        }
-        let lip = el()
-            .size(w, side * 0.51)
-            .absolute(0., side * 0.45)
-            .radius(radius)
-            .gradient(ink.mix(Color::WHITE, 0.21), ink)
-            .border_gradient(1.2, Color::WHITE.alpha(0.6), Color::WHITE.alpha(0.05))
-            .shadow(5., 12., ink.alpha(0.24))
-            .center()
-            .child(icon(&library::NOTE, side * 0.24).color(self.background));
-        folder.child(lip)
-    }
-
-    #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
-    pub fn welcome_source(self, name: &str, hint: &str, symbol: &'static Icon, main: bool) -> El {
-        let bg = if main { self.accent } else { self.surface() };
-        let ink = if main { self.background } else { self.primary };
-        let secondary = if main {
-            ink.alpha(0.94)
+    /// A miniature of the real player. It reads the same tokens and artwork colors.
+    pub fn player_card(
+        self,
+        flight: Option<(usize, bool)>,
+        cover: &'static rune::Pixels,
+        artwork: girabrani_themes::Artwork,
+        [title, artist]: [&str; 2],
+        [w, h]: [f32; 2],
+        full: bool,
+    ) -> El {
+        let colors = self.style.player_colors(artwork, self.dark);
+        let tokens = self.tokens().player;
+        let k = if full {
+            (w / 330.).min(h / 520.).min(1.3)
         } else {
-            self.secondary
+            w / 330.
+        };
+        let base = Color::srgb(colors.base);
+        let l = Self {
+            background: base,
+            primary: Color::srgb(colors.primary),
+            secondary: Color::srgb(colors.secondary),
+            accent: Color::srgb(colors.accent),
+            scale: 1.,
+            metal: false,
+            ..self
+        };
+        let pad = 22. * k;
+        // The sheet's rounded top overlaps the foot of a full-size player.
+        let foot = if full { 38. } else { 0. };
+        let panel = 206. * k + foot;
+        let art_height = h - panel;
+        let picture = el()
+            .absolute(0., 0.)
+            .pixels_fit(cover, rune::SurfaceFit::Fill);
+        // Only the player in front takes its cover from outside. The turned ones
+        // receive theirs in place, so nothing straightens and snaps on landing.
+        let picture = match flight {
+            Some((index, front)) => {
+                let picture = picture
+                    .matched(sleeve_id(index))
+                    .matched_motion(rune::Spring::new(0.5, 0.12));
+                if front {
+                    picture
+                } else {
+                    picture.matched_in_place()
+                }
+            }
+            None => picture,
         };
         let radius = match self.style {
-            Style::Liquid => 18.,
-            Style::Material => 26.,
-            Style::Miuix => 14.,
+            Style::Liquid => 38.,
+            Style::Material => 32.,
+            Style::Miuix => 20.,
+        } * if full { 0. } else { k };
+        // The cover rounds its own corners because it flies in outside the card's clip.
+        let picture = match self.style {
+            Style::Liquid => picture
+                .size(w, art_height + 34. * k)
+                .corners([radius, radius, 0., 0.])
+                .mask_linear(PI, [(0., 1.), (0.62, 1.), (0.84, 0.42), (1., 0.)]),
+            Style::Material => {
+                picture
+                    .size(w, art_height)
+                    .corners([radius, radius, tokens.radius * 1.3 * k, 0.])
+            }
+            Style::Miuix => picture
+                .size(w, art_height)
+                .corners([radius, radius, 0., 0.]),
         };
+        let button = |symbol: &'static Icon, primary: bool| {
+            let side = tokens.side_size * k;
+            let play = tokens.play_width * k;
+            let (size, radius, fill, ink, glyph) = if !primary {
+                let fill = l.accent.alpha(tokens.side_fill);
+                ([side, side], side * 0.5, fill, l.primary, 24.)
+            } else if tokens.immersive {
+                ([play, play], play * 0.5, l.primary, base, tokens.play_icon)
+            } else {
+                let radius = tokens.play_radius * k;
+                ([play, 60. * k], radius, l.accent, base, tokens.play_icon)
+            };
+            el().size(size[0], size[1])
+                .radius(radius)
+                .center()
+                .fill(fill)
+                .child(icon(symbol, glyph * k).color(ink))
+        };
+        let info = col()
+            .absolute(0., art_height)
+            .size(w, panel)
+            .px(pad)
+            .pt(14. * k)
+            .pb(14. * k + foot)
+            .justify_between()
+            .child(
+                col()
+                    .gap(2. * k)
+                    .child(crate::label(
+                        title,
+                        tokens.title * 0.82 * k,
+                        720.,
+                        l.primary,
+                    ))
+                    .child(crate::label(artist, 14.5 * k, 470., l.secondary)),
+            )
+            .child(player::progress_wave(l, w - pad * 2., 0.42, 0.8))
+            .child(
+                row()
+                    .w_full()
+                    .center()
+                    .gap(18. * k)
+                    .child(button(&controls::SKIP_BACK, false))
+                    .child(button(&controls::PLAYER_PLAY, true))
+                    .child(button(&controls::SKIP_FORWARD, false)),
+            );
+        el().size(w, h)
+            .radius(radius)
+            .fill(base)
+            .shadow(12., 34., Color::BLACK.alpha(if full { 0. } else { 0.34 }))
+            .child(
+                el().size(w, h)
+                    .absolute(0., 0.)
+                    .clip_rounded(radius)
+                    .child(picture)
+                    .child(info),
+            )
+            .child(
+                el().size(w, h)
+                    .absolute(0., 0.)
+                    .radius(radius)
+                    .border_gradient(
+                        1.2,
+                        Color::WHITE.alpha(if full { 0. } else { 0.34 }),
+                        Color::WHITE.alpha(if full { 0. } else { 0.07 }),
+                    ),
+            )
+    }
+
+    /// Words and controls rise over the stage on one surface.
+    pub fn welcome_sheet(self, bottom: f32, width: f32, items: Vec<El>) -> El {
+        let radius = match self.style {
+            Style::Liquid => 38.,
+            Style::Material => 32.,
+            Style::Miuix => 24.,
+        };
+        let sheet = col()
+            .w_full()
+            .pt(26.)
+            .pb(18. + bottom)
+            .child(col().w(width).self_center().gap(18.).children(items))
+            .corners([radius, radius, 0., 0.])
+            .shadow(-6., 36., Color::BLACK.alpha(0.3));
+        if self.style == Style::Liquid {
+            sheet
+                .fill(self.background.alpha(if self.dark { 0.72 } else { 0.8 }))
+                .backdrop_blur(rune::BackdropBlur::new(26.).saturate(1.7))
+                .border_gradient(1., Color::WHITE.alpha(0.3), Color::WHITE.alpha(0.))
+        } else {
+            sheet.fill(self.background)
+        }
+    }
+
+    /// The ring around the platter fills as files arrive.
+    pub fn platter_ring(self, side: f32, done: Option<f32>) -> El {
+        let ring = side * 1.055;
+        let edge = done.unwrap_or(0.).clamp(0., 1.);
+        let track = Color::WHITE.alpha(if done.is_some() { 0.16 } else { 0. });
+        let ink = self.accent.alpha(if done.is_some() { 1. } else { 0. });
+        el().size(ring, ring)
+            .absolute((side - ring) * 0.5, (side - ring) * 0.5)
+            .radius(ring * 0.5)
+            .conic_gradient(
+                [0.5, 0.5],
+                0.,
+                [
+                    (0., ink),
+                    (edge, ink),
+                    ((edge + 0.002).min(1.), track),
+                    (1., track),
+                ],
+            )
+    }
+
+    pub fn blank_label(self, side: f32, count: Option<(usize, usize)>) -> El {
+        let label = el()
+            .size(side, side)
+            .center()
+            .gradient(self.accent.mix(Color::WHITE, 0.16), self.accent);
+        let ink = self.on_accent();
+        match count {
+            Some((done, total)) => label.child(
+                col()
+                    .center()
+                    .child(crate::label(&done.to_string(), side * 0.36, 760., ink))
+                    .child(crate::label(&format!("/ {total}"), side * 0.14, 600., ink)),
+            ),
+            None => label.child(icon(&MARK, side * 0.46).color(ink)),
+        }
+    }
+
+    /// The first source leads with a full row. Tiles hold the two smaller choices.
+    pub fn welcome_source(
+        self,
+        name: &str,
+        hint: &str,
+        symbol: &'static Icon,
+        main: bool,
+        tiled: bool,
+    ) -> El {
+        let (bg, ink, secondary) = if main {
+            (self.accent, self.on_accent(), self.on_accent())
+        } else {
+            (self.surface().alpha(0.88), self.primary, self.secondary)
+        };
+        let radius = match self.style {
+            Style::Liquid => 22.,
+            Style::Material => 28.,
+            Style::Miuix => 16.,
+        };
+        let side = if tiled { 34. } else { 42. };
         let face = el()
-            .size(40., 40.)
-            .radius(12.)
+            .size(side, side)
+            .radius(side * 0.32)
             .center()
             .fill(if main {
                 ink.alpha(0.14)
             } else {
-                self.accent.alpha(0.10)
+                self.accent.alpha(0.13)
             })
-            .child(icon(symbol, 22.).color(if main { ink } else { self.accent }));
-        row()
-            .w_full()
-            .min_h(68.)
-            .px(14.)
-            .py(13.)
-            .gap(12.)
+            .child(icon(symbol, side * 0.54).color(if main { ink } else { self.accent }));
+        let line = row()
             .center_y()
             .radius(radius)
             .continuous_corners()
             .fill(bg)
             .press_scale(0.98)
-            .press_scale_snap_reduced_motion(true)
+            .press_scale_snap_reduced_motion(true);
+        if tiled {
+            return line
+                .w(0.)
+                .grow(1.)
+                .min_h(62.)
+                .px(13.)
+                .py(10.)
+                .gap(10.)
+                .child(face)
+                .child(
+                    self.preference_label(name, 15., 640., ink)
+                        .min_w(0.)
+                        .grow(1.),
+                );
+        }
+        let text = col()
+            .min_w(0.)
+            .grow(1.)
+            .gap(3.)
+            .child(self.preference_label(name, 17., 680., ink))
+            .children(
+                (!hint.is_empty()).then(|| self.preference_label(hint, 14., 470., secondary)),
+            );
+        line.w_full()
+            .min_h(if main { 78. } else { 68. })
+            .px(16.)
+            .py(13.)
+            .gap(13.)
             .children((self.scale <= 1.45).then_some(face))
-            .child(
-                col()
-                    .min_w(0.)
-                    .grow(1.)
-                    .gap(4.)
-                    .child(self.preference_label(name, 17., 640., ink))
-                    .child(self.preference_label(hint, 14., 450., secondary)),
-            )
+            .child(text)
             .children((self.scale <= 1.45).then(|| icon(&library::CHEVRON, 15.).color(secondary)))
     }
 }

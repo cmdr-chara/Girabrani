@@ -52,22 +52,6 @@ impl Layout {
         )
     }
 
-    pub fn preview_sleeve(self, cover: El, side: f32) -> El {
-        let cover = cover.size(side, side).continuous_corners();
-        match self.style {
-            Style::Liquid => cover
-                .radius(side * 0.1)
-                .border_gradient(1.2, Color::WHITE.alpha(0.46), Color::WHITE.alpha(0.08))
-                .shadow(6., 14., Color::BLACK.alpha(0.22)),
-            Style::Material => cover
-                .corners([side * 0.34, side * 0.1, side * 0.34, side * 0.1])
-                .border(3., self.container()),
-            Style::Miuix => cover
-                .radius(side * 0.055)
-                .shadow(6., 12., Color::BLACK.alpha(0.14)),
-        }
-    }
-
     pub fn preferences_content(self, content: El, nested: bool, reduced: bool) -> El {
         if reduced {
             return content.mount_whole().transition(rune::Transition::none());
@@ -95,7 +79,7 @@ impl Layout {
             .gap(10.)
             .child(back);
         let font = match (self.style, nested) {
-            (Style::Miuix, false) => TextStyle::new(19. * self.scale, 560.),
+            (Style::Miuix, false) => TextStyle::new(32. * self.scale, 400.),
             (Style::Material, false) => TextStyle::new(34. * self.scale, 450.),
             // Keep long section names such as Appearance on one line in
             // the fixed toolbar, independently of the scrollable rows.
@@ -111,9 +95,7 @@ impl Layout {
             .grow(1.)
             .min_w(0.);
         match (self.style, nested) {
-            (Style::Liquid, true) | (Style::Miuix, false) => {
-                bar.child(title.align(Align::Center)).child(el().w(48.))
-            }
+            (Style::Liquid, true) => bar.child(title.align(Align::Center)).child(el().w(48.)),
             _ => bar.child(title),
         }
     }
@@ -197,11 +179,11 @@ impl Layout {
         };
         let mut line = row()
             .w_full()
-            .min_h(58.)
+            .min_h(56.)
             .center_y()
-            .gap(12.)
+            .gap(14.)
             .px(16.)
-            .py(10.)
+            .py(9.)
             .focusable(true)
             .role("button")
             .label(if value.is_empty() {
@@ -281,7 +263,7 @@ impl Layout {
             _ => {
                 let tint = if main { self.accent } else { self.secondary };
                 let stack = width < 350. * self.scale
-                    || (destination && title.chars().count() + value.chars().count() > 29);
+                    || (destination && title.chars().count() + value.chars().count() > 24);
                 let value = self.preference_label(value, 15., if main { 550. } else { 430. }, tint);
                 if stack {
                     labels = labels.child(label).child(value);
@@ -292,7 +274,12 @@ impl Layout {
                         .gap(8.)
                         .center_y()
                         .child(label.grow(1.).min_w(0.))
-                        .child(value.max_w((width - 146.) * 0.58).align(Align::End));
+                        .child(
+                            value
+                                .max_w((width - 146.) * 0.58)
+                                .align(Align::End)
+                                .max_lines(if destination { 1 } else { 2 }),
+                        );
                 }
                 icon(&CHEVRON, 14.).color(self.secondary.alpha(0.68))
             }
@@ -302,7 +289,7 @@ impl Layout {
 
     pub fn appearance_group(
         self,
-        style: El,
+        style: Option<El>,
         mode: El,
         finish: Option<El>,
         artwork: El,
@@ -312,10 +299,10 @@ impl Layout {
             Style::Material => col()
                 .w_full()
                 .gap(6.)
-                .child(style)
+                .children(style)
                 .child(self.destination_group(vec![mode, artwork, artist])),
             Style::Liquid => {
-                let mut rows = vec![style, mode];
+                let mut rows: Vec<_> = style.into_iter().chain([mode]).collect();
                 rows.extend(finish);
                 rows.extend([artwork, artist]);
                 self.preference_group(rows, 56.)
@@ -323,7 +310,7 @@ impl Layout {
             Style::Miuix => col()
                 .w_full()
                 .gap(12.)
-                .child(self.preference_group(vec![style, mode], 0.))
+                .child(self.preference_group(style.into_iter().chain([mode]).collect(), 0.))
                 .child(self.preference_group(vec![artwork, artist], 0.)),
         }
     }
@@ -338,6 +325,169 @@ impl Layout {
             super::metal::rim(pill, 21.)
         } else {
             pill.border(1., self.primary.alpha(0.12))
+        }
+    }
+
+    /// The three looks, each drawn in its own shapes and colors. Tapping one applies it.
+    pub fn look_choice(self, style: Style, id: usize, side: f32) -> El {
+        let selected = self.style == style;
+        let tokens = style.tokens(self.dark);
+        let accent = Color::srgb(tokens.accent);
+        let page = Color::srgb(tokens.background);
+        let ink = Color::srgb(if self.dark { 0xf4f2f7 } else { 0x211f29 });
+        let k = side / 100.;
+        let art = |w: f32, h: f32| {
+            el().size(w * k, h * k)
+                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+        };
+        let bar =
+            |w: f32, h: f32, tint: Color| el().size(w * k, h * k).radius(h * k * 0.5).fill(tint);
+        let panel = page.mix(ink, if self.dark { 0.12 } else { 0.07 });
+        let content = match style {
+            Style::Liquid => col()
+                .gap(6. * k)
+                .child(art(84., 56.).radius(12. * k))
+                .child(bar(46., 5., ink))
+                .child(bar(30., 4., ink.alpha(0.4))),
+            Style::Material => col()
+                .gap(4. * k)
+                .child(
+                    row()
+                        .size(84. * k, 46. * k)
+                        .radius(16. * k)
+                        .fill(Color::srgb(girabrani_themes::mix(
+                            tokens.background,
+                            tokens.accent,
+                            0.3,
+                        )))
+                        .padding(6. * k)
+                        .center_y()
+                        .justify_between()
+                        .child(bar(26., 12., accent))
+                        .child(art(34., 34.).radius(15. * k)),
+                )
+                .child(
+                    row()
+                        .gap(4. * k)
+                        .child(
+                            el().size(40. * k, 26. * k)
+                                .corners([5. * k, 5. * k, 5. * k, 13. * k])
+                                .fill(panel),
+                        )
+                        .child(
+                            el().size(40. * k, 26. * k)
+                                .corners([5. * k, 5. * k, 13. * k, 5. * k])
+                                .fill(accent.alpha(0.35)),
+                        ),
+                ),
+            Style::Miuix => col()
+                .gap(5. * k)
+                .child(
+                    row()
+                        .gap(5. * k)
+                        .child(art(39.5, 44.).radius(9. * k))
+                        .child(
+                            col()
+                                .gap(5. * k)
+                                .child(el().size(39.5 * k, 19.5 * k).radius(8. * k).fill(panel))
+                                .child(el().size(39.5 * k, 19.5 * k).radius(8. * k).fill(panel)),
+                        ),
+                )
+                .child(
+                    row()
+                        .size(84. * k, 27. * k)
+                        .radius(9. * k)
+                        .fill(panel)
+                        .center()
+                        .gap(8. * k)
+                        .children([0x6f8cff, 0x42cead, 0xff708c].map(|tint| {
+                            el().size(13. * k, 13. * k)
+                                .radius(5. * k)
+                                .fill(Color::srgb(tint))
+                        })),
+                ),
+        };
+        let dock = el()
+            .size(58. * k, 13. * k)
+            .radius(6.5 * k)
+            .fill(Color::srgb(tokens.dock.surface))
+            .border(0.75, ink.alpha(0.1))
+            .center()
+            .child(bar(16., 6., accent));
+        let radius = match self.style {
+            Style::Liquid => 18.,
+            Style::Material => 22.,
+            Style::Miuix => 14.,
+        };
+        let screen = col()
+            .size(side, side * 1.16)
+            .radius(radius)
+            .continuous_corners()
+            .fill(page)
+            .border(
+                if selected { 2.5 } else { 1. },
+                if selected {
+                    self.accent
+                } else {
+                    self.primary.alpha(0.13)
+                },
+            )
+            .py(8. * k)
+            .justify_between()
+            .child(content.self_center())
+            .child(dock.self_center());
+        col()
+            .gap(8.)
+            .role("radio")
+            .checked(selected)
+            .focusable(true)
+            .label(tokens.name)
+            .press_scale(0.96)
+            .press_scale_snap_reduced_motion(true)
+            .child(screen)
+            .child(
+                self.preference_label(
+                    tokens.name,
+                    13.,
+                    if selected { 650. } else { 480. },
+                    if selected { self.accent } else { self.primary },
+                )
+                .w(side)
+                .align(Align::Center),
+            )
+    }
+
+    pub fn look_picker(self, choices: Vec<El>) -> El {
+        row()
+            .w_full()
+            .px(12.)
+            .pt(14.)
+            .pb(12.)
+            .justify_around()
+            .radius(self.tokens().group_radius.max(20.))
+            .continuous_corners()
+            .fill(self.surface())
+            .children(choices)
+    }
+
+    /// The open section stays marked while its options show beside it.
+    pub fn open_section(self, link: El, active: bool) -> El {
+        if active {
+            // Painted over the row, because connected groups set each row's own fill.
+            link.a11y_selected(true).child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .radius(match self.style {
+                        Style::Liquid => 18.,
+                        Style::Material => 24.,
+                        Style::Miuix => 14.,
+                    })
+                    .fill(self.accent.alpha(if self.dark { 0.24 } else { 0.14 }))
+                    .inert(),
+            )
+        } else {
+            link
         }
     }
 

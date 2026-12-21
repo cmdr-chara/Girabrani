@@ -141,10 +141,10 @@ fn collection_shortcuts(
                 .holds(Some(Target::Artist(artist))),
         );
     }
-    top.child(layout.home_shelf(strings.artists, artists))
+    top.child(layout.shelf_card(layout.home_shelf(strings.artists, artists)))
 }
 
-fn featured_song(s: &State, l: Layout, t: &Strings, width: f32, i: usize, context: &str) -> El {
+fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, context: &str) -> El {
     let title = &s.catalog.tracks()[i].title;
     let artist = s.playback_credit(i);
     let pause = s.selected == i && s.status.active() && s.settings.track_action == 0;
@@ -155,18 +155,99 @@ fn featured_song(s: &State, l: Layout, t: &Strings, width: f32, i: usize, contex
         _ if s.settings.pause_on_select => (t.song, &super::library::CHEVRON),
         _ => (t.play, &super::controls::PLAY),
     };
-    l.featured_track(title, artist, context, s.cover_id(i), width, symbol)
-        .role("button")
-        .focusable(true)
-        .label(format!("{context}, {title}, {artist}, {action}"))
-        .on_press(move |s: &mut State| {
-            if pause && s.selected == i {
-                s.request(i, false);
-            } else {
-                s.select_track(i, None);
-            }
-        })
-        .holds(Some(Target::Track(i)))
+    l.featured_track(
+        [title, artist, context],
+        s.cover_id(i),
+        size,
+        symbol,
+        action,
+    )
+    .role("button")
+    .focusable(true)
+    .label(format!("{context}, {title}, {artist}, {action}"))
+    .on_press(move |s: &mut State| {
+        if pause && s.selected == i {
+            s.request(i, false);
+        } else {
+            s.select_track(i, None);
+        }
+    })
+    .holds(Some(Target::Track(i)))
+}
+
+/// The album and artist of a song, as links.
+struct ForYou {
+    kind: &'static str,
+    name: &'static str,
+    image: &'static rune::Pixels,
+    round: bool,
+    index: usize,
+}
+
+impl ForYou {
+    fn open(self, s: &State, link: El) -> El {
+        let Self {
+            kind,
+            name,
+            round,
+            index,
+            ..
+        } = self;
+        let artist = round.then(|| s.catalog.artist(index));
+        link.key(if round { "home-artist" } else { "home-album" })
+            .role("button")
+            .focusable(true)
+            .label(format!("{kind}, {name}"))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(artist) = artist {
+                    super::library::Page::Artist(artist).open(s, tx);
+                } else {
+                    s.open_album(index, tx);
+                }
+            })
+            .holds(Some(artist.map_or(Target::Album(index), Target::Artist)))
+    }
+}
+
+fn for_you(s: &State, t: &Strings, index: usize) -> [ForYou; 2] {
+    [
+        ForYou {
+            kind: t.album,
+            name: super::library::album_key(index).title,
+            image: art::large(s.release_cover(index)),
+            round: false,
+            index,
+        },
+        ForYou {
+            kind: t.artist,
+            name: t.artist_name(s.catalog.artist(index)),
+            image: art::portrait(s.catalog.artist_index(index)),
+            round: true,
+            index,
+        },
+    ]
+}
+
+/// The selected song, unless the library filters hide it.
+fn current_song(s: &State, ids: &[usize]) -> usize {
+    if s.visible_in_library(s.selected) {
+        s.selected
+    } else {
+        ids[0]
+    }
+}
+
+fn widgets(s: &State, l: Layout, t: &Strings, index: usize) -> El {
+    col().gap(12.).children(for_you(s, t, index).map(|item| {
+        let widget = l.home_widget(item.kind, item.name, item.image, item.round);
+        item.open(s, widget)
+    }))
+}
+
+/// Whether the page opens with a featured song, and so with its widgets.
+fn top_has_feature(s: &State, ids: &[usize]) -> bool {
+    !s.settings.hide_discover && !ids.is_empty()
+        || !s.settings.hide_recent && s.recently_played.iter().any(|&i| s.visible_in_library(i))
 }
 
 fn listening_shelves(
@@ -184,7 +265,7 @@ fn listening_shelves(
                 .iter()
                 .copied()
                 .filter(|&i| s.visible_in_library(i))
-                .take(4),
+                .take(if l.wide_home(width) { 5 } else { 4 }),
         );
     }
     let history = !recent.is_empty();
@@ -209,14 +290,95 @@ fn listening_shelves(
     };
     let prefix = if history { "recent" } else { "tile" };
     if let Some((&first, rest)) = recent.split_first() {
-        top =
-            top.child(featured_song(s, l, t, width, first, title).key(format!("{prefix}-{first}")));
-        if !rest.is_empty() {
-            let mut cards = row().key("home-listening");
-            for &i in rest {
-                cards = cards.child(song(i, l.shelf_side(width), prefix));
+        let room = width - 32.;
+        let featured =
+            |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
+        if l.wide_home(width) {
+            // Wider windows get a taller card, so the artwork is not cut to a strip.
+            let least = if l.style == Style::Liquid { 316. } else { 344. };
+            let height = (room * 0.36).clamp(least, 460.);
+            let side = (room * 0.38).clamp(220., 340.);
+            let picks: Vec<_> = if rest.is_empty() {
+                ids.iter()
+                    .copied()
+                    .filter(|&i| i != first)
+                    .take(4)
+                    .collect()
+            } else {
+                rest.to_vec()
+            };
+            let mut line = row().w_full().gap(24.).child(featured([
+                if picks.is_empty() {
+                    room
+                } else {
+                    room - side - 24.
+                },
+                height,
+            ]));
+            if !picks.is_empty() {
+                let rows = picks
+                    .iter()
+                    .map(|&i| {
+                        let title = &s.catalog.tracks()[i].title;
+                        l.quick_pick(s.cover_id(i), title, s.playback_credit(i))
+                            .key(format!(
+                                "{}-{i}",
+                                if rest.is_empty() { "pick" } else { prefix }
+                            ))
+                            .on_press(move |s: &mut State| s.select_track(i, None))
+                            .holds(Some(Target::Track(i)))
+                    })
+                    .collect();
+                let heading = if rest.is_empty() { t.explore } else { t.recent };
+                line = line.child(l.quick_picks(heading, rows).w(side).key("listening-shelf"));
             }
-            top = top.child(l.home_shelf(t.recent, cards).key("listening-shelf"));
+            top = top.child(line);
+        } else if l.style == Style::Liquid {
+            // The songs that follow share the carousel instead of a second shelf.
+            let w = if rest.is_empty() { room } else { room * 0.8 };
+            let h = (w * 1.16).clamp(260. * l.scale.min(1.3), 400.);
+            let mut cards = row().key("home-listening").child(featured([w, h]));
+            for &i in rest {
+                let title = &s.catalog.tracks()[i].title;
+                cards = cards.child(
+                    l.listening_card(s.cover_id(i), [w * 0.62, h], title, s.playback_credit(i))
+                        .key(format!("{prefix}-{i}"))
+                        .on_press(move |s: &mut State| s.select_track(i, None))
+                        .holds(Some(Target::Track(i))),
+                );
+            }
+            top = top.child(cards.w_full().gap(12.).scroll_x().scroll_mouse_drag(true));
+        } else {
+            top = top.child(match l.style {
+                Style::Miuix if room >= 300. * l.scale => {
+                    let half = (room - 12.) * 0.5;
+                    let height = half + 70. * l.scale;
+                    row()
+                        .w_full()
+                        .gap(12.)
+                        .child(featured([half, height]))
+                        .child(widgets(s, l, t, current_song(s, ids)).w(half).h(height))
+                }
+                Style::Miuix => featured([room, room]),
+                _ => featured([room, 248.]),
+            });
+            if !rest.is_empty() {
+                let mut cards = row().key("home-listening");
+                for (n, &i) in rest.iter().enumerate() {
+                    cards = cards.child(if l.style == Style::Material {
+                        let w = room * if n == 0 { 0.56 } else { 0.34 } * l.scale.min(1.2);
+                        let title = &s.catalog.tracks()[i].title;
+                        l.carousel_cover(s.cover_id(i), [w, 188.], title, s.playback_credit(i))
+                            .key(format!("{prefix}-{i}"))
+                            .on_press(move |s: &mut State| s.select_track(i, None))
+                            .holds(Some(Target::Track(i)))
+                    } else {
+                        song(i, l.shelf_side(width), prefix)
+                    });
+                }
+                let shelf = l.shelf_card(l.home_shelf(t.recent, cards));
+                top = top.child(shelf.key("listening-shelf"));
+            }
         }
     }
     if s.settings.hide_discover {
@@ -244,7 +406,8 @@ fn listening_shelves(
         for i in others {
             songs = songs.child(song(i, side, "tile"));
         }
-        l.home_shelf(t.explore, songs).key("explore-shelf")
+        l.shelf_card(l.home_shelf(t.explore, songs))
+            .key("explore-shelf")
     });
     if releases.len() > 1 {
         let mut albums = row().key("home-albums");
@@ -259,7 +422,9 @@ fn listening_shelves(
                 .holds(Some(Target::Album(i)));
             albums = albums.child(card);
         }
-        let shelf = l.home_shelf(t.new_albums, albums).key("albums-shelf");
+        let shelf = l
+            .shelf_card(l.home_shelf(t.new_albums, albums))
+            .key("albums-shelf");
         return (top.child(shelf), explore);
     }
     if let Some(songs) = explore {
@@ -269,7 +434,7 @@ fn listening_shelves(
 }
 
 pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> El {
-    use super::{library::Page, pages::Route};
+    use super::pages::Route;
     let ids: Vec<_> = s.library_ids().collect();
     if ids.is_empty() {
         return super::library::filtered_library(layout, strings);
@@ -279,8 +444,22 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         && s.visible_in_library(i)
     {
         let age = format!("{years} {}", strings.years_ago[usize::from(years != 1)]);
-        let track =
-            featured_song(s, layout, strings, width, i, &age).key(format!("anniversary-{i}"));
+        let track = featured_song(
+            s,
+            layout,
+            strings,
+            [
+                width - 32.,
+                if layout.style == Style::Liquid {
+                    300.
+                } else {
+                    248.
+                },
+            ],
+            i,
+            &age,
+        )
+        .key(format!("anniversary-{i}"));
         top = top.child(
             col()
                 .key("anniversary-section")
@@ -291,50 +470,26 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         );
     }
     top = collection_shortcuts(s, layout, strings, width, &ids, top);
-    let current = if s.visible_in_library(s.selected) {
-        s.selected
-    } else {
-        ids[0]
-    };
-    let artist = s.catalog.artist(current);
-    let artist_name = strings.artist_name(artist);
-    let artist_link = layout
-        .recommendation(
-            strings.artist,
-            artist_name,
-            art::portrait(s.catalog.artist_index(current)),
-            true,
-            width,
-        )
-        .key("home-artist")
-        .role("button")
-        .focusable(true)
-        .label(format!("{}, {artist_name}", strings.artist))
-        .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx))
-        .holds(Some(Target::Artist(artist)));
-    let album = super::library::album_key(current).title;
-    let album_link = layout
-        .recommendation(
-            strings.album,
-            album,
-            art::large(s.release_cover(current)),
-            false,
-            width,
-        )
-        .key("home-album")
-        .role("button")
-        .focusable(true)
-        .label(format!("{}, {album}", strings.album))
-        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(current, tx))
-        .holds(Some(Target::Album(current)));
-    top = top.child(
-        col()
-            .key("home-highlights")
-            .w_full()
-            .gap(8.)
-            .child(layout.home_title(strings.for_you))
-            .child(layout.highlights(album_link, artist_link, width)),
-    );
+    let current = current_song(s, &ids);
+    // HyperOS already shows them as widgets beside the featured song.
+    let shown = layout.style == Style::Miuix
+        && !layout.wide_home(width)
+        && width - 32. >= 300. * layout.scale
+        && top_has_feature(s, &ids);
+    if !shown {
+        let [album, artist] = for_you(s, strings, current).map(|item| {
+            let link = layout.recommendation(item.kind, item.name, item.image, item.round, width);
+            item.open(s, link)
+        });
+        top = top.child(
+            col()
+                .key("home-highlights")
+                .w_full()
+                .gap(10.)
+                .child(layout.home_title(strings.for_you))
+                .child(layout.highlights(album, artist, width)),
+        );
+    }
     let listening = layout
         .listening(strings, width)
         .key("page-Stats")
@@ -609,6 +764,15 @@ pub(super) struct DockLayout {
     pub motion: Spring,
 }
 
+/// Whether settings, accessibility and the GPU all allow glass.
+pub(super) fn translucent(cx: &rune::Cx<State>, settings: &super::settings::Settings) -> bool {
+    !settings.opaque
+        && !cx.system_reduced_transparency()
+        && !cx.system_increased_contrast()
+        && cx.blur_allowed()
+        && !software_renderer(cx)
+}
+
 pub(super) fn software_renderer(cx: &rune::Cx<State>) -> bool {
     cx.gpu_adapter_info().is_some_and(|gpu| {
         // Android's Vulkan emulator reports SwiftShader as a virtual GPU.
@@ -631,8 +795,9 @@ impl DockLayout {
     }
 
     pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
-        let edge = rune::ScrollFade::strength(reserved + self.mini_height.min(24.))
-            .blur(self.blur.min(16.));
+        // The glass needs something to bend, so the page runs under it at full strength and
+        // fades only below the tabs.
+        let edge = rune::ScrollFade::strength(reserved * 0.5);
         viewport
             .scroll_fade(rune::ScrollFade::strength(16.).with_end(edge))
             .scroll_margin(reserved)
@@ -662,34 +827,25 @@ impl DockLayout {
     }
 
     fn glass_surface(self, base: El, radius: f32) -> El {
-        let dock = self.layout.tokens().dock;
-        let tint = Color::srgb(dock.surface);
-        // Large type can put a full shelf heading directly behind the track title.
-        let opacity = match (self.stacked, self.layout.dark) {
-            (true, _) => 0.9,
-            (false, true) => 0.54,
-            (false, false) => 0.78,
-        };
-        let saturation = if self.layout.dark {
-            1.30
-        } else {
-            dock.saturation * 1.25
-        };
-        let backing = base
-            .radius(radius)
-            .border_gradient(
-                1.,
-                Color::WHITE.alpha(if self.layout.dark { 0.32 } else { 0.64 }),
-                self.layout.primary.alpha(0.08),
-            )
-            .shadow(2., 10., Color::BLACK.alpha(0.08))
-            .backdrop_blur(rune::BackdropBlur::new(self.blur * 0.22).saturate(saturation));
-        super::lens::surface(backing, self.layout.dark, radius).child(
+        let tokens = self.layout.tokens();
+        let tint = Color::srgb(tokens.dock.surface);
+        if self.glass == 1. {
+            return base.radius(radius).fill(tint);
+        }
+        // Below the midpoint scatter less light. Above it blend toward the
+        // chosen surface color, keeping the normal glass clear at the midpoint.
+        let blur_scale = self.blur / tokens.blur * self.density(1.);
+        let panel = super::lens::surface(base, self.layout.dark, radius, self.stacked, blur_scale);
+        let opacity = self.density(if self.layout.theme.is_some() { 0.2 } else { 0. });
+        if opacity == 0. {
+            return panel;
+        }
+        panel.child(
             el().absolute(0., 0.)
                 .w_full()
                 .h_full()
                 .radius(radius)
-                .fill(tint.alpha(self.density(opacity)))
+                .fill(tint.alpha(opacity))
                 .paint_order(-1)
                 .inert(),
         )
@@ -707,15 +863,10 @@ impl DockLayout {
         let caption = 40.0 * layout.scale;
         let mini_height =
             dock.art_size.max(caption) + 2.0 * dock.art_inset + if stacked { 52.0 } else { 0.0 };
-        let blur = if settings.opaque
-            || cx.system_reduced_transparency()
-            || cx.system_increased_contrast()
-            || !cx.blur_allowed()
-            || software_renderer(cx)
-        {
-            0.0
-        } else {
+        let blur = if translucent(cx, settings) {
             tokens.blur * settings.blur_scale()
+        } else {
+            0.0
         };
         Self {
             layout,
@@ -979,17 +1130,16 @@ impl DockLayout {
                 .offset(selected as f32 * width, 0.)
                 .offset_motion(self.motion),
         };
-        let indicator = if drag.is_some() && self.blur > 0.0 {
+        let indicator = if drag.is_some() && self.liquid_glass() {
+            // The clear lens drawn above supplies its own edge and shadow.
+            lens.fill(layout.primary.alpha(0.035))
+        } else if drag.is_some() && self.blur > 0.0 {
             let surface = Color::srgb(layout.tokens().dock.surface);
             lens.gradient(surface.alpha(0.9), surface.alpha(0.58))
                 .border_gradient(1.0, Color::WHITE.alpha(0.85), layout.primary.alpha(0.18))
                 .shadow(3.0, 8.0, Color::BLACK.alpha(0.15))
         } else if self.liquid_glass() {
-            lens.fill(layout.primary.alpha(0.07)).border_gradient(
-                1.,
-                Color::WHITE.alpha(0.32),
-                layout.primary.alpha(0.13),
-            )
+            lens.fill(layout.primary.alpha(if layout.dark { 0.13 } else { 0.07 }))
         } else {
             lens.fill(fill)
         };

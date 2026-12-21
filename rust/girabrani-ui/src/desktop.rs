@@ -44,7 +44,11 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
             && (tab != Tab::Library || s.collection == Page::Overview);
         links = links.child(l.desktop_link(title, symbol, active).key(key).on_press(
             move |s: &mut State, tx: &mut Tx| {
-                if tab == Tab::Library && s.tab == tab && s.collection != Page::Overview {
+                if tab == Tab::Library
+                    && s.tab == tab
+                    && s.collection != Page::Overview
+                    && !s.settings.open
+                {
                     s.history.clear();
                     s.collection = Page::Overview;
                     s.query = Default::default();
