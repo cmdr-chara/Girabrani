@@ -1,4 +1,4 @@
-//! Standalone workload. No production storage, permissions or playback session.
+//! Girabrani's shared player and library interface.
 #![forbid(unsafe_code)]
 
 mod art;
@@ -76,6 +76,7 @@ struct State {
     before_shuffle: Option<Vec<usize>>,
     repeat: girabrani_core::Repeat,
     catalog: Catalog,
+    library_ready: bool,
     query: rune::TextEdit,
     search_query: rune::TextEdit,
     search_filter: search::Filter,
@@ -259,8 +260,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         _ => cx.locale().is_some_and(|tag| tag.starts_with("it")),
     };
     let strings = if italian { &strings::IT } else { &strings::EN };
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    if s.catalog.tracks().is_empty() {
+    if !s.library_ready && s.catalog.tracks().is_empty() {
         return el()
             .w_full()
             .h_full()
@@ -289,6 +289,21 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     };
     if let Some(step) = s.welcome {
         return welcome::page(step, s, cx, layout, strings);
+    }
+    if s.catalog.tracks().is_empty() {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if s.pages.current() == Some(pages::Route::OpenMusic) {
+            return pages::page(
+                s,
+                pages::Route::OpenMusic,
+                cx,
+                layout,
+                strings,
+                cx.window_width() - left - right,
+                None,
+            );
+        }
+        return welcome::empty(s, cx, layout, strings);
     }
     let searching = s.tab == Tab::Search;
     let home = !s.benchmark && s.tab == Tab::Home;
@@ -543,7 +558,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             actions = actions.child(home_layout.action(shuffle, &look::SHUFFLE));
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        if overview {
+        if home {
             let open = el()
                 .key("open-music")
                 .role("button")
@@ -1034,11 +1049,11 @@ pub fn start() {
                 let new_window = local && girabrani_platform::music::launched_window();
                 let prefs = (needs_catalog && !benchmark).then(|| settings::load(worker.clone()));
                 let catalog = needs_catalog.then(|| {
+                    #[cfg(feature = "capture")]
                     if benchmark {
-                        Catalog::fixture(50_000)
-                    } else {
-                        Catalog::album()
+                        return Catalog::fixture(50_000);
                     }
+                    Catalog::album()
                 });
                 let output = (!benchmark).then(|| {
                     let sink = worker.clone();
@@ -1069,6 +1084,7 @@ pub fn start() {
                         s.catalog = catalog;
                     }
                     s.output = output;
+                    s.library_ready = true;
                     if let Some(prefs) = prefs {
                         prefs.apply(s);
                     }
@@ -1738,22 +1754,28 @@ mod tests {
     }
 
     #[test]
-    fn welcome_demo_can_retry_if_audio_is_unavailable() {
+    fn empty_library_offers_import_after_skipping_welcome() {
         let mut rt = album_runtime(393., 852., 1.);
-        rt.update(|s, _| s.welcome = Some(welcome::Step::Intro));
+        rt.update(|s, _| {
+            s.catalog = Catalog::default();
+            s.library_ready = true;
+            s.welcome = Some(welcome::Step::Intro);
+        });
         rt.frame(0.016);
-        tap(&mut rt, "welcome-demo");
-        assert!(rt.state.welcome == Some(welcome::Step::Intro));
-        assert!(rt.state.status == Status::Failed);
+        assert!(rt.find("welcome-demo").is_none());
+        tap(&mut rt, "welcome-skip");
+        for key in ["pick-folder", "pick-music", "pick-playlist"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        tap(&mut rt, "pick-folder");
+        rt.resolve_file_dialog(None).unwrap();
+        rt.frame(0.016);
+        assert_eq!(rt.state.pages.current(), Some(pages::Route::OpenMusic));
         assert!(!rt.state.player.open);
-        rt.state.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
-        tap(&mut rt, "welcome-demo");
-        assert!(rt.state.welcome.is_none() && rt.state.player.open);
-        assert_eq!(rt.state.queue[0], 1);
     }
 
     #[test]
-    fn welcome_starts_demo_only_on_first_run_and_preserves_playback_on_replay() {
+    fn welcome_offers_import_and_preserves_playback_on_replay() {
         use rune::TouchPhase;
 
         for replay in [false, true] {
@@ -1779,9 +1801,17 @@ mod tests {
             rt.touch(1, TouchPhase::Ended, x - 90., y, 0.18);
             rt.frame(0.016);
             assert_eq!(rt.state.welcome_track, Some(2));
-            for key in ["welcome-style-2", "welcome-next", "welcome-continue"] {
+            for key in ["welcome-style-2", "welcome-next"] {
                 tap(&mut rt, key);
             }
+            tap(
+                &mut rt,
+                if replay {
+                    "welcome-continue"
+                } else {
+                    "pick-music"
+                },
+            );
             assert!(rt.state.welcome.is_none());
             assert!(rt.state.welcome_track.is_none());
             assert!(rt.state.style == Style::Miuix);
@@ -1792,11 +1822,8 @@ mod tests {
                 assert_eq!(rt.state.player.elapsed(), 8500);
                 assert!(rt.state.status == Status::Paused);
             } else {
-                assert!(rt.state.player.open && rt.state.tab == Tab::Home);
-                assert_eq!(rt.state.selected, 2);
-                let expected = (2..girabrani_library::ALBUM.len()).chain(0..2);
-                assert!(rt.state.queue.iter().copied().eq(expected));
-                assert!(rt.state.status == Status::Buffering);
+                assert_eq!(rt.state.pages.current(), Some(pages::Route::OpenMusic));
+                assert!(!rt.state.player.open);
             }
         }
     }

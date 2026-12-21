@@ -132,7 +132,6 @@ pub(super) struct Settings {
     pub replace_add: bool,
     pub end_add: bool,
     pub reduce_motion: bool,
-    pub hide_demo: bool,
     pub auto_lyrics: bool,
     pub center_lyrics: bool,
     pub display_remaining: bool,
@@ -400,7 +399,6 @@ impl State {
             ("replace_add".into(), self.settings.replace_add as usize),
             ("end_add".into(), self.settings.end_add as usize),
             ("reduce_motion".into(), self.settings.reduce_motion as usize),
-            ("hide_demo".into(), self.settings.hide_demo as usize),
             ("auto_lyrics".into(), self.settings.auto_lyrics as usize),
             ("center_lyrics".into(), self.settings.center_lyrics as usize),
             (
@@ -554,7 +552,6 @@ impl State {
         self.settings.replace_add = get("replace_add") == 1;
         self.settings.end_add = get("end_add") == 1;
         self.settings.reduce_motion = get("reduce_motion") == 1;
-        self.settings.hide_demo = get("hide_demo") == 1;
         self.settings.auto_lyrics = get("auto_lyrics") == 1;
         self.settings.center_lyrics = get("center_lyrics") == 1;
         self.settings.display_remaining = get("display_remaining") == 1;
@@ -653,7 +650,6 @@ impl State {
                     p.hide_frequent = false;
                     p.hide_discover = false;
                     p.hide_lists = false;
-                    p.hide_demo = false;
                 }
                 Pane::Sound => {
                     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -1447,19 +1443,6 @@ pub(super) fn page(
                         |p| p.album_list ^= true,
                     ),
                 );
-                if (1..girabrani_library::track_count()).contains(&girabrani_library::local_count())
-                {
-                    add(
-                        t.hide_demo,
-                        toggle(
-                            "hide_demo",
-                            t.hide_demo,
-                            s.settings.hide_demo,
-                            layout,
-                            |p| p.hide_demo ^= true,
-                        ),
-                    );
-                }
             }
             Pane::Sound => {
                 let speed = 100 + i16::from(s.settings.tempo_delta);

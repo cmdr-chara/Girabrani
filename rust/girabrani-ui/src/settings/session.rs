@@ -36,7 +36,7 @@ pub(super) fn catalog_key() -> String {
         })
         .collect();
     if paths.is_empty() {
-        STORE_KEY.to_owned()
+        "empty-library-v1".to_owned()
     } else {
         format!("local-v1-{paths:?}")
     }

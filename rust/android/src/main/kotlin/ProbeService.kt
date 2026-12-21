@@ -203,21 +203,7 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         player.addAnalyticsListener(this)
-        val clips = intArrayOf(
-            R.raw.study_0, R.raw.study_1, R.raw.study_2, R.raw.study_3,
-            R.raw.study_4, R.raw.study_5, R.raw.study_6, R.raw.study_7,
-        )
-        val album = resources.openRawResource(R.raw.album).bufferedReader().use { it.readLines() }
         PlaybackOptions.bind(player)
-        val tracks = album.mapIndexed { index, line ->
-            val (title, artist) = line.split('\t')
-            MediaItem.Builder()
-                .setMediaId(index.toString())
-                .setUri(Uri.parse("android.resource://$packageName/${clips[index]}"))
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
-                .build()
-        }
-        player.setMediaItems(tracks)
         // The controller sends stable catalog IDs. Only the service resolves playable URIs.
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
             override fun onAddMediaItems(
@@ -227,7 +213,7 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
             ): ListenableFuture<List<MediaItem>> {
                 val resolved = mediaItems.map { item ->
                     val track = if (item.mediaId.startsWith(LOCAL_PREFIX)) localItem(item.mediaId)
-                        else item.mediaId.toIntOrNull()?.let(tracks::getOrNull)
+                        else null
                     track ?: return Futures.immediateFailedFuture(IllegalArgumentException("Unknown track"))
                 }
                 return Futures.immediateFuture(resolved)

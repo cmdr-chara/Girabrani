@@ -1,4 +1,48 @@
 import AVFoundation
+import UIKit
+import UniformTypeIdentifiers
+
+typealias FolderResult = @convention(c) (UnsafePointer<CChar>?, Bool) -> Void
+
+@_cdecl("girabrani_choose_folder")
+func chooseFolder(_ result: @escaping FolderResult) {
+    DispatchQueue.main.async {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        guard let host = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController,
+              host.presentedViewController == nil else {
+            result(nil, true)
+            return
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+        FolderPicker.shared.result = result
+        picker.delegate = FolderPicker.shared
+        host.present(picker, animated: true)
+    }
+}
+
+private final class FolderPicker: NSObject, UIDocumentPickerDelegate {
+    static let shared = FolderPicker()
+    var result: FolderResult?
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        result?(nil, false)
+        result = nil
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let callback = result else { return }
+        result = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let folder = urls.first, folder.startAccessingSecurityScopedResource() else {
+                callback(nil, true)
+                return
+            }
+            defer { folder.stopAccessingSecurityScopedResource() }
+            folder.path.withCString { callback($0, false) }
+        }
+    }
+}
 
 typealias Report = @convention(c) (Int32, Int32, UInt32, Bool) -> Void
 typealias FilterPCM = @convention(c) (UnsafeMutablePointer<UInt8>, Int, UInt32, Int32, Bool) -> Void
@@ -161,7 +205,7 @@ private final class AlbumPlayer: NSObject, AVAudioPlayerDelegate {
             let prepared: AVAudioPlayer?
             let copy = filter.map { _ in FilteredFile() }
             do {
-                guard let file = localFile ?? Bundle.main.url(forResource: "study_\(track)", withExtension: "wav") else {
+                guard let file = localFile else {
                     throw CocoaError(.fileNoSuchFile)
                 }
                 if let filter, let copy {

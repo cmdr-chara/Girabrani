@@ -11,7 +11,7 @@ bash "$rune_dir/../../scripts/ios-app" -p girabrani-ui --target sim --no-sign \
     --name Girabrani --bundle-id dev.cmdrchara.girabrani \
     --binary "$PWD/target/$target/debug/girabrani-ui" --out "$PWD/target/ios"
 cp -R target/ios/assets/licenses "$app/"
-cargo run --locked -q -p girabrani-audio --example album -- "$app"
+rm -f "$app"/study_*.wav "$app/album.tsv"
 plutil -replace UIBackgroundModes -json '["audio"]' "$app/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"

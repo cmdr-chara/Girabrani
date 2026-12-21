@@ -1,6 +1,6 @@
 use super::{Notify, Order, Status};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use girabrani_audio::{FileStream, study_wav};
+use girabrani_audio::FileStream;
 use std::{
     sync::{
         Arc, Mutex,
@@ -480,7 +480,10 @@ fn open(
 fn decode(index: usize, start_ms: u32) -> Result<FileStream, Box<dyn std::error::Error>> {
     Ok(match girabrani_library::local_track(index) {
         Some(track) => FileStream::open(&track.path, start_ms)?,
-        None => FileStream::from_bytes(study_wav(index), start_ms)?,
+        #[cfg(test)]
+        None => FileStream::from_bytes(girabrani_audio::study_wav(index), start_ms)?,
+        #[cfg(not(test))]
+        None => return Err("Track unavailable".into()),
     })
 }
 

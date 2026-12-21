@@ -1,6 +1,6 @@
 //! Versioned library data shares one atomic preference write with the original integer fields.
 use super::*;
-use girabrani_library::{ALBUM, Playlist, Rule, duration_ms};
+use girabrani_library::{Playlist, Rule, duration_ms};
 use rune::{FileDialogOptions, rune_json};
 use std::io::{Read, Write};
 
@@ -140,7 +140,13 @@ impl State {
         let tracks = (0..girabrani_library::track_count())
             .map(|i| {
                 let title = self.catalog.tracks().get(i).map_or_else(
-                    || girabrani_library::local_track(i).map_or_else(|| ALBUM[i].0, |t| &t.title),
+                    || {
+                        #[cfg(any(test, feature = "capture"))]
+                        if girabrani_library::local_track(i).is_none() {
+                            return girabrani_library::ALBUM[i].0;
+                        }
+                        girabrani_library::local_track(i).map_or("", |t| &t.title)
+                    },
                     |track| track.title.as_str(),
                 );
                 (
@@ -316,7 +322,6 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "replace_add",
         "end_add",
         "reduce_motion",
-        "hide_demo",
         "auto_lyrics",
         "center_lyrics",
         "display_remaining",
