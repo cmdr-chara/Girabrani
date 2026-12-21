@@ -13,5 +13,11 @@ bash "$rune_dir/../../scripts/ios-app" -p girabrani-ui --target sim --no-sign \
 cp -R target/ios/assets/licenses "$app/"
 rm -f "$app"/study_*.wav "$app/album.tsv"
 plutil -replace UIBackgroundModes -json '["audio"]' "$app/Info.plist"
+cp bench/AppIcon.png "$app/AppIcon60x60@3x.png"
+sips -z 120 120 bench/AppIcon.png --out "$app/AppIcon60x60@2x.png" >/dev/null
+sips -z 152 152 bench/AppIcon.png --out "$app/AppIcon76x76@2x~ipad.png" >/dev/null
+sips -z 167 167 bench/AppIcon.png --out "$app/AppIcon83.5x83.5@2x~ipad.png" >/dev/null
+plutil -replace CFBundleIcons -json '{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60"]}}' "$app/Info.plist"
+plutil -replace 'CFBundleIcons~ipad' -json '{"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon76x76","AppIcon83.5x83.5"]}}' "$app/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
