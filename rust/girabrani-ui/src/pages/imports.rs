@@ -6,7 +6,7 @@ use rune::{FileDialogOptions, FileHandle, prefs::Prefs};
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -24,6 +24,7 @@ pub(crate) enum Progress {
     Idle,
     Working(Arc<Job>, Instant),
     Stalled,
+    Ready(Summary),
     Done(usize, usize, usize),
     NoMatch,
     Empty,
@@ -41,6 +42,14 @@ struct Transfer {
     name: String,
     bytes: u64,
     closed: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Summary {
+    pub first: usize,
+    pub added: usize,
+    pub lists: usize,
+    pub skipped: usize,
 }
 
 impl Job {
@@ -88,6 +97,7 @@ struct Staging {
     path: PathBuf,
     library: PathBuf,
     rollback: Vec<PathBuf>,
+    covers: art::CoverCache,
 }
 
 impl Staging {
@@ -104,6 +114,7 @@ impl Staging {
                         path,
                         library,
                         rollback: Vec::new(),
+                        covers: art::CoverCache::default(),
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -114,7 +125,7 @@ impl Staging {
 
     fn commit(&mut self, prefs: &mut Prefs, names: &[String], start: usize) -> io::Result<()> {
         for name in &names[start..] {
-            let staged = self.path.join(name);
+            let staged = self.path.join("tracks").join(name);
             if !staged.try_exists()? {
                 continue; // Already on disk from an interrupted older import.
             }
@@ -177,10 +188,13 @@ fn manifest(prefs: &Prefs) -> io::Result<Vec<String>> {
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 fn read_library(prefs: &Prefs) -> io::Result<Batch> {
     let dir = directory(prefs)?;
+    let mut covers = art::CoverCache::default();
     manifest(prefs)?
         .into_iter()
         .enumerate()
-        .map(|(i, name)| art::prepare_track(i, &dir.join(name)).map_err(io::Error::other))
+        .map(|(i, name)| {
+            art::prepare_track(i, &dir.join(name), &mut covers).map_err(io::Error::other)
+        })
         .collect()
 }
 
@@ -213,35 +227,77 @@ struct Imported {
     audio_files: usize,
 }
 
-fn copy_track(
-    stage: &Staging,
+// Compare while reading the provider. Even a non-seekable stream can be
+// imported in one pass: on a mismatch, recover its matching prefix locally.
+fn copy_changed(
+    mut input: impl Read,
+    existing: &Path,
+    temp: &Path,
     job: &Job,
-    relative: &Path,
-    file: &FileHandle,
-    index: usize,
-    known: &HashMap<PathBuf, usize>,
-    batch: &mut Batch,
-) -> io::Result<usize> {
-    let temp = stage.path.join(".incoming");
-    let mut input = file.reader()?;
-    let mut out = fs::File::create(&temp)?;
-    let mut buffer = vec![0; 256 * 1024];
+    buffer: &mut [u8],
+    compare: &mut [u8],
+) -> io::Result<bool> {
+    let mut previous = match fs::File::open(existing) {
+        Ok(file) => Some(file),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut matched = 0;
+    let mut output = None;
     loop {
-        let n = match input.read(&mut buffer) {
+        let n = match input.read(buffer) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
         };
         if !job.advance(n) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if n == 0 {
-            break;
+        if let Some(old) = &mut previous {
+            if n == 0 && matched == old.metadata()?.len() {
+                return Ok(false);
+            }
+            if n > 0 && old.read_exact(&mut compare[..n]).is_ok() && buffer[..n] == compare[..n] {
+                matched += n as u64;
+                continue;
+            }
         }
-        out.write_all(&buffer[..n])?;
+        if output.is_none() {
+            let mut out = fs::File::create(temp)?;
+            if let Some(mut old) = previous.take() {
+                old.rewind()?;
+                if io::copy(&mut old.take(matched), &mut out)? != matched {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+            }
+            output = Some(out);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
+        output.as_mut().unwrap().write_all(&buffer[..n])?;
     }
-    drop(out);
+}
+
+fn prepare_copy(
+    stage: &mut Staging,
+    relative: &Path,
+    temp: &Path,
+    changed: bool,
+    index: usize,
+    known: &HashMap<PathBuf, usize>,
+    batch: &mut Batch,
+) -> io::Result<usize> {
     let mut target = stage.library.join(relative);
-    let mut staged = stage.path.join(relative);
+    if !changed {
+        if let Some(&id) = known.get(&target) {
+            return Ok(id);
+        }
+        // A previous import may have stopped before publishing its manifest.
+        batch
+            .push(art::prepare_track(index, &target, &mut stage.covers).map_err(io::Error::other)?);
+        return Ok(index);
+    }
+    let mut staged = stage.path.join("tracks").join(relative);
     fs::create_dir_all(staged.parent().unwrap())?;
     let mut suffix = 2;
     while staged.try_exists()? || target.try_exists()? {
@@ -250,21 +306,24 @@ fn copy_track(
         } else {
             &target
         };
-        if same_file(&temp, existing)? {
+        if (existing == &staged || suffix > 2) && same_file(temp, existing)? {
+            fs::remove_file(temp)?;
             if let Some(&id) = known.get(&target) {
                 return Ok(id);
             }
-            // A previous import may have stopped before publishing its manifest.
-            batch.push(art::prepare_track(index, &target).map_err(io::Error::other)?);
+            batch.push(
+                art::prepare_track(index, &target, &mut stage.covers).map_err(io::Error::other)?,
+            );
             return Ok(index);
         }
         let stem = relative.file_stem().unwrap().to_string_lossy();
-        target.set_file_name(format!("{stem} ({suffix}).{}", file.extension().unwrap()));
+        let ext = relative.extension().unwrap().to_string_lossy();
+        target.set_file_name(format!("{stem} ({suffix}).{ext}"));
         staged.set_file_name(target.file_name().unwrap());
         suffix += 1;
     }
     fs::rename(temp, &staged)?;
-    let mut track = art::prepare_track(index, &staged)
+    let mut track = art::prepare_track(index, &staged, &mut stage.covers)
         .inspect_err(|_| {
             let _ = fs::remove_file(&staged);
         })
@@ -294,38 +353,78 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
     let mut paths = HashMap::new();
     let mut batch = Vec::new();
     let mut skipped = 0;
-    let mut audio_files = 0;
-    for (relative, file) in files {
-        if playlist_file(relative) {
-            continue;
-        }
-        audio_files += 1;
-        job.file(audio_files, files.len(), file.name())?;
-        if !relative.to_str().is_some_and(valid_name) {
-            skipped += 1;
-            continue;
-        }
-        let result = copy_track(&stage, job, relative, file, names.len(), &known, &mut batch);
-        match result {
-            Ok(id) => {
-                paths.insert(relative.clone(), id);
-                if id == names.len() {
-                    let target = &batch[id - start].0.path;
-                    names.push(
-                        target
-                            .strip_prefix(&dir)
-                            .unwrap()
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                    known.insert(target.clone(), id);
-                } else {
-                    skipped += 1;
-                }
+    // Overlap one provider read with one local decode. The rendezvous keeps
+    // track IDs in selection order and bounds disk use on slow devices.
+    let scratch = stage.path.clone();
+    let audio_files = std::thread::scope(|scope| -> io::Result<usize> {
+        let (send, receive) =
+            std::sync::mpsc::sync_channel::<(&Path, PathBuf, io::Result<bool>)>(0);
+        let mut accept = |relative: &Path, temp: PathBuf, copied: io::Result<bool>| {
+            let result = copied.and_then(|changed| {
+                prepare_copy(
+                    &mut stage,
+                    relative,
+                    &temp,
+                    changed,
+                    names.len(),
+                    &known,
+                    &mut batch,
+                )
+            });
+            let Ok(id) = result else {
+                let _ = fs::remove_file(temp);
+                skipped += 1;
+                return;
+            };
+            paths.insert(relative.to_owned(), id);
+            if id == names.len() {
+                let target = &batch[id - start].0.path;
+                names.push(
+                    target
+                        .strip_prefix(&dir)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                known.insert(target.clone(), id);
+            } else {
+                skipped += 1;
             }
-            Err(_) => skipped += 1,
+        };
+        scope.spawn(move || {
+            for (relative, temp, copied) in receive {
+                accept(relative, temp, copied);
+            }
+        });
+        let mut audio_files = 0;
+        let mut buffer = vec![0; 256 * 1024];
+        let mut compare = vec![0; buffer.len()];
+        for (relative, file) in files {
+            if playlist_file(relative) {
+                continue;
+            }
+            audio_files += 1;
+            job.file(audio_files, files.len(), file.name())?;
+            let temp = scratch.join(format!("incoming-{audio_files}"));
+            let copied = if relative.to_str().is_some_and(valid_name) {
+                file.reader().and_then(|input| {
+                    copy_changed(
+                        input,
+                        &dir.join(relative),
+                        &temp,
+                        job,
+                        &mut buffer,
+                        &mut compare,
+                    )
+                })
+            } else {
+                Err(io::ErrorKind::InvalidInput.into())
+            };
+            send.send((relative, temp, copied))
+                .map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
-    }
+        Ok(audio_files)
+    })?;
     let mut lists = Vec::new();
     for (i, (relative, file)) in files
         .iter()
@@ -440,13 +539,23 @@ impl State {
         } else {
             self.save_settings();
         }
-        if count > 0 {
-            self.show(Route::Lists, tx);
-        } else if start == 0 && skipped == 0 {
-            crate::Tab::Home.select(self, tx);
-            self.player.expand();
-        } else if self.pages.current() != Some(Route::ImportMusic) {
-            self.show(Route::ImportMusic, tx);
+        // The first import also covers users who skipped the welcome. A later
+        // background import must not take over a screen the user navigated to.
+        if start == 0 || onboarding || self.pages.current() == Some(Route::ImportMusic) {
+            let first = if added > 0 {
+                start
+            } else {
+                // Only playlists with at least one resolved track are imported.
+                self.pages.lists[self.pages.lists.len() - count].tracks[0]
+            };
+            self.pages.import = Progress::Ready(Summary {
+                first,
+                added,
+                lists: count,
+                skipped,
+            });
+            tx.animated();
+            tx.blur();
         }
     }
 
@@ -454,7 +563,6 @@ impl State {
         let Ok(mut catalog) = publish(start, batch) else {
             return false;
         };
-        tx.instant();
         if start == 0 {
             let directory = self.pages.artwork.directory.take();
             *self = State {
@@ -464,6 +572,7 @@ impl State {
                 output: self.output.take(),
                 catalog,
                 library_ready: true,
+                tab: crate::Tab::Home,
                 ..crate::initial_state()
             };
             self.pages.artwork.directory = directory;
@@ -475,6 +584,7 @@ impl State {
             self.update_tempo();
             self.command(0, false, Some(0));
         } else {
+            tx.instant();
             for (i, track) in self.catalog.tracks().iter().enumerate().take(start) {
                 catalog.rename(i, track.title.clone());
             }
@@ -831,6 +941,57 @@ pub(crate) fn preview(progress: &mut Progress) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rescan_skips_writes_and_preserves_matching_prefixes() {
+        let root = std::env::temp_dir().join(format!("girabrani-compare-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let old = root.join("track");
+        let temp = root.join("incoming");
+        fs::write(&old, b"12345678").unwrap();
+        let copy = |source: &[u8]| {
+            copy_changed(source, &old, &temp, &Job::new(), &mut [0; 4], &mut [0; 4]).unwrap()
+        };
+        assert!(!copy(b"12345678"));
+        assert!(!temp.exists());
+        for changed in ["1234", "12345678abc", "1234567x"] {
+            assert!(copy(changed.as_bytes()));
+            assert_eq!(fs::read(&temp).unwrap(), changed.as_bytes());
+        }
+        assert_eq!(fs::read(&old).unwrap(), b"12345678");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn import_summary_waits_for_a_destination_with_reduced_motion() {
+        use crate::tests::{album_runtime, tap};
+        for (button, destination) in [("import-home", None), ("import-lists", Some(Route::Lists))] {
+            let mut rt = album_runtime(393., 852., 1.);
+            rt.update(|s, tx| {
+                s.finish_import(
+                    0,
+                    Imported {
+                        batch: vec![],
+                        lists: vec![Playlist {
+                            name: "Mix".into(),
+                            tracks: vec![1, 0],
+                            rule: None,
+                        }],
+                        skipped: 0,
+                        audio_files: 2,
+                    },
+                    tx,
+                );
+            });
+            rt.frame(0.016);
+            assert!(matches!(rt.state.pages.import, Progress::Ready(_)));
+            tap(&mut rt, button);
+            assert!(matches!(rt.state.pages.import, Progress::Idle));
+            assert!(rt.state.tab == crate::Tab::Home);
+            assert_eq!(rt.state.pages.current(), destination);
+            assert!(!rt.state.player.open);
+        }
+    }
 
     #[test]
     fn stalled_scan_releases_the_picker_and_ignores_late_progress() {

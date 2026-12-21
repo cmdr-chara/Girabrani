@@ -236,6 +236,7 @@ impl State {
             self.player.stop_after_song = false;
         }
         self.selected = index;
+        self.load_embedded_lyrics();
         art::promote(index);
         self.prepare_waveform();
         self.status = status;

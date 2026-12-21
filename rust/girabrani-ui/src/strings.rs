@@ -93,6 +93,8 @@ pub struct Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub import_status: [&'static str; 5],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    pub import_ready: [&'static str; 3],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub choose_folder: &'static str,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub no_audio: &'static str,
@@ -446,6 +448,8 @@ pub const IT: Strings = Strings {
     open_music: "Aggiungi musica",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     choose_folder: "Scegli cartella",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    import_ready: ["La tua musica è pronta", "Vai alla Home", "Vedi playlist"],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "Nessun file audio trovato. Prova un’altra cartella.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -817,6 +821,8 @@ pub const EN: Strings = Strings {
     open_music: "Add music",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     choose_folder: "Choose folder",
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    import_ready: ["Your music is ready", "Go to Home", "View playlists"],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "No audio files found. Try another folder.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]

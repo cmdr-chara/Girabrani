@@ -290,6 +290,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(step) = s.welcome {
         return welcome::page(step, s, cx, layout, strings);
     }
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    if let pages::imports::Progress::Ready(summary) = s.pages.import {
+        return welcome::ready(s, cx, layout, strings, summary);
+    }
     if s.catalog.tracks().is_empty() {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if s.pages.current() == Some(pages::Route::OpenMusic) {

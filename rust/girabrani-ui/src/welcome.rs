@@ -364,12 +364,16 @@ fn sleeves(s: &State, l: Layout, width: f32, height: f32) -> El {
                 .shadow(6., 18., Color::BLACK.alpha(0.15)),
         );
     }
-    let id = s.cover_id(track(s));
+    album_preview(s.cover_id(track(s)), l, width, height)
+}
+
+fn album_preview(id: usize, l: Layout, width: f32, height: f32) -> El {
     let side = (height * 0.28 / l.scale.sqrt()).min(width * 0.64);
     el().size(width, side * 1.15)
         .inert()
         .child(
             player::preview_record(id, side)
+                .key("welcome-record")
                 .absolute(width * 0.5 - side * 0.26, side * 0.05)
                 .transition(Transition::offset(-side * 0.42, 0.))
                 .transition_motion(Curve::tween(0.52, Easing::EASE_OUT), Anim::INSTANT),
@@ -382,6 +386,120 @@ fn sleeves(s: &State, l: Layout, width: f32, height: f32) -> El {
                 .shadow(8., 18., Color::BLACK.alpha(0.23))
                 .rotate(-0.09),
         )
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+fn open_import(s: &mut State, tx: &mut Tx, playlists: bool) {
+    s.pages.import = crate::pages::imports::Progress::Idle;
+    s.pages.clear();
+    crate::Tab::Home.select(s, tx);
+    if playlists {
+        s.show(Route::Lists, tx);
+    }
+    tx.animated();
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+pub(super) fn ready(
+    s: &State,
+    cx: &Cx<State>,
+    l: Layout,
+    t: &Strings,
+    summary: crate::pages::imports::Summary,
+) -> El {
+    let [top, right, bottom, left] = cx.safe_area();
+    let width = (cx.window_width() - left - right).clamp(208., 510.);
+    let height = cx.window_height() - top - bottom;
+    let [title, home, playlists] = t.import_ready;
+    let crate::pages::imports::Summary {
+        first,
+        added,
+        lists,
+        skipped,
+    } = summary;
+    let cover = s.cover_id(first);
+    let [vivid, _, dominant] = art::palette(cover).vinyl_colors().map(Color::srgb);
+    let tint = l
+        .background
+        .mix(dominant.mix(vivid, 0.56), if l.dark { 0.38 } else { 0.21 });
+    let mut counts = Vec::new();
+    if added > 0 {
+        counts.push(format!("{added} {}", t.song_count[usize::from(added != 1)]));
+    }
+    if lists > 0 {
+        let noun = if lists == 1 { t.playlist } else { t.playlists };
+        counts.push(format!("{lists} {}", noun.to_lowercase()));
+    }
+    let mut summary = col()
+        .w_full()
+        .gap(10.)
+        .child(center(l, title, 32., 740., l.primary))
+        .child(center(l, &counts.join("  ·  "), 18., 530., l.secondary));
+    if skipped > 0 {
+        let message = t.import_music[3].replace("%1$d", &skipped.to_string());
+        summary = summary.child(center(l, &message, 15., 450., l.secondary));
+    }
+    let go_home = |s: &mut State, tx: &mut Tx| open_import(s, tx, false);
+    let mut actions = col()
+        .w_full()
+        .gap(6.)
+        .child(primary("import-home", home, l).on_press(go_home));
+    if lists > 0 {
+        actions = actions.child(
+            settings::button("import-lists", playlists, l, Align::Center)
+                .on_press(|s: &mut State, tx: &mut Tx| open_import(s, tx, true)),
+        );
+    }
+    let gap = || el().grow(1.).min_h(24.);
+    let content = col()
+        .w(width)
+        .self_center()
+        .min_h(height)
+        .px(24.)
+        .pb(20.)
+        .child(gap())
+        .child(album_preview(cover, l, width - 48., height))
+        .child(gap())
+        .child(summary)
+        .child(gap())
+        .child(actions);
+    let sheet = col()
+        .key("import-ready")
+        .w_full()
+        .h_full()
+        .gradient(tint, l.background)
+        .pt(top)
+        .pb(bottom)
+        .pl(left)
+        .pr(right)
+        .on_escape(go_home)
+        .on_back_gesture(|s: &mut State, event, tx| {
+            if event == rune::BackGestureEvent::Committed {
+                open_import(s, tx, false);
+            }
+            true
+        })
+        .child(
+            col()
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(content),
+        );
+    let sheet = if cx.is_reduced_motion() {
+        sheet.mount_whole().transition(Transition::none())
+    } else {
+        sheet
+            .transition(Transition::opacity().combined(Transition::offset(0., 16.)))
+            .transition_motion(
+                Curve::tween(0.26, Easing::EASE_OUT),
+                Curve::tween(0.20, Easing::EASE_OUT),
+            )
+    };
+    el().w_full().h_full().fill(l.background).child(sheet)
 }
 
 fn importing(_s: &State) -> bool {

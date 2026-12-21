@@ -19,6 +19,8 @@ const RESTORE: Icon = Icon {
 pub(super) struct TrackLyrics {
     pub(super) source: Option<std::sync::Arc<str>>,
     imported: Option<Vec<Line>>,
+    embedded: Option<Vec<Line>>,
+    embedded_requested: bool,
     sidecar: Option<Vec<Line>>,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     sidecar_requested: bool,
@@ -47,6 +49,36 @@ impl TrackLyrics {
 }
 
 impl State {
+    pub(super) fn load_embedded_lyrics(&mut self) {
+        let index = self.selected;
+        let Some(track) = self.lyrics.get_mut(index) else {
+            return;
+        };
+        if track.embedded_requested {
+            return;
+        }
+        let (Some(file), Some(handle)) =
+            (girabrani_library::local_track(index), self.handle.clone())
+        else {
+            return;
+        };
+        track.embedded_requested = true;
+        std::thread::spawn(move || {
+            let Some(lines) = girabrani_audio::embedded_lyrics(&file.path) else {
+                return;
+            };
+            handle.update(move |s, _| {
+                let Some(track) = s.lyrics.get_mut(index) else {
+                    return;
+                };
+                track.embedded = Some(lines);
+                if !track.loading && track.imported.is_none() {
+                    track.revision += 1;
+                }
+            });
+        });
+    }
+
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub(super) fn load_sidecar(&mut self) {
         let index = self.selected;
@@ -80,15 +112,17 @@ impl State {
     }
 
     pub(super) fn lines(&self) -> &[Line] {
-        self.lyrics[self.selected]
+        let track = &self.lyrics[self.selected];
+        track
             .imported
             .as_deref()
             .or_else(|| {
-                self.lyrics[self.selected]
+                track
                     .sidecar
                     .as_deref()
                     .filter(|_| self.settings.auto_lyrics)
             })
+            .or(track.embedded.as_deref())
             .unwrap_or_else(|| {
                 #[cfg(any(test, feature = "capture"))]
                 {
@@ -496,6 +530,18 @@ fn lyric_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_lyrics_override_embedded_until_restored() {
+        let mut state = crate::initial_state();
+        let id = state.selected;
+        state.lyrics[id].replace(girabrani_lyrics::read_document("Manual".as_bytes()));
+        state.lyrics[id].embedded = girabrani_lyrics::read("[00:01.23]Embedded".as_bytes());
+        assert_eq!(&*state.lines()[0].text, "Manual");
+        state.lyrics[id].replace(None);
+        assert_eq!(state.lines()[0].start_ms, Some(1230));
+        assert_eq!(&*state.lines()[0].text, "Embedded");
+    }
 
     #[test]
     fn countdown_needs_a_known_end_and_a_next_verse() {

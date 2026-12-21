@@ -313,6 +313,7 @@ impl Loaded {
             #[cfg(not(target_os = "android"))]
             output.request_in_order(s.selected, false, Some(s.player.elapsed()), &s.queue);
         }
+        s.load_embedded_lyrics();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         s.load_sidecar();
         s.apply_audio_settings();
