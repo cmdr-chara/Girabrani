@@ -64,7 +64,7 @@ impl State {
         };
         track.embedded_requested = true;
         std::thread::spawn(move || {
-            let Some(lines) = girabrani_audio::embedded_lyrics(&file.path) else {
+            let Some(lines) = girabrani_audio::embedded_lyrics(file) else {
                 return;
             };
             handle.update(move |s, _| {

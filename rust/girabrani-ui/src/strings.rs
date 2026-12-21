@@ -96,6 +96,8 @@ pub struct Strings {
     pub import_ready: [&'static str; 3],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub choose_folder: &'static str,
+    #[cfg(target_os = "android")]
+    pub copy_folder: &'static str,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub no_audio: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -447,7 +449,13 @@ pub const IT: Strings = Strings {
     playlist_no_match: "Brani della playlist non trovati. Aggiungi la cartella con i file audio e riprova.",
     open_music: "Aggiungi musica",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    choose_folder: "Scegli cartella",
+    choose_folder: if cfg!(target_os = "android") {
+        "Collega cartella"
+    } else {
+        "Scegli cartella"
+    },
+    #[cfg(target_os = "android")]
+    copy_folder: "Copia cartella",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_ready: ["La tua musica è pronta", "Vai alla Home", "Vedi playlist"],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -463,7 +471,11 @@ pub const IT: Strings = Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_music: [
         "Scegli file audio",
-        "Girabrani cerca brani e playlist anche nelle sottocartelle e copia la musica sul dispositivo.",
+        if cfg!(target_os = "android") {
+            "Collega la cartella per ascoltare i brani dalla posizione originale. Se il collegamento non è disponibile, Girabrani copia i file."
+        } else {
+            "Girabrani cerca brani e playlist anche nelle sottocartelle e copia la musica sul dispositivo."
+        },
         "Brani aggiunti · %1$d",
         "File saltati · %1$d",
     ],
@@ -820,7 +832,13 @@ pub const EN: Strings = Strings {
     playlist_no_match: "Playlist tracks not found. Add the folder containing the audio files and try again.",
     open_music: "Add music",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    choose_folder: "Choose folder",
+    choose_folder: if cfg!(target_os = "android") {
+        "Link folder"
+    } else {
+        "Choose folder"
+    },
+    #[cfg(target_os = "android")]
+    copy_folder: "Copy folder",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_ready: ["Your music is ready", "Go to Home", "View playlists"],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -836,7 +854,11 @@ pub const EN: Strings = Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     import_music: [
         "Choose audio files",
-        "Girabrani finds songs and playlists in subfolders too and copies the music to this device.",
+        if cfg!(target_os = "android") {
+            "Link a folder to play songs from their original location. If linking is unavailable, Girabrani copies the files."
+        } else {
+            "Girabrani finds songs and playlists in subfolders too and copies the music to this device."
+        },
         "Songs added · %1$d",
         "Files skipped · %1$d",
     ],

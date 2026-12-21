@@ -131,11 +131,20 @@ pub const VERSES: [[&str; 8]; ALBUM.len()] = [
     ],
 ];
 
+/// A provider grants read access by URI. Reopen only while a reader needs it.
+#[derive(Clone)]
+pub struct LinkedDocument {
+    pub uri: String,
+    pub open: fn(&str) -> std::io::Result<std::fs::File>,
+}
+
 /// Local files occupy stable media IDs for the lifetime of one app session.
+#[derive(Default)]
 pub struct LocalTrack {
     /// Track and album attenuation factors, including peak protection.
     pub replay_gain: [f32; 2],
     pub path: PathBuf,
+    pub document: Option<LinkedDocument>,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
@@ -152,6 +161,13 @@ pub struct LocalTrack {
 }
 
 impl LocalTrack {
+    pub fn open(&self) -> std::io::Result<std::fs::File> {
+        match &self.document {
+            Some(doc) => (doc.open)(&doc.uri),
+            None => std::fs::File::open(&self.path),
+        }
+    }
+
     /// Keep display fallbacks out of artist grouping and online queries.
     pub fn playback_credit(&self) -> &str {
         if self.artist == "—" {

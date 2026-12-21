@@ -189,10 +189,20 @@ pub(super) fn prepare_track(
     path: &std::path::Path,
     covers: &mut CoverCache,
 ) -> Result<(girabrani_library::LocalTrack, PreparedCover), String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    prepare_file(index, path, file, covers)
+}
+
+pub(super) fn prepare_file(
+    index: usize,
+    path: &std::path::Path,
+    file: std::fs::File,
+    covers: &mut CoverCache,
+) -> Result<(girabrani_library::LocalTrack, PreparedCover), String> {
     let preview = index >= TRACKS;
     let mut decoded = None;
     let track =
-        girabrani_audio::inspect_with_cover(path, |bytes| decoded = covers.decode(bytes, preview))
+        girabrani_audio::inspect_file(path, file, |bytes| decoded = covers.decode(bytes, preview))
             .map_err(|error| error.to_string())?;
     // Mobile storage contains only the copied audio. Scanning the same directory
     // for sidecar images once per track makes a large folder quadratic.
@@ -211,6 +221,14 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
     }
     slot.full.get_or_init(|| cover.image.full);
     slot.thumb.get_or_init(|| cover.image.thumb);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(super) fn missing_cover(index: usize, track: &girabrani_library::LocalTrack) -> PreparedCover {
+    PreparedCover {
+        image: landscape::fallback(track, index >= TRACKS),
+        local: false,
+    }
 }
 
 // Keep the startup set ready. Beyond it, promote only the playing track,
@@ -241,9 +259,11 @@ pub(super) fn promote(index: usize) {
                 };
                 let mut image = None;
                 if has_local_cover(i) {
-                    let _ = girabrani_audio::inspect_with_cover(&track.path, |bytes| {
-                        image = decode_cover(bytes)
-                    });
+                    if let Ok(file) = track.open() {
+                        let _ = girabrani_audio::inspect_file(&track.path, file, |bytes| {
+                            image = decode_cover(bytes)
+                        });
+                    }
                     #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     {
                         image = image.or_else(|| folder_cover(&track.path, false));

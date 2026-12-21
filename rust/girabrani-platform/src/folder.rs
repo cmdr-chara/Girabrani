@@ -1,13 +1,31 @@
 //! Scoped folder access. Both hosts invoke the importer on a worker thread
-//! while the selected directory is readable. No provider URLs are persisted.
+//! while the selected directory is readable. Only Android trees can grant persistent access.
 use std::{fs::File, io, path::PathBuf, sync::Mutex};
 
 pub struct Document {
     pub relative: PathBuf,
     location: String,
+    #[cfg(target_os = "android")]
+    pub persistent: bool,
+}
+
+#[cfg(target_os = "android")]
+pub fn linked_document(uri: String) -> girabrani_library::LinkedDocument {
+    girabrani_library::LinkedDocument {
+        uri,
+        open: super::android::open_document,
+    }
 }
 
 impl Document {
+    pub fn link(&self) -> Option<girabrani_library::LinkedDocument> {
+        #[cfg(target_os = "android")]
+        if self.persistent {
+            return Some(linked_document(self.location.clone()));
+        }
+        None
+    }
+
     pub fn open(&self) -> io::Result<File> {
         #[cfg(target_os = "android")]
         return super::android::open_document(&self.location);
@@ -34,6 +52,7 @@ pub fn cancel() {
 }
 
 pub fn choose(
+    _link: bool,
     active: impl Fn() -> bool + Send + 'static,
     import: impl FnOnce(Selection) + Send + 'static,
 ) -> bool {
@@ -53,7 +72,7 @@ pub fn choose(
     });
     drop(slot);
     #[cfg(target_os = "android")]
-    if !super::android::choose_folder(id) {
+    if !super::android::choose_folder(id, _link) {
         take(id);
         return false;
     }
@@ -87,6 +106,7 @@ pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_folderResult(
     id: i32,
     files: jni::objects::JObjectArray,
     failed: jni::sys::jboolean,
+    linked: jni::sys::jboolean,
 ) {
     let Some(Request { import: finish, .. }) = take(id) else {
         return;
@@ -110,6 +130,7 @@ pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_folderResult(
                 Ok(Document {
                     relative: string(i)?.into(),
                     location: string(i + 1)?,
+                    persistent: linked != 0,
                 })
             })
             .collect()

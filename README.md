@@ -16,7 +16,8 @@
 
 ## Start listening
 
-- On Android and iOS, tap **Choose folder** on first launch or go to **Library → Add music**. Girabrani scans subfolders, copies audio to private storage and imports matching M3U and M3U8 playlists. You can also pick individual files.
+- On Android, tap **Link folder** on first launch or in **Library → Add music** to play songs from their original location. Keep that folder accessible. **Copy folder** saves a private copy, as does **Choose folder** on iOS. Girabrani also copies files when the Android provider cannot grant persistent, seekable access.
+- Both mobile apps scan subfolders, import matching M3U and M3U8 playlists and let you pick individual files.
 - On desktop, use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
 - Seek on the waveform. Tap the album name below the controls to open the queue.
 - Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing.

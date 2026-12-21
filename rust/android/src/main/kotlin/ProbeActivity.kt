@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.MediaRouter2
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -19,6 +20,13 @@ import dev.rune.RuneActivity
 import java.lang.ref.WeakReference
 
 class ProbeActivity : RuneActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Rune starts restoring the catalog while constructing its view.
+        System.loadLibrary(nativeLibraryName())
+        AudioHost.initialize(applicationContext)
+        super.onCreate(savedInstanceState)
+    }
+
     override fun onStart() {
         super.onStart()
         AudioHost.activity = WeakReference(this)
@@ -41,7 +49,12 @@ class ProbeActivity : RuneActivity() {
         val resolver = applicationContext.contentResolver
         Thread({
             val files = runCatching { scanTree(resolver, tree, requestCode) }.getOrNull()
-            AudioHost.folderResult(requestCode, files, files == null)
+            val linked = files != null && files.isNotEmpty() &&
+                AudioHost.linkRequest == requestCode && AudioHost.folderActive(requestCode) &&
+                runCatching {
+                    resolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }.isSuccess
+            AudioHost.folderResult(requestCode, files, files == null, linked)
         }, "Girabrani folder scan").start()
     }
 
@@ -58,13 +71,19 @@ internal fun MediaItem.trackIndex() = mediaId.removePrefix(LOCAL_PREFIX).toIntOr
 // Only the process singleton crosses JNI. Rebinding recovers the service's current state.
 object AudioHost : Player.Listener {
     internal var activity = WeakReference<ProbeActivity>(null)
-    external fun folderResult(requestCode: Int, files: Array<String>?, failed: Boolean)
+    external fun folderResult(requestCode: Int, files: Array<String>?, failed: Boolean, linked: Boolean = false)
     external fun folderActive(requestCode: Int): Boolean
 
-    fun chooseFolder(requestCode: Int): Boolean = main.post {
+    @Volatile internal var linkRequest = -1
+        private set
+
+    fun chooseFolder(requestCode: Int, link: Boolean): Boolean = main.post {
         runCatching {
             val host = checkNotNull(activity.get())
-            host.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), requestCode)
+            linkRequest = if (link) requestCode else -1
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            if (link) intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            host.startActivityForResult(intent, requestCode)
         }.onFailure { folderResult(requestCode, null, true) }
     }
 
@@ -109,10 +128,13 @@ object AudioHost : Player.Listener {
         }.isSuccess
     }
 
-    fun attach(app: Context) {
+    fun initialize(app: Context) {
         resolver = app.applicationContext.contentResolver
-        appContext = app.applicationContext
         check(connect())
+    }
+
+    fun attach(app: Context) {
+        appContext = app.applicationContext
         val token = SessionToken(app, ComponentName(app, ProbeService::class.java))
         val future = MediaController.Builder(app, token).buildAsync()
         binding = future

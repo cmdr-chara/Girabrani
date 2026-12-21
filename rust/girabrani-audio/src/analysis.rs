@@ -25,7 +25,7 @@ pub fn analyze(index: usize) -> Result<Analysis> {
 }
 
 pub(super) fn analyze_file(track: &girabrani_library::LocalTrack) -> Result<Analysis> {
-    let mut decoder = super::FileStream::open(&track.path, 0)?;
+    let mut decoder = super::FileStream::from_track(track)?;
     measure(decoder.sample_rate(), track.duration_ms, || {
         decoder.next_frame()
     })

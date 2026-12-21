@@ -1,12 +1,13 @@
+use girabrani_library::LocalTrack;
 use girabrani_lyrics::Line;
 use lofty::{
     config::{ParseOptions, ParsingMode},
-    file::TaggedFileExt,
+    file::{FileType, TaggedFileExt},
     id3::v2::{Frame, Id3v2Tag, SyncTextContentType, SynchronizedTextFrame, TimestampFormat},
     probe::Probe,
     tag::TagType,
 };
-use std::{fmt::Write, path::Path};
+use std::{fmt::Write, io::BufReader};
 use symphonia::core::meta::{MetadataRevision, StandardTagKey, Value};
 
 fn lyrics_key(key: &str) -> bool {
@@ -56,12 +57,16 @@ fn synchronized(frame: &lofty::id3::v2::BinaryFrame<'_>) -> Option<Vec<Line>> {
     text_lyrics(&source)
 }
 
-fn id3_lyrics(path: &Path) -> Option<Vec<Line>> {
+fn id3_lyrics(track: &LocalTrack) -> Option<Vec<Line>> {
     // Symphonia skips binary SYLT frames. Read only tags, without decoding artwork.
     let options = ParseOptions::new()
         .read_properties(false)
         .read_cover_art(false);
-    let mut file = Probe::open(path).ok()?.options(options).read().ok()?;
+    let reader = BufReader::new(track.open().ok()?);
+    let mut file = Probe::with_file_type(reader, FileType::from_path(&track.path)?)
+        .options(options)
+        .read()
+        .ok()?;
     let tag = Id3v2Tag::from(file.remove(TagType::Id3v2)?);
     let mut plain = None;
     for frame in &tag {
@@ -82,17 +87,17 @@ fn id3_lyrics(path: &Path) -> Option<Vec<Line>> {
 }
 
 /// Read tags on demand, including music copied before embedded lyrics were supported.
-pub fn embedded_lyrics(path: &Path) -> Option<Vec<Line>> {
-    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+pub fn embedded_lyrics(track: &LocalTrack) -> Option<Vec<Line>> {
+    if let Some(ext) = track.path.extension().and_then(|e| e.to_str())
         && matches!(
             ext.to_ascii_lowercase().as_str(),
             "mp3" | "wav" | "aiff" | "aif" | "aac"
         )
-        && let Some(lines) = id3_lyrics(path)
+        && let Some(lines) = id3_lyrics(track)
     {
         return Some(lines);
     }
-    let mut media = super::stream::probe(path).ok()?;
+    let mut media = super::stream::probe_source(Box::new(track.open().ok()?)).ok()?;
     let container = media.format.metadata();
     let external = media.metadata.get();
     let tags = container
