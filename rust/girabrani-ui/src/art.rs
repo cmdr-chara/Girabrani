@@ -589,6 +589,19 @@ fn decode(bytes: &[u8]) -> Pixels {
     Pixels::from_rgba(image.width(), image.height(), image.into_raw())
 }
 
+// These sleeves are just artwork. They never add tracks to the local catalog.
+const WELCOME_ART: [&[u8]; 3] = [
+    include_bytes!("../assets/apertura.png"),
+    include_bytes!("../assets/blue-hour.png"),
+    include_bytes!("../assets/dune.png"),
+];
+pub(super) const PREVIEW_COVERS: usize = WELCOME_ART.len();
+
+pub(super) fn welcome_cover(index: usize) -> &'static Pixels {
+    static ART: [OnceLock<Pixels>; PREVIEW_COVERS] = [const { OnceLock::new() }; PREVIEW_COVERS];
+    ART[index].get_or_init(|| decode(WELCOME_ART[index]))
+}
+
 pub fn vinyl() -> &'static Pixels {
     static ICON: OnceLock<Pixels> = OnceLock::new();
     ICON.get_or_init(|| decode(include_bytes!("../../../docs/images/vinyl.png")))

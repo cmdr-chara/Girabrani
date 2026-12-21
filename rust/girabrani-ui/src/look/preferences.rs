@@ -17,7 +17,7 @@ const DOWN: Icon = Icon {
     view: 24.,
     body: r#"<path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>"#,
 };
-const CHECK: Icon = Icon {
+pub(super) const CHECK: Icon = Icon {
     name: "song-check",
     view: 24.,
     body: r#"<path d="m4 12 5 5 11-11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"/>"#,
@@ -58,7 +58,7 @@ impl Layout {
             Style::Liquid => cover
                 .radius(side * 0.1)
                 .border_gradient(1.2, Color::WHITE.alpha(0.46), Color::WHITE.alpha(0.08))
-                .shadow(10., 24., Color::BLACK.alpha(0.22)),
+                .shadow(6., 14., Color::BLACK.alpha(0.22)),
             Style::Material => cover
                 .corners([side * 0.34, side * 0.1, side * 0.34, side * 0.1])
                 .border(3., self.container()),
