@@ -147,7 +147,7 @@ fn group_key<'a>(
     (key, folder)
 }
 
-pub(super) fn browser(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -> El {
+pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width: f32) -> El {
     let mut body = col().w_full().gap(10.);
     let all = s.library_ids();
     match r {

@@ -88,6 +88,7 @@ pub(super) struct Player {
     tempo_delta: i8,
     position_ms: u32,
     started: Option<Instant>,
+    spin: std::cell::RefCell<Option<visuals::Spin>>,
     pub preview: Option<u32>,
     pub tapped_lyric: Option<u32>,
 }
@@ -337,7 +338,7 @@ impl Player {
         self.preview = None;
     }
 
-    fn back(&mut self) {
+    pub(crate) fn back(&mut self) {
         self.tapped_lyric = None;
         if self.timer_open {
             self.timer_open = false;
@@ -1179,15 +1180,6 @@ pub(super) fn sheet(
     let vinyl = view == PlayerView::Vinyl;
     let fullscreen = view == PlayerView::Fullscreen;
     let reduced = cx.is_reduced_motion();
-    if vinyl
-        && s.status == Status::Playing
-        && !reduced
-        && s.player.preview.is_none()
-        && s.pages.current().is_none()
-        && s.player.open
-    {
-        cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(16));
-    }
     let full_bleed = !alternate && s.settings.artwork == super::settings::ArtworkStyle::FullBleed;
     let wide = width >= 720.0;
     let showing_panel = s.player.panel != Panel::Cover;

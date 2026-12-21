@@ -103,6 +103,16 @@ impl super::State {
 
 mod landscape;
 
+/// Share one small sleeve across a synthetic library.
+#[cfg(feature = "capture")]
+pub(super) fn preview_covers(count: usize) {
+    let image = landscape::fallback(&Default::default(), true).thumb;
+    for i in 0..count {
+        ORIGINALS[i].thumb.get_or_init(|| image.clone());
+        ORIGINALS[i].full.get_or_init(|| image.clone());
+    }
+}
+
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> {
     let mut tracks = Vec::with_capacity(paths.len());

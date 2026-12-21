@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    art, label, library, player,
-    search::{CollectionArt, Image},
+    State, art, label, library, player,
+    search::{CollectionArt, Image, Matches},
 };
 use rune::{Align, SurfaceFit};
 
@@ -16,6 +16,38 @@ pub(super) fn columns(items: Vec<El>, two: bool) -> El {
         grid = grid.child(line);
     }
     grid
+}
+
+/// Short groups stay whole. The scroll view mounts only the nearby rows of long ones.
+fn mounted(
+    s: &State,
+    key: &'static str,
+    items: Matches,
+    per_row: usize,
+    height: f32,
+    line: impl Fn(usize, Vec<El>) -> El + 'static,
+) -> El {
+    let count = items.len().div_ceil(per_row);
+    let list = col().key(key).w_full();
+    let version = items.version();
+    let items = std::rc::Rc::new(items);
+    let source = items.clone();
+    let build = move |s: &State, i: usize| {
+        let range = i * per_row..((i + 1) * per_row).min(source.len());
+        line(i, range.filter_map(|at| source.row(s, at)).collect())
+    };
+    if count <= 24 {
+        return list.children((0..count).map(|i| build(s, i)));
+    }
+    list.growth(rune::GrowthSpec::default())
+        .virtual_rows_version(version)
+        .virtual_rows(
+            count,
+            height,
+            move |_: &State, i| items.key(i * per_row).into(),
+            build,
+        )
+        .virtual_overscan(0.5, 0.25)
 }
 
 impl Layout {
@@ -339,27 +371,49 @@ impl Layout {
         line
     }
 
-    pub fn search_matches(self, featured: Vec<El>, details: Vec<El>, width: f32) -> El {
+    pub fn search_matches(self, s: &State, featured: Matches, details: Matches, width: f32) -> El {
+        let two = self.style == Style::Material && width >= 380. * self.scale;
         let mut group = col().w_full().px(6.).gap(12.);
-        for item in featured {
-            group = group.child(item);
+        if featured.len() > 0 {
+            let height = if self.style == Style::Material {
+                112.
+            } else {
+                104.
+            };
+            group = group.child(mounted(
+                s,
+                "found-collections",
+                featured,
+                1,
+                height,
+                |i, row| {
+                    col()
+                        .w_full()
+                        .pt(if i > 0 { 12. } else { 0. })
+                        .children(row)
+                },
+            ));
         }
-        if details.is_empty() {
+        if details.len() == 0 {
             return group;
         }
-        group.child(match self.style {
-            Style::Material => columns(details, width >= 380. * self.scale),
-            Style::Miuix => self.preference_group(details, 0.),
-            Style::Liquid => {
-                let mut rows = col().w_full();
-                for (i, item) in details.into_iter().enumerate() {
-                    if i > 0 {
-                        rows = rows.child(self.divider(62.));
-                    }
-                    rows = rows.child(item);
-                }
-                rows
-            }
+        let per_row = if two { 2 } else { 1 };
+        let rows = mounted(
+            s,
+            "found-details",
+            details,
+            per_row,
+            64.,
+            move |i, items| match self.style {
+                Style::Material => columns(items, two).pt(if i > 0 { 10. } else { 0. }),
+                Style::Liquid if i > 0 => col().w_full().child(self.divider(62.)).children(items),
+                _ => col().w_full().children(items),
+            },
+        );
+        group.child(if self.style == Style::Miuix {
+            self.preference_group(vec![rows], 0.)
+        } else {
+            rows
         })
     }
 

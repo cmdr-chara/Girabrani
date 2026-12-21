@@ -580,7 +580,7 @@ pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .label(label)
             .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
     };
-    let ratings = s.library_ids().filter(|&i| s.ratings[i] > 0).count();
+    let totals = s.library_totals();
     let mut body = col()
         .w_full()
         .px(6.)
@@ -628,13 +628,13 @@ pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     }
     let saved = l.library_links(vec![
         link(Route::Marks, &BOOKMARK, Some(s.pages.marked.len())),
-        link(Route::Ratings, &player::SAVED, Some(ratings)),
+        link(Route::Ratings, &player::SAVED, Some(totals.rated)),
     ]);
     let tools = l.library_links(vec![
         link(
             Route::Browse,
             &super::navigation::LIBRARY,
-            Some(s.library_ids().count()),
+            Some(totals.songs),
         ),
         link(Route::Duplicates, &super::navigation::SEARCH, None),
         link(Route::Tags(None), &super::settings::TUNE, None),
@@ -675,7 +675,7 @@ pub(super) fn page(
     r: Route,
     cx: &rune::Cx<State>,
     l: Layout,
-    t: &Strings,
+    t: &'static Strings,
     width: f32,
     dock: Option<(super::navigation::DockLayout, f32)>,
 ) -> El {

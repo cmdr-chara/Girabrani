@@ -48,7 +48,7 @@ impl State {
         #[cfg(target_os = "android")]
         self.publish_artwork();
         if let Some(lyrics) = backup.lyrics {
-            for (current, restored) in self.lyrics.iter_mut().zip(lyrics.0) {
+            for (current, restored) in self.lyrics.iter_mut().zip(lyrics.items) {
                 current.restore_import(restored);
             }
             self.player.has_session = false;

@@ -1050,7 +1050,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
     body
 }
 
-pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(super) fn page(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
     let mut body = col()
         .w_full()
         .gap(12.)
