@@ -20,6 +20,7 @@ mod player;
 mod search;
 mod settings;
 mod strings;
+mod track_reader;
 mod welcome;
 
 use girabrani_library::Catalog;
@@ -99,6 +100,8 @@ struct State {
     status: Status,
     player: player::Player,
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
+    lyric_reader: Option<track_reader::TrackReader>,
+    waveform_reader: Option<track_reader::TrackReader>,
     handle: Option<rune::AppHandle<State>>,
     favorites: crate::PerTrack<bool>,
     ratings: crate::PerTrack<u8>,
@@ -1049,18 +1052,43 @@ pub fn start() {
             let needs_catalog = state.catalog.tracks().is_empty();
             let benchmark = state.benchmark;
             std::thread::spawn(move || {
+                let store = (needs_catalog && !benchmark).then(|| {
+                    std::panic::catch_unwind(|| rune::prefs::Prefs::open("dev.cmdrchara.girabrani"))
+                });
                 #[cfg(any(target_os = "ios", target_os = "android"))]
-                let restored = !needs_catalog || benchmark || pages::imports::restore();
+                let restored = match &store {
+                    Some(Ok(prefs)) => {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            pages::imports::restore(prefs)
+                        }))
+                        .ok()
+                        .and_then(Result::ok)
+                    }
+                    Some(Err(_)) => None,
+                    None => Some(Vec::new()),
+                };
                 let local = girabrani_library::local_track(0).is_some();
                 #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 let new_window = local && girabrani_platform::music::launched_window();
-                let prefs = (needs_catalog && !benchmark).then(|| settings::load(worker.clone()));
+                let prefs = store.map(|store| {
+                    store.and_then(|store| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            settings::load(worker.clone(), store)
+                        }))
+                    })
+                });
                 let catalog = needs_catalog.then(|| {
                     #[cfg(feature = "capture")]
                     if benchmark {
                         return Catalog::fixture(50_000);
                     }
-                    Catalog::album()
+                    let catalog = Catalog::album();
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
+                    if local {
+                        art::index_covers(&catalog);
+                        art::start_previews(worker.clone());
+                    }
+                    catalog
                 });
                 let output = (!benchmark).then(|| {
                     let sink = worker.clone();
@@ -1076,6 +1104,8 @@ pub fn start() {
                         });
                     }))
                 });
+                #[cfg(any(target_os = "ios", target_os = "android"))]
+                let recovery = worker.clone();
                 worker.update(move |s, tx| {
                     tx.instant();
                     #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -1084,7 +1114,7 @@ pub fn start() {
                             handle: s.handle.take(),
                             ..initial_state()
                         };
-                    } else if !restored {
+                    } else if restored.is_none() {
                         s.pages.import = pages::imports::Progress::Failed;
                     }
                     if let Some(catalog) = catalog {
@@ -1092,8 +1122,10 @@ pub fn start() {
                     }
                     s.output = output;
                     s.library_ready = true;
-                    if let Some(prefs) = prefs {
-                        prefs.apply(s);
+                    match prefs {
+                        Some(Ok(prefs)) => prefs.apply(s),
+                        Some(Err(_)) => s.settings.failed = true,
+                        None => {}
                     }
                     if local && !s.player.has_session {
                         let ids = 0..girabrani_library::local_count();
@@ -1104,6 +1136,10 @@ pub fn start() {
                     if new_window {
                         s.show(pages::Route::LocalTracks, tx);
                         girabrani_platform::music::ready();
+                    }
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
+                    if let Some(missing) = restored.filter(|ids| !ids.is_empty()) {
+                        std::thread::spawn(move || pages::imports::recover(recovery, missing));
                     }
                 });
             });
@@ -1931,6 +1967,62 @@ mod tests {
                 tap(&mut rt, "queue");
                 assert!(rt.find("panel-reorder").is_some());
                 assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+            }
+        }
+    }
+
+    #[test]
+    fn long_song_list_keeps_playback_and_scroll_responsive() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            s.catalog = Catalog::fixture(1000);
+            s.ratings.0.resize(1000, 0);
+            s.favorites.0.resize(1000, false);
+            s.pages.covers.0.resize(1000, None);
+            s.pages.artwork.saved.0.resize(1000, None);
+            s.query = Default::default();
+            s.tab = Tab::Library;
+            s.collection = library::Page::Songs;
+            s.sync_playback(0, Status::Playing, 0);
+        });
+        rt.frame(0.016);
+        let mut timings = Vec::new();
+        for n in 1..=15 {
+            let now = std::time::Instant::now();
+            rt.update(move |s, _| s.sync_playback(n % 8, Status::Playing, 250));
+            rt.wheel(180., 400., -120.);
+            rt.frame(0.016);
+            assert!(rt.panic_report().is_none());
+            timings.push(now.elapsed().as_micros());
+        }
+        timings.sort();
+        eprintln!("Median {} us, {} elements", timings[7], rt.elements().len());
+        assert!(rt.elements().len() < 1000);
+        assert!(rt.scroll_offset_f64("viewport").unwrap().1 > 500.);
+    }
+
+    #[test]
+    fn skipping_between_lyrics_queue_and_actions_preserves_the_current_song() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for scale in [1., 2.] {
+                let mut rt = album_runtime(430., 900., scale);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.sync_playback(1, Status::Paused, 8500);
+                    s.player.expand();
+                });
+                rt.frame(0.016);
+                tap(&mut rt, "lyrics");
+                for i in 0..32 {
+                    rt.update(move |s, _| s.sync_playback(i % 8, Status::Buffering, 0));
+                    rt.frame(0.016);
+                    assert!(rt.panic_report().is_none());
+                }
+                tap(&mut rt, "queue");
+                assert!(rt.find("queue-0").is_some());
+                tap(&mut rt, "lyrics");
+                tap(&mut rt, "player-actions");
+                assert_eq!(rt.state.pages.current(), Some(pages::Route::Track(7)));
             }
         }
     }

@@ -139,7 +139,7 @@ pub struct LinkedDocument {
 }
 
 /// Local files occupy stable media IDs for the lifetime of one app session.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LocalTrack {
     /// Track and album attenuation factors, including peak protection.
     pub replay_gain: [f32; 2],
@@ -200,6 +200,9 @@ impl<T: Default> std::ops::Index<usize> for Slots<T> {
 }
 
 static FILES: Slots<OnceLock<LocalTrack>> = Slots::empty();
+// A legacy manifest only contains display data. Keep the initial references
+// valid for active decoders while publishing the remaining tags once.
+static RECOVERED: Slots<OnceLock<Box<LocalTrack>>> = Slots::empty();
 static FILE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub fn start_session(files: Vec<LocalTrack>) -> Result<(), &'static str> {
@@ -229,7 +232,19 @@ pub fn local_track(index: usize) -> Option<&'static LocalTrack> {
     if index >= local_count() {
         return None;
     }
-    FILES[index].get()
+    RECOVERED[index]
+        .get()
+        .map(Box::as_ref)
+        .or_else(|| FILES[index].get())
+}
+
+pub fn recover_metadata(index: usize, mut track: LocalTrack) {
+    if let Some(source) = local_track(index)
+        && source.path == track.path
+    {
+        track.document = source.document.clone();
+        let _ = RECOVERED[index].set(Box::new(track));
+    }
 }
 
 #[cfg(any(test, feature = "fixtures"))]

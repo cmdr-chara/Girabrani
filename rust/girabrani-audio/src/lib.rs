@@ -7,7 +7,7 @@ use symphonia::core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream,
 pub const RATE: u32 = 48_000;
 
 mod analysis;
-pub use analysis::{Analysis, analyze};
+pub use analysis::{Analysis, analyze, analyze_while};
 
 mod lyrics;
 pub use lyrics::embedded_lyrics;

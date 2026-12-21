@@ -3,7 +3,10 @@ use super::{Layout, State, look::Field, navigation, strings::Strings};
 use girabrani_library::Sort;
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, ScrollSpec, TextEdit, Tx, col, el, prefs::Prefs, row};
-use std::{collections::BTreeMap, sync::mpsc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, mpsc},
+};
 
 pub(super) const STYLES: [Style; 3] = [Style::Liquid, Style::Material, Style::Miuix];
 const MODES: [Option<bool>; 3] = [None, Some(false), Some(true)];
@@ -139,8 +142,8 @@ pub(super) struct Settings {
     pub reverse_sort: bool,
     pub hide_format: bool,
     size: usize,
-    failed: bool,
-    writer: Option<mpsc::Sender<session::Save>>,
+    pub(super) failed: bool,
+    writer: Option<Writer>,
 }
 
 impl Settings {
@@ -245,31 +248,55 @@ impl Settings {
     }
 }
 
+// Keep only the newest pending library snapshot while a write is in flight.
+struct Writer {
+    pending: Arc<Mutex<Option<session::Save>>>,
+    wake: mpsc::Sender<()>,
+}
+
+impl Writer {
+    fn send(&self, save: session::Save) -> Result<(), mpsc::SendError<()>> {
+        let previous = self.pending.lock().unwrap().replace(save);
+        if previous.is_none() {
+            self.wake.send(())?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Loaded {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     system_device: Option<String>,
     artwork: crate::pages::covers::Picker,
     data: Snapshot,
-    writer: mpsc::Sender<session::Save>,
+    baseline: mpsc::Sender<session::Save>,
+    writer: Writer,
     lyrics: crate::PerTrack<crate::lyrics::TrackLyrics>,
     failed: bool,
 }
 
-pub(super) fn load(handle: rune::AppHandle<State>) -> Loaded {
-    let mut prefs = Prefs::open("dev.cmdrchara.girabrani");
+pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let key = session::catalog_key();
     let (data, lyrics) = session::load(&prefs, &key);
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
     let failed = !prefs.is_persistent();
-    let (writer, rx) = mpsc::channel::<session::Save>();
+    let (baseline, initial) = mpsc::channel::<session::Save>();
+    let (wake, rx) = mpsc::channel();
+    let writer = Writer {
+        pending: Arc::default(),
+        wake,
+    };
+    let pending = writer.pending.clone();
     // Serialize writes off the UI thread and coalesce rapid changes.
     std::thread::spawn(move || {
         // Capture the restored defaults as well, even on a first launch.
-        let Ok(initial) = rx.recv() else { return };
+        let Ok(initial) = initial.recv() else { return };
         let mut previous_shared = session::common_settings(&initial.into_snapshot());
         let mut previous = failed;
-        while let Ok(first) = rx.recv() {
-            let latest = rx.try_iter().last().unwrap_or(first);
+        while rx.recv().is_ok() {
+            let Some(latest) = pending.lock().unwrap().take() else {
+                continue;
+            };
             let error =
                 !latest.write(&mut prefs, &key, &mut previous_shared) || !prefs.is_persistent();
             if error != previous {
@@ -284,6 +311,7 @@ pub(super) fn load(handle: rune::AppHandle<State>) -> Loaded {
         artwork,
         data,
         lyrics,
+        baseline,
         writer,
         failed,
     }
@@ -317,7 +345,7 @@ impl Loaded {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         s.load_sidecar();
         s.apply_audio_settings();
-        let _ = self.writer.send(session::Save::new(s));
+        let _ = self.baseline.send(session::Save::new(s));
         s.settings.writer = Some(self.writer);
         s.settings.failed = self.failed;
     }

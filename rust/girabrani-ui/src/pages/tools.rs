@@ -237,7 +237,6 @@ fn equalizer(s: &State, l: Layout, t: &Strings) -> El {
 }
 
 pub(super) enum Envelope {
-    Loading,
     Ready(Box<girabrani_audio::Analysis>),
     Failed,
 }
@@ -327,24 +326,33 @@ impl State {
         let i = self.selected;
         let needs_file = self.settings.wave_seek && girabrani_library::local_track(i).is_some();
         if (!needs_file && self.pages.current() != Some(Route::Visual))
-            || self.pages.envelopes[i].is_some()
+            || !matches!(self.pages.envelopes.get(i), Some(None))
         {
+            if let Some(reader) = &self.waveform_reader {
+                reader.cancel();
+            }
             return;
         }
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        self.pages.envelopes[i] = Some(Envelope::Loading);
-        std::thread::spawn(move || {
-            let wave = girabrani_audio::analyze(i)
-                .map(Box::new)
-                .map_or(Envelope::Failed, Envelope::Ready);
-            handle.update(move |s, _| {
-                if let Some(slot @ Some(Envelope::Loading)) = s.pages.envelopes.get_mut(i) {
-                    *slot = Some(wave);
+        let reader = self.waveform_reader.get_or_insert_with(|| {
+            crate::track_reader::TrackReader::new(move |i, current| {
+                let wave = girabrani_audio::analyze_while(i, current)
+                    .map(Box::new)
+                    .map_or(Envelope::Failed, Envelope::Ready);
+                if current() {
+                    handle.update(move |s, _| {
+                        if s.selected == i
+                            && let Some(slot @ None) = s.pages.envelopes.get_mut(i)
+                        {
+                            *slot = Some(wave);
+                        }
+                    });
                 }
-            });
+            })
         });
+        reader.request(i);
     }
 }
 
@@ -607,69 +615,78 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .before_shuffle
         .as_ref()
         .map(|_| action("unshuffle", t.restore_order, l).on_press(State::restore_queue));
-    let mut songs = l.song_group();
-    for (at, &i) in ids.iter().enumerate() {
-        let title = &s.catalog.tracks()[i].title;
-        let song = row()
-            .center_y()
-            .grow(1.)
-            .min_w(0.)
-            .gap(8.)
-            .key(format!("queue-entry-{i}"))
-            .role("button")
-            .focusable(true)
-            .label(format!("{title} · {}", t.more))
-            .a11y_selected(i == s.selected)
-            .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
-            .child(crate::artwork(s, i, l))
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(3.)
-                    .child(l.preference_label(
-                        title,
-                        16.,
-                        600.,
-                        if i == s.selected { l.accent } else { l.primary },
-                    ))
-                    .child(l.preference_label(s.playback_credit(i), 14., 430., l.secondary)),
-            );
-        let mut actions = row().gap(4.).center_y();
-        let button = |key: String, name: &str, icon| {
-            l.queue_action(key, icon)
+    let (more, up, down, remove) = (t.more, t.up, t.down, t.remove);
+    let stacked = width < 270. + 120. * l.scale;
+    let height = if stacked { l.height + 56. } else { l.height };
+    let songs = super::library::track_rows(
+        s,
+        l.song_group(),
+        ids.into(),
+        height,
+        move |songs, s, at, ids| {
+            let i = ids[at];
+            let title = &s.catalog.tracks()[i].title;
+            let song = row()
+                .center_y()
+                .grow(1.)
+                .min_w(0.)
+                .gap(8.)
+                .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
-                .label(format!("{name} · {title}"))
-        };
-        for (name, delta, icon) in [(t.up, -1, &MOVE_UP), (t.down, 1, &MOVE_DOWN)] {
-            if let Some(to) = at.checked_add_signed(delta).filter(|&p| p < ids.len()) {
+                .label(format!("{title} · {more}"))
+                .a11y_selected(i == s.selected)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+                .child(crate::artwork(s, i, l))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(3.)
+                        .child(l.preference_label(
+                            title,
+                            16.,
+                            600.,
+                            if i == s.selected { l.accent } else { l.primary },
+                        ))
+                        .child(l.preference_label(s.playback_credit(i), 14., 430., l.secondary)),
+                );
+            let mut actions = row().gap(4.).center_y();
+            let button = |key: String, name: &str, icon| {
+                l.queue_action(key, icon)
+                    .role("button")
+                    .focusable(true)
+                    .label(format!("{name} · {title}"))
+            };
+            for (name, delta, icon) in [(up, -1, &MOVE_UP), (down, 1, &MOVE_DOWN)] {
+                if let Some(to) = at.checked_add_signed(delta).filter(|&p| p < ids.len()) {
+                    actions = actions.child(
+                        button(format!("move-{at}-{to}"), name, icon)
+                            .on_press(move |s: &mut State| s.edit_queue(|ids| ids.swap(at, to))),
+                    );
+                }
+            }
+            if i != s.selected {
                 actions = actions.child(
-                    button(format!("move-{at}-{to}"), name, icon)
-                        .on_press(move |s: &mut State| s.edit_queue(|ids| ids.swap(at, to))),
+                    button(format!("drop-{i}"), remove, &crate::settings::CLOSE).on_press(
+                        move |s: &mut State| {
+                            if let Some(original) = &mut s.before_shuffle {
+                                original.retain(|&id| id != i);
+                            }
+                            s.edit_queue(|ids| ids.retain(|&id| id != i));
+                        },
+                    ),
                 );
             }
-        }
-        if i != s.selected {
-            actions = actions.child(
-                button(format!("drop-{i}"), t.remove, &crate::settings::CLOSE).on_press(
-                    move |s: &mut State| {
-                        if let Some(original) = &mut s.before_shuffle {
-                            original.retain(|&id| id != i);
-                        }
-                        s.edit_queue(|ids| ids.retain(|&id| id != i));
-                    },
-                ),
-            );
-        }
-        let line = if width < 270. + 120. * l.scale {
-            col().child(song.w_full()).child(actions.self_center())
-        } else {
-            row().center_y().child(song).child(actions)
-        };
-        let line = line.w_full().gap(8.).px(10.).py(8.);
-        songs = l.append_song(songs, at, line);
-    }
+            let line = if stacked {
+                col().child(song.w_full()).child(actions.self_center())
+            } else {
+                row().center_y().child(song).child(actions)
+            };
+            let line = line.w_full().gap(8.).px(10.).py(8.);
+            l.append_song(songs, at, line)
+        },
+    );
     col()
         .w_full()
         .gap(12.)

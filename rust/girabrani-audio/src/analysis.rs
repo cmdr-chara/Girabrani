@@ -14,8 +14,12 @@ pub struct Analysis {
 }
 
 pub fn analyze(index: usize) -> Result<Analysis> {
+    analyze_while(index, || true)
+}
+
+pub fn analyze_while(index: usize, current: impl Fn() -> bool) -> Result<Analysis> {
     if let Some(track) = girabrani_library::local_track(index) {
-        return analyze_file(track);
+        return analyze_file(track, current);
     }
     let duration = girabrani_library::study_duration_ms(index);
     let frames = duration * (super::RATE / 1000);
@@ -24,9 +28,17 @@ pub fn analyze(index: usize) -> Result<Analysis> {
     measure(super::RATE, duration, || Ok(samples.next()))
 }
 
-pub(super) fn analyze_file(track: &girabrani_library::LocalTrack) -> Result<Analysis> {
+pub(super) fn analyze_file(
+    track: &girabrani_library::LocalTrack,
+    current: impl Fn() -> bool,
+) -> Result<Analysis> {
     let mut decoder = super::FileStream::from_track(track)?;
+    let mut frames = 0_u64;
     measure(decoder.sample_rate(), track.duration_ms, || {
+        if frames.is_multiple_of(4096) && !current() {
+            return Err(Error::IoError(std::io::ErrorKind::Interrupted.into()));
+        }
+        frames += 1;
         decoder.next_frame()
     })
 }

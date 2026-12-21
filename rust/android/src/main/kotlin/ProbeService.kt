@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -73,11 +75,16 @@ internal object PlaybackOptions : Player.Listener {
     private var speed = 1f
     private var repeatMode = Player.REPEAT_MODE_OFF
     private val pause = Runnable { player?.pause() }
-    private val covers = Executors.newSingleThreadExecutor()
+    private val covers = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1),
+        ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
+    private val updateArtwork = Runnable { refreshArtwork() }
     private var artworkRevision = 0L
     private var illustratedSlot = C.INDEX_UNSET
 
     fun bind(active: ExoPlayer?) {
+        main.removeCallbacks(updateArtwork)
         artworkRevision++
         illustratedSlot = C.INDEX_UNSET
         player?.removeListener(this)
@@ -109,8 +116,10 @@ internal object PlaybackOptions : Player.Listener {
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         trackIndex = mediaItem?.trackIndex() ?: 0
         updatePause()
-        // Defer playlist edits until Media3 has finished notifying listeners.
-        main.post { refreshArtwork() }
+        // Coalesce skips before encoding images or editing the Media3 timeline.
+        artworkRevision++
+        main.removeCallbacks(updateArtwork)
+        main.postDelayed(updateArtwork, 150)
     }
 
     fun refreshArtwork() {

@@ -17,8 +17,8 @@ android {
         applicationId = "dev.cmdrchara.girabrani"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 5
-        versionName = "0.1.3"
+        versionCode = 6
+        versionName = "0.1.4"
         // Never package a stale library left behind by a build for another device.
         ndk.abiFilters.add(probeAbi)
     }

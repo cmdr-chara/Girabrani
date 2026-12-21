@@ -8,6 +8,7 @@ use super::{
 };
 use girabrani_library::{Sort, duration_ms};
 use rune::{El, Icon, TextStyle, Tx, col, el, icon, row, text};
+use std::sync::Arc;
 
 impl State {
     pub(super) fn playback_credit(&self, index: usize) -> &'static str {
@@ -55,19 +56,26 @@ impl State {
     }
 
     pub(super) fn visible_in_library(&self, index: usize) -> bool {
-        self.settings
-            .filter
-            .includes(self.ratings[index], duration_ms(index))
+        let filter = self.settings.filter;
+        let duration = if filter.minimum_seconds == 0 {
+            0
+        } else {
+            duration_ms(index)
+        };
+        filter.includes(self.ratings[index], duration)
     }
 
     pub(super) fn library_ids(&self) -> impl Iterator<Item = usize> + Clone + '_ {
         (0..self.catalog.tracks().len()).filter(|&i| self.visible_in_library(i))
     }
 
-    pub(super) fn library_artists(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.catalog
-            .artists()
-            .filter(|name| self.library_ids().any(|i| self.catalog.artist(i) == *name))
+    // Preserve catalog order and pick one visible song per artist in a single pass.
+    fn artist_rows(&self) -> Vec<usize> {
+        let mut first = vec![None; self.catalog.artists().count()];
+        for i in self.library_ids() {
+            first[self.catalog.artist_index(i)].get_or_insert(i);
+        }
+        first.into_iter().flatten().collect()
     }
 
     pub(super) fn playlist_ids(&self, list: &girabrani_library::Playlist) -> Vec<usize> {
@@ -515,7 +523,7 @@ fn categories(s: &State, layout: Layout, strings: &Strings, width: f32) -> El {
         (
             "artists",
             Page::Artists,
-            s.library_artists().count(),
+            s.artist_rows().len(),
             &ARTIST,
             0xa484ff,
         ),
@@ -1002,55 +1010,90 @@ pub(super) fn collection_detail(s: &State, layout: Layout, t: &Strings, width: f
     body.child(track_list(s, layout, t, ids, page == Page::Album, 20.))
 }
 
+// Keep small groups inline. Long lists share their playback order and let the
+// enclosing scroll view mount only the visible rows plus a small overscan.
+pub(super) fn track_rows(
+    s: &State,
+    group: El,
+    ids: Arc<[usize]>,
+    height: f32,
+    append: impl Fn(El, &State, usize, &Arc<[usize]>) -> El + 'static,
+) -> El {
+    if ids.len() <= 24 {
+        return (0..ids.len()).fold(group, |rows, at| append(rows, s, at, &ids));
+    }
+    let keys = ids.clone();
+    group.child(
+        col()
+            .key("track-rows")
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows_version(&ids)
+            .virtual_rows(
+                ids.len(),
+                height,
+                move |_: &State, at| format!("item-{}", keys[at]).into(),
+                move |s: &State, at| append(col().w_full(), s, at, &ids),
+            )
+            .virtual_overscan(0.5, 0.25),
+    )
+}
+
 pub(super) fn track_list(
     s: &State,
     layout: Layout,
     t: &Strings,
-    ids: std::sync::Arc<[usize]>,
+    ids: Arc<[usize]>,
     numbered: bool,
     inset: f32,
 ) -> El {
-    let mut songs = layout.song_group();
-    for (position, &i) in ids.iter().enumerate() {
-        let track = &s.catalog.tracks()[i];
-        let artist = s.track_credit(i);
-        let tracks = ids.clone();
-        let tap = row()
-            .key(if s.pages.current().is_some() {
-                format!("detail-{i}")
+    let more = t.more;
+    track_rows(
+        s,
+        layout.song_group(),
+        ids,
+        layout.height,
+        move |songs, s, position, ids| {
+            let i = ids[position];
+            let track = &s.catalog.tracks()[i];
+            let artist = s.track_credit(i);
+            let tracks = ids.clone();
+            let tap = row()
+                .key(if s.pages.current().is_some() {
+                    format!("detail-{i}")
+                } else {
+                    track.key.clone()
+                })
+                .role("button")
+                .focusable(true)
+                .label(format!("{}, {artist}", track.title))
+                .on_press(move |s: &mut State| {
+                    s.select_track(i, Some(tracks.to_vec()));
+                });
+            let cover = (!numbered).then(|| s.cover_id(i));
+            let song = layout.collection_row(tap, s, i, cover);
+            let line = row()
+                .w_full()
+                .px(inset)
+                .center_y()
+                .child(song)
+                .child(super::pages::more_button(i, layout, more));
+            let line = if s.player.has_session && i == s.selected {
+                line.radius(16.)
+                    .fill(layout.accent.alpha(0.14))
+                    .a11y_selected(true)
             } else {
-                track.key.clone()
-            })
-            .role("button")
-            .focusable(true)
-            .label(format!("{}, {artist}", track.title))
-            .on_press(move |s: &mut State| {
-                s.select_track(i, Some(tracks.to_vec()));
-            });
-        let cover = (!numbered).then(|| s.cover_id(i));
-        let song = layout.collection_row(tap, s, i, cover);
-        let line = row()
-            .w_full()
-            .px(inset)
-            .center_y()
-            .child(song)
-            .child(super::pages::more(i, layout, t));
-        let line = if s.player.has_session && i == s.selected {
-            line.radius(16.)
-                .fill(layout.accent.alpha(0.14))
-                .a11y_selected(true)
-        } else {
-            line
-        };
-        songs = layout.append_collection_row(songs, position, line, cover.is_some());
-    }
-    songs
+                line
+            };
+            layout.append_collection_row(songs, position, line, cover.is_some())
+        },
+    )
 }
 
 pub(super) fn content(
     s: &State,
     layout: Layout,
-    strings: &Strings,
+    strings: &'static Strings,
     width: f32,
     desktop: bool,
     cx: &rune::Cx<State>,
@@ -1069,7 +1112,7 @@ pub(super) fn content(
         &s.query.text
     };
     let mut rows = col().w_full();
-    let mut matches = s.matching_tracks(query);
+    let mut desktop_tracks = None;
     if !searching && query.trim().is_empty() && !s.favorites_only {
         match s.collection {
             Page::Overview => {
@@ -1085,7 +1128,7 @@ pub(super) fn content(
                     rows = rows.child(pinned(s, layout, strings, width));
                 }
                 rows = rows.child(categories(s, layout, strings, width).key("library-categories"));
-                if !desktop && matches.is_empty() {
+                if !desktop && s.library_ids().next().is_none() {
                     rows = rows.child(filtered_library(layout, strings));
                 }
                 if !desktop && let Some(shelf) = library_shelf(s, layout, strings, width) {
@@ -1096,10 +1139,11 @@ pub(super) fn content(
                 if !desktop {
                     return rows;
                 }
+                let matches = desktop_tracks.insert(s.matching_tracks(query));
                 if let Some((mut strip, side)) = layout.library_strip(width)
                     && !matches.is_empty()
                 {
-                    for &i in &matches {
+                    for &i in matches.iter() {
                         let title = &s.catalog.tracks()[i].title;
                         strip = strip.child(
                             col()
@@ -1138,26 +1182,32 @@ pub(super) fn content(
                 return albums(s, layout, strings, width);
             }
             Page::Artists if s.library_ids().next().is_some() => {
-                rows = rows.px(10.);
-                for name in s.library_artists() {
-                    let Some(index) = s.library_ids().find(|&i| s.catalog.artist(i) == name) else {
-                        continue;
-                    };
-                    let avatar = el()
-                        .size(48., 48.)
-                        .radius(24.)
-                        .pixels(art::portrait(s.catalog.artist_index(index)));
-                    let item = layout
-                        .media_row(strings.artist_name(name), None, avatar)
-                        .key(format!("credit-{name}"))
-                        .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(name).open(s, tx));
-                    rows = rows.child(item).child(layout.divider(62.));
-                }
-                return rows;
+                return track_rows(
+                    s,
+                    rows.px(10.),
+                    s.artist_rows().into(),
+                    layout.height,
+                    move |rows, s, at, ids| {
+                        let index = ids[at];
+                        let name = s.catalog.artist(index);
+                        let avatar = el()
+                            .size(48., 48.)
+                            .radius(24.)
+                            .pixels(art::portrait(s.catalog.artist_index(index)));
+                        let item = layout
+                            .media_row(strings.artist_name(name), None, avatar)
+                            .key(format!("credit-{name}"))
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                Page::Artist(name).open(s, tx)
+                            });
+                        rows.child(item).child(layout.divider(62.))
+                    },
+                );
             }
             _ => {}
         }
     }
+    let mut matches = desktop_tracks.unwrap_or_else(|| s.matching_tracks(query));
     if searching {
         let (results, show_songs) =
             super::search::groups(s, layout, strings, !matches.is_empty(), width);
@@ -1361,55 +1411,61 @@ pub(super) fn content(
                 .child(actions),
         );
     }
-    let mut songs = layout.song_group();
-    for (position, index) in matches.into_iter().enumerate() {
-        let track = &s.catalog.tracks()[index];
-        let saved = s.favorites[index];
-        let heart = player::favorite(
-            &format!("save-{index}"),
-            if saved {
-                strings.unfavorite
-            } else {
-                strings.favorite
-            },
-            saved,
-            layout,
-        )
-        .label(format!(
-            "{} · {}",
-            if saved {
-                strings.unfavorite
-            } else {
-                strings.favorite
-            },
-            track.title
-        ))
-        .on_press(move |s: &mut State| s.toggle_favorite(index));
-        let mut line = row().w_full().center_y().child(
-            el().key("track-details")
-                .min_w(0.0)
-                .grow(1.0)
-                .child(track_row(s, index, layout).key(track.key.clone())),
-        );
-        if width >= 370.0 * layout.scale {
-            let value = if s.order == Sort::Rating {
-                format!("{}/5", s.ratings[index])
-            } else {
-                player::time(duration_ms(index) / 1000)
-            };
-            line = line.child(
-                label(&value, 13.0 * layout.scale, 500.0, layout.secondary)
-                    .key("track-value")
-                    .pl(8.0),
+    let songs = track_rows(
+        s,
+        layout.song_group(),
+        matches.into(),
+        layout.height,
+        move |songs, s, position, ids| {
+            let index = ids[position];
+            let track = &s.catalog.tracks()[index];
+            let saved = s.favorites[index];
+            let heart = player::favorite(
+                &format!("save-{index}"),
+                if saved {
+                    strings.unfavorite
+                } else {
+                    strings.favorite
+                },
+                saved,
+                layout,
+            )
+            .label(format!(
+                "{} · {}",
+                if saved {
+                    strings.unfavorite
+                } else {
+                    strings.favorite
+                },
+                track.title
+            ))
+            .on_press(move |s: &mut State| s.toggle_favorite(index));
+            let mut line = row().w_full().center_y().child(
+                el().key("track-details")
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .child(track_row(s, index, layout).key(track.key.clone())),
             );
-        }
-        let more = super::pages::more(index, layout, strings);
-        let line = if width < 200. * layout.scale {
-            line.child(col().key("track-actions").child(heart).child(more))
-        } else {
-            line.child(heart).child(more)
-        };
-        songs = layout.append_song(songs, position, line.key(format!("result-{index}")));
-    }
+            if width >= 370.0 * layout.scale {
+                let value = if s.order == Sort::Rating {
+                    format!("{}/5", s.ratings[index])
+                } else {
+                    player::time(duration_ms(index) / 1000)
+                };
+                line = line.child(
+                    label(&value, 13.0 * layout.scale, 500.0, layout.secondary)
+                        .key("track-value")
+                        .pl(8.0),
+                );
+            }
+            let more = super::pages::more(index, layout, strings);
+            let line = if width < 200. * layout.scale {
+                line.child(col().key("track-actions").child(heart).child(more))
+            } else {
+                line.child(heart).child(more)
+            };
+            layout.append_song(songs, position, line.key(format!("result-{index}")))
+        },
+    );
     rows.child(songs.key("song-group"))
 }
