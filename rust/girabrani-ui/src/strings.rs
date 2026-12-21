@@ -1,16 +1,19 @@
 pub struct Strings {
+    pub welcome_heading: &'static str,
     pub welcome: &'static str,
+    pub browse_covers: &'static str,
     pub get_started: &'static str,
     pub skip: &'static str,
     pub continue_setup: &'static str,
     pub setup_step: &'static str,
-    pub style_hint: &'static str,
     pub style_descriptions: [&'static str; 3],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub source_hints: [&'static str; 4],
+    pub audio_files: &'static str,
     pub music_source: &'static str,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub music_source_hint: &'static str,
+    pub playlist_file: &'static str,
     pub choose_style: &'static str,
     pub show_welcome: &'static str,
     pub album_layout: [&'static str; 2],
@@ -97,7 +100,7 @@ pub struct Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub import_status: [&'static str; 5],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    pub import_ready: [&'static str; 3],
+    pub import_ready: [&'static str; 4],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub choose_folder: &'static str,
     #[cfg(target_os = "android")]
@@ -364,12 +367,13 @@ impl Strings {
 }
 
 pub const IT: Strings = Strings {
-    welcome: "I tuoi album, le tue playlist e i testi a tempo. Anche offline.",
+    welcome_heading: "La tua\ndiscoteca.",
+    welcome: "Solo i tuoi album, anche offline.",
+    browse_covers: "Sfoglia le copertine",
     get_started: "Inizia",
     skip: "Salta",
     continue_setup: "Continua",
     setup_step: "Passaggio %1$d di 3",
-    style_hint: "Scorri le copertine e prova i tre stili.",
     style_descriptions: [
         "Trasparenze e riflessi",
         "Forme e colori decisi",
@@ -378,17 +382,19 @@ pub const IT: Strings = Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     source_hints: [
         if cfg!(target_os = "android") {
-            "Ascolta i brani dalla cartella. Solo i file che non puoi collegare vengono copiati."
+            "Copia solo i file che non puoi collegare."
         } else {
             "Copia anche i brani delle sottocartelle."
         },
-        "Salva una copia della musica in Girabrani.",
+        "Salva i brani in Girabrani.",
         "Seleziona uno o più brani.",
-        "Abbina la playlist ai brani della libreria.",
+        "Abbina un file M3U o M3U8 ai tuoi brani.",
     ],
+    audio_files: "File audio",
     music_source: "Aggiungi musica",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    music_source_hint: "Apri i brani dal computer, scegli una cartella o importa una playlist M3U.",
+    music_source_hint: "I file restano dove sono, sul tuo computer.",
+    playlist_file: "Playlist M3U",
     choose_style: "Scegli lo stile",
     show_welcome: "Rivedi il benvenuto",
     min_duration: "Durata minima",
@@ -478,7 +484,12 @@ pub const IT: Strings = Strings {
     #[cfg(target_os = "android")]
     copy_folder: "Copia cartella",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    import_ready: ["La tua musica è pronta", "Vai alla Home", "Vedi playlist"],
+    import_ready: [
+        "La tua musica è pronta",
+        "Avvia la musica",
+        "Vai alla Home",
+        "Vedi playlist",
+    ],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "Nessun file audio trovato. Prova un’altra cartella.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -764,12 +775,13 @@ pub const IT: Strings = Strings {
 };
 
 pub const EN: Strings = Strings {
-    welcome: "Your albums, playlists and synced lyrics, even offline.",
+    welcome_heading: "Your record\ncollection.",
+    welcome: "All your albums, even offline.",
+    browse_covers: "Browse the album covers",
     get_started: "Get started",
     skip: "Skip",
     continue_setup: "Continue",
     setup_step: "Step %1$d of 3",
-    style_hint: "Swipe the covers and try each style.",
     style_descriptions: [
         "Glass and reflections",
         "Bold shapes and colors",
@@ -778,17 +790,19 @@ pub const EN: Strings = Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     source_hints: [
         if cfg!(target_os = "android") {
-            "Play songs from their folder. Only files that can’t be linked are copied."
+            "Only files that can’t be linked are copied."
         } else {
             "Copy songs from this folder and its subfolders."
         },
-        "Save a separate copy of your music in Girabrani.",
+        "Save a copy of your music in Girabrani.",
         "Select one or more songs.",
-        "Match the playlist to songs in your library.",
+        "Match an M3U or M3U8 file to your songs.",
     ],
+    audio_files: "Audio files",
     music_source: "Add music",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    music_source_hint: "Open songs from your computer, choose a folder or import an M3U playlist.",
+    music_source_hint: "Your files stay where they are on this computer.",
+    playlist_file: "M3U playlist",
     choose_style: "Choose your style",
     show_welcome: "Show welcome screen",
     min_duration: "Minimum duration",
@@ -878,7 +892,12 @@ pub const EN: Strings = Strings {
     #[cfg(target_os = "android")]
     copy_folder: "Copy folder",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    import_ready: ["Your music is ready", "Go to Home", "View playlists"],
+    import_ready: [
+        "Your music is ready",
+        "Play the first song",
+        "Go to Home",
+        "View playlists",
+    ],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "No audio files found. Try another folder.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]

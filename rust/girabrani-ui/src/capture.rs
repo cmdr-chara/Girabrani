@@ -139,8 +139,10 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
 }
 
 pub(super) fn preview(state: &mut State, route: &str) {
-    if std::env::var("GIRABRANI_LANGUAGE").as_deref() == Ok("it") {
-        state.settings.language = 1;
+    match std::env::var("GIRABRANI_LANGUAGE").as_deref() {
+        Ok("it") => state.settings.language = 1,
+        Ok("en") => state.settings.language = 2,
+        _ => {}
     }
     use super::pages::Route;
     use girabrani_library::{Playlist, Rule};
@@ -198,13 +200,13 @@ pub(super) fn preview(state: &mut State, route: &str) {
             }
             return;
         }
-        "welcome" | "welcome-style" => {
+        "welcome" | "welcome-style" | "welcome-music" => {
             state.catalog = girabrani_library::Catalog::default();
             state.library_ready = true;
-            state.welcome = Some(if route == "welcome-style" {
-                crate::welcome::Step::Style
-            } else {
-                crate::welcome::Step::Intro
+            state.welcome = Some(match route {
+                "welcome-style" => crate::welcome::Step::Style,
+                "welcome-music" => crate::welcome::Step::Music,
+                _ => crate::welcome::Step::Intro,
             });
             return;
         }

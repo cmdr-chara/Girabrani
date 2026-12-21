@@ -149,8 +149,9 @@ impl State {
     }
 }
 
-pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool) -> El {
     let p = &s.pages.music;
+    let tiled = width >= 264. * l.scale;
     let compact = width < 300. * l.scale;
     let [files, folder, ..] = t.music_picker;
     let show_picker = |s: &mut State, tx: &mut Tx| {
@@ -162,16 +163,23 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         }
     };
     let choose = |key: &str, name: &'static str, short, symbol| {
-        l.library_link(symbol, if compact { short } else { name }, None)
-            .key(key)
+        let main = key == "pick-folder";
+        let link = if !setup {
+            l.library_link(symbol, if compact { short } else { name }, None)
+        } else if main {
+            l.welcome_source(name, t.music_picker[3], symbol, true, false)
+        } else {
+            l.welcome_source(if tiled { short } else { name }, "", symbol, false, tiled)
+        };
+        link.key(key)
             .role("button")
             .label(name)
             .focusable(true)
             .disabled(p.busy)
     };
     let playlist = t.open_playlist;
-    let options = vec![
-        choose("pick-music", files, t.music_compact[0], &library::NOTE).on_press(
+    let [music, folder, playlist] = [
+        choose("pick-music", files, t.audio_files, &library::NOTE).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 show_picker(s, tx);
                 let options = FileDialogOptions {
@@ -206,7 +214,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         choose(
             "pick-playlist",
             t.open_playlist,
-            t.playlist,
+            t.playlist_file,
             &crate::player::LIST,
         )
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -223,14 +231,22 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             });
         }),
     ];
-    l.library_links(options)
+    if !setup {
+        return l.library_links(vec![music, folder, playlist]);
+    }
+    let files = if tiled { row() } else { col() };
+    col()
+        .w_full()
+        .gap(10.)
+        .child(folder)
+        .child(files.w_full().gap(10.).child(music).child(playlist))
 }
 
 pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let p = &s.pages.music;
     let compact = width < 300. * l.scale;
     let [_, _, _, hint, empty] = t.music_picker;
-    let mut body = col().w_full().child(actions(s, l, t, width));
+    let mut body = col().w_full().child(actions(s, l, t, width, false));
     if p.skipped > 0 && !p.busy && p.error.is_none() {
         body = body.child(note(
             &t.playlist_skipped.replace("%1$d", &p.skipped.to_string()),
@@ -431,38 +447,40 @@ pub(super) fn footer(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 }
 
 pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool) -> El {
-    let button = |key: &str, title: &'static str, symbol, route| {
-        let item = if sidebar {
-            l.desktop_link(title, symbol, false)
-        } else {
-            l.library_link(symbol, title, None)
-                .role("button")
-                .label(title)
-                .focusable(true)
-        };
-        item.key(key)
-            .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
-    };
     let mut links = vec![];
     if girabrani_library::local_track(0).is_some() {
-        links.push(button(
+        links.push((
             "local-tracks",
             t.local_tracks,
             &library::NOTE,
             Route::LocalTracks,
         ));
     }
-    links.push(button(
-        "open-music",
-        t.open_music,
-        &FOLDER,
-        Route::OpenMusic,
-    ));
+    links.push(("open-music", t.open_music, &FOLDER, Route::OpenMusic));
     if sidebar {
-        links.into_iter().fold(col().w_full(), El::child)
-    } else {
-        el().w_full().px(6.).mb(12.).child(l.library_links(links))
+        return links
+            .into_iter()
+            .fold(col().w_full(), |list, (key, title, symbol, route)| {
+                list.child(
+                    l.desktop_link(title, symbol, false)
+                        .key(key)
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx)),
+                )
+            });
     }
+    let items = links
+        .into_iter()
+        .map(|(key, title, symbol, route)| {
+            let item = row()
+                .key(key)
+                .role("button")
+                .label(title)
+                .focusable(true)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx));
+            (symbol, title, item)
+        })
+        .collect();
+    l.library_actions(items)
 }
 
 #[cfg(test)]

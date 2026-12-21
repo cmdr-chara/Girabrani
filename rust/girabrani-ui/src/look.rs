@@ -23,6 +23,26 @@ const ARROW: Icon = Icon {
     body: r#"<path d="M20 12H4m8-8-8 8 8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+/// Where a tile sits in its block, so only the outer corners are fully rounded.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub index: usize,
+    pub count: usize,
+    pub line: usize,
+}
+
+impl Place {
+    fn corners(self, outer: f32, inner: f32) -> [f32; 4] {
+        let Self { index, count, line } = self;
+        let first = index < line;
+        let last = index / line == (count - 1) / line;
+        let start = index % line == 0;
+        let end = index % line == line - 1 || index + 1 == count;
+        [first && start, first && end, last && end, last && start]
+            .map(|outside| if outside { outer } else { inner })
+    }
+}
+
 impl Layout {
     // On iOS, the mask atlas can lose labels when a player or nested page
     // replaces its artwork. Use the RGBA glyph path with a uniform tint.
@@ -164,73 +184,168 @@ impl Layout {
             .child(el().w_full().h(1.).fill(self.primary.alpha(0.08)))
     }
 
-    pub fn category(self, symbol: &'static Icon, name: &str, total: usize, color: u32) -> El {
-        let count = self.home_label(&total.to_string(), 14., 430., self.secondary);
+    /// Ways into the library. iOS lists them, Pixel builds a connected block with big
+    /// numbers, and HyperOS lines up colored icons in one card.
+    pub fn category(
+        self,
+        symbol: &'static Icon,
+        name: &str,
+        total: usize,
+        color: u32,
+        place: Place,
+    ) -> El {
+        let count = total.to_string();
         let ink = if self.dark {
             Color::srgb(color)
         } else {
             Color::srgb(girabrani_themes::mix(color, 0, 0.46))
         };
-        let tile = row()
-            .press_scale(0.97)
-            .press_scale_snap_reduced_motion(true)
-            .press_fill(self.accent.alpha(0.12));
-        if self.style == Style::Liquid {
-            return tile
+        match self.style {
+            _ if place.line == 1 => row()
+                .w_full()
                 .center_y()
-                .min_h(60.)
-                .py(12.)
-                .px(12.)
-                .gap(10.)
-                .radius(16.)
-                .fill(self.home_surface())
-                .child(icon(symbol, 22.).color(self.accent))
+                .min_h(54.)
+                .px(4.)
+                .gap(14.)
+                .radius(12.)
+                .press_fill(self.primary.alpha(0.07))
                 .child(
-                    self.home_label(name, 16., 560., self.primary)
+                    el().size(30., 30.)
+                        .center()
+                        .child(icon(symbol, 25.).color(self.accent)),
+                )
+                .child(
+                    self.home_label(name, 20., 450., self.primary)
                         .min_w(0.)
                         .grow(1.),
                 )
-                .child(count);
-        }
-        let (tile, leading, weight) = match self.style {
+                .child(self.home_label(&count, 16., 430., self.secondary))
+                .child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.7))),
             Style::Material => {
-                let disc = el()
-                    .size(38., 38.)
-                    .center()
-                    .radius(19.)
-                    .fill(ink.alpha(0.16))
-                    .child(icon(symbol, 23.).color(ink));
                 let fill = Color::srgb(girabrani_themes::mix(
                     self.style.tokens(self.dark).background,
                     color,
-                    if self.dark { 0.18 } else { 0.22 },
+                    if self.dark { 0.24 } else { 0.27 },
                 ));
-                (tile.padding(12.).radius(26.).fill(fill), disc, 550.)
+                let labels = col()
+                    .min_w(0.)
+                    .child(self.home_label(&count, 32., 620., ink))
+                    .child(self.home_label(name, 16., 560., self.primary));
+                col()
+                    .min_h(118. * self.scale.min(1.4))
+                    .padding(16.)
+                    .corners(place.corners(34., 10.))
+                    .fill(fill)
+                    .press_scale(0.97)
+                    .press_scale_snap_reduced_motion(true)
+                    .child(
+                        row()
+                            .w_full()
+                            .child(el().grow(1.))
+                            .child(icon(symbol, 26.).color(ink)),
+                    )
+                    .child(el().grow(1.))
+                    .child(labels)
             }
-            _ => (
-                tile.padding(16.)
-                    .radius(20.)
-                    .continuous_corners()
-                    .fill(self.home_surface()),
-                icon(symbol, 24.).color(self.accent),
-                400.,
-            ),
-        };
-        let labels = col()
-            .min_w(0.)
-            .grow(1.)
-            .gap(2.)
-            .child(self.home_label(name, 17., weight, self.primary))
-            .child(count);
-        tile.center_y()
-            .min_h(if self.style == Style::Material {
-                74.
+            Style::Miuix => col()
+                .center()
+                .gap(7.)
+                .py(4.)
+                .press_scale(0.95)
+                .press_scale_snap_reduced_motion(true)
+                .child(
+                    el().size(48., 48.)
+                        .radius(17.)
+                        .continuous_corners()
+                        .center()
+                        .fill(Color::srgb(color).mix(Color::BLACK, 0.08))
+                        .child(icon(symbol, 25.).color(Color::WHITE)),
+                )
+                .child(
+                    col()
+                        .center()
+                        .child(
+                            self.home_label(name, 13.5, 500., self.primary)
+                                .align(rune::Align::Center),
+                        )
+                        .child(self.home_label(&count, 13., 400., self.secondary)),
+                ),
+            Style::Liquid => row()
+                .center_y()
+                .min_h(64.)
+                .px(14.)
+                .gap(10.)
+                .radius(18.)
+                .fill(self.home_surface())
+                .hover_fill(self.primary.alpha(0.06))
+                .press_scale(0.97)
+                .press_scale_snap_reduced_motion(true)
+                .child(icon(symbol, 23.).color(self.accent))
+                .child(
+                    self.home_label(name, 16., 570., self.primary)
+                        .min_w(0.)
+                        .grow(1.),
+                )
+                .child(self.home_label(&count, 14., 430., self.secondary)),
+        }
+    }
+
+    pub fn categories(self, items: Vec<El>, line: usize) -> El {
+        if line == 1 {
+            let mut list = col().w_full();
+            for (i, item) in items.into_iter().enumerate() {
+                if i > 0 {
+                    list = list.child(self.divider(48.));
+                }
+                list = list.child(item);
+            }
+            return if self.style == Style::Liquid {
+                list
             } else {
-                80.
-            })
-            .gap(12.)
-            .child(leading)
-            .child(labels)
+                list.px(10.)
+                    .py(6.)
+                    .radius(self.style.tokens(self.dark).group_radius)
+                    .fill(self.home_surface())
+            };
+        }
+        let gap = if self.style == Style::Material {
+            4.
+        } else {
+            12.
+        };
+        let mut grid = col().w_full().gap(gap);
+        let mut items = items.into_iter().peekable();
+        while items.peek().is_some() {
+            grid = grid.child(
+                row().w_full().gap(gap).children(
+                    items
+                        .by_ref()
+                        .take(line)
+                        .map(|item| item.flex_basis(0.).grow(1.).min_w(0.)),
+                ),
+            );
+        }
+        if self.style == Style::Miuix {
+            return grid
+                .px(8.)
+                .py(14.)
+                .radius(20.)
+                .continuous_corners()
+                .fill(self.home_surface());
+        }
+        grid
+    }
+
+    /// How many categories share a line. Large type always gets more room.
+    pub fn category_line(self, width: f32) -> usize {
+        let roomy = width >= 600. * self.scale.max(1.);
+        match self.style {
+            _ if roomy => 4,
+            Style::Liquid => 1,
+            Style::Miuix if width >= 330. * self.scale => 4,
+            _ if width < 270. * self.scale => 1,
+            _ => 2,
+        }
     }
 
     pub fn library_link(self, symbol: &'static Icon, name: &str, count: Option<usize>) -> El {
@@ -259,28 +374,59 @@ impl Layout {
         link.child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.76)))
     }
 
+    /// Adding music follows the categories. It is needed often, but never comes first.
+    pub fn add_music(self, link: El) -> El {
+        el().w_full().px(6.).pb(20.).child(link)
+    }
+
+    /// Actions below the categories share their row on iOS, and sit in a card elsewhere.
+    pub fn library_actions(self, items: Vec<(&'static Icon, &str, El)>) -> El {
+        if self.style != Style::Liquid {
+            let links = items
+                .into_iter()
+                .map(|(symbol, name, item)| {
+                    item.child(self.library_link(symbol, name, None).grow(1.))
+                })
+                .collect();
+            return self.library_links(links);
+        }
+        items
+            .into_iter()
+            .fold(col().w_full(), |list, (symbol, name, item)| {
+                let line = item
+                    .w_full()
+                    .center_y()
+                    .min_h(54.)
+                    .px(4.)
+                    .gap(14.)
+                    .radius(12.)
+                    .press_fill(self.primary.alpha(0.07))
+                    .child(
+                        el().size(30., 30.)
+                            .center()
+                            .child(icon(symbol, 25.).color(self.accent)),
+                    )
+                    .child(
+                        self.home_label(name, 20., 450., self.primary)
+                            .min_w(0.)
+                            .grow(1.),
+                    )
+                    .child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.7)));
+                list.child(self.divider(48.)).child(line)
+            })
+    }
+
     pub fn library_links(self, items: Vec<El>) -> El {
         match self.style {
             Style::Liquid => self.preference_group(items, 47.),
             Style::Material => self.destination_group(items),
-            Style::Miuix => items.into_iter().fold(col().w_full(), El::child),
+            Style::Miuix => items
+                .into_iter()
+                .fold(col().w_full().px(8.), El::child)
+                .radius(20.)
+                .continuous_corners()
+                .fill(self.home_surface()),
         }
-    }
-
-    pub fn library_strip(self, width: f32) -> Option<(El, f32)> {
-        if self.style != Style::Liquid {
-            return None;
-        }
-        let side = ((width - 56.) / 2.65).clamp(104., 168.) * self.scale.min(1.5);
-        let strip = row()
-            .key("library-covers")
-            .w_full()
-            .gap(14.)
-            .px(8.)
-            .pb(14.)
-            .scroll_x()
-            .scroll_mouse_drag(true);
-        Some((strip, side))
     }
 
     pub fn song_group(self) -> El {

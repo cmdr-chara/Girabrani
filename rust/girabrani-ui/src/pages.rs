@@ -1253,6 +1253,8 @@ mod tests {
                 s.sync_playback(1, Status::Paused, 8500);
             });
             rt.frame(0.016);
+            rt.update(|_, tx| tx.scroll_center_in("viewport", "shortcut-Lists"));
+            rt.frame(0.016);
             tap(&mut rt, "shortcut-Lists");
             tap(&mut rt, "create-list");
             rt.update(|s, _| s.pages.name = TextEdit::new("Notte"));

@@ -1,13 +1,19 @@
-//! Liquid Rune's single-surface pass adapted to Rune's native GPU backends.
+//! Draws Girabrani's glass (`glass.wgsl`) into Rune's effect slots.
+//! The slot renderer started from Liquid Rune's single-surface pass:
 //! https://github.com/theatlasteam/liquidrune/tree/95878114fd456a53d727f09cd45b8d2efcfcadc6
 //! MIT, see ../LiquidRune-LICENSE.txt.
 use rune::compose::{CacheTrim, DeviceKey, EffectCompositor, PaintFrame};
 use rune::gpu;
-use rune::render::{CLIP_WGSL, EffectSite};
+use rune::render::{CLIP_WGSL, EffectPhase, EffectSite};
 
 pub(super) const DOCK: u32 = 1;
 pub(super) const SURFACE: u32 = 2;
 const SEEK: u32 = 3;
+
+/// Room around a surface for its shadow and for the light it picks up.
+const BLEED: f32 = 24.;
+/// How far the middle of the glass scatters light, in points.
+const SCATTER: f32 = 9.;
 
 pub(super) fn overlay(element: rune::El) -> rune::El {
     element
@@ -15,16 +21,23 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect(DOCK)
         .effect_backdrop(true)
         .effect_backdrop_bounded(true)
-        .effect_bleed(6.)
+        .effect_bleed(12.)
         .effect_fallback(rune::Color::TRANSPARENT)
 }
 
-pub(super) fn surface(element: rune::El, dark: bool, radius: f32) -> rune::El {
-    overlay(element)
+/// `dense` glass hides more of the page. Use it when large text shares the surface.
+pub(super) fn surface(element: rune::El, dark: bool, radius: f32, dense: bool) -> rune::El {
+    let solid = if dark { 0x26262c } else { 0xffffff };
+    overlay(element.radius(radius))
         .effect(SURFACE)
-        .effect_bleed(24.)
-        .effect_data([if dark { -1. } else { 1. }, radius, 0., 0.])
-        .effect_fallback(rune::Color::WHITE.alpha(0.12))
+        .effect_bleed(BLEED)
+        .effect_data([
+            if dark { -1. } else { 1. },
+            radius,
+            f32::from(u8::from(dense)),
+            0.,
+        ])
+        .effect_fallback(rune::Color::srgb(solid).alpha(0.94))
 }
 
 pub(super) fn thumb(element: rune::El) -> rune::El {
@@ -36,63 +49,159 @@ pub(super) fn thumb(element: rune::El) -> rune::El {
 
 // One uniform per simultaneous lens. Several surfaces share the SURFACE mark,
 // so a buffer keyed by mark would make earlier draws use the last rectangle.
-type Uniform = [[f32; 4]; 6];
+type Uniform = [[f32; 4]; 8];
+type ScatterUniform = [[f32; 4]; 2];
+
+const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
+
+/// The small blurred copy of the page behind one surface.
+struct Scattered {
+    size: [u32; 2],
+    views: [gpu::TextureView; 2],
+    uniforms: [gpu::Buffer; 3],
+}
 
 struct Renderer {
     layout: gpu::BindGroupLayout,
-    pipeline: gpu::RenderPipeline,
+    module: gpu::ShaderModule,
+    pipelines: Vec<(gpu::TextureFormat, gpu::RenderPipeline)>,
+    scatter_layout: gpu::BindGroupLayout,
+    shrink: gpu::RenderPipeline,
+    blur: gpu::RenderPipeline,
     sampler: gpu::Sampler,
     uniforms: Vec<gpu::Buffer>,
+    scattered: Vec<Scattered>,
+}
+
+fn entry(binding: u32, ty: gpu::BindingType) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
+        binding,
+        visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
+        ty,
+        count: None,
+    }
+}
+
+const UNIFORM: gpu::BindingType = gpu::BindingType::Buffer {
+    ty: gpu::BufferBindingType::Uniform,
+    has_dynamic_offset: false,
+    min_binding_size: None,
+};
+const TEXTURE: gpu::BindingType = gpu::BindingType::Texture {
+    sample_type: gpu::TextureSampleType::Float { filterable: true },
+    view_dimension: gpu::TextureViewDimension::D2,
+    multisampled: false,
+};
+const SAMPLER: gpu::BindingType = gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering);
+
+fn pipeline(
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+    module: &gpu::ShaderModule,
+    fragment: &str,
+    format: gpu::TextureFormat,
+    blend: Option<gpu::BlendState>,
+) -> gpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("glass pipeline layout"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let topology = if blend.is_some() {
+        gpu::PrimitiveTopology::TriangleStrip
+    } else {
+        gpu::PrimitiveTopology::TriangleList
+    };
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("Girabrani glass"),
+        layout: Some(&pipeline_layout),
+        vertex: gpu::VertexState {
+            module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: gpu::PrimitiveState {
+            topology,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(gpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: &[Some(gpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: gpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn uniform_buffer(device: &gpu::Device, size: usize) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("Girabrani glass uniform"),
+        size: size as u64,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Backdrop pixels a slot may read, as `[left, top, right, bottom]` in its target.
+/// Rune copies only the clipped slot and its bleed, so anything outside is stale.
+fn region(site: &EffectSite<'_>) -> [f32; 4] {
+    let [x, y, w, h] = site.instance.rect;
+    let clip = site.instance.clip;
+    let bleed = bleed(site) * site.scale;
+    let [ox, oy] = site.origin;
+    let [width, height] = site.size.map(|v| v as f32);
+    [
+        (x.max(clip[0]) - bleed - ox).ceil().clamp(0., width),
+        (y.max(clip[1]) - bleed - oy).ceil().clamp(0., height),
+        ((x + w).min(clip[2]) + bleed - ox).floor().clamp(0., width),
+        ((y + h).min(clip[3]) + bleed - oy)
+            .floor()
+            .clamp(0., height),
+    ]
+}
+
+fn bleed(site: &EffectSite<'_>) -> f32 {
+    match site.mark {
+        SURFACE => BLEED,
+        DOCK => 12.,
+        _ => 10.,
+    }
 }
 
 impl Renderer {
     fn new(device: &gpu::Device, format: gpu::TextureFormat) -> Self {
         gpu::register_wgsl_compiler();
-        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("Snell liquid glass"),
+        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("Girabrani glass"),
             source: gpu::ShaderSource::Wgsl(
                 format!("{CLIP_WGSL}\n{}", include_str!("glass.wgsl")).into(),
             ),
         });
-        let entry = |binding, visibility, ty| gpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty,
-            count: None,
-        };
-        let buffer = |ty| gpu::BindingType::Buffer {
-            ty,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
+        let scatter = device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("Girabrani glass scatter"),
+            source: gpu::ShaderSource::Wgsl(include_str!("scatter.wgsl").into()),
+        });
         let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("glass layout"),
             entries: &[
-                entry(
-                    0,
-                    gpu::ShaderStages::VERTEX_FRAGMENT,
-                    buffer(gpu::BufferBindingType::Uniform),
-                ),
-                entry(
-                    1,
-                    gpu::ShaderStages::FRAGMENT,
-                    gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(
-                    2,
-                    gpu::ShaderStages::FRAGMENT,
-                    gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
-                ),
+                entry(0, UNIFORM),
+                entry(1, TEXTURE),
+                entry(2, TEXTURE),
+                entry(3, SAMPLER),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-            label: Some("glass pipeline layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
+        let scatter_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("glass scatter layout"),
+            entries: &[entry(0, UNIFORM), entry(1, TEXTURE), entry(2, SAMPLER)],
         });
         let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("clamped glass backdrop"),
@@ -100,39 +209,125 @@ impl Renderer {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
-            label: Some("refractive glass pass"),
-            layout: Some(&pipeline_layout),
-            vertex: gpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: gpu::PrimitiveState {
-                topology: gpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(gpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(gpu::ColorTargetState {
-                    format,
-                    blend: Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: gpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self {
+        let mut renderer = Self {
+            shrink: pipeline(device, &scatter_layout, &scatter, "shrink", SCATTERED, None),
+            blur: pipeline(device, &scatter_layout, &scatter, "blur", SCATTERED, None),
             layout,
-            pipeline,
+            module,
+            pipelines: Vec::new(),
+            scatter_layout,
             sampler,
             uniforms: Vec::new(),
+            scattered: Vec::new(),
+        };
+        renderer.prepare_format(device, format);
+        renderer
+    }
+
+    /// Isolated layers can use another format than the window.
+    fn prepare_format(&mut self, device: &gpu::Device, format: gpu::TextureFormat) {
+        if self.pipelines.iter().any(|(known, _)| *known == format) {
+            return;
+        }
+        let blend = Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let pipeline = pipeline(device, &self.layout, &self.module, "fs", format, blend);
+        self.pipelines.push((format, pipeline));
+    }
+
+    /// Runs between render passes, right after Rune copied the backdrop.
+    fn scatter(
+        &mut self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        site: &EffectSite<'_>,
+        index: usize,
+    ) {
+        let Some(backdrop) = site.backdrop else {
+            return;
+        };
+        self.prepare_format(device, site.format);
+        let [left, top, right, bottom] = region(site);
+        let extent = [(right - left).max(1.), (bottom - top).max(1.)];
+        // The blur is wide, so a smaller copy loses nothing and costs far less.
+        let factor = if site.scale >= 1.75 { 4. } else { 2. };
+        let size = extent.map(|v| (v / factor).ceil().max(1.) as u32);
+        if self.scattered.len() == index {
+            self.scattered.push(Scattered::new(device, size));
+        } else if self.scattered[index].size != size {
+            self.scattered[index] = Scattered::new(device, size);
+        }
+        let target = &self.scattered[index];
+        let sigma = if site.mark == SURFACE { SCATTER } else { 2. } * site.scale / factor;
+        let source = [left, top, extent[0], extent[1]];
+        let passes: [(
+            &gpu::RenderPipeline,
+            &gpu::TextureView,
+            usize,
+            ScatterUniform,
+        ); 3] = [
+            (
+                &self.shrink,
+                backdrop,
+                0,
+                [
+                    source,
+                    [factor * 0.25, factor * 0.25, 0., f32::from(site.srgb_blend)],
+                ],
+            ),
+            (
+                &self.blur,
+                &target.views[0],
+                1,
+                [source, [1. / size[0] as f32, 0., sigma, 2.]],
+            ),
+            (
+                &self.blur,
+                &target.views[1],
+                0,
+                [source, [0., 1. / size[1] as f32, sigma, 2.]],
+            ),
+        ];
+        for ((pipeline, input, output, data), buffer) in passes.into_iter().zip(&target.uniforms) {
+            let bytes = data.map(|v| v.map(f32::to_ne_bytes));
+            queue.write_buffer(buffer, 0, bytes.as_flattened().as_flattened());
+            let group = device.create_bind_group(&gpu::BindGroupDescriptor {
+                label: Some("glass scatter"),
+                layout: &self.scatter_layout,
+                entries: &[
+                    gpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 1,
+                        resource: gpu::BindingResource::TextureView(input),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 2,
+                        resource: gpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("glass scatter"),
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: &target.views[output],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
         }
     }
 
@@ -144,31 +339,29 @@ impl Renderer {
         site: &EffectSite<'_>,
         index: usize,
     ) {
-        let Some(backdrop) = site.backdrop else {
+        let (Some(backdrop), Some(scattered)) = (site.backdrop, self.scattered.get(index)) else {
+            return;
+        };
+        let Some((_, pipeline)) = self.pipelines.iter().find(|(f, _)| *f == site.format) else {
             return;
         };
         if index == self.uniforms.len() {
             self.uniforms
-                .push(device.create_buffer(&gpu::BufferDescriptor {
-                    label: Some("Girabrani glass geometry"),
-                    size: size_of::<Uniform>() as u64,
-                    usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
+                .push(uniform_buffer(device, size_of::<Uniform>()));
         }
         let buffer = &self.uniforms[index];
         let [_, _, w, h] = site.instance.rect;
-        let radius = w.min(h) / 2.;
-        // Radius, bezel width, optical thickness and specular intensity, in device space.
-        let optics = match site.mark {
-            SURFACE => [
-                radius.min(site.data[1] * site.scale),
-                radius.min(22. * site.scale),
-                (radius * 1.25).min(40. * site.scale),
-                0.20,
-            ],
-            DOCK => [radius, 9. * site.scale, 10. * site.scale, 0.58],
-            _ => [radius, radius * 0.9, radius, 0.62],
+        let half = w.min(h) / 2.;
+        let points = |v: f32| v * site.scale;
+        // Corner radius, width of the bent rim and how far it reaches, in device pixels.
+        let (radius, band, bend) = match site.mark {
+            SURFACE => {
+                let radius = half.min(points(site.data[1]));
+                let band = (radius * 0.56).clamp(points(5.), points(20.));
+                (radius, band, band * 1.3)
+            }
+            DOCK => (half, points(12.), points(8.)),
+            _ => (half, half * 0.9, half * 0.8),
         };
         let data: Uniform = [
             site.instance.rect,
@@ -180,13 +373,15 @@ impl Renderer {
                 site.scale,
                 f32::from(site.srgb_blend),
             ],
-            optics,
+            region(site),
+            [radius, band, bend, points(bleed(site))],
             [
                 site.fade_stops[0],
                 site.fade_stops[1],
                 site.data[0],
                 site.opacity,
             ],
+            [site.origin[0], site.origin[1], site.data[2], 0.],
         ];
         let bytes = data.map(|v| v.map(f32::to_ne_bytes));
         queue.write_buffer(buffer, 0, bytes.as_flattened().as_flattened());
@@ -204,13 +399,46 @@ impl Renderer {
                 },
                 gpu::BindGroupEntry {
                     binding: 2,
+                    resource: gpu::BindingResource::TextureView(&scattered.views[0]),
+                },
+                gpu::BindGroupEntry {
+                    binding: 3,
                     resource: gpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..4, 0..1);
+    }
+}
+
+impl Scattered {
+    fn new(device: &gpu::Device, size: [u32; 2]) -> Self {
+        let view = |_| {
+            device
+                .create_texture(&gpu::TextureDescriptor {
+                    label: Some("scattered glass backdrop"),
+                    size: gpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: gpu::TextureDimension::D2,
+                    format: SCATTERED,
+                    usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                        | gpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        Self {
+            size,
+            views: [0, 1].map(view),
+            uniforms: [0; 3].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),
+        }
     }
 }
 
@@ -259,15 +487,18 @@ impl EffectCompositor for Glass {
         let queue = frame.queue;
         frame
             .ui
-            .draw_with(frame.encoder, frame.target, clear, &mut |pass, site| {
-                // Isolated layers have no access to the window backdrop.
-                if !site.in_layer
-                    && site.format == key.1
-                    && matches!(site.mark, DOCK | SURFACE | SEEK)
-                    && site.backdrop.is_some()
-                {
-                    renderer.draw(device, queue, pass, site, index);
-                    index += 1;
+            .draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site| {
+                if !matches!(site.mark, DOCK | SURFACE | SEEK) || site.backdrop.is_none() {
+                    return;
+                }
+                match phase {
+                    EffectPhase::Backdrop(encoder) => {
+                        renderer.scatter(device, queue, encoder, site, index);
+                    }
+                    EffectPhase::Draw(pass) => {
+                        renderer.draw(device, queue, pass, site, index);
+                        index += 1;
+                    }
                 }
             });
     }

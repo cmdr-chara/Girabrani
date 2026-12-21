@@ -293,12 +293,21 @@ impl Layout {
             .press_scale(0.9)
             .press_scale_snap_reduced_motion(true)
             .child(
-                el().size(36., 36.)
-                    .radius(18.)
-                    .center()
-                    .fill(self.background.alpha(0.88))
+                self.cover_face(if self.glass { 40. } else { 36. })
                     .child(icon(symbol, 22.).color(self.primary)),
             )
+    }
+
+    /// A round button face that lets the artwork below bend through it.
+    pub fn cover_face(self, side: f32) -> El {
+        let face = el().size(side, side).center();
+        if self.glass {
+            // Artwork can call for light symbols in the light theme too.
+            let dark = self.primary.luminance() > 0.4;
+            crate::lens::surface(face, dark, side / 2., false)
+        } else {
+            face.radius(side / 2.).fill(self.background.alpha(0.88))
+        }
     }
 
     pub fn album_banner(

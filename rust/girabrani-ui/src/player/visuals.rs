@@ -127,13 +127,29 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
     disc(s.cover_id(s.selected), side, grow, phase, label)
 }
 
-pub(crate) fn preview_record(id: usize, side: f32) -> El {
-    let label = el().size(side * 0.35, side * 0.35).pixels(art::sleeve(id));
+/// A record on its own. It turns at 33 rpm once `playing`.
+pub(crate) fn preview_record(id: usize, side: f32, playing: bool) -> El {
+    let label = el().size(side * 0.35, side * 0.35).pixels(art::large(id));
+    let label = if playing {
+        label.looping(rune::LoopSpec::rotation(1.8))
+    } else {
+        label
+    };
     disc(id, side, 1., 0., label)
 }
 
 fn disc(id: usize, side: f32, grow: f32, phase: f32, artwork: El) -> El {
-    let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
+    vinyl(art::palette(id).vinyl_colors(), side, grow, phase, artwork)
+}
+
+/// Black vinyl, before it has any artwork to take its color from.
+pub(crate) fn blank_record(side: f32) -> El {
+    let label = el().size(side * 0.35, side * 0.35);
+    vinyl([0x34363f, 0x9a9dab, 0x15161a], side, 1., 0., label)
+}
+
+fn vinyl(colors: [u32; 3], side: f32, grow: f32, phase: f32, artwork: El) -> El {
+    let [vivid, light, dominant] = colors.map(Color::srgb);
     let radius = side * 0.5;
     let ink = dominant.mix(vivid, 0.6);
     let highlight = light.mix(Color::WHITE, 0.28);

@@ -223,6 +223,11 @@ impl Settings {
         }
     }
 
+    /// Desktop always shows a section, starting from Appearance.
+    fn shown_pane(&self) -> Pane {
+        self.pane.unwrap_or(Pane::Appearance)
+    }
+
     pub(super) fn close(&mut self) {
         self.confirming_reset = false;
         self.open = false;
@@ -1200,46 +1205,77 @@ fn search_in_bar(s: &State, t: &Strings, layout: Layout) -> El {
     )
 }
 
-pub(super) fn page(
+/// On a phone one column shows everything. On desktop the index stays beside the section.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Whole,
+    Index,
+    Detail,
+}
+
+fn looks(s: &State, l: Layout, width: f32) -> El {
+    let side = ((width - 36. - 24. - 28.) / 3.).clamp(64., 132.);
+    let cover = s.cover_id(s.selected);
+    let choices = STYLES
+        .into_iter()
+        .enumerate()
+        .map(|(i, style)| {
+            l.look_choice(style, cover, side)
+                .key(format!("look-{i}"))
+                .on_press(move |s: &mut State| s.change_style(style))
+        })
+        .collect();
+    l.look_picker(choices).key("settings-looks")
+}
+
+fn search(s: &State, layout: Layout, t: &Strings) -> El {
+    let field = rune::text_input(&s.settings.query, layout.search_font())
+        .key("settings-query")
+        .label(t.search_short)
+        .single_line()
+        .color(layout.primary)
+        .placeholder(t.search_short, layout.secondary)
+        .on_edit(|s: &mut State| {
+            s.settings.confirming_reset = false;
+            &mut s.settings.query
+        });
+    layout.search_field(field).key("settings-search").w_full()
+}
+
+fn sections(
     s: &State,
-    cx: &rune::Cx<State>,
     layout: Layout,
     t: &Strings,
     width: f32,
-    reserved: f32,
+    pane: Option<Pane>,
+    part: Part,
 ) -> El {
-    let [top, _, bottom, left] = cx.safe_area();
-    let pane = s.settings.pane;
-    let title = pane.map_or(t.settings, |p| p.title(t));
-    let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
     let mut body = col()
-        .key("preferences-list")
+        .key(if part == Part::Index {
+            "preferences-index"
+        } else {
+            "preferences-list"
+        })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .px(18.0)
+        .px(if part == Part::Index { 12. } else { 18. })
         .gap(if pane.is_none() { 16. } else { 10. })
         .pb(12.);
-    if pane.is_none() {
-        let field = rune::text_input(&s.settings.query, layout.search_font())
-            .key("settings-query")
-            .label(t.search_short)
-            .single_line()
-            .color(layout.primary)
-            .placeholder(t.search_short, layout.secondary)
-            .on_edit(|s: &mut State| {
-                s.settings.confirming_reset = false;
-                &mut s.settings.query
-            });
-        body = body.child(layout.search_field(field).key("settings-search").w_full());
+    if pane.is_none() && part != Part::Detail {
+        body = body.child(search(s, layout, t));
     }
-    if s.settings.failed {
+    if s.settings.failed && part != Part::Index {
         body = body.child(caption(t.save_failed, 15.0, layout, layout.primary).key("save-failed"));
     }
-    let query = s.settings.query.text.trim().to_lowercase();
+    let query = if part == Part::Index {
+        String::new()
+    } else {
+        s.settings.query.text.trim().to_lowercase()
+    };
     let overview = pane.is_none() && query.is_empty();
     let mut found = false;
     let mut links = Vec::new();
@@ -1283,10 +1319,14 @@ pub(super) fn page(
                     });
                     s.settings.pane = Some(group);
                     s.settings.confirming_reset = false;
+                    s.settings.query = TextEdit::default();
                     tx.blur();
                     tx.scroll_to_instant("preferences-list", 0., 0.);
                 });
-            links.push(open);
+            let active = part == Part::Index
+                && s.settings.shown_pane() == group
+                && s.settings.query.text.is_empty();
+            links.push(layout.open_section(open, active));
             continue;
         }
         let mut options = Vec::new();
@@ -1317,11 +1357,16 @@ pub(super) fn page(
         match group {
             Pane::Appearance if pane.is_some() => {
                 found = true;
+                if part == Part::Detail {
+                    body = body.child(looks(s, layout, width));
+                }
                 body = body
                     .child(
                         layout
                             .appearance_group(
-                                Picker::Style.field(s, layout, t, width),
+                                // The previews above already choose the style in a window.
+                                (part != Part::Detail)
+                                    .then(|| Picker::Style.field(s, layout, t, width)),
                                 Picker::Mode.field(s, layout, t, width),
                                 layout
                                     .style
@@ -1793,6 +1838,9 @@ pub(super) fn page(
         );
     }
     if overview {
+        if part == Part::Whole {
+            body = body.child(looks(s, layout, width));
+        }
         body = body.child(layout.settings_links(links).key("settings-links"));
     }
     if pane.is_none()
@@ -1803,7 +1851,14 @@ pub(super) fn page(
     }
     if overview || pane.is_some() {
         let reset = if overview { t.reset } else { t.reset_section };
-        let control = if s.settings.confirming_reset {
+        // Both columns are visible on desktop. Only the one that asked shows the question.
+        let asking = s.settings.confirming_reset
+            && match part {
+                Part::Whole => true,
+                Part::Index => s.settings.pane.is_none(),
+                Part::Detail => s.settings.pane.is_some(),
+            };
+        let control = if asking {
             layout.preference_group(
                 vec![
                     caption(t.reset_question, 16., layout, layout.primary)
@@ -1816,13 +1871,40 @@ pub(super) fn page(
                 16.,
             )
         } else {
-            entry("reset", reset, layout)
-                .on_press(|s: &mut State| s.settings.confirming_reset = true)
+            let key = if part == Part::Detail {
+                "reset-section"
+            } else {
+                "reset"
+            };
+            entry(key, reset, layout).on_press(move |s: &mut State| {
+                match part {
+                    Part::Whole => {}
+                    Part::Index => s.settings.pane = None,
+                    Part::Detail => s.settings.pane = pane,
+                }
+                s.settings.confirming_reset = true;
+            })
         };
         body = body.child(control);
     } else if !found {
         body = body.child(caption(t.empty, 16.0, layout, layout.secondary));
     }
+    body
+}
+
+pub(super) fn page(
+    s: &State,
+    cx: &rune::Cx<State>,
+    layout: Layout,
+    t: &Strings,
+    width: f32,
+    reserved: f32,
+) -> El {
+    let [top, _, bottom, left] = cx.safe_area();
+    let pane = s.settings.pane;
+    let title = pane.map_or(t.settings, |p| p.title(t));
+    let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
+    let body = sections(s, layout, t, width, pane, Part::Whole);
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
     let button = layout.back_button(t).key("settings-back").on_press(back);
     let heading = layout.preferences_header(title, button, pane.is_some());
@@ -1857,6 +1939,68 @@ pub(super) fn page(
             true
         })
         .child(layout.preferences_content(content, pane.is_some(), cx.is_reduced_motion()))
+}
+
+/// Settings inside the desktop window. The sidebar and the player stay where they are.
+pub(super) fn desktop(
+    s: &State,
+    cx: &rune::Cx<State>,
+    layout: Layout,
+    t: &Strings,
+    [x, width]: [f32; 2],
+    reserved: f32,
+) -> El {
+    let [top, _, bottom, _] = cx.safe_area();
+    let back = |s: &mut State, tx: &mut Tx| {
+        tx.blur();
+        let p = &mut s.settings;
+        if !std::mem::take(&mut p.confirming_reset) && p.picker.take().is_none() {
+            p.close();
+        }
+    };
+    let searching = !s.settings.query.text.trim().is_empty();
+    let shown = (!searching).then(|| s.settings.shown_pane());
+    let side = (width * 0.36).clamp(250., 340. * layout.scale.max(1.));
+    let detail = width - side;
+    let column = detail.min(720.);
+    let title = |name: &str| layout.home_page_title(name).w_full().px(18.).pt(6.).pb(14.);
+    let index = col()
+        .w(side)
+        .h_full()
+        .child(title(t.settings))
+        .child(sections(s, layout, t, side, None, Part::Index));
+    let options = col()
+        .key(shown.map_or_else(
+            || "preferences-results".to_owned(),
+            |pane| format!("preferences-{}", pane as usize),
+        ))
+        .w(column)
+        .h_full()
+        .child(title(shown.map_or(t.search_short, |pane| pane.title(t))))
+        .child(sections(s, layout, t, column, shown, Part::Detail));
+    row()
+        .key("preferences")
+        .transition(rune::Transition::none())
+        .absolute(x, 0.)
+        .size(width, cx.window_height())
+        .fill(Color::srgb(layout.style.tokens(layout.dark).background))
+        .pt(top + 12.)
+        .pb(bottom + reserved + 8.)
+        .on_escape(back)
+        .on_back_gesture(move |s: &mut State, event, tx| {
+            if event == rune::BackGestureEvent::Committed {
+                back(s, tx);
+            }
+            true
+        })
+        .child(index)
+        .child(
+            col().w(detail).h_full().child(
+                layout
+                    .preferences_content(options, true, cx.is_reduced_motion())
+                    .self_center(),
+            ),
+        )
 }
 
 #[cfg(test)]
@@ -2032,6 +2176,53 @@ mod tests {
                 rt.find("selection").is_none(),
                 style.offers_detached_search()
             );
+            assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn desktop_settings_keep_the_sidebar_and_show_both_panes() {
+        for style in STYLES {
+            let mut rt = album_runtime(1180., 760., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "settings");
+            for key in ["desktop-sidebar", "pane-sound", "look-0", "play"] {
+                assert!(rt.find(key).is_some(), "{key}");
+            }
+            assert!(rt.find("desktop-queue").is_none());
+            tap(&mut rt, "look-1");
+            assert_eq!(rt.state.style, Style::Material);
+            // The index stays put while the section beside it changes.
+            tap(&mut rt, "pane-sound");
+            assert!(rt.find("limiter").is_some() && rt.find("look-0").is_none());
+            tap(&mut rt, "pane-queue");
+            assert!(rt.find("current-first").is_some());
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "reset-section"));
+            rt.frame(0.016);
+            tap(&mut rt, "reset-section");
+            assert!(rt.state.settings.pane == Some(Pane::Queue));
+            assert!(rt.state.settings.confirming_reset);
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "cancel-reset"));
+            rt.frame(0.016);
+            tap(&mut rt, "cancel-reset");
+            // Resetting everything asks in the index, never in the open section.
+            rt.update(|_, tx| tx.scroll_center_in("preferences-index", "reset"));
+            rt.frame(0.016);
+            tap(&mut rt, "reset");
+            assert!(rt.state.settings.pane.is_none() && rt.state.settings.confirming_reset);
+            assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+            rt.frame(0.016);
+            assert!(rt.state.settings.open && !rt.state.settings.confirming_reset);
+            rt.update(|s, _| s.settings.query = TextEdit::new("limit"));
+            rt.frame(0.016);
+            assert!(rt.find("limiter").is_some() && rt.find("pane-sound").is_some());
+            tap(&mut rt, "desktop-artists");
+            assert!(!rt.state.settings.open);
+            assert!(rt.find("desktop-queue").is_some());
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
         }
     }
