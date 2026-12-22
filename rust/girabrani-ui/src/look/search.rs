@@ -477,6 +477,7 @@ impl Layout {
             .continuous_corners()
             .role("button")
             .focusable(true)
+            .press_on_return()
             .label(name)
             .press_scale(0.97)
             .press_scale_snap_reduced_motion(true)
@@ -485,7 +486,7 @@ impl Layout {
                 el().absolute(0., 0.)
                     .w_full()
                     .h_full()
-                    .pixels_fit(art::large(cover), SurfaceFit::Fill)
+                    .pixels_fit(art::tile(cover), SurfaceFit::Fill)
                     .inert(),
             )
             .child(wash)
@@ -495,7 +496,7 @@ impl Layout {
                     .w_full()
                     .px(12.)
                     .pb(10.)
-                    .max_lines(1),
+                    .truncate(),
             )
     }
 

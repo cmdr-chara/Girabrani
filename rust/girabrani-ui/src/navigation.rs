@@ -724,6 +724,7 @@ pub(super) fn artists(s: &State, layout: Layout, strings: &Strings, width: f32) 
         let link = layout
             .section_link(strings.genres)
             .key("search-genres")
+            .press_on_return()
             .px(6.)
             .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Facets(4), tx));
         rows = rows.child(link).child(layout.genre_tiles(tiles, width));

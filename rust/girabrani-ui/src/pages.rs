@@ -305,7 +305,14 @@ impl State {
 
 impl Route {
     pub(crate) fn desktop_collection(self) -> bool {
-        matches!(self, Self::LocalTracks | Self::Release(_))
+        matches!(
+            self,
+            Self::LocalTracks
+                | Self::Release(_)
+                | Self::Group(..)
+                | Self::Facets(_)
+                | Self::Folders
+        )
     }
 
     fn cover(self, s: &State) -> Option<usize> {

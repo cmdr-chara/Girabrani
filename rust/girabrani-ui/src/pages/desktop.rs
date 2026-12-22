@@ -124,6 +124,7 @@ pub(crate) fn desktop_collection(
         .clamp(146., 238.)
         .min((cx.window_height() * 0.27).max(116.));
     let radius = l.tokens().player.radius.clamp(10., 22.);
+    let index_page = matches!(route, Route::Facets(_) | Route::Folders);
     let mut bar = row()
         .w_full()
         .center_y()
@@ -141,77 +142,95 @@ pub(crate) fn desktop_collection(
                 if route == Route::LocalTracks {
                     t.library
                 } else {
-                    t.album
+                    route.title(t)
                 },
-                16.,
-                600.,
+                if index_page { 26. } else { 16. },
+                if index_page { 700. } else { 600. },
                 l.primary,
             )
             .grow(1.)
             .min_w(0.)
             .truncate(),
         );
-    let (ids, title, credit, cover) = match route {
-        Route::Release(index) => {
-            let key = library::album_key(index);
-            let mut ids: Vec<_> = s
-                .library_ids()
-                .filter(|&i| library::album_key(i) == key)
-                .collect();
-            library::sort_album(&mut ids);
-            let credit = library::album_credit(key, s, &ids, t);
-            let scope = ids.clone();
-            bar = bar.child(
-                l.bulk_action(t)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.edit_collection_tags(&scope, tx)),
-            );
-            if let Some(&first) = art::release_tracks(index).first() {
-                let page = library::Page::Release(first);
-                bar = bar.child(
-                    l.collection_pin(t, s.pages.pinned_collections.contains(&page))
-                        .on_press(move |s: &mut State| library::toggle_pin(s, page)),
-                );
+    let panel = col().key("desktop-collection").pb(reserved + 6.);
+    let scroll = col()
+        .key("page-body")
+        .w_full()
+        .min_h(0.)
+        .grow(1.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(12.)
+        .px(pad)
+        .pb(16.);
+    if index_page {
+        let body = if route == Route::Facets(4) {
+            collections::desktop_genres(s, l, t, room)
+        } else {
+            collections::browser(s, route, l, t, room)
+        };
+        return panel.child(bar).child(scroll.child(body));
+    }
+    let (ids, title, credit, cover) =
+        match route {
+            Route::Group(_, index) | Route::Release(index) => {
+                let (title, credit, ids) = collections::detail(s, route, t);
+                if !ids.is_empty() {
+                    let scope = ids.clone();
+                    bar = bar.child(l.bulk_action(t).on_press(
+                        move |s: &mut State, tx: &mut Tx| s.edit_collection_tags(&scope, tx),
+                    ));
+                }
+                let image = el().size(side, side).clip_rounded(radius);
+                let cover = if matches!(route, Route::Release(_)) {
+                    if let Some(&first) = art::release_tracks(index).first() {
+                        let page = library::Page::Release(first);
+                        bar = bar.child(
+                            l.collection_pin(t, s.pages.pinned_collections.contains(&page))
+                                .on_press(move |s: &mut State| library::toggle_pin(s, page)),
+                        );
+                    }
+                    bar = bar.child(design::button(l, t));
+                    l.release_image(image, s.release_cover(index), Some(index))
+                        .child(motion::layer(s, cx))
+                } else {
+                    l.release_image(image, s.cover_id(index), None)
+                };
+                (ids, title, credit, cover)
             }
-            bar = bar.child(design::button(l, t));
-            let id = s.release_cover(index);
-            let image = el().size(side, side).clip_rounded(radius);
-            let cover = l
-                .release_image(image, id, Some(index))
-                .child(motion::layer(s, cx));
-            (ids, key.title, Some(credit), cover)
-        }
-        Route::LocalTracks => {
-            let count = girabrani_library::local_count();
-            #[cfg(any(test, feature = "capture"))]
-            let count = if count == 0 {
-                s.catalog.tracks().len()
-            } else {
-                count
-            };
-            let ids: Vec<_> = (0..count).collect();
-            // Choose four different albums, even when the files are grouped by release.
-            let mut albums = Vec::new();
-            let mut covers = Vec::new();
-            for &i in &ids {
-                let album = library::album_key(i);
-                if !albums.contains(&album) {
-                    albums.push(album);
-                    covers.push(s.release_cover(i));
-                    if covers.len() == 4 {
-                        break;
+            Route::LocalTracks => {
+                let count = girabrani_library::local_count();
+                #[cfg(any(test, feature = "capture"))]
+                let count = if count == 0 {
+                    s.catalog.tracks().len()
+                } else {
+                    count
+                };
+                let ids: Vec<_> = (0..count).collect();
+                // Choose four different albums, even when the files are grouped by release.
+                let mut albums = Vec::new();
+                let mut covers = Vec::new();
+                for &i in &ids {
+                    let album = library::album_key(i);
+                    if !albums.contains(&album) {
+                        albums.push(album);
+                        covers.push(s.release_cover(i));
+                        if covers.len() == 4 {
+                            break;
+                        }
                     }
                 }
+                (
+                    ids,
+                    t.local_tracks,
+                    None,
+                    l.playlist_art(&covers, side, radius),
+                )
             }
-            (
-                ids,
-                t.local_tracks,
-                None,
-                l.playlist_art(&covers, side, radius),
-            )
-        }
-        _ => unreachable!(),
-    };
-    let mut panel = col().key("desktop-collection").child(bar).pb(reserved + 6.);
+            _ => unreachable!(),
+        };
+    let panel = panel.child(bar);
     if ids.is_empty() {
         return panel.child(l.home_label(t.empty, 16., 500., l.secondary).px(pad));
     }
@@ -244,30 +263,18 @@ pub(crate) fn desktop_collection(
                 .shadow(7., 17., Color::BLACK.alpha(0.20)),
         )
         .child(details);
-    let mut scroll = col()
-        .key("page-body")
-        .w_full()
-        .min_h(0.)
-        .grow(1.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_edge_fade(12.)
-        .px(pad)
-        .pb(16.)
-        .child(hero)
-        .child(table(
-            s,
-            l,
-            t,
-            ids.into(),
-            room,
-            route == Route::LocalTracks,
-        ));
+    let mut scroll = scroll.child(hero).child(table(
+        s,
+        l,
+        t,
+        ids.into(),
+        room,
+        !matches!(route, Route::Release(_)),
+    ));
     if let Route::Release(index) = route {
         scroll = scroll.child(library::related(s, l, t, room, index));
     }
-    panel = panel.child(scroll);
+    let panel = panel.child(scroll);
     let tint = if route == Route::LocalTracks {
         l.accent.alpha(0.14)
     } else {
@@ -282,9 +289,9 @@ fn table(
     t: &'static Strings,
     ids: Arc<[usize]>,
     width: f32,
-    local: bool,
+    show_covers: bool,
 ) -> El {
-    let album = local && width >= 734. * l.scale;
+    let album = show_covers && width >= 734. * l.scale;
     let artist = width >= 654. * l.scale;
     let time_width = 72. * l.scale;
     let column = |label: &str| l.home_label(label, 13., 590., l.secondary).truncate();
@@ -299,7 +306,7 @@ fn table(
         .child(column("#").w(36.))
         .child(cell(
             row()
-                .children(local.then(|| el().w(50.)))
+                .children(show_covers.then(|| el().w(50.)))
                 .child(column(t.title)),
             1.4,
         ))
@@ -332,7 +339,7 @@ fn table(
         let title = row()
             .gap(12.)
             .center_y()
-            .children(local.then(|| {
+            .children(show_covers.then(|| {
                 el().size(38., 38.)
                     .clip_rounded(6.)
                     .pixels(art::sleeve(s.cover_id(i)))
