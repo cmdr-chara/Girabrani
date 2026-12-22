@@ -115,6 +115,16 @@ pub(super) fn preview_covers(count: usize) {
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> {
+    load_with(paths, |_, error| Err(error))
+}
+
+/// `unreadable` may supply the details of a file that cannot be opened.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(super) fn load_with(
+    paths: &[std::path::PathBuf],
+    unreadable: impl Fn(usize, String) -> Result<girabrani_library::LocalTrack, String> + Sync,
+) -> Result<(), (usize, String)> {
+    let unreadable = &unreadable;
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let share = paths.len().div_ceil(workers).max(1);
     let read = std::thread::scope(|scope| {
@@ -127,7 +137,17 @@ pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> 
                     let inspect = |(i, path): (usize, &std::path::PathBuf)| {
                         let at = n * share + i;
                         let (track, original) =
-                            prepare_track(at, path, &mut covers).map_err(|e| (at, e))?;
+                            prepare_track(at, path, &mut covers).or_else(|error| {
+                                let track = unreadable(at, error).map_err(|e| (at, e))?;
+                                let image = landscape::fallback(&track, at >= TRACKS);
+                                Ok((
+                                    track,
+                                    PreparedCover {
+                                        image,
+                                        local: false,
+                                    },
+                                ))
+                            })?;
                         install_original(at, original);
                         Ok(track)
                     };

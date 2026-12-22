@@ -30,6 +30,7 @@ pub(super) type Snapshot = BTreeMap<String, Value>;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod outputs;
 mod session;
+pub(super) use session::catalog_key;
 mod storage;
 pub(crate) use storage::Backup;
 

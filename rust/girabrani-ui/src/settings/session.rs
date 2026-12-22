@@ -18,7 +18,11 @@ type Session = (
     Vec<u32>,
 );
 
-pub(super) fn catalog_key() -> String {
+pub(crate) fn catalog_key() -> String {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Some(key) = crate::remember::session() {
+        return key;
+    }
     #[cfg(any(target_os = "ios", target_os = "android"))]
     if girabrani_library::local_count() > 0 {
         return "mobile-library-v1".to_owned();

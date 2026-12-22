@@ -4,6 +4,8 @@
 mod art;
 mod boot;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod remember;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
@@ -1124,7 +1126,9 @@ fn initial_state() -> State {
 
 impl State {
     fn populate_tags(&mut self, start: usize) {
-        for i in start..girabrani_library::local_count() {
+        // A library read at launch can arrive after these slots were sized.
+        let slots = self.pages.years.len().min(self.pages.composers.len());
+        for i in start..girabrani_library::local_count().min(slots) {
             if let Some(track) = girabrani_library::local_track(i) {
                 self.pages.years[i] = track.year.clone().unwrap_or_default();
                 self.pages.composers[i] = track.composer.clone().unwrap_or_default();
