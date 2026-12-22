@@ -7,6 +7,14 @@ const PIN: Icon = Icon {
     body: r#"<path fill="currentColor" d="M9 3.5h6q1 0 .6 1l-1 2.5v4l2.6 2.6q.6 .9-.4 .9H7.2q-1 0-.4-.9L9.4 11V7l-1-2.5Q8 3.5 9 3.5Z"/><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 14.5v6"/>"#,
 };
 
+/// A collection's title as its page shows it: the name, in its chosen font, or a logo.
+pub struct Heading<'a> {
+    pub name: &'a str,
+    pub font: Option<rune::Family>,
+    pub logo: Option<(&'a rune::Pixels, f32)>,
+    pub centered: bool,
+}
+
 const EDIT: Icon = Icon {
     name: "edit-artwork",
     view: 24.,
@@ -275,6 +283,21 @@ impl Layout {
         }
     }
 
+    /// Fills the page with the chosen color. Light and dark surfaces follow the ink on it.
+    pub fn tinted(self, color: u32) -> Self {
+        let colors = girabrani_themes::PlayerColors::filled(color);
+        let background = Color::srgb(colors.base);
+        Self {
+            tint: Some(background),
+            background,
+            dark: colors.primary == 0xffffff,
+            primary: Color::srgb(colors.primary),
+            secondary: Color::srgb(colors.secondary),
+            accent: Color::srgb(colors.accent),
+            ..self
+        }
+    }
+
     pub fn album_back(self, t: &Strings) -> El {
         let symbol = if self.style == Style::Liquid {
             &BACK
@@ -367,14 +390,36 @@ impl Layout {
         }
     }
 
+    /// The title of a collection page, set in `font` unless the page has its own.
+    pub fn masthead(self, title: &Heading, font: TextStyle) -> El {
+        let align = if title.centered {
+            rune::Align::Center
+        } else {
+            rune::Align::Start
+        };
+        if let Some((logo, height)) = title.logo {
+            return el()
+                .w_full()
+                .h(height)
+                .role("img")
+                .label(title.name)
+                .pixels_fit(logo, rune::SurfaceFit::Fit)
+                .surface_anchor(align, rune::Align::Center);
+        }
+        let font = title.font.map_or(font, |family| font.family(family));
+        Self::panel_text(title.name, font, self.primary)
+            .wrap_anywhere()
+            .w_full()
+            .align(align)
+    }
+
     pub fn artist_banner(
         mut self,
         credit: usize,
-        name: &str,
+        name: &Heading,
         [width, viewport]: [f32; 2],
         top: f32,
         video: El,
-        centered: bool,
     ) -> El {
         self.background = self.artist_background(credit);
         let (image, fade, height) = self.banner_frame(width, viewport, top, false);
@@ -391,15 +436,7 @@ impl Layout {
                     .child(video)
                     .child(fade),
             )
-            .child(
-                self.preference_label(name, 34., 700., self.primary)
-                    .w_full()
-                    .align(if centered {
-                        rune::Align::Center
-                    } else {
-                        rune::Align::Start
-                    }),
-            )
+            .child(self.masthead(name, TextStyle::new(34. * self.scale, 700.)))
     }
 
     pub fn group_banner(
@@ -558,12 +595,12 @@ impl Layout {
     pub fn album_heading(
         self,
         kind: &str,
-        title: &str,
+        title: &Heading,
         subtitle: Option<&str>,
         meta: &str,
         pin: El,
-        centered: bool,
     ) -> El {
+        let centered = title.centered;
         let heading = |value: &str, size, weight, tint| {
             self.preference_label(value, size, weight, tint)
                 .w_full()
@@ -580,7 +617,10 @@ impl Layout {
         let mut header = col()
             .w_full()
             .child(row().w_full().center_y().child(kind).child(pin))
-            .child(heading(title, 29., 730., self.primary).pt(2.));
+            .child(
+                self.masthead(title, TextStyle::new(29. * self.scale, 730.))
+                    .pt(2.),
+            );
         if let Some(name) = subtitle {
             header = header.child(heading(name, 17., 510., self.primary).py(6.));
         }
@@ -707,6 +747,9 @@ impl Layout {
     }
 
     pub fn artist_background(self, credit: usize) -> Color {
+        if let Some(tint) = self.tint {
+            return tint;
+        }
         if self.style != Style::Liquid {
             return self.media_background();
         }
@@ -814,19 +857,15 @@ impl Layout {
         subtitle: &str,
         actions: El,
         sort: El,
-        (video, centered): (El, bool),
+        (video, title): (El, &Heading),
     ) -> El {
         let cover = self
             .square_album_cover(id, t.covers, 192., video)
-            .child(crate::pages::motion::button(self, t).pin(None, Some(4.), Some(4.), None));
-        let title = self
-            .home_label(crate::library::ALBUM_TITLE, 31., 700., self.primary)
-            .w_full()
-            .align(if centered {
-                rune::Align::Center
-            } else {
-                rune::Align::Start
-            });
+            .child(crate::pages::design::button(self, t).pin(None, Some(4.), Some(4.), None));
+        let title = self.masthead(
+            title,
+            self.home_font(TextStyle::new(31. * self.scale, 700.)),
+        );
         let details = col()
             .grow(1.)
             .min_w(0.)
@@ -848,11 +887,10 @@ impl Layout {
     pub fn spotlight(
         self,
         credit: usize,
-        name: &str,
+        name: &Heading,
         actions: El,
         width: f32,
         video: El,
-        centered: bool,
     ) -> El {
         let portrait = art::portrait(credit);
         let compact = width < (350. * self.scale).max(350.);
@@ -865,12 +903,10 @@ impl Layout {
         };
         let photo = el().size(side, side);
         let title = |size, weight| {
-            self.home_label(name, size, weight, self.primary)
-                .align(if centered {
-                    rune::Align::Center
-                } else {
-                    rune::Align::Start
-                })
+            self.masthead(
+                name,
+                self.home_font(TextStyle::new(size * self.scale, weight)),
+            )
         };
         let feature = match self.style {
             _ if compact => col()

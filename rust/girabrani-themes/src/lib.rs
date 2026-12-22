@@ -432,6 +432,48 @@ pub struct PlayerColors {
     pub accent: u32,
 }
 
+fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// Hue in degrees, saturation and lightness in percent.
+pub fn hsl(hue: u16, saturation: u16, lightness: u16) -> u32 {
+    let light = f32::from(lightness.min(100)) / 100.;
+    let spread = f32::from(saturation.min(100)) / 100. * light.min(1. - light);
+    let channel = |shift: f32| {
+        let k = (shift + f32::from(hue) / 30.) % 12.;
+        ((light - spread * (k - 3.).min(9. - k).clamp(-1., 1.)) * 255.).round() as u32
+    };
+    channel(0.) << 16 | channel(8.) << 8 | channel(4.)
+}
+
+impl PlayerColors {
+    /// A page filled with exactly the chosen color. The ink is whichever of black and white
+    /// reads better on it, so every choice stays legible.
+    pub fn filled(base: u32) -> Self {
+        const LIGHT: u32 = 0xffffff;
+        const DARK: u32 = 0x000000;
+        let primary = if contrast(LIGHT, base) >= contrast(DARK, base) {
+            LIGHT
+        } else {
+            DARK
+        };
+        let secondary = [0.24, 0.16, 0.08]
+            .into_iter()
+            .map(|fade| mix(primary, base, fade))
+            .find(|&ink| contrast(ink, base) >= 4.5)
+            .unwrap_or(primary);
+        Self {
+            top: base,
+            base,
+            primary,
+            secondary,
+            accent: primary,
+        }
+    }
+}
+
 fn luminance(rgb: u32) -> f32 {
     let linear = |shift: u32| {
         let value = ((rgb >> shift) & 255) as f32 / 255.;
@@ -521,6 +563,28 @@ impl Style {
             primary,
             secondary: mix(primary, base, 0.20),
             accent,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_chosen_page_color_keeps_its_text_readable() {
+        assert_eq!(hsl(0, 100, 50), 0xff0000);
+        assert_eq!(hsl(120, 100, 50), 0x00ff00);
+        assert_eq!(hsl(240, 0, 100), 0xffffff);
+        for hue in (0..=360).step_by(6) {
+            for saturation in [0, 50, 100] {
+                for lightness in (0..=100).step_by(4) {
+                    let colors = PlayerColors::filled(hsl(hue, saturation, lightness));
+                    for ink in [colors.primary, colors.secondary, colors.accent] {
+                        assert!(contrast(ink, colors.base) >= 4.5, "{hue} {lightness}");
+                    }
+                }
+            }
         }
     }
 }

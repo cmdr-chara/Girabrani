@@ -10,12 +10,6 @@ use std::{
     path::Path,
 };
 
-const VIDEO: rune::Icon = rune::Icon {
-    name: "song-video-cover",
-    view: 24.,
-    body: r#"<rect x="3" y="4" width="18" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.5v7l6-3.5z" fill="currentColor"/>"#,
-};
-
 const STORE: &str = "video-covers-v1";
 const LIMIT: u64 = 32_000_000;
 const ANCHORS: [rune::Align; 3] = [rune::Align::Start, rune::Align::Center, rune::Align::End];
@@ -71,6 +65,14 @@ impl Covers {
         }
     }
 
+    /// Titles were centered per clip before pages had their own design.
+    pub(crate) fn take_centered(&mut self) -> Vec<String> {
+        self.clips
+            .iter_mut()
+            .filter_map(|(id, clip)| std::mem::take(&mut clip.centered).then(|| id.clone()))
+            .collect()
+    }
+
     pub(super) fn cancel(&mut self) {
         self.revision += 1;
         self.loading = false;
@@ -92,49 +94,47 @@ impl Covers {
     }
 }
 
-fn collection(s: &State) -> String {
-    match s
-        .pages
+/// The page an editor was opened from, or `None` when it is the library's own page.
+pub(super) fn subject(s: &State) -> Option<Route> {
+    s.pages
         .stack
         .iter()
         .rev()
-        .find(|(route, _)| *route != Route::Motion)
-        .map(|v| v.0)
-    {
-        Some(Route::List(i)) => format!("list-{i}"),
-        Some(Route::Release(i)) => format!(
+        .map(|&(route, _)| route)
+        .find(|route| !matches!(route, Route::Motion | Route::Design | Route::Fonts(_)))
+}
+
+pub(super) fn route_key(route: Route) -> Option<String> {
+    match route {
+        Route::List(i) => Some(format!("list-{i}")),
+        Route::Release(i) => Some(format!(
             "release-{}",
             art::release_tracks(i).first().copied().unwrap_or(i)
-        ),
-        _ => match s.collection {
-            library::Page::Artist(name) => format!("artist-{name}"),
-            library::Page::AlbumArtist(name) => format!("album-artist-{name}"),
-            _ => "album".into(),
-        },
+        )),
+        _ => None,
     }
 }
 
-pub(crate) fn centered(s: &State) -> bool {
-    s.pages
-        .motion
-        .clips
-        .get(&collection(s))
-        .is_some_and(|clip| clip.centered)
+pub(super) fn page_key(page: library::Page) -> String {
+    match page {
+        library::Page::Artist(name) => format!("artist-{name}"),
+        library::Page::AlbumArtist(name) => format!("album-artist-{name}"),
+        _ => "album".into(),
+    }
 }
 
-pub(crate) fn button(l: Layout, t: &Strings) -> El {
-    if !cfg!(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_os = "windows"
-    )) {
-        return el().inert();
-    }
-    l.cover_action(&VIDEO, t.motion_cover)
-        .key("edit-motion")
-        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Motion, tx))
+pub(super) fn collection(s: &State) -> String {
+    subject(s)
+        .and_then(route_key)
+        .unwrap_or_else(|| page_key(s.collection))
 }
+
+pub(super) const AVAILABLE: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "android",
+    target_os = "windows"
+));
 
 // The image stays underneath the native surface while the decoder opens or fails.
 // Only the visible banner owns a player, including during editor/page transitions.
@@ -273,7 +273,7 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
     let covers = &s.pages.motion;
     let key = collection(s);
     let pick = t.pick_clip;
-    let parent = s.pages.stack.iter().rev().nth(1).map(|&(route, _)| route);
+    let parent = subject(s);
     let cover = parent
         .and_then(|route| route.cover(s))
         .unwrap_or_else(|| s.collection.cover(s));
@@ -282,7 +282,6 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
         Some(Route::Release(i)) => library::album_key(i).title,
         _ => s.collection.title(t),
     };
-    let centered = centered(s);
     let mut body = col()
         .w_full()
         .gap(12.)
@@ -303,11 +302,6 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
                         .w_full()
                         .px(18.)
                         .truncate()
-                        .align(if centered {
-                            rune::Align::Center
-                        } else {
-                            rune::Align::Start
-                        })
                         .pin(Some(0.), None, None, Some(16.)),
                 ),
         )
@@ -357,19 +351,6 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
                     .px(10.),
             )
             .child(anchors)
-            .child(
-                entry("center-title", t.center_title, l)
-                    .role("switch")
-                    .checked(clip.centered)
-                    .child(l.switch(clip.centered))
-                    .on_press(|s: &mut State| {
-                        let key = collection(s);
-                        if let Some(clip) = s.pages.motion.clips.get_mut(&key) {
-                            clip.centered ^= true;
-                            s.save_settings();
-                        }
-                    }),
-            )
             .child(
                 action("remove-video", t.remove, l).on_press(move |s: &mut State| {
                     s.pages.motion.cancel();

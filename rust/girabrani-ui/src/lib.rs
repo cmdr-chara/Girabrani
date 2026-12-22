@@ -135,10 +135,20 @@ struct State {
     play_counts: crate::PerTrack<u32>,
 }
 
+/// The app's own fonts, behind any the listener chooses.
+const SANS: &str = "Inter";
+const MONO: &str = "ui-monospace";
+
 #[derive(Clone, Copy)]
 struct Layout {
     center_lyrics: bool,
     lyric_style: usize,
+    /// The chosen lyrics font, for the app or for the playing release.
+    lyric_font: Option<rune::Family>,
+    /// The chosen app font sits in the sans slot and replaces each style's own family.
+    custom_font: bool,
+    /// The color chosen for this page, in place of its artwork's palette.
+    tint: Option<Color>,
     style: Style,
     background: Color,
     player_glass: bool,
@@ -297,6 +307,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let layout = Layout {
         center_lyrics: s.settings.center_lyrics,
         lyric_style: s.settings.lyric_style,
+        lyric_font: pages::design::lyric_font(s),
+        custom_font: s.pages.fonts.app.is_some(),
+        tint: None,
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
@@ -372,7 +385,13 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         layout
     };
-    let background = if landing && !s.settings.open {
+    let tint = (spotlight.is_some() || mobile_album || album)
+        .then(|| pages::design::page_tint(s))
+        .flatten();
+    let page_layout = tint.map_or(page_layout, |color| page_layout.tinted(color));
+    let background = if tint.is_some() && !s.settings.open {
+        page_layout.background
+    } else if landing && !s.settings.open {
         home_layout.home_background()
     } else if let Some(credit) = spotlight {
         page_layout.artist_background(credit)
@@ -542,11 +561,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         (
             page_layout.artist_banner(
                 credit,
-                name,
+                &pages::design::page_heading(s, name),
                 [width, cx.window_height()],
                 top,
                 video(),
-                pages::motion::centered(s),
             ),
             None,
         )
@@ -841,7 +859,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 None,
             ));
         } else if !s.album_scrolled || mobile_artist {
-            root = root.child(pages::motion::button(page_layout, strings).pin(
+            root = root.child(pages::design::button(page_layout, strings).pin(
                 None,
                 Some(top + 4.),
                 Some(right + margin + 8.),

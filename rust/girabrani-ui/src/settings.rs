@@ -269,6 +269,8 @@ pub(super) struct Loaded {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     system_device: Option<String>,
     artwork: crate::pages::covers::Picker,
+    designs: crate::pages::design::Designs,
+    fonts: crate::pages::fonts::Fonts,
     data: Snapshot,
     baseline: mpsc::Sender<session::Save>,
     writer: Writer,
@@ -280,6 +282,8 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let key = session::catalog_key();
     let (data, lyrics) = session::load(&prefs, &key);
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
+    let designs = crate::pages::design::Designs::load(artwork.directory(), &data);
+    let fonts = crate::pages::fonts::Fonts::load(artwork.directory(), &data);
     let failed = !prefs.is_persistent();
     let (baseline, initial) = mpsc::channel::<session::Save>();
     let (wake, rx) = mpsc::channel();
@@ -310,6 +314,8 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         system_device: girabrani_platform::Output::default_device(),
         artwork,
+        designs,
+        fonts,
         data,
         lyrics,
         baseline,
@@ -327,6 +333,12 @@ impl Loaded {
         s.restore(&self.data);
         s.pages.artwork = self.artwork;
         s.pages.motion.load(&self.data);
+        s.pages.designs = self.designs;
+        for id in s.pages.motion.take_centered() {
+            s.pages.designs.center(id);
+        }
+        s.pages.fonts = self.fonts;
+        s.pages.fonts.apply();
         #[cfg(target_os = "android")]
         s.publish_artwork();
         s.lyrics = self.lyrics;
@@ -669,6 +681,8 @@ impl State {
                     p.opaque = false;
                     p.reduce_dock_motion = false;
                     p.reduce_motion = false;
+                    self.pages.fonts.app = None;
+                    self.pages.fonts.apply();
                 }
                 Pane::Library => {
                     self.order = Sort::default();
@@ -707,6 +721,7 @@ impl State {
                     p.line_only = false;
                     p.lyric_size = 0;
                     p.lyric_style = 0;
+                    self.pages.fonts.lyrics = None;
                     p.private_session = false;
                     p.hide_player_rating = false;
                     p.resume_track = false;
@@ -737,6 +752,9 @@ impl State {
             ..Settings::default()
         };
         self.order = Sort::default();
+        self.pages.fonts.app = None;
+        self.pages.fonts.lyrics = None;
+        self.pages.fonts.apply();
         self.change_style(Style::default());
     }
 }
@@ -1303,7 +1321,8 @@ pub(super) fn page(
                     Artwork(None),
                 ],
                 Pane::Sound => &[Processing, Eq, AutoEq, Output, Cast],
-                Pane::Player => &[Visual],
+                Pane::Player => &[Visual, Fonts(super::pages::fonts::Use::Lyrics)],
+                Pane::Appearance => &[Fonts(super::pages::fonts::Use::App)],
                 _ => &[],
             }
         };
@@ -1337,6 +1356,13 @@ pub(super) fn page(
                     .child(layout.preference_group(
                         vec![
                             Picker::Size.field(s, layout, t, width),
+                            super::pages::fonts::field(
+                                s,
+                                super::pages::fonts::Use::App,
+                                layout,
+                                t,
+                                width,
+                            ),
                             Picker::Blur.field(s, layout, t, width),
                             Picker::Language.field(s, layout, t, width),
                         ],
@@ -2010,6 +2036,8 @@ mod tests {
             assert!(restored.settings.artwork == ArtworkStyle::Square);
             assert!(restored.settings.artist_page == ArtistPage::AlbumCover);
             assert_eq!(restored.settings.blur_scale(), 0.5);
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 256.));
+            rt.frame(0.016);
             tap(&mut rt, "opaque");
             assert!(rt.state.settings.opaque);
             tap(&mut rt, "text-size");
@@ -2149,7 +2177,7 @@ mod tests {
     #[test]
     fn nested_search_and_player_preferences_survive_return_and_section_reset() {
         for style in STYLES {
-            let mut rt = album_runtime(430., 1080., 1.);
+            let mut rt = album_runtime(430., 1160., 1.);
             rt.update(move |s, tx| {
                 s.style = style;
                 show_overview(s, tx);

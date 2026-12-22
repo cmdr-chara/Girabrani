@@ -556,6 +556,13 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "backup" => Route::Backup,
         "custom" => Route::Home,
         "browse" => Route::Browse,
+        "styled-list" | "logo-list" | "design-list" => Route::List(0),
+        "fonts" => Route::Fonts(crate::pages::fonts::Use::App),
+        "app-font" => {
+            state.pages.fonts.app = Some("Avenir Next".into());
+            state.pages.fonts.apply();
+            return;
+        }
         "library" | "" => return,
         _ => panic!("Unknown GIRABRANI_PAGE: {route}"),
     };
@@ -590,6 +597,13 @@ pub(super) fn preview(state: &mut State, route: &str) {
         state.pages.preview_tags();
     }
     state.prepare_page(page);
+    if matches!(route, "styled-list" | "logo-list") {
+        crate::pages::design::preview(state, route == "logo-list");
+    }
+    if route == "design-list" {
+        state.pages.lists[0].tracks = vec![1, 6, 4, 2];
+        state.prepare_page(Route::Design);
+    }
     if route == "smart-rules" {
         state.prepare_page(Route::ListRule);
     }

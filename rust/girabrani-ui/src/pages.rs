@@ -6,6 +6,8 @@ use girabrani_library::{Playlist, Rule, duration_ms};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
 mod collections;
+pub(super) mod design;
+pub(super) mod fonts;
 pub(super) mod motion;
 pub(super) const FOLDER: rune::Icon = rune::Icon {
     name: "song-music-folder",
@@ -22,6 +24,8 @@ pub(super) mod tools;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Route {
+    Design,
+    Fonts(fonts::Use),
     Motion,
     ArtistInfo(&'static str),
     Browse,
@@ -74,6 +78,8 @@ pub(super) enum Route {
 #[derive(Default)]
 pub(super) struct Pages {
     pub(super) motion: motion::Covers,
+    pub(super) designs: design::Designs,
+    pub(super) fonts: fonts::Fonts,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub(crate) import: imports::Progress,
     tools_open: bool,
@@ -151,6 +157,8 @@ impl Pages {
     }
     pub fn clear(&mut self) {
         self.motion.cancel();
+        self.designs.cancel();
+        self.fonts.cancel();
         self.stack.clear();
         self.backup = None;
     }
@@ -207,6 +215,7 @@ impl State {
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
             Route::Artwork(_) => self.prepare_cover_grid(),
+            Route::Fonts(_) => self.prepare_fonts(),
             Route::Online(index) => self.prepare_artwork(index),
             #[cfg(any(test, feature = "capture"))]
             Route::Visual if self.handle.is_none() && (cfg!(test) || rune::is_headless()) => {
@@ -251,8 +260,11 @@ impl State {
     }
 
     pub(super) fn leave(&mut self, tx: &mut Tx) {
-        if self.pages.current() == Some(Route::Motion) {
-            self.pages.motion.cancel();
+        match self.pages.current() {
+            Some(Route::Motion) => self.pages.motion.cancel(),
+            Some(Route::Design) => self.pages.designs.cancel(),
+            Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
+            _ => {}
         }
         self.pages.stack.pop();
         self.pages.playlist_transfer = playlists::Transfer::Idle;
@@ -285,7 +297,9 @@ impl Route {
     }
 
     pub(super) fn palette(self, s: &State, l: Layout) -> Layout {
-        if let Some(id) = self.cover(s) {
+        if let Some(color) = design::tint(s, self) {
+            l.tinted(color)
+        } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
         } else if self.shows_dock() {
             Layout {
@@ -319,6 +333,8 @@ impl Route {
 
     pub(super) fn title(self, t: &Strings) -> &'static str {
         match self {
+            Self::Design => t.customize,
+            Self::Fonts(target) => target.title(t),
             Self::Motion => t.motion_cover,
             Self::ArtistInfo(_) => t.artist_info,
             Self::Browse => t.browse,
@@ -689,6 +705,8 @@ pub(super) fn page(
     let margin = ((cx.window_width() - 760.) / 2.).max(0.);
     let cover = r.cover(s);
     let body = match r {
+        Design => design::editor(s, l, t, width),
+        Fonts(target) => fonts::page(s, target, l, t),
         Motion => motion::editor(s, l, t, cx),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -799,7 +817,7 @@ pub(super) fn page(
         let scroll = library::watch_banner(scroll, true, threshold);
         page = l.shade_status_bar(page.child(scroll.child(body.px(20.))), top);
         if !s.pages.album_scrolled && matches!(r, Release(_) | List(_)) {
-            page = page.child(motion::button(l, t).pin(
+            page = page.child(design::button(l, t).pin(
                 None,
                 Some(top + 4.),
                 Some(right + margin + 8.),

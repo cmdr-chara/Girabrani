@@ -625,6 +625,9 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
         let layout = Layout {
             center_lyrics: false,
             lyric_style: 0,
+            lyric_font: None,
+            custom_font: false,
+            tint: None,
             style: s.style,
             background: Color::BLACK,
             player_glass: false,

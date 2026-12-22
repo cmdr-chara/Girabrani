@@ -77,6 +77,9 @@ impl Layout {
     }
 
     pub fn media_background(self) -> Color {
+        if let Some(tint) = self.tint {
+            return tint;
+        }
         Color::srgb(match (self.style, self.dark) {
             (Style::Liquid, false) => 0xffffff,
             (Style::Liquid, true) => 0x000000,
