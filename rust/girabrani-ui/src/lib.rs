@@ -172,6 +172,8 @@ struct Layout {
     glass: bool,
     metal: bool,
     dark: bool,
+    /// Physical pixels per layout point, independent of the text size setting.
+    pixel_scale: f32,
     scale: f32,
     primary: Color,
     secondary: Color,
@@ -336,6 +338,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             && navigation::translucent(cx, &s.settings),
         metal: s.settings.metal && s.style.offers_finish(),
         dark,
+        pixel_scale: cx.env().scale,
         scale,
         primary: Color::srgb(if dark { 0xf9f7fc } else { 0x211f29 }),
         secondary: Color::srgb(if dark { 0xc1bccb } else { 0x615d6c }),

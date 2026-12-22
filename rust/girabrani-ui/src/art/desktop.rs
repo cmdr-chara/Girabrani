@@ -10,11 +10,14 @@ const PLAYER: u32 = 640;
 // 48 tiles and three player images take at most 32 MiB of RGBA data.
 // Replaying the welcome tour temporarily adds at most seven 640px covers.
 const LIMIT: usize = 48;
+// Home shows at most five recent songs and an anniversary card.
+const FEATURED_LIMIT: usize = 6;
 
 #[derive(Clone, Default)]
 struct Targets {
     player: [Option<usize>; 3],
     carousel: [Option<usize>; 7],
+    featured: VecDeque<(usize, u32)>,
     tiles: VecDeque<usize>,
 }
 
@@ -32,9 +35,27 @@ impl Targets {
         true
     }
 
+    fn feature(&mut self, i: usize, pixels: f32) -> bool {
+        let side = if pixels > GRID as f32 { PLAYER } else { GRID };
+        if let Some(at) = self.featured.iter().position(|&(id, _)| id == i) {
+            // A song can also appear in the anniversary banner. Keep the
+            // sharper of the two so they never alternate sizes on each frame.
+            let (_, previous) = self.featured.remove(at).unwrap();
+            self.featured.push_back((i, previous.max(side)));
+            return side > previous;
+        }
+        if self.featured.len() == FEATURED_LIMIT {
+            self.featured.pop_front();
+        }
+        self.featured.push_back((i, side));
+        true
+    }
+
     fn side(&self, i: usize) -> Option<u32> {
         if self.player.contains(&Some(i)) || self.carousel.contains(&Some(i)) {
             Some(PLAYER)
+        } else if let Some(&(_, side)) = self.featured.iter().find(|&&(id, _)| id == i) {
+            Some(side)
         } else {
             self.tiles.contains(&i).then_some(GRID)
         }
@@ -71,6 +92,7 @@ fn update(edit: impl FnOnce(&mut Targets) -> bool) {
                     .into_iter()
                     .chain(wanted.carousel)
                     .flatten()
+                    .chain(wanted.featured.iter().map(|&(i, _)| i))
                     .chain(wanted.tiles.iter().copied())
                 {
                     if rx.try_recv().is_ok() {
@@ -100,6 +122,18 @@ fn update(edit: impl FnOnce(&mut Targets) -> bool) {
 pub(super) fn request_tile(i: usize) {
     if i >= TRACKS && local_track(i).is_some() {
         update(|targets| targets.touch(i));
+    }
+}
+
+pub(super) fn request_featured(i: usize, pixels: f32) {
+    if i >= TRACKS && local_track(i).is_some() {
+        update(|targets| targets.feature(i, pixels));
+    }
+}
+
+pub(crate) fn clear_featured() {
+    if girabrani_library::local_count() > TRACKS {
+        update(|targets| !std::mem::take(&mut targets.featured).is_empty());
     }
 }
 
@@ -170,6 +204,44 @@ fn load(i: usize, side: u32) -> Option<(u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_cards_follow_physical_size_and_share_the_sharpest_requested_art() {
+        let mut wanted = Targets::default();
+        let cover = 57;
+        assert!(wanted.feature(cover, 328.));
+        assert_eq!(wanted.side(cover), Some(GRID));
+        assert!(wanted.feature(cover, 328. * 1.5));
+        assert_eq!(wanted.side(cover), Some(PLAYER));
+        assert!(!wanted.feature(cover, 328.));
+        wanted.touch(cover);
+        assert_eq!(wanted.side(cover), Some(PLAYER));
+        wanted.featured.clear();
+        assert_eq!(wanted.side(cover), Some(GRID));
+        wanted.player[0] = Some(cover);
+        wanted.feature(cover, 328.);
+        assert_eq!(wanted.side(cover), Some(PLAYER));
+        wanted.featured.clear();
+        assert_eq!(wanted.side(cover), Some(PLAYER));
+    }
+
+    #[test]
+    fn home_covers_survive_grid_churn_and_stay_bounded() {
+        let mut wanted = Targets::default();
+        for i in 0..FEATURED_LIMIT {
+            assert!(wanted.feature(i, 480.));
+        }
+        for i in 0..(2 * LIMIT) {
+            wanted.touch(i);
+        }
+        assert_eq!(wanted.side(0), Some(PLAYER));
+        assert!(!wanted.feature(0, 480.));
+        assert!(wanted.feature(FEATURED_LIMIT, 328.));
+        assert_eq!(wanted.featured.len(), FEATURED_LIMIT);
+        assert_eq!(wanted.side(0), Some(PLAYER));
+        assert_eq!(wanted.side(1), None);
+        assert_eq!(wanted.side(FEATURED_LIMIT), Some(GRID));
+    }
 
     #[test]
     fn carousel_shares_player_images_and_releases_only_its_own_covers() {

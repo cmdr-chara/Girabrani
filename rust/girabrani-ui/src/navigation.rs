@@ -615,6 +615,8 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
             }
         }
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let feed = feed.on_unmount(|_: &mut State, _| art::clear_featured());
     feed.child(super::pages::routes(layout, strings, &[Route::Home]))
 }
 

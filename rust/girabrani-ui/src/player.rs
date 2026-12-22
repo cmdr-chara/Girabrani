@@ -678,6 +678,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             glass: false,
             metal: false,
             dark: true,
+            pixel_scale: 1.,
             scale: 1.,
             primary: Color::WHITE,
             secondary: Color::WHITE,
