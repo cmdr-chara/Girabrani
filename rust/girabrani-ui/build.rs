@@ -2,12 +2,12 @@ fn main() {
     println!("cargo:rerun-if-changed=../../docs/images/vinyl.png");
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_icon();
+        embed_windows_resources();
     }
 }
 
 #[cfg(windows)]
-fn embed_icon() {
+fn embed_windows_resources() {
     use std::{env, fs, path::PathBuf};
 
     // Explorer reads the executable's resources even before the window exists.
@@ -22,8 +22,47 @@ fn embed_icon() {
     fs::write(&icon, ico).unwrap();
     let rc = out.join("girabrani.rc");
     let path = icon.to_str().unwrap().replace('\\', "/");
-    fs::write(&rc, format!("1 ICON \"{path}\"\n")).unwrap();
+    // Task Manager uses the file description for the app, independently of
+    // the window title. Keep the executable name stable for window capture.
+    let version = env!("CARGO_PKG_VERSION");
+    let numbers = concat!(
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        ",",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        ",",
+        env!("CARGO_PKG_VERSION_PATCH"),
+        ",0"
+    );
+    let resources = format!(
+        r#"1 ICON "{path}"
+
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004L
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Girabrani\0"
+            VALUE "FileVersion", "{version}\0"
+            VALUE "InternalName", "Girabrani\0"
+            VALUE "OriginalFilename", "girabrani-ui.exe\0"
+            VALUE "ProductName", "Girabrani\0"
+            VALUE "ProductVersion", "{version}\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"#
+    );
+    fs::write(&rc, resources).unwrap();
     embed_resource::compile_for(rc, ["girabrani-ui"], embed_resource::NONE)
         .manifest_required()
-        .expect("compile the Girabrani application icon");
+        .expect("compile the Girabrani application resources");
 }

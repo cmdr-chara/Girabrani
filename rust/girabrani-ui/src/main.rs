@@ -1,3 +1,9 @@
+// Only development and capture builds need a Windows console.
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "capture")),
+    windows_subsystem = "windows"
+)]
+
 fn main() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open"))
