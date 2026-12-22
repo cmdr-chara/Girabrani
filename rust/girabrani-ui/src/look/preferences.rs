@@ -131,6 +131,38 @@ impl Layout {
         group
     }
 
+    /// Settings uses a single Material surface. Give the first and last row
+    /// the same outer corners so selection and press fills follow the card.
+    pub fn settings_group(self, items: Vec<El>, inset: f32) -> El {
+        if self.style != Style::Material {
+            return self.preference_group(items, inset);
+        }
+        let radius = self.tokens().group_radius;
+        let mut group = col().w_full().radius(radius).fill(self.surface());
+        let count = items.len();
+        for (index, item) in items.into_iter().enumerate() {
+            if index > 0 {
+                group = group.child(self.divider(inset));
+            }
+            let place = Place {
+                index,
+                count,
+                line: 1,
+            };
+            group = group.child(item.corners(place.corners(radius, 0.)));
+        }
+        group
+    }
+
+    pub fn settings_destinations(self, links: Vec<El>) -> El {
+        let inset = if self.style == Style::Material {
+            70.
+        } else {
+            58.
+        };
+        self.settings_group(links, inset)
+    }
+
     pub fn destination_group(self, items: Vec<El>) -> El {
         if self.style != Style::Material {
             return self.preference_group(items, 58.);
@@ -149,16 +181,16 @@ impl Layout {
     }
 
     pub fn settings_links(self, mut links: Vec<El>) -> El {
-        let split = if self.style == Style::Miuix { 1 } else { 2 };
+        let split = if self.style == Style::Liquid { 2 } else { 1 };
         if links.len() > split {
             let playback = links.split_off(split);
             return col()
                 .w_full()
                 .gap(16.)
-                .child(self.destination_group(links))
-                .child(self.destination_group(playback));
+                .child(self.settings_destinations(links))
+                .child(self.settings_destinations(playback));
         }
-        self.destination_group(links)
+        self.settings_destinations(links)
     }
 
     pub fn preference_label(self, value: &str, size: f32, weight: f32, tint: Color) -> El {
@@ -300,7 +332,7 @@ impl Layout {
                 .w_full()
                 .gap(6.)
                 .children(style)
-                .child(self.destination_group(vec![mode, artwork, artist])),
+                .child(self.settings_destinations(vec![mode, artwork, artist])),
             Style::Liquid => {
                 let mut rows: Vec<_> = style.into_iter().chain([mode]).collect();
                 rows.extend(finish);
@@ -472,16 +504,25 @@ impl Layout {
 
     /// The open section stays marked while its options show beside it.
     pub fn open_section(self, link: El, active: bool) -> El {
+        if self.style == Style::Material {
+            let link = link
+                .a11y_selected(active)
+                .hover_fill(self.primary.alpha(0.06));
+            return if active {
+                link.fill(self.container())
+            } else {
+                link
+            };
+        }
         if active {
-            // Painted over the row, because connected groups set each row's own fill.
             link.a11y_selected(true).child(
                 el().absolute(0., 0.)
                     .w_full()
                     .h_full()
-                    .radius(match self.style {
-                        Style::Liquid => 18.,
-                        Style::Material => 24.,
-                        Style::Miuix => 14.,
+                    .radius(if self.style == Style::Liquid {
+                        18.
+                    } else {
+                        14.
                     })
                     .fill(self.accent.alpha(if self.dark { 0.24 } else { 0.14 }))
                     .inert(),

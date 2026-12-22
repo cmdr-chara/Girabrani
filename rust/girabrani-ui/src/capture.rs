@@ -470,9 +470,13 @@ pub(super) fn preview(state: &mut State, route: &str) {
             }
             return;
         }
-        "empty-library" => {
+        "empty-library" | "empty-settings" => {
             state.catalog = girabrani_library::Catalog::default();
             state.library_ready = true;
+            if route == "empty-settings" {
+                state.music_deferred = true;
+                state.settings.open = true;
+            }
             return;
         }
         "welcome" | "welcome-style" | "welcome-music" => {
