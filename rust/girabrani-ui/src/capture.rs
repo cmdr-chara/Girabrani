@@ -333,6 +333,18 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.settings.artwork = super::settings::ArtworkStyle::Square;
             route.trim_end_matches("-square")
         }
+        "artist-centered" | "artist-full-centered" | "artist-cover-centered" => {
+            state.settings.artist_page = match route {
+                "artist-full-centered" => super::settings::ArtistPage::Full,
+                "artist-cover-centered" => super::settings::ArtistPage::AlbumCover,
+                _ => super::settings::ArtistPage::Spotlight,
+            };
+            crate::pages::design::center_page(
+                state,
+                super::library::Page::Artist(state.catalog.artist(1)),
+            );
+            "artist"
+        }
         "artist-full" => {
             state.settings.artist_page = super::settings::ArtistPage::Full;
             "artist"

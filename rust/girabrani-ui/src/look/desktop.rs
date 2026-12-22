@@ -2,10 +2,12 @@ use super::*;
 
 impl Layout {
     pub fn desktop_panel(self, panel: El) -> El {
+        // The app around a page keeps its own surface, whatever the page's color.
+        let plain = Self { tint: None, ..self };
         let background = match self.style {
             Style::Liquid => Color::srgb(if self.dark { 0x101013 } else { 0xf4f4f7 }),
-            Style::Material => self.surface(),
-            Style::Miuix => self.home_surface(),
+            Style::Material => plain.surface(),
+            Style::Miuix => plain.home_surface(),
         };
         panel.fill(background).px(12.).py(16.)
     }

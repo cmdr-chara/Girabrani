@@ -19,7 +19,7 @@ impl Layout {
             .wrap_anywhere()
     }
 
-    pub(super) fn home_font(self, font: TextStyle) -> TextStyle {
+    pub(crate) fn home_font(self, font: TextStyle) -> TextStyle {
         if self.custom_font {
             return font;
         }
