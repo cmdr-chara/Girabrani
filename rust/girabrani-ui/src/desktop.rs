@@ -17,6 +17,18 @@ pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
     .own_frame(true)
     .controls(!cfg!(target_os = "windows"));
 
+pub(super) fn wide(s: &State, cx: &Cx<State>) -> bool {
+    let [_, right, _, left] = cx.safe_area();
+    let scale = s.settings.scale(cx.system_text_scale());
+    !s.benchmark && cx.window_width() - left - right >= 1080. * scale.max(1.)
+}
+
+pub(super) fn tool(s: &State, cx: &Cx<State>) -> Option<Route> {
+    s.pages
+        .current()
+        .filter(|route| matches!(route, Route::Eq | Route::Track(_)) && wide(s, cx))
+}
+
 pub(super) fn bar_height(cx: &Cx<State>) -> f32 {
     if cx.is_full_screen() {
         0.
@@ -40,7 +52,7 @@ pub(super) fn window(
     l: Layout,
     _t: &Strings,
     body: El,
-    player: Option<Layout>,
+    player: Option<player::SheetHeader>,
 ) -> El {
     let height = bar_height(cx);
     // Keep the player under the same parent while the OS changes window
@@ -51,17 +63,19 @@ pub(super) fn window(
     }
     let inset = cx.chrome_insets();
     let intro = s.welcome == Some(crate::welcome::Step::Intro);
-    let overlay = player.filter(|_| {
-        !s.settings.solid_player_titlebar
+    let overlay = player.filter(|sheet| {
+        sheet.top < height
+            && !s.settings.solid_player_titlebar
             && !s.settings.opaque
             && !cx.system_reduced_transparency()
             && !cx.system_increased_contrast()
     });
-    let ink = if intro {
-        Color::WHITE
-    } else {
-        overlay.unwrap_or(l).primary
-    };
+    // Fade as the sheet crosses the actual title bar. The last few pixels of
+    // the spring can take hundreds of milliseconds to settle.
+    let visibility = overlay
+        .as_ref()
+        .map_or(1., |sheet| player::motion::reveal(sheet.top, 0., height));
+    let ink = if intro { Color::WHITE } else { l.primary };
     let surface = if intro {
         Color::srgb(0x08080d)
     } else {
@@ -79,12 +93,17 @@ pub(super) fn window(
         .tracks()
         .get(s.selected)
         .filter(|_| s.player.has_session && room >= 160.);
-    let accent = if let Some(player) = overlay {
-        player.accent
-    } else if track.is_some() && l.theme.is_none() {
+    let accent = if visibility > 0. && track.is_some() && l.theme.is_none() {
         l.album_palette(s.cover_id(s.selected)).accent
     } else {
         l.accent
+    };
+    let (ink, accent) = match overlay {
+        Some(sheet) => (
+            sheet.primary.mix(ink, visibility),
+            sheet.accent.mix(accent, visibility),
+        ),
+        None => (ink, accent),
     };
     let mut bar = row()
         .key("window-titlebar")
@@ -102,13 +121,13 @@ pub(super) fn window(
                 .child(brand(23., 14., ink, accent))
                 .inert(),
         );
-    if overlay.is_none() {
+    if visibility > 0. {
         let opacity = if l.glass {
-            bar = bar.backdrop_blur(rune::BackdropBlur::new(18.));
+            bar = bar.backdrop_blur(rune::BackdropBlur::new(18. * visibility));
             if l.dark || intro { 0.72 } else { 0.88 }
         } else {
             1.
-        };
+        } * visibility;
         let base = surface.alpha(opacity);
         bar = if track.is_some() {
             let tint = surface
@@ -126,6 +145,9 @@ pub(super) fn window(
                 .absolute(0., height - 1.)
                 .w_full()
                 .h(1.)
+                .transition(rune::Transition::none())
+                .opacity(visibility)
+                .opacity_motion(rune::Spring::NONE)
                 .fill(ink.alpha(0.07))
                 .inert(),
         );
@@ -634,6 +656,180 @@ mod tests {
         assert!(rt.take_user_close_request());
         assert!(rt.state.player.open);
         assert_eq!(rt.state.player.elapsed(), 8500);
+    }
+
+    #[test]
+    fn titlebar_fades_with_the_sheet_in_both_directions() {
+        use rune::TouchPhase;
+
+        for (height, scale) in [(820., 1.), (1080., 1.5)] {
+            let mut rt = album_runtime(1360., height, scale);
+            rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+            rt.set_system_reduced_motion(false);
+            rt.update(|s, tx| {
+                tx.instant();
+                s.style = crate::Style::Liquid;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+                s.player.open = true;
+            });
+            rt.frame(0.016);
+            rt.frame(0.5);
+            let (x, y) = rt.find("collapse").unwrap();
+            let title = rt.presented("window-title").unwrap();
+            assert!(rt.presented("titlebar-divider").is_none());
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            for (step, (distance, expected)) in [
+                (52., 1.),
+                (30., 0.84375),
+                (20., 0.5),
+                (10., 0.15625),
+                (2., 0.00725),
+                (20., 0.5),
+                (42., 1.),
+                (0., 0.),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                rt.touch(
+                    1,
+                    TouchPhase::Moved,
+                    x,
+                    y + distance,
+                    (step + 1) as f64 * 0.1,
+                );
+                rt.frame(0.005);
+                let top = rt.presented("now-playing").unwrap().0[1];
+                assert!(
+                    (top - distance).abs() < 1.,
+                    "sheet at {top}, drag {distance}"
+                );
+                let alpha = rt.presented("titlebar-divider").map_or(0., |(_, a)| a);
+                assert!(
+                    (alpha - expected).abs() < 0.002,
+                    "divider {alpha} at {distance}"
+                );
+                assert_eq!(rt.presented("window-title").unwrap(), title);
+            }
+            rt.touch(1, TouchPhase::Ended, x, y, 0.9);
+            rt.frame(0.016);
+            assert!(rt.state.player.open);
+            assert!(rt.presented("titlebar-divider").is_none());
+        }
+    }
+
+    #[test]
+    fn desktop_equalizer_supports_drag_keyboard_lock_and_escape() {
+        use rune::{Key, KeyEvent, Mods, TouchPhase};
+        let mut rt = album_runtime(1360., 810., 1.);
+        rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+        rt.update(|s, _| {
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            s.player.open = true;
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "player-eq");
+        let [_, y, w, h] = rt.presented("desktop-tool").unwrap().0;
+        assert!(w > 960. && y >= 40. && y + h <= 810.);
+        assert!(rt.find("titlebar-divider").is_none());
+        tap(&mut rt, "bass");
+        assert_eq!(rt.state.settings.gains[0], 6);
+        let (x, y) = rt.find("eq-band-0").unwrap();
+        let (last, end_y) = rt.find("eq-band-9").unwrap();
+        assert!(last - x > 560. && end_y == y);
+        rt.touch(1, TouchPhase::Started, x, y, 0.);
+        rt.touch(1, TouchPhase::Moved, x, y + 75., 0.1);
+        rt.frame(0.016);
+        let changed = rt.state.settings.gains[0];
+        assert!(changed < 0);
+        rt.touch(1, TouchPhase::Ended, x, y + 75., 0.2);
+        rt.frame(0.016);
+        rt.update(|_, tx| tx.focus("eq-band-0", true));
+        rt.frame(0.016);
+        let key = |key| KeyEvent {
+            key,
+            mods: Mods::default(),
+        };
+        rt.key(key(Key::Up));
+        rt.frame(0.016);
+        assert_eq!(rt.state.settings.gains[0], changed + 1);
+        tap(&mut rt, "lock-bands");
+        rt.pointer_down(x, y);
+        rt.pointer_move(x, y - 70.);
+        rt.pointer_up(x, y - 70.);
+        rt.frame(0.016);
+        assert_eq!(rt.state.settings.gains[0], changed + 1);
+        assert_eq!(rt.state.pages.current(), Some(Route::Eq));
+        rt.key(key(Key::Escape));
+        rt.frame(0.016);
+        assert!(rt.state.pages.current().is_none() && rt.state.player.open);
+        assert_eq!(rt.state.player.elapsed(), 8500);
+    }
+
+    #[test]
+    fn desktop_track_tools_keep_the_song_when_opening_the_equalizer_and_resizing() {
+        let mut rt = album_runtime(1920., 1080., 1.);
+        rt.update(|s, _| {
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            s.player.open = true;
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "player-actions");
+        let art = rt.find("action-summary").unwrap();
+        let library = rt.find("add-to-list").unwrap();
+        let player = rt.find("player-style").unwrap();
+        assert!(art.0 < library.0 && library.0 < player.0);
+        tap(&mut rt, "track-score-3");
+        tap(&mut rt, "page-Eq");
+        tap(&mut rt, "voice");
+        rt.set_viewport((700., 820.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("desktop-tool").is_none());
+        assert!(rt.find("band-0--1").is_some());
+        rt.set_viewport((1200., 820.), 1.);
+        rt.frame(0.016);
+        tap(&mut rt, "page-back");
+        assert!(rt.find("action-summary").is_some());
+        tap(&mut rt, "page-back");
+        assert!(rt.state.player.open && rt.state.pages.current().is_none());
+        assert_eq!(rt.state.ratings[1], 3);
+        assert_eq!(rt.state.settings.gains[0], -3);
+        assert_eq!(rt.state.player.elapsed(), 8500);
+    }
+
+    #[test]
+    fn switching_listening_panels_never_flashes_an_opaque_cover() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.style = crate::Style::Liquid;
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            s.player.open = true;
+        });
+        rt.frame(0.016);
+        rt.frame(0.5);
+        let settled = rt.presented("player-wallpaper").unwrap().1;
+        for key in ["lyrics", "queue"] {
+            tap(&mut rt, key);
+            rt.frame(0.35);
+            assert!(rt.presented("listening-wash").is_some());
+            assert!(rt.presented("player-wallpaper").is_none());
+            tap(&mut rt, key);
+            for _ in 0..15 {
+                rt.frame(0.016);
+                let opacity = rt.presented("player-wallpaper").unwrap().1;
+                assert!(opacity <= settled + 0.001, "wallpaper flashed at {opacity}");
+                assert_eq!(
+                    rt.elements()
+                        .iter()
+                        .filter(|e| e.key.as_deref() == Some("player-play"))
+                        .count(),
+                    1
+                );
+            }
+            assert!(rt.presented("listening-wash").is_none());
+        }
     }
 
     #[test]

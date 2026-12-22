@@ -59,12 +59,19 @@ impl Layout {
             Style::Miuix => 0.14,
         };
         base.child(
-            el().absolute(0., 0.)
+            el().key("player-wallpaper")
+                .absolute(0., 0.)
                 .w_full()
                 .h_full()
                 .pixels(crate::art::sleeve(image))
                 .blur(52.)
                 .opacity(strength)
+                .opacity_motion(rune::Spring::NONE)
+                .transition(rune::Transition::opacity())
+                .transition_motion(
+                    rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
+                    rune::Curve::tween(0.14, rune::Easing::EASE_IN),
+                )
                 .inert(),
         )
     }
@@ -226,7 +233,17 @@ impl Layout {
                 (1., edge.alpha(shade)),
             ],
         );
-        background.child(wash)
+        // Never reuse the opaque wash as the blurred sleeve. Otherwise the
+        // first frame back interpolates from a full-strength, sharp image.
+        background.child(
+            wash.key("listening-wash")
+                .transition(rune::Transition::opacity())
+                .transition_motion(
+                    rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
+                    rune::Curve::tween(0.14, rune::Easing::EASE_IN),
+                )
+                .inert(),
+        )
     }
 
     pub fn player_header_action(self, button: El) -> El {
