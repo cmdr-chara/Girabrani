@@ -2018,6 +2018,13 @@ mod tests {
         tap(&mut rt, "settings");
         tap(&mut rt, "tab-home");
         assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);
+        for key in ["open-music", "desktop-lists"] {
+            tap(&mut rt, "settings");
+            tap(&mut rt, key);
+            assert!(!rt.state.settings.open && rt.state.pages.current().is_some());
+            rt.update(|s, tx| s.leave(tx));
+            assert!(rt.state.pages.current().is_none() && !rt.state.settings.open);
+        }
     }
 
     #[test]
