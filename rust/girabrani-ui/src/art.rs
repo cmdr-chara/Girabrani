@@ -115,10 +115,40 @@ pub(super) fn preview_covers(count: usize) {
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> {
-    let mut tracks = Vec::with_capacity(paths.len());
-    for (i, path) in paths.iter().enumerate() {
-        tracks.push(inspect_track(i, path).map_err(|e| (i, e))?);
-    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = paths.len().div_ceil(workers).max(1);
+    let read = std::thread::scope(|scope| {
+        let shares: Vec<_> = paths
+            .chunks(share)
+            .enumerate()
+            .map(|(n, paths)| {
+                scope.spawn(move || {
+                    let mut covers = CoverCache::default();
+                    let inspect = |(i, path): (usize, &std::path::PathBuf)| {
+                        let at = n * share + i;
+                        let (track, original) =
+                            prepare_track(at, path, &mut covers).map_err(|e| (at, e))?;
+                        install_original(at, original);
+                        Ok(track)
+                    };
+                    paths
+                        .iter()
+                        .enumerate()
+                        .map(inspect)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+            })
+            .collect();
+        shares
+            .into_iter()
+            .map(|share| {
+                share
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let tracks = read.into_iter().flatten().collect();
     girabrani_library::start_session(tracks).map_err(|error| (0, error.to_owned()))?;
     index_covers(&girabrani_library::Catalog::album());
     Ok(())
@@ -185,9 +215,21 @@ pub(super) struct PreparedCover {
 pub(super) struct CoverCache {
     bytes: Vec<u8>,
     image: Option<Cover>,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    folder: Option<(std::path::PathBuf, Vec<std::path::PathBuf>)>,
 }
 
 impl CoverCache {
+    /// Lists each folder once, so a folder of loose tracks isn't read again for every one.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    fn beside(&mut self, track: &std::path::Path, preview: bool) -> Option<Cover> {
+        let folder = track.parent()?.join(".");
+        if self.folder.as_ref().is_none_or(|(held, _)| *held != folder) {
+            self.folder = Some((folder.clone(), folder_images(&folder)?));
+        }
+        folder_cover_among(track, &self.folder.as_ref()?.1, preview)
+    }
+
     fn decode(&mut self, bytes: &[u8], preview: bool) -> Option<Cover> {
         if self.bytes != bytes || !preview {
             self.bytes.clear();
@@ -231,7 +273,7 @@ pub(super) fn prepare_file(
     // Mobile storage contains only the copied audio. Scanning the same directory
     // for sidecar images once per track makes a large folder quadratic.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    let decoded = decoded.or_else(|| folder_cover(path, preview));
+    let decoded = decoded.or_else(|| covers.beside(path, preview));
     let cover = decoded;
     let local = cover.is_some();
     let image = cover.unwrap_or_else(|| landscape::fallback(&track, preview));
@@ -362,11 +404,33 @@ pub(super) fn promote(index: usize) {
 
 #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 fn folder_cover(track: &std::path::Path, preview: bool) -> Option<Cover> {
-    use std::io::Read;
     let folder = track.parent()?.join(".");
+    let images = folder_images(&folder)?;
+    folder_cover_among(track, &images, preview)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+    let entries = std::fs::read_dir(folder).ok()?.flatten();
+    let is_image = |path: &std::path::PathBuf| {
+        path.extension().is_some_and(|found| {
+            ["jpg", "jpeg", "png"]
+                .iter()
+                .any(|ext| found.eq_ignore_ascii_case(ext))
+        })
+    };
+    Some(entries.map(|entry| entry.path()).filter(is_image).collect())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn folder_cover_among(
+    track: &std::path::Path,
+    images: &[std::path::PathBuf],
+    preview: bool,
+) -> Option<Cover> {
+    use std::io::Read;
     let mut candidates = Vec::new();
-    for entry in std::fs::read_dir(folder).ok()?.flatten() {
-        let path = entry.path();
+    for path in images {
         let Some(extension) = path.extension() else {
             continue;
         };

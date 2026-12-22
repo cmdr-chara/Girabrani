@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod art;
+mod boot;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
@@ -91,6 +92,7 @@ struct State {
     repeat: girabrani_core::Repeat,
     catalog: Catalog,
     library_ready: bool,
+    opened_files: bool,
     query: rune::TextEdit,
     search_query: rune::TextEdit,
     search_filter: search::Filter,
@@ -1058,107 +1060,37 @@ pub fn start() {
     #[cfg(feature = "capture")]
     let app = capture::instrument(app, started);
     let handle = app.handle();
+    if boot::plain_launch() {
+        boot::start(handle.clone(), true, false);
+    }
     app.on_ready(move |_| {
         let worker = handle.clone();
-        handle.update(move |state, _| {
+        handle.update(move |state, tx| {
             state.handle = Some(worker.clone());
             #[cfg(all(feature = "capture", target_os = "ios"))]
             if std::env::var_os("GIRABRANI_PAGE").is_some() {
                 album_scene(state, Style::Liquid);
             }
-            let needs_catalog = state.catalog.tracks().is_empty();
-            let benchmark = state.benchmark;
+            if state.library_ready {
+                boot::opened(state, tx);
+                return;
+            }
+            let pending = boot::pending().unwrap_or_else(|| {
+                boot::start(
+                    worker.clone(),
+                    state.catalog.tracks().is_empty(),
+                    state.benchmark,
+                );
+                boot::pending().expect("just started")
+            });
             std::thread::spawn(move || {
-                let store = (needs_catalog && !benchmark).then(|| {
-                    std::panic::catch_unwind(|| rune::prefs::Prefs::open("dev.cmdrchara.girabrani"))
-                });
-                #[cfg(any(target_os = "ios", target_os = "android"))]
-                let restored = match &store {
-                    Some(Ok(prefs)) => {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            pages::imports::restore(prefs)
-                        }))
-                        .ok()
-                        .and_then(Result::ok)
-                    }
-                    Some(Err(_)) => None,
-                    None => Some(Vec::new()),
-                };
-                let local = girabrani_library::local_track(0).is_some();
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                let new_window = local && girabrani_platform::music::launched_window();
-                let prefs = store.map(|store| {
-                    store.and_then(|store| {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            settings::load(worker.clone(), store)
-                        }))
-                    })
-                });
-                let catalog = needs_catalog.then(|| {
-                    #[cfg(feature = "capture")]
-                    if benchmark {
-                        return Catalog::fixture(50_000);
-                    }
-                    let catalog = Catalog::album();
-                    #[cfg(any(target_os = "ios", target_os = "android"))]
-                    if local {
-                        art::index_covers(&catalog);
-                        art::start_previews(worker.clone());
-                    }
-                    catalog
-                });
-                let output = (!benchmark).then(|| {
-                    let sink = worker.clone();
-                    Output::new(std::sync::Arc::new(move |index, status, position_ms| {
-                        let source = girabrani_library::local_track(index);
-                        sink.update(move |s, _| {
-                            if index < s.catalog.tracks().len()
-                                && source.is_some()
-                                    == girabrani_library::local_track(index).is_some()
-                            {
-                                s.sync_playback(index, status, position_ms);
-                            }
-                        });
-                    }))
-                });
-                #[cfg(any(target_os = "ios", target_os = "android"))]
-                let recovery = worker.clone();
-                worker.update(move |s, tx| {
-                    tx.instant();
-                    #[cfg(any(target_os = "ios", target_os = "android"))]
-                    if local && needs_catalog {
-                        *s = State {
-                            handle: s.handle.take(),
-                            ..initial_state()
-                        };
-                    } else if restored.is_none() {
-                        s.pages.import = pages::imports::Progress::Failed;
-                    }
-                    if let Some(catalog) = catalog {
-                        s.catalog = catalog;
-                    }
-                    s.output = output;
-                    s.library_ready = true;
-                    match prefs {
-                        Some(Ok(prefs)) => prefs.apply(s),
-                        Some(Err(_)) => s.settings.failed = true,
-                        None => {}
-                    }
-                    if local && !s.player.has_session {
-                        let ids = 0..girabrani_library::local_count();
-                        s.set_queue(ids.collect());
-                        s.sync_playback(0, Status::Paused, 0);
-                    }
-                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                    if new_window {
-                        s.show(pages::Route::LocalTracks, tx);
-                        girabrani_platform::music::ready();
-                    }
-                    #[cfg(any(target_os = "ios", target_os = "android"))]
-                    if let Some(missing) = restored.filter(|ids| !ids.is_empty()) {
-                        std::thread::spawn(move || pages::imports::recover(recovery, missing));
-                    }
-                });
+                if let Ok(boot) = pending.recv() {
+                    worker.update(move |s, tx| {
+                        tx.instant();
+                        boot.apply(s);
+                        boot::opened(s, tx);
+                    });
+                }
             });
         });
     })
@@ -1178,6 +1110,9 @@ fn initial_state() -> State {
         ..State::default()
     };
     state.populate_tags(0);
+    if let Some(boot) = boot::early() {
+        boot.apply(&mut state);
+    }
     state
 }
 
