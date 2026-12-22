@@ -118,7 +118,9 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
 }
 
 /// One turn of the record, in milliseconds of music.
-const TURN: u32 = 12_000;
+const TURN: u32 = 6_000;
+/// How long the record takes to reach speed, and to coast to a stop.
+const COAST: f32 = 1.4;
 /// Longer than any track, so the turn never has to restart mid-song.
 const SPIN: Duration = Duration::from_secs(4 * 3600);
 /// How far the drawn turn may drift from playback before it restarts from the real position.
@@ -126,6 +128,16 @@ const DRIFT: f32 = 60.;
 
 fn turned(ms: u32) -> f32 {
     (ms % TURN) as f32 * TAU / TURN as f32
+}
+
+/// The turn a record loses while reaching speed. Easing it in and out over `COAST` gives
+/// constant acceleration, since the curve starts at exactly the playing speed.
+fn lag(speed: f32) -> f32 {
+    -speed * COAST * 1000. * TAU / TURN as f32 * 0.5
+}
+
+fn coast() -> Curve {
+    Curve::tween(COAST, rune::Easing::cubic(1. / 3., 2. / 3., 2. / 3., 1.))
 }
 
 fn sheen_angle(phase: f32) -> f32 {
@@ -168,25 +180,87 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
     let id = s.cover_id(s.selected);
     let playing = s.status == Status::Playing && s.player.preview.is_none();
     let mut held = s.player.spin.borrow_mut();
+    let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
+    // Seeking and buffering keep the needle down and the platter powered.
+    let engaged = s.status.active();
+    let lag = if engaged && !reduced { lag(speed) } else { 0. };
+    let duration = girabrani_library::duration_ms(s.selected).max(1);
+    let arm = tonearm(
+        side,
+        grow,
+        engaged.then(|| (ms as f32 / duration as f32).min(1.)),
+    );
     if reduced || !playing || grow < 1. || s.pages.current().is_some() {
         *held = None;
-        return disc(id, side, grow, phase, None, label);
+        return turntable(side, disc(id, side, grow, phase, lag, None, label), arm);
     }
-    let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
     let spin = match held.take() {
         Some(spin) if spin.follows(ms, speed) => spin,
         _ => Spin::new(ms, speed),
     };
     spin.sheen.set(sheen_angle(phase));
-    disc(id, side, grow, phase, Some(held.insert(spin)), label)
+    let record = disc(id, side, grow, phase, lag, Some(held.insert(spin)), label);
+    turntable(side, record, arm)
+}
+
+/// The arm stays put while one record is swapped for the next.
+fn turntable(side: f32, record: El, arm: El) -> El {
+    el().size(side, side).key("vinyl").child(record).child(arm)
 }
 
 pub(crate) fn preview_record(id: usize, side: f32) -> El {
     let label = el().size(side * 0.35, side * 0.35).pixels(art::sleeve(id));
-    disc(id, side, 1., 0., None, label)
+    el().size(side, side)
+        .child(disc(id, side, 1., 0., 0., None, label))
 }
 
-fn disc(id: usize, side: f32, grow: f32, phase: f32, spin: Option<&Spin>, artwork: El) -> El {
+/// `played` is the fraction of the track under the needle, or `None` with the arm parked.
+fn tonearm(side: f32, grow: f32, played: Option<f32>) -> El {
+    const PARKED: f32 = -0.19;
+    const OUTER: f32 = -0.04;
+    const INNER: f32 = 0.42;
+    let width = side * 0.12;
+    let height = side * 0.62;
+    let [x, y] = [width * 0.5, side * 0.09];
+    let tip = y + side * 0.5;
+    let unit = side / 380.;
+    let metal = Color::srgb(0xe9ebef);
+    let shade = Color::srgb(0x8d929b);
+    let bar = |w: f32, top: f32, h: f32| [x - w * unit * 0.5, top, w * unit, h];
+    let shape = rune::Shape::new()
+        .rounded_rect(bar(16., y - 30. * unit, 24. * unit), 4. * unit, shade)
+        .rounded_rect(
+            bar(5., y - 10. * unit, tip - y - 12. * unit),
+            2.5 * unit,
+            metal,
+        )
+        .rounded_rect(bar(13., tip - 26. * unit, 28. * unit), 3. * unit, metal)
+        .rounded_rect(bar(13., tip - 6. * unit, 8. * unit), 3. * unit, shade)
+        .rounded_rect(bar(34., y - 17. * unit, 34. * unit), 17. * unit, shade)
+        .rounded_rect(bar(24., y - 12. * unit, 24. * unit), 12. * unit, metal)
+        .rounded_rect(bar(8., y - 4. * unit, 8. * unit), 4. * unit, shade);
+    let angle = played.map_or(PARKED, |at| OUTER + (INNER - OUTER) * at);
+    el().size(width, height)
+        .key("tonearm")
+        .absolute(side * 0.93 - x, side * 0.07 - y)
+        .shape(shape)
+        .origin(0.5, y / height)
+        .rotate(angle)
+        .rotate_motion(Curve::ease_in_out(0.7))
+        .opacity(grow * grow)
+        .opacity_motion(rune::Spring::NONE)
+        .inert()
+}
+
+fn disc(
+    id: usize,
+    side: f32,
+    grow: f32,
+    phase: f32,
+    lag: f32,
+    spin: Option<&Spin>,
+    artwork: El,
+) -> El {
     let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
     let radius = side * 0.5;
     let ink = dominant.mix(vivid, 0.6);
@@ -258,7 +332,9 @@ fn disc(id: usize, side: f32, grow: f32, phase: f32, spin: Option<&Spin>, artwor
         .radius(label * (0.2 + 0.3 * grow))
         .border(1., Color::BLACK.alpha(0.30));
     el().size(side, side)
-        .key("vinyl")
+        .key(format!("record-{id}"))
+        .absolute(0., 0.)
+        .transition(rune::Transition::scale(0.9))
         .center()
         .child(
             grooves
@@ -266,12 +342,23 @@ fn disc(id: usize, side: f32, grow: f32, phase: f32, spin: Option<&Spin>, artwor
                 .opacity_motion(rune::Spring::NONE)
                 .inert(),
         )
-        .child(match spin {
-            Some(spin) => artwork.live_rotation(&spin.turn),
-            None => artwork
-                .rotate(phase * grow)
-                .rotate_motion(rune::Spring::NONE),
-        })
+        .child(
+            el().key("vinyl-coast")
+                .size(label, label)
+                .center()
+                .rotate(lag * grow)
+                .rotate_motion(if grow < 1. {
+                    rune::Anim::INSTANT
+                } else {
+                    coast().into()
+                })
+                .child(match spin {
+                    Some(spin) => artwork.live_rotation(&spin.turn),
+                    None => artwork
+                        .rotate(phase * grow)
+                        .rotate_motion(rune::Spring::NONE),
+                }),
+        )
         .child(
             el().size(8., 8.)
                 .absolute(radius - 4., radius - 4.)
@@ -281,33 +368,4 @@ fn disc(id: usize, side: f32, grow: f32, phase: f32, spin: Option<&Spin>, artwor
                 .opacity(grow)
                 .inert(),
         )
-}
-
-pub(super) fn capsule(s: &State, reduced: bool) -> El {
-    let mut bars = row().center_y().gap(2.);
-    let active = s.status == Status::Playing && !reduced;
-    let time = (s.player.elapsed() % 1000) as f32 * TAU / 1000.;
-    for i in 0..5 {
-        let wave = if active {
-            (time + i as f32 * 1.8).sin()
-        } else {
-            0.
-        };
-        let height = [5., 11., 15., 9., 6.][i] + wave * 3.;
-        bars = bars.child(el().size(2., height).radius(1.).fill(Color::WHITE));
-    }
-    row()
-        .size(104., 34.)
-        .radius(17.)
-        .fill(Color::BLACK)
-        .center_y()
-        .px(6.)
-        .justify_between()
-        .child(
-            el().size(23., 23.)
-                .radius(6.)
-                .pixels(art::sleeve(s.cover_id(s.selected))),
-        )
-        .child(bars.mr(4.))
-        .inert()
 }

@@ -1206,12 +1206,12 @@ pub(super) fn page(
     layout: Layout,
     t: &Strings,
     width: f32,
+    margin: f32,
     reserved: f32,
 ) -> El {
     let [top, _, bottom, left] = cx.safe_area();
     let pane = s.settings.pane;
     let title = pane.map_or(t.settings, |p| p.title(t));
-    let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
     let mut body = col()
         .key("preferences-list")
         .w_full()

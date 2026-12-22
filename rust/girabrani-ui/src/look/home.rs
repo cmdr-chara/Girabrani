@@ -52,7 +52,7 @@ impl Layout {
         }
     }
 
-    pub(super) fn home_surface(self) -> Color {
+    pub fn home_surface(self) -> Color {
         match self.style {
             Style::Liquid => self.primary.alpha(if self.dark { 0.12 } else { 0.065 }),
             Style::Miuix if self.dark => Color::srgb(0x212124),
@@ -188,11 +188,14 @@ impl Layout {
     }
 
     pub fn home_shelf(self, title: &str, items: El) -> El {
-        col()
-            .w_full()
-            .gap(10.)
-            .child(self.home_title(title))
-            .child(items.w_full().gap(12.).scroll_x().scroll_mouse_drag(true))
+        col().w_full().gap(10.).child(self.home_title(title)).child(
+            items
+                .w_full()
+                .gap(12.)
+                .scroll_x()
+                .scroll_edge_fade(20.)
+                .scroll_mouse_drag(true),
+        )
     }
 
     pub fn home_cover(self, id: usize, side: f32, title: &str, credit: &str) -> El {

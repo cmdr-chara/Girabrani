@@ -1261,7 +1261,12 @@ pub(super) fn sheet(
             294. + (layout.scale - 1.) * 126. + extra
         };
         let room = height - picker - reserved;
-        room.max(164.).min(width * 1.19)
+        let limit = if vinyl {
+            (width - 64.).min(520.)
+        } else {
+            width * 1.19
+        };
+        room.max(164.).min(limit)
     } else if wide && !showing_panel {
         height
     } else {
@@ -1348,7 +1353,7 @@ pub(super) fn sheet(
         let x = if wide {
             0.
         } else {
-            art_x(side) - (width - sleeve) / 2. + width * 0.135 * grow
+            art_x(side) - (width - sleeve) / 2.
         };
         visuals::record(s, strings, sleeve, grow, reduced)
             .offset(x, 0.)
@@ -1553,14 +1558,6 @@ pub(super) fn sheet(
                 .opacity(expanded)
                 .opacity_motion(rune::Spring::NONE)
                 .inert(),
-        );
-    }
-    if vinyl && width >= 344. + (layout.scale - 1.) * 60. {
-        root = root.child(
-            visuals::capsule(s, reduced)
-                .absolute(left + (width - 104.) * 0.5, top + 7.)
-                .opacity(expanded)
-                .opacity_motion(rune::Spring::NONE),
         );
     }
     root = root

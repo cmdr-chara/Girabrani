@@ -427,6 +427,7 @@ impl Layout {
             .gap(12.)
             .px(6.)
             .scroll_x()
+            .scroll_edge_fade(20.)
             .scroll_mouse_drag(true);
         for artist in artists {
             strip = strip.child(artist);
