@@ -417,18 +417,18 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .then(|| pages::design::page_tint(s))
         .flatten();
     let page_layout = tint.map_or(page_layout, |color| page_layout.tinted(color));
-    let background = if tint.is_some() {
+    let background = if s.settings.open || s.benchmark {
+        layout.background
+    } else if tint.is_some() {
         page_layout.background
-    } else if landing && !s.settings.open {
+    } else if landing {
         home_layout.home_background()
     } else if let Some(credit) = spotlight {
         page_layout.artist_background(credit)
-    } else if mobile_album && !s.settings.open {
+    } else if mobile_album {
         page_layout.background
-    } else if !s.benchmark && !s.settings.open {
-        layout.media_background()
     } else {
-        Color::srgb(tokens.background)
+        layout.media_background()
     };
     // Controls above the page need ink that reads on its chosen color.
     let toolbar = if tint.is_some() { page_layout } else { layout };
@@ -459,10 +459,12 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .pl(left + margin)
         .pr(right + trailing)
         .fill(background);
-    if desktop && album && !mobile_album {
-        page = page_layout.album_wash(page, s.album_cover());
-    } else if landing && !s.settings.open {
-        page = home_layout.home_wash(page, s.cover_id(s.selected));
+    if !s.settings.open {
+        if desktop && album && !mobile_album {
+            page = page_layout.album_wash(page, s.album_cover());
+        } else if landing {
+            page = home_layout.home_wash(page, s.cover_id(s.selected));
+        }
     }
     let count = s.catalog.tracks().len();
     if count == 0 {
