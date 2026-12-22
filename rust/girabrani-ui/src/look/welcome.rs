@@ -10,7 +10,7 @@ const NEXT: Icon = Icon {
     body: r#"<path d="M4 12h16M13 5l7 7-7 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" fill="none"/>"#,
 };
 
-const MARK: Icon = Icon {
+pub(crate) const MARK: Icon = Icon {
     name: "girabrani-record",
     view: 28.,
     body: r#"<path fill="currentColor" fill-rule="evenodd" d="M2.4 20a13 13 0 1 1 24.5-5C18 13 11 15 2.4 20ZM14 9.5a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 1 0 0-3.6ZM4 22c8-4 15-6.5 22.4-4.5A13 13 0 0 1 4 22Z"/>"#,

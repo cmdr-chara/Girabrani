@@ -190,7 +190,7 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
         grow,
         engaged.then(|| (ms as f32 / duration as f32).min(1.)),
     );
-    let spin = if reduced || !playing || grow < 1. || s.pages.current().is_some() {
+    let spin = if reduced || !playing || grow < 1. || s.pages.covers_player() {
         *held = None;
         None
     } else {

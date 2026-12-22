@@ -342,6 +342,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         accent: Color::srgb(tokens.accent),
         height: 68.0 + 42.0 * (scale - 1.0),
     };
+    let mut player_bar = None;
     let body = if !s.library_ready && s.catalog.tracks().is_empty() {
         el().w_full()
             .h_full()
@@ -349,12 +350,18 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .center()
             .child(label(strings.loading, 16. * scale, 500., layout.accent))
     } else {
-        page(s, cx, layout, strings)
+        page(s, cx, layout, strings, &mut player_bar)
     };
-    desktop::window(s, cx, layout, body)
+    desktop::window(s, cx, layout, strings, body, player_bar)
 }
 
-fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings::Strings) -> El {
+fn page(
+    s: &State,
+    cx: &mut Cx<State>,
+    layout: Layout,
+    strings: &'static strings::Strings,
+    player_bar: &mut Option<Layout>,
+) -> El {
     let [top, right, bottom, left] = safe_area(cx);
     let scale = layout.scale;
     let tokens = layout.tokens();
@@ -792,12 +799,21 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         return page.child(viewport.child(list));
     }
     s.schedule_progress(cx, show_queue && s.desktop_lyrics && !s.player.open);
-    let browser = s
-        .pages
-        .current()
-        .filter(|route| route.shows_dock() && !desktop && !s.settings.open);
+    let browser = s.pages.current().filter(|route| {
+        route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
+    });
+    let desktop_collection = desktop && browser.is_some();
     let dock_layout = if let Some(route) = browser {
-        route.palette(s, layout)
+        let palette = route.palette(s, layout);
+        if desktop
+            && route == pages::Route::LocalTracks
+            && s.player.has_session
+            && layout.theme.is_none()
+        {
+            palette.album_palette(s.cover_id(s.selected))
+        } else {
+            palette
+        }
     } else if s.settings.open {
         layout
     } else {
@@ -836,7 +852,7 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         // Freeze reflections during the handoff, then resume on the visible
         // controls with the same phase as the mini-player.
         let settled = if s.player.open {
-            progress == 1. && s.pages.current().is_none() && !s.player.video.watching(s.selected)
+            progress == 1. && !s.pages.covers_player() && !s.player.video.watching(s.selected)
         } else {
             progress == 0.
         };
@@ -896,7 +912,10 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         .h_full()
         // Settings covers the tab. Retain its scroll and input state without
         // laying out and painting the whole library under every settings frame.
-        .child(page.hidden(s.settings.open));
+        .child(page.hidden(s.settings.open || desktop_collection));
+    if desktop_collection {
+        root = root.fill(dock_layout.background);
+    }
     if let Some(driver) = s.player.frame_driver(progress) {
         root = root.child(driver);
     }
@@ -960,7 +979,16 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
             .pin(None, Some(top), Some(right), Some(bottom)),
         );
     }
-    if let Some(route) = browser {
+    if let Some(route) = browser.filter(|_| desktop) {
+        let panel = pages::desktop_collection(s, route, cx, dock_layout, strings, width, reserved)
+            .pin(
+                Some(left + margin),
+                Some(top),
+                Some(right + trailing),
+                Some(bottom),
+            );
+        root = root.child(panel).child(bar);
+    } else if let Some(route) = browser {
         let panel = pages::page(
             s,
             route,
@@ -990,9 +1018,14 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         root = root.child(bar);
     }
     let root = if s.player.open || progress > 0.0 {
-        root.child(player::sheet(
-            s, cx, dock, strings, margin, travel, progress,
-        ))
+        let (sheet, colors) = player::sheet(s, cx, dock, strings, margin, travel, progress);
+        // The player supplies the contrast colours only once it covers the top edge.
+        if progress == 1. && (s.pages.current().is_none() || browser.is_some()) {
+            *player_bar = Some(colors);
+        }
+        root.child(sheet)
+    } else if desktop_collection {
+        root.on_escape(State::leave)
     } else if nested && browser.is_none() && !s.settings.open {
         root.on_escape(library::Page::back)
             .on_back_gesture(|s: &mut State, event, tx| {

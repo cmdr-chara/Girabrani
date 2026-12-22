@@ -7,6 +7,8 @@ use girabrani_library::{Playlist, Rule, duration_ms};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
 mod collections;
+mod desktop;
+pub(super) use desktop::desktop_collection;
 pub(super) mod design;
 pub(super) mod fonts;
 mod format;
@@ -162,6 +164,9 @@ impl Pages {
     pub fn current(&self) -> Option<Route> {
         self.stack.last().map(|v| v.0)
     }
+    pub(crate) fn covers_player(&self) -> bool {
+        self.current().is_some_and(|route| !route.shows_dock())
+    }
     pub fn clear(&mut self) {
         self.motion.cancel();
         self.designs.cancel();
@@ -299,6 +304,10 @@ impl State {
 }
 
 impl Route {
+    pub(crate) fn desktop_collection(self) -> bool {
+        matches!(self, Self::LocalTracks | Self::Release(_))
+    }
+
     fn cover(self, s: &State) -> Option<usize> {
         match self {
             Self::List(i) => s

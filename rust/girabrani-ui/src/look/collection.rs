@@ -240,11 +240,11 @@ impl Layout {
         }
     }
 
-    pub(super) fn release_image(self, image: El, cover: usize, source: Option<usize>) -> El {
+    pub(crate) fn release_image(self, image: El, cover: usize, source: Option<usize>) -> El {
         if girabrani_library::local_count() == 0 && source.is_some() {
             return self.album_image(image, art::large(cover));
         }
-        let image = image.pixels_fit(art::large(cover), rune::SurfaceFit::Fill);
+        let image = image.pixels_fit(art::tile(cover), rune::SurfaceFit::Fill);
         if let Some(index) = source {
             image
                 .matched(format!("release-art-{index}"))

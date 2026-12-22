@@ -199,13 +199,14 @@ fn enabled(s: &State, cx: &Cx<State>) -> bool {
         && !s.settings.hide_video
         && !s.settings.reduce_motion
         && !cx.is_reduced_motion()
-        && s.player.open
-        && s.pages.current().is_none()
+        && !s.pages.covers_player()
         && s.player.panel == Panel::Cover
 }
 
-pub(super) fn layer(s: &State, cx: &Cx<State>) -> Option<El> {
-    if !enabled(s, cx) {
+pub(super) fn layer(s: &State, cx: &Cx<State>, progress: f32) -> Option<El> {
+    // Keep an existing decoder through the return animation, but never start
+    // one for an uncommitted drag from the mini-player.
+    if !enabled(s, cx) || (!s.player.open && s.player.video.active.is_none()) {
         return None;
     }
     let track = s.selected;
@@ -271,9 +272,14 @@ pub(super) fn layer(s: &State, cx: &Cx<State>) -> Option<El> {
             watching,
         );
         let reveal = rune::Curve::tween(0.28, rune::Easing::EASE_OUT);
-        node = node
+        // The sheet shrinks vertically under the pointer. Clip a window-sized
+        // picture instead of fitting the video into an increasingly thin strip.
+        let frame = plane()
+            .key("video-frame")
+            .size(cx.window_width(), cx.window_height())
+            .opacity(super::motion::reveal(progress, 0.38, 0.93))
+            .opacity_motion(rune::Spring::NONE)
             .fill(Color::BLACK)
-            .clip_rounded(0.)
             .child(
                 plane()
                     .video(&active.player, fit)
@@ -287,6 +293,7 @@ pub(super) fn layer(s: &State, cx: &Cx<State>) -> Option<El> {
                     .opacity(if active.ready && !watching { 0.50 } else { 0. })
                     .opacity_motion(reveal),
             );
+        node = node.clip_rounded(0.).child(frame);
     }
     Some(node)
 }
@@ -366,7 +373,8 @@ pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<Sta
                 .press_scale_snap_reduced_motion(true)
                 .child(face)
         };
-    if enabled(s, cx)
+    if s.player.open
+        && enabled(s, cx)
         && linked
         && video
             .active
@@ -766,6 +774,49 @@ mod tests {
             s.set_video_mode(VideoMode::Independent);
             assert_eq!(player.rate(), 1.);
         });
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn dragging_the_video_down_crops_the_frame_then_fades_into_the_dock() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.sync_playback(1, Status::Paused, 8_500);
+            s.player.open = true;
+            preview(s, Path::new("tests/fixtures/blank.mp4"));
+        });
+        rt.frame(0.016);
+        rt.frame(0.4);
+        let (x, y) = rt.find("collapse").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 0.);
+        for (step, distance) in [24., 224., 530., 190., 0.].into_iter().enumerate() {
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x,
+                y + distance,
+                (step + 1) as f64 * 0.2,
+            );
+            rt.frame(0.016);
+            assert!(rt.state.player.video.active.is_some());
+            let frame = rt.presented("video-frame");
+            if distance > 500. {
+                // Fully transparent layers can be culled by the renderer.
+                assert!(frame.is_none_or(|(_, alpha)| alpha < 0.01));
+                continue;
+            }
+            let ([_, _, w, h], alpha) = frame.unwrap_or_else(|| panic!("no frame at {distance}"));
+            assert_eq!((w, h), (1360., 820.));
+            if distance == 0. {
+                assert!(alpha > 0.99);
+            }
+        }
+        rt.touch(1, TouchPhase::Ended, x, y, 1.1);
+        rt.frame(0.016);
+        assert!(rt.state.player.open);
+        assert_eq!(rt.state.player.elapsed(), 8500);
     }
 
     #[test]

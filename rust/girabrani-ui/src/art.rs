@@ -684,16 +684,6 @@ impl PreviewCover {
 
 pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../docs/images/vinyl.png");
 
-// Downsample once for the 22pt caption so its fine grooves stay legible.
-pub(super) fn brand_icon() -> &'static Pixels {
-    static SMALL: OnceLock<Pixels> = OnceLock::new();
-    SMALL.get_or_init(|| {
-        let rgba = rune::image::raster_rgba_cover(ICON_PNG, 44, rune::image::ImageLimits::new())
-            .expect("valid application icon");
-        Pixels::from_rgba(44, 44, rgba)
-    })
-}
-
 #[cfg(not(any(test, feature = "capture")))]
 pub fn vinyl() -> &'static Pixels {
     static ICON: OnceLock<Pixels> = OnceLock::new();

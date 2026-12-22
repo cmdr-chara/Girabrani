@@ -543,6 +543,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.settings.preview(route);
             return;
         }
+        "release" => Route::Release(state.selected),
         "album" if girabrani_library::local_count() > 0 => Route::Release(state.selected),
         "artists" | "albums" | "artist" | "album" | "songs" | "favorites" => {
             use super::library::Page;

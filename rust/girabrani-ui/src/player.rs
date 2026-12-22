@@ -1194,7 +1194,7 @@ pub(super) fn sheet(
     leading: f32,
     travel: f32,
     progress: f32,
-) -> El {
+) -> (El, Layout) {
     let layout = dock.layout;
     let [top, right, bottom, left] = crate::safe_area(cx);
     let width = cx.window_width() - left - right;
@@ -1228,14 +1228,14 @@ pub(super) fn sheet(
         player_glass: tokens.player.immersive
             && dock.blur > 0.
             && !cx.system_increased_contrast()
-            && s.pages.current().is_none(),
+            && !s.pages.covers_player(),
         background: Color::srgb(colors.base),
         primary: Color::srgb(colors.primary),
         secondary: Color::srgb(colors.secondary),
         accent: Color::srgb(colors.accent),
         ..layout
     };
-    let movie = video::layer(s, cx);
+    let movie = video::layer(s, cx, progress);
     let video_controls = movie.is_some();
     if alternate || movie.is_some() {
         layout.dark = true;
@@ -1527,12 +1527,22 @@ pub(super) fn sheet(
         body
     };
     let bottom_gap = cx.window_height() - travel - dock.mini_height;
-    let panel_height = cx.window_height() - offset - bottom_gap * compact;
+    let backdrop_compact = if wide {
+        1. - motion::reveal(progress, 0., 0.46)
+    } else {
+        compact
+    };
+    let panel_height = cx.window_height() - offset - bottom_gap * backdrop_compact;
     let mut background = el()
-        .absolute((margin + left) * compact, 0.)
-        .w(cx.window_width() - (cx.window_width() - mini_width) * compact)
+        .absolute((margin + left) * backdrop_compact, 0.)
+        .w(cx.window_width() - (cx.window_width() - mini_width) * backdrop_compact)
         .h(panel_height)
-        .corners([radius, radius, radius * compact, radius * compact])
+        .corners([
+            radius,
+            radius,
+            radius * backdrop_compact,
+            radius * backdrop_compact,
+        ])
         .gradient(if immersive { bg } else { tint }, bg)
         .inert();
     if let Some(movie) = movie {
@@ -1581,7 +1591,7 @@ pub(super) fn sheet(
         root = root.motion(rune::Spring::NONE);
     }
     if s.player.video.watching(s.selected) && s.player.open {
-        return video::cinema(root, strings);
+        return (video::cinema(root, strings), layout);
     }
     if fullscreen && !wide {
         let size = reveal(width);
@@ -1719,17 +1729,19 @@ pub(super) fn sheet(
         );
     }
     if !s.player.open {
-        return root.inert();
+        return (root.inert(), layout);
     }
     if s.player.video.editing {
         root = root.child(video::editor(s, cx, dock.layout, strings));
     }
-    root.modal(false, |s: &mut State| s.player.back())
+    let root = root
+        .modal(false, |s: &mut State| s.player.back())
         .focus_return("expand")
         .on_back_gesture(|s: &mut State, event, _| {
             if event == BackGestureEvent::Committed {
                 s.player.back();
             }
             true
-        })
+        });
+    (root, layout)
 }
