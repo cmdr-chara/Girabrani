@@ -242,7 +242,11 @@ pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
 
 pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El {
     let active_route = s.pages.current();
-    let active_tab = !s.settings.open && active_route.is_none();
+    let active_tab = !s.settings.open
+        && matches!(
+            active_route,
+            None | Some(Route::Group(..) | Route::Facets(_) | Route::Folders)
+        );
     let searching = active_tab && s.tab == Tab::Search;
     let shortcut = l
         .desktop_link(t.search_short, &navigation::SEARCH, searching)
@@ -872,7 +876,7 @@ mod tests {
 
     #[test]
     fn desktop_collections_keep_the_queue_and_transport_and_restore_the_previous_page() {
-        for route in [Route::Release(1), Route::LocalTracks] {
+        for route in [Route::Release(1), Route::LocalTracks, Route::Group(4, 1)] {
             let mut rt = album_runtime(1440., 820., 1.);
             rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
             rt.update(move |s, tx| {
@@ -903,6 +907,65 @@ mod tests {
             assert_eq!(rt.state.collection, Page::Favorites);
             assert_eq!(rt.state.player.elapsed(), 8500);
         }
+    }
+
+    #[test]
+    fn desktop_genres_keep_filtered_tracks_and_return_to_search() {
+        use rune::{Key, KeyEvent, Mods, TouchPhase};
+        let mut rt = album_runtime(1440., 870., 1.);
+        rt.update(|s, tx| {
+            s.tab = Tab::Search;
+            s.output = Some(crate::Output::new(Arc::new(|_, _, _| {})));
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            s.settings.filter.minimum_rating = 5;
+            s.ratings[1] = 5;
+            s.ratings[6] = 5;
+            s.show(Route::Facets(4), tx);
+        });
+        rt.frame(0.016);
+        let press = |key| KeyEvent {
+            key,
+            mods: Mods::default(),
+        };
+        assert!(rt.find("desktop-genres").is_some());
+        assert!(rt.find("desktop-queue").is_some());
+        rt.update(|_, tx| tx.focus("group-1", true));
+        rt.frame(0.016);
+        rt.key(press(Key::Enter));
+        rt.frame(0.016);
+        assert_eq!(rt.state.pages.current(), Some(Route::Group(4, 1)));
+        assert!(rt.find("collection-columns").is_some());
+        assert!(rt.find("collection-pin").is_none());
+        assert!(rt.find("detail-0").is_none());
+        assert!(rt.find("detail-6").is_some());
+        assert_eq!(rt.state.player.elapsed(), 8500);
+        tap(&mut rt, "collection-tags");
+        assert_eq!(rt.state.pages.current(), Some(Route::Tags(None)));
+        assert!(rt.find("tag-0").is_none());
+        tap(&mut rt, "page-back");
+        tap(&mut rt, "play-album");
+        assert_eq!(rt.state.queue, [1, 6]);
+        assert!(!rt.state.player.open);
+        rt.key(press(Key::Escape));
+        rt.frame(0.016);
+        assert!(rt.find("desktop-genres").is_some());
+        let (x, y) = rt.find("group-1").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 0.);
+        rt.touch(1, TouchPhase::Ended, x, y, 0.1);
+        rt.frame(0.016);
+        assert_eq!(rt.state.pages.current(), Some(Route::Group(4, 1)));
+        rt.set_viewport((430., 870.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("desktop-collection").is_none());
+        assert!(rt.find("secondary-page").is_some());
+        rt.set_viewport((1440., 870.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("desktop-collection").is_some());
+        tap(&mut rt, "page-back");
+        tap(&mut rt, "page-back");
+        assert!(rt.state.pages.current().is_none());
+        assert!(rt.state.tab == Tab::Search);
+        assert_eq!(rt.state.query.text, "echo park");
     }
 
     #[test]

@@ -147,6 +147,86 @@ fn group_key<'a>(
     (key, folder)
 }
 
+// Both layouts must play and edit the same filtered tracks, in the same order.
+pub(super) fn detail<'a>(
+    s: &'a State,
+    route: Route,
+    t: &Strings,
+) -> (&'a str, Option<&'static str>, Vec<usize>) {
+    let all = s.library_ids();
+    match route {
+        Route::Release(index) => {
+            let key = library::album_key(index);
+            let mut ids: Vec<_> = all.filter(|&i| library::album_key(i) == key).collect();
+            library::sort_album(&mut ids);
+            let credit = library::album_credit(key, s, &ids, t);
+            (key.title, Some(credit), ids)
+        }
+        Route::Group(k, index) => {
+            let key = group_key(s, k, index, t);
+            let ids = all.filter(|&i| group_key(s, k, i, t) == key).collect();
+            (facet(s, k, index, t), None, ids)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn groups<'a>(s: &'a State, k: usize, t: &'a Strings) -> impl Iterator<Item = Vec<usize>> + 'a {
+    let mut groups = std::collections::BTreeMap::new();
+    for i in s.library_ids() {
+        groups
+            .entry(group_key(s, k, i, t))
+            .or_insert_with(Vec::new)
+            .push(i);
+    }
+    groups.into_values()
+}
+
+pub(super) fn desktop_genres(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
+    let genres: Vec<_> = groups(s, 4, t).map(|ids| (ids[0], ids.len())).collect();
+    if genres.is_empty() {
+        return note(t.empty, l);
+    }
+    let gap = 14.;
+    let columns = (((width + gap) / (214. * l.scale)).floor() as usize).clamp(1, 6);
+    let cell = (width + gap) / columns as f32 - gap;
+    let height = (cell * 0.6).clamp(124., 176.) * l.scale.max(1.);
+    let rows = genres.len().div_ceil(columns);
+    let line = move |s: &State, at: usize, genres: &[(usize, usize)]| {
+        let mut line = row().w_full().gap(gap).pb(gap);
+        for &(i, count) in genres.iter().skip(at * columns).take(columns) {
+            let name = facet(s, 4, i, t);
+            let summary = library::song_count(count, t);
+            line = line.child(
+                l.genre_tile(name, s.cover_id(i))
+                    .key(format!("group-{i}"))
+                    .size(cell, height)
+                    .label(format!("{name}, {summary}"))
+                    .child(
+                        l.home_label(&summary, 14., 520., rune::Color::WHITE.alpha(0.86))
+                            .px(12.)
+                            .pb(12.)
+                            .truncate(),
+                    )
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Group(4, i), tx)),
+            );
+        }
+        line
+    };
+    let grid = col().key("desktop-genres").w_full();
+    if genres.len() <= 30 {
+        return grid.children((0..rows).map(|at| line(s, at, &genres)));
+    }
+    grid.virtual_rows_version((&genres, columns))
+        .virtual_rows(
+            rows,
+            height + gap,
+            move |_: &State, at| format!("genre-row-{at}").into(),
+            move |s: &State, at| line(s, at, &genres),
+        )
+        .virtual_overscan(0.25, 0.25)
+}
+
 pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width: f32) -> El {
     let mut body = col().w_full().gap(10.);
     let all = s.library_ids();
@@ -286,16 +366,9 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
         Route::Folders | Route::Facets(_) => {
             let k = if let Route::Facets(k) = r { k } else { 3 };
             let mut items = Vec::new();
-            let mut groups = std::collections::BTreeMap::new();
-            for i in all {
-                groups
-                    .entry(group_key(s, k, i, t))
-                    .or_insert_with(Vec::new)
-                    .push(i);
-            }
             let columns = (((width - 22.) / (150. * l.scale)).floor() as usize).clamp(1, 5);
             let side = ((width - 26.) / columns as f32 - 14.).max(48.);
-            for ids in groups.values() {
+            for ids in groups(s, k, t) {
                 let i = ids[0];
                 let name = facet(s, k, i, t);
                 let n = ids.len();
@@ -346,24 +419,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
             body = body.gap(0.);
         }
         Route::Group(..) | Route::Release(_) => {
-            let (name, subtitle, ids) = match r {
-                Route::Release(index) => {
-                    let key = library::album_key(index);
-                    let mut ids: Vec<_> = all.filter(|&i| library::album_key(i) == key).collect();
-                    library::sort_album(&mut ids);
-                    let credit = library::album_credit(key, s, &ids, t);
-                    (key.title, Some(credit), ids)
-                }
-                Route::Group(k, index) => {
-                    let key = group_key(s, k, index, t);
-                    (
-                        facet(s, k, index, t),
-                        None,
-                        all.filter(|&i| group_key(s, k, i, t) == key).collect(),
-                    )
-                }
-                _ => unreachable!(),
-            };
+            let (name, subtitle, ids) = detail(s, r, t);
             if ids.is_empty() {
                 return note(t.empty, l);
             }
