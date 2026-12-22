@@ -335,7 +335,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let home_layout = layout.home_palette();
     let in_library = !s.benchmark && s.tab == Tab::Library;
     let available = cx.window_width() - left - right;
-    let desktop = !s.benchmark && !s.settings.open && available >= 1080. * scale.max(1.);
+    let desktop = !s.benchmark && available >= 1080. * scale.max(1.);
     let album_artist = in_library && matches!(s.collection, library::Page::AlbumArtist(_));
     let album = in_library && (s.collection == library::Page::Album || album_artist);
     // Keep a desktop album filter editable if the window narrows with a query.
@@ -847,27 +847,32 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             ));
         }
     }
-    if desktop {
-        root = root
-            .child(desktop::sidebar(s, page_layout, strings).w(margin).pin(
-                Some(left),
-                Some(top),
-                None,
-                Some(bottom),
-            ))
-            .child(
-                desktop::panel(
-                    s,
-                    page_layout,
-                    strings,
-                    margin,
-                    cx.window_height() - top - bottom,
-                    s.lyric_effects(cx),
-                    progress > 0. || s.player.open,
-                )
-                .w(margin)
-                .pin(None, Some(top), Some(right), Some(bottom)),
-            );
+    let frame = |root: El| {
+        if !desktop {
+            return root;
+        }
+        root.child(desktop::sidebar(s, page_layout, strings).w(margin).pin(
+            Some(left),
+            Some(top),
+            None,
+            Some(bottom),
+        ))
+        .child(
+            desktop::panel(
+                s,
+                page_layout,
+                strings,
+                margin,
+                cx.window_height() - top - bottom,
+                s.lyric_effects(cx),
+                progress > 0. || s.player.open,
+            )
+            .w(margin)
+            .pin(None, Some(top), Some(right), Some(bottom)),
+        )
+    };
+    if !s.settings.open {
+        root = frame(root);
     }
     if let Some(route) = browser {
         let panel = pages::page(
@@ -882,7 +887,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .child(bar);
         root = root.child(panel);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, reserved).child(bar);
+        let prefs = settings::page(s, cx, layout, strings, width, margin, reserved).child(bar);
+        let prefs = frame(prefs);
         root = root.child(prefs);
     } else {
         root = root.child(bar);
@@ -1968,6 +1974,50 @@ mod tests {
             rt.frame(0.016);
         }
         assert!(!rt.animating(), "a paused record keeps drawing");
+    }
+
+    #[test]
+    fn vinyl_fits_the_player_and_settles_when_paused() {
+        for (width, height) in [(360., 640.), (430., 840.), (700., 900.), (1280., 820.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.set_system_reduced_motion(false);
+            rt.update(|s, _| {
+                s.settings.player_view = settings::PlayerView::Vinyl;
+                s.sync_playback(1, Status::Playing, 2000);
+                s.player.expand();
+            });
+            for _ in 0..240 {
+                rt.frame(0.016);
+            }
+            let elements = rt.elements();
+            let [x, _, w, _] = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("vinyl"))
+                .unwrap()
+                .rect;
+            assert!(x >= 0. && x + w * 1.05 <= width, "{width}: {x} + {w}");
+            for (selected, status) in [(2, Status::Playing), (2, Status::Paused)] {
+                rt.update(move |s, _| s.sync_playback(selected, status, 0));
+                for _ in 0..240 {
+                    rt.frame(0.016);
+                }
+                assert!(rt.panic_report().is_none());
+            }
+            assert!(!rt.animating(), "a paused record keeps drawing");
+        }
+    }
+
+    #[test]
+    fn desktop_settings_keep_the_sidebar() {
+        let mut rt = album_runtime(1280., 820., 1.);
+        tap(&mut rt, "settings");
+        assert!(rt.find("preferences").is_some() && rt.find("desktop-queue").is_some());
+        tap(&mut rt, "desktop-artists");
+        assert!(!rt.state.settings.open);
+        assert!(rt.state.collection == library::Page::Artists);
+        tap(&mut rt, "settings");
+        tap(&mut rt, "tab-home");
+        assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);
     }
 
     #[test]

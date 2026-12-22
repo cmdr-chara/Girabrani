@@ -31,7 +31,9 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
         ),
         (Tab::Library, "tab-library", t.library, &navigation::LIBRARY),
     ] {
-        let active = s.tab == tab && (tab != Tab::Library || s.collection == Page::Overview);
+        let active = !s.settings.open
+            && s.tab == tab
+            && (tab != Tab::Library || s.collection == Page::Overview);
         links = links.child(l.desktop_link(title, symbol, active).key(key).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 if tab == Tab::Library && s.tab == tab && s.collection != Page::Overview {
@@ -52,7 +54,8 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
         (Page::Songs, "desktop-songs", &library::NOTE),
         (Page::Favorites, "desktop-favorites", &player::HEART),
     ] {
-        let active = s.tab == Tab::Library
+        let active = !s.settings.open
+            && s.tab == Tab::Library
             && (s.collection == page
                 || matches!(
                     (s.collection, page),
@@ -62,6 +65,9 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
             l.desktop_link(page.title(t), symbol, active)
                 .key(key)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if s.settings.open {
+                        s.settings.close();
+                    }
                     if s.tab == Tab::Library && s.collection == page {
                         tx.scroll_to_instant("viewport", 0., 0.);
                     } else {
@@ -125,7 +131,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
             .child(brand)
             .child(links)
             .child(
-                l.desktop_link(t.settings, &navigation::SETTINGS, false)
+                l.desktop_link(t.settings, &navigation::SETTINGS, s.settings.open)
                     .key("settings")
                     .on_press(settings::show_overview),
             ),

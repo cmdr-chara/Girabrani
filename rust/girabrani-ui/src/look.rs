@@ -278,6 +278,7 @@ impl Layout {
             .px(8.)
             .pb(14.)
             .scroll_x()
+            .scroll_edge_fade(20.)
             .scroll_mouse_drag(true);
         Some((strip, side))
     }

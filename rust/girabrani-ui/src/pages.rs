@@ -529,7 +529,12 @@ fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let mut body = col().w_full().gap(8.).child(heading);
     if !s.pages.lists.is_empty() {
         let side = l.shelf_side(width);
-        let mut shelf = row().w_full().gap(12.).scroll_x().scroll_mouse_drag(true);
+        let mut shelf = row()
+            .w_full()
+            .gap(12.)
+            .scroll_x()
+            .scroll_edge_fade(20.)
+            .scroll_mouse_drag(true);
         for (i, list) in s.pages.lists.iter().enumerate().take(12) {
             let ids = s.playlist_ids(list);
             let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
