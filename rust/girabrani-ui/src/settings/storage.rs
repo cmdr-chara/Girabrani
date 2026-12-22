@@ -300,6 +300,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "lyric_style",
         "player_view",
         "hide_controls_panel",
+        "solid_player_titlebar",
         "hide_video",
         "video_mode",
         "video_blur",
@@ -383,6 +384,7 @@ mod tests {
             "lyric_style",
             "player_view",
             "hide_controls_panel",
+            "solid_player_titlebar",
             "min_rating",
             "min_seconds",
         ] {

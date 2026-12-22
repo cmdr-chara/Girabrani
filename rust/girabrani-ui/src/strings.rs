@@ -34,6 +34,10 @@ pub struct Strings {
     pub player_rating: &'static str,
     pub player_view: &'static str,
     pub controls_panel: &'static str,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub transparent_titlebar: &'static str,
+    #[cfg(target_os = "windows")]
+    pub window_actions: [&'static str; 4],
     pub player_views: [&'static str; 3],
     pub lyric_size: &'static str,
     pub lyric_style: &'static str,
@@ -462,6 +466,15 @@ pub const IT: Strings = Strings {
     player_rating: "Mostra il voto nel lettore",
     player_view: "Vista del player",
     controls_panel: "Riquadro dei controlli",
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    transparent_titlebar: "Barra del titolo trasparente nel lettore",
+    #[cfg(target_os = "windows")]
+    window_actions: [
+        "Riduci a icona",
+        "Ingrandisci",
+        "Ripristina",
+        "Chiudi finestra",
+    ],
     player_views: ["Classica", "Vinile", "Copertina a schermo intero"],
     lyric_size: "Dimensione dei versi",
     lyric_style: "Stile dei versi",
@@ -923,6 +936,10 @@ pub const EN: Strings = Strings {
     player_rating: "Show rating in player",
     player_view: "Player view",
     controls_panel: "Controls panel",
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    transparent_titlebar: "Transparent title bar in player",
+    #[cfg(target_os = "windows")]
+    window_actions: ["Minimize", "Maximize", "Restore", "Close window"],
     player_views: ["Classic", "Vinyl", "Full-screen artwork"],
     lyric_size: "Lyrics size",
     lyric_style: "Lyrics style",

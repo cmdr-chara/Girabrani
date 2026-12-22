@@ -708,7 +708,7 @@ fn select_button(ids: &[usize], l: Layout, t: &Strings) -> El {
         })
 }
 
-fn collection_actions(
+pub(super) fn collection_actions(
     ids: &[usize],
     layout: Layout,
     strings: &Strings,
@@ -1252,7 +1252,7 @@ pub(super) fn content(
                 }
                 #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 if !desktop {
-                    let add = super::pages::music::link(layout, strings, false);
+                    let add = super::pages::music::link(layout, strings, false, None);
                     rows = rows.child(layout.add_music(add));
                 }
                 if !desktop && !s.catalog.tracks().is_empty() && s.library_ids().next().is_none() {

@@ -98,6 +98,7 @@ pub(super) struct Settings {
     pub artwork: ArtworkStyle,
     pub player_view: PlayerView,
     pub hide_controls_panel: bool,
+    pub solid_player_titlebar: bool,
     pub hide_video: bool,
     pub video_mode: VideoMode,
     pub video_blur: usize,
@@ -422,6 +423,10 @@ impl State {
             ),
             ("artwork_style".into(), self.settings.artwork as usize),
             ("player_view".into(), self.settings.player_view as usize),
+            (
+                "solid_player_titlebar".into(),
+                self.settings.solid_player_titlebar as usize,
+            ),
             ("hide_video".into(), self.settings.hide_video as usize),
             ("video_mode".into(), self.settings.video_mode as usize),
             ("video_blur".into(), self.settings.video_blur),
@@ -597,6 +602,7 @@ impl State {
         self.settings.detached_search =
             !data.contains_key("detached_search") || get("detached_search") == 1;
         self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
+        self.settings.solid_player_titlebar = get("solid_player_titlebar") == 1;
         self.settings.hide_video = get("hide_video") == 1;
         self.settings.video_mode = VIDEO_MODES
             .get(get("video_mode"))
@@ -785,6 +791,7 @@ impl State {
                 Pane::Player => {
                     p.player_view = PlayerView::default();
                     p.hide_controls_panel = false;
+                    p.solid_player_titlebar = false;
                     p.hide_video = false;
                     p.video_mode = VideoMode::default();
                     p.video_blur = 0;
@@ -1733,6 +1740,17 @@ fn sections(
                         add(&title, button);
                     }
                 }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                add(
+                    t.transparent_titlebar,
+                    toggle(
+                        "transparent-titlebar",
+                        t.transparent_titlebar,
+                        !s.settings.solid_player_titlebar,
+                        layout,
+                        |p| p.solid_player_titlebar ^= true,
+                    ),
+                );
                 if crate::player::video::AVAILABLE {
                     add(
                         t.background_video,
@@ -2532,6 +2550,8 @@ mod tests {
         rt.frame(0.016);
         tap(&mut rt, "pane-player");
         assert_eq!(rt.state.settings.video_mode, VideoMode::Synced);
+        assert!(!rt.state.settings.solid_player_titlebar);
+        tap(&mut rt, "transparent-titlebar");
         tap(&mut rt, "choose-video-mode");
         tap(&mut rt, "video-mode-1");
         tap(&mut rt, "choose-video-blur");
@@ -2542,6 +2562,7 @@ mod tests {
         assert_eq!(restored.settings.blur, Some(1));
         assert_eq!(restored.settings.video_blur, 3);
         assert_eq!(restored.settings.video_mode, VideoMode::Independent);
+        assert!(restored.settings.solid_player_titlebar);
         assert!(restored.settings.hide_video);
     }
 

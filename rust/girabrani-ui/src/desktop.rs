@@ -9,8 +9,13 @@ use super::{
 use crate::held::{Holds, Target};
 use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, icon, row};
 
+#[cfg(target_os = "windows")]
+mod caption;
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.).own_frame(true);
+pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
+    .own_frame(true)
+    .controls(!cfg!(target_os = "windows"));
 
 pub(super) fn bar_height(cx: &Cx<State>) -> f32 {
     if cx.is_full_screen() {
@@ -20,16 +25,23 @@ pub(super) fn bar_height(cx: &Cx<State>) -> f32 {
     }
 }
 
-fn brand(side: f32, size: f32, ink: Color) -> El {
+fn brand(side: f32, size: f32, ink: Color, accent: Color) -> El {
     row()
         .center_y()
         .gap(9.)
-        .child(el().size(side, side).pixels(art::brand_icon()))
+        .child(icon(&crate::look::welcome::MARK, side).color(accent))
         .child(crate::label("Girabrani", size, 710., ink))
 }
 
-/// Rune owns the resize edges and caption buttons. Only the band is draggable.
-pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
+/// The titlebar is outside the player's modal, so its controls always work.
+pub(super) fn window(
+    s: &State,
+    cx: &Cx<State>,
+    l: Layout,
+    _t: &Strings,
+    body: El,
+    player: Option<Layout>,
+) -> El {
     let height = bar_height(cx);
     // Keep the player under the same parent while the OS changes window
     // chrome. Reparenting unmounts the video and cancels its fullscreen request.
@@ -39,21 +51,37 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
     }
     let inset = cx.chrome_insets();
     let intro = s.welcome == Some(crate::welcome::Step::Intro);
-    let ink = if intro { Color::WHITE } else { l.primary };
+    let overlay = player.filter(|_| {
+        !s.settings.solid_player_titlebar
+            && !s.settings.opaque
+            && !cx.system_reduced_transparency()
+            && !cx.system_increased_contrast()
+    });
+    let ink = if intro {
+        Color::WHITE
+    } else {
+        overlay.unwrap_or(l).primary
+    };
     let surface = if intro {
         Color::srgb(0x08080d)
     } else {
         l.background
     };
     // Keep the title centered in the window, clear of the OS caption buttons.
-    let margin = (inset.leading + 144.).max(inset.trailing + 16.);
+    #[cfg(target_os = "windows")]
+    let trailing = caption::WIDTH;
+    #[cfg(not(target_os = "windows"))]
+    let trailing = inset.trailing;
+    let margin = (inset.leading + 144.).max(trailing + 16.);
     let room = cx.window_width() - 2. * margin;
     let track = s
         .catalog
         .tracks()
         .get(s.selected)
         .filter(|_| s.player.has_session && room >= 160.);
-    let accent = if track.is_some() && l.theme.is_none() {
+    let accent = if let Some(player) = overlay {
+        player.accent
+    } else if track.is_some() && l.theme.is_none() {
         l.album_palette(s.cover_id(s.selected)).accent
     } else {
         l.accent
@@ -66,28 +94,43 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
         .w_full()
         .h(height)
         .window_drag()
+        .modal_exempt(true)
         .center_y()
         .child(
             row()
                 .pl(inset.leading + 16.)
-                .child(brand(23., 14., ink))
+                .child(brand(23., 14., ink, accent))
                 .inert(),
         );
-    let opacity = if l.glass {
-        bar = bar.backdrop_blur(rune::BackdropBlur::new(18.));
-        if l.dark || intro { 0.72 } else { 0.88 }
-    } else {
-        1.
-    };
-    let base = surface.alpha(opacity);
-    if let Some(track) = track {
-        let tint = surface
-            .mix(accent, if l.dark { 0.14 } else { 0.10 })
-            .alpha(opacity);
-        bar = bar.linear_gradient(
-            std::f32::consts::FRAC_PI_2,
-            [(0.05, base), (0.50, tint), (0.95, base)],
+    if overlay.is_none() {
+        let opacity = if l.glass {
+            bar = bar.backdrop_blur(rune::BackdropBlur::new(18.));
+            if l.dark || intro { 0.72 } else { 0.88 }
+        } else {
+            1.
+        };
+        let base = surface.alpha(opacity);
+        bar = if track.is_some() {
+            let tint = surface
+                .mix(accent, if l.dark { 0.14 } else { 0.10 })
+                .alpha(opacity);
+            bar.linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [(0.05, base), (0.50, tint), (0.95, base)],
+            )
+        } else {
+            bar.fill(base)
+        };
+        bar = bar.child(
+            el().key("titlebar-divider")
+                .absolute(0., height - 1.)
+                .w_full()
+                .h(1.)
+                .fill(ink.alpha(0.07))
+                .inert(),
         );
+    }
+    if let Some(track) = track {
         let credit = s.playback_credit(s.selected);
         let duration = girabrani_library::duration_ms(s.selected);
         let clock = room >= 460. && duration > 0;
@@ -147,16 +190,10 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
                         )
                 })),
         );
-    } else {
-        bar = bar.fill(base);
     }
-    let divider = el()
-        .absolute(0., height - 1.)
-        .w_full()
-        .h(1.)
-        .fill(ink.alpha(0.07))
-        .inert();
-    frame.child(bar.child(divider))
+    #[cfg(target_os = "windows")]
+    let bar = bar.child(caption::controls(_t, ink, height, cx.is_maximized()));
+    frame.child(bar)
 }
 
 fn scroll_area() -> El {
@@ -171,6 +208,10 @@ fn scroll_area() -> El {
 }
 
 pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
+    if s.pages.current() == Some(route) {
+        tx.scroll_to_instant("page-body", 0., 0.);
+        return;
+    }
     if s.settings.open {
         s.settings.close();
     }
@@ -178,7 +219,9 @@ pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
 }
 
 pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El {
-    let searching = !s.settings.open && s.tab == Tab::Search;
+    let active_route = s.pages.current();
+    let active_tab = !s.settings.open && active_route.is_none();
+    let searching = active_tab && s.tab == Tab::Search;
     let shortcut = l
         .desktop_link(t.search_short, &navigation::SEARCH, searching)
         .key("tab-search")
@@ -193,14 +236,13 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             },
         )
         .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx));
-    let mut links = scroll_area().key("desktop-navigation");
+    let mut links = scroll_area().key("desktop-navigation").gap(3.);
     for (tab, key, title, symbol) in [
         (Tab::Home, "tab-home", t.home, &navigation::HOME),
         (Tab::Library, "tab-library", t.library, &navigation::LIBRARY),
     ] {
-        let active = !s.settings.open
-            && s.tab == tab
-            && (tab != Tab::Library || s.collection == Page::Overview);
+        let active =
+            active_tab && s.tab == tab && (tab != Tab::Library || s.collection == Page::Overview);
         links = links.child(l.desktop_link(title, symbol, active).key(key).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 if tab == Tab::Library
@@ -230,13 +272,14 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
         (Page::Songs, "desktop-songs", &library::NOTE),
         (Page::Favorites, "desktop-favorites", &player::HEART),
     ] {
-        let active = !s.settings.open
-            && s.tab == Tab::Library
-            && (s.collection == page
-                || matches!(
-                    (s.collection, page),
-                    (Page::Artist(_), Page::Artists) | (Page::Album, Page::Albums)
-                ));
+        let active = (page == Page::Albums && matches!(active_route, Some(Route::Release(_))))
+            || (active_tab
+                && s.tab == Tab::Library
+                && (s.collection == page
+                    || matches!(
+                        (s.collection, page),
+                        (Page::Artist(_), Page::Artists) | (Page::Album, Page::Albums)
+                    )));
         links = links.child(
             l.desktop_link(page.title(t), symbol, active)
                 .key(key)
@@ -245,6 +288,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                         s.settings.close();
                     }
                     if s.tab == Tab::Library && s.collection == page {
+                        s.pages.clear();
                         tx.scroll_to_instant("viewport", 0., 0.);
                     } else {
                         page.open(s, tx);
@@ -254,7 +298,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
-        links = links.child(pages::music::link(l, t, true));
+        links = links.child(pages::music::link(l, t, true, active_route));
     }
     if !s.settings.hide_lists {
         let lists = l
@@ -315,13 +359,16 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
         col()
             .key("desktop-sidebar")
             .gap(12.)
-            .children(show_brand.then(|| brand(29., 20., l.primary).px(9.).min_h(40.)))
+            .children(show_brand.then(|| brand(29., 20., l.primary, l.accent).px(9.).min_h(40.)))
             .child(shortcut)
             .child(links)
             .child(
                 l.desktop_link(t.settings, &navigation::SETTINGS, s.settings.open)
                     .key("settings")
-                    .on_press(settings::show_overview),
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.pages.clear();
+                        settings::show_overview(s, tx);
+                    }),
             ),
     )
 }
@@ -548,6 +595,119 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use std::sync::Arc;
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn caption_controls_work_over_the_player_and_follow_the_window() {
+        let mut rt = album_runtime(1230., 800., 1.);
+        rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+        rt.update(|s, _| {
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            s.player.open = true;
+        });
+        rt.frame(0.016);
+        assert!(!TITLEBAR.has_controls());
+        assert!(rt.find("titlebar-divider").is_none());
+        assert!(rt.find("window-controls").is_some());
+        tap(&mut rt, "window-maximize");
+        assert!(rt.take_toggle_maximized());
+        rt.set_maximized(true);
+        rt.set_viewport((1920., 1040.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("window-close").unwrap().0 > 1890.);
+        tap(&mut rt, "window-maximize");
+        assert!(rt.take_toggle_maximized());
+        rt.set_system_increased_contrast(true);
+        rt.frame(0.016);
+        assert!(rt.find("titlebar-divider").is_some());
+        rt.set_system_increased_contrast(false);
+        rt.update(|s, _| s.settings.opaque = true);
+        rt.frame(0.016);
+        assert!(rt.find("titlebar-divider").is_some());
+        rt.update(|s, _| {
+            s.settings.opaque = false;
+            s.settings.solid_player_titlebar = true;
+        });
+        rt.frame(0.016);
+        assert!(rt.find("titlebar-divider").is_some());
+        tap(&mut rt, "window-close");
+        assert!(rt.take_user_close_request());
+        assert!(rt.state.player.open);
+        assert_eq!(rt.state.player.elapsed(), 8500);
+    }
+
+    #[test]
+    fn sidebar_hover_stays_secondary_and_local_tracks_replaces_favorites() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, _| {
+            s.tab = Tab::Library;
+            s.collection = Page::Favorites;
+        });
+        rt.frame(0.016);
+        let (x, y) = rt.find("open-music").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.frame(0.5);
+        let entries = rt.elements();
+        let entry = |key| {
+            entries
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        let active = entry("desktop-favorites");
+        let hovered = entry("open-music");
+        assert!(active.fill.a > 0.);
+        assert!(hovered.hover > 0.);
+        assert!(hovered.effective_fill.unwrap().a < active.fill.a);
+        assert!(hovered.rect[1] > active.rect[1] + active.rect[3]);
+
+        rt.update(|s, tx| show(s, Route::LocalTracks, tx));
+        rt.frame(0.016);
+        rt.frame(0.5);
+        let favorites = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("desktop-favorites"))
+            .unwrap();
+        assert_eq!(favorites.fill.a, 0.);
+        assert!(rt.find("desktop-collection").is_some());
+    }
+
+    #[test]
+    fn desktop_collections_keep_the_queue_and_transport_and_restore_the_previous_page() {
+        for route in [Route::Release(1), Route::LocalTracks] {
+            let mut rt = album_runtime(1440., 820., 1.);
+            rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+            rt.update(move |s, tx| {
+                s.tab = Tab::Library;
+                s.collection = Page::Favorites;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+                s.show(route, tx);
+            });
+            rt.frame(0.016);
+            for width in [1920., 1080., 1390.] {
+                rt.set_viewport((width, 820.), 1.);
+                rt.frame(0.016);
+                let [x, y, w, _] = rt.presented("desktop-collection").unwrap().0;
+                assert!(x > 190. && y == 40. && x + w <= width - 260.);
+                assert!(rt.find("desktop-queue").is_some());
+                assert!(rt.find("play").unwrap().1 > rt.find("detail-1").unwrap().1);
+                assert!(rt.find("secondary-page").is_none());
+            }
+            let saved = rt.state.favorites[1];
+            tap(&mut rt, "detail-save-1");
+            assert_ne!(saved, rt.state.favorites[1]);
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open);
+            tap(&mut rt, "collapse");
+            assert_eq!(rt.state.pages.current(), Some(route));
+            tap(&mut rt, "page-back");
+            assert!(rt.state.pages.current().is_none());
+            assert_eq!(rt.state.collection, Page::Favorites);
+            assert_eq!(rt.state.player.elapsed(), 8500);
+        }
+    }
 
     #[test]
     fn titlebar_keeps_the_track_centered_and_makes_room_for_caption_buttons() {

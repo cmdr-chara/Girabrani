@@ -461,7 +461,7 @@ pub(super) fn footer(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     )
 }
 
-pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool) -> El {
+pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool, active: Option<Route>) -> El {
     let mut links = vec![];
     if girabrani_library::local_track(0).is_some() {
         links.push((
@@ -473,15 +473,18 @@ pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool) -> El {
     }
     links.push(("open-music", t.open_music, &FOLDER, Route::OpenMusic));
     if sidebar {
-        return links
-            .into_iter()
-            .fold(col().w_full(), |list, (key, title, symbol, route)| {
+        return links.into_iter().fold(
+            col().w_full().gap(3.),
+            |list, (key, title, symbol, route)| {
                 list.child(
-                    l.desktop_link(title, symbol, false).key(key).on_press(
-                        move |s: &mut State, tx: &mut Tx| crate::desktop::show(s, route, tx),
-                    ),
+                    l.desktop_link(title, symbol, active == Some(route))
+                        .key(key)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            crate::desktop::show(s, route, tx)
+                        }),
                 )
-            });
+            },
+        );
     }
     let items = links
         .into_iter()

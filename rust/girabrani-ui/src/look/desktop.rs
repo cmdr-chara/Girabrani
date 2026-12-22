@@ -86,8 +86,16 @@ impl Layout {
             .focusable(true)
             .a11y_selected(active)
             .radius(radius)
-            .hover_fill(self.primary.alpha(0.085))
-            .press_fill(self.accent.alpha(0.19));
+            .hover_fill(if active {
+                self.accent.alpha(0.20)
+            } else {
+                self.primary.alpha(0.065)
+            })
+            .press_fill(if active {
+                self.accent.alpha(0.24)
+            } else {
+                self.primary.alpha(0.11)
+            });
         let button = if active {
             button.fill(self.accent.alpha(0.15))
         } else {
