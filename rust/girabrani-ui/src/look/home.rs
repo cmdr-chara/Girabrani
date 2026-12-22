@@ -288,7 +288,7 @@ impl Layout {
             .size(side, side)
             .radius(radius)
             .continuous_corners()
-            .pixels(art::large(id))
+            .pixels(art::tile(id))
             .border(1., self.primary.alpha(0.08));
         col()
             .w(side)

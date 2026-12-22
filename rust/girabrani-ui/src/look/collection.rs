@@ -105,7 +105,7 @@ impl Layout {
         let image = el()
             .size(side, side)
             .radius(self.tokens().cover_radius)
-            .pixels(art::large(cover));
+            .pixels(art::tile(cover));
         self.shelf_tile(crate::library::ALBUM_TITLE, Some(artist), image, side)
     }
 

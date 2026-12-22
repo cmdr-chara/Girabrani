@@ -36,6 +36,7 @@ fn backup_data(save: session::Save) -> Snapshot {
     data.remove("output-rates-v1");
     data.remove("cover-cache");
     data.remove("video-covers-v1");
+    data.remove(crate::player::video::STORE);
     data.remove("page-designs-v1");
     data.remove("fonts-v1");
     data.insert("media-v1".into(), media_ids());
@@ -299,6 +300,8 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "lyric_style",
         "player_view",
         "hide_controls_panel",
+        "hide_video",
+        "video_blur",
         "min_rating",
         "min_seconds",
     ] {

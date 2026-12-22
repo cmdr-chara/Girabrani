@@ -157,6 +157,10 @@ impl State {
             self.player.queue_playlist = None;
         }
         self.queue = ids;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.player.has_session {
+            super::art::promote(self);
+        }
     }
 
     pub(super) fn edit_queue(&mut self, edit: impl FnOnce(&mut Vec<usize>)) {

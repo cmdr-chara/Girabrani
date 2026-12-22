@@ -51,8 +51,10 @@ fn bands(light: f32, dark: f32, stripe: f32, w: vec3f, blur: f32, bump: f32) -> 
 }
 
 fn reflection(point: vec2f, center: vec2f, phase: f32) -> vec3f {
-    let radius = max(center.x, center.y);
-    let local = (point - center) * vec2f(1.0, -1.0) / max(2.0 * radius, 1.0);
+    // Sample the whole reflection on both a circle and a very wide dock.
+    // Using the long edge on both axes made the dock sample a thin strip.
+    let radius = min(center.x, center.y);
+    let local = (point - center) * vec2f(1.0, -1.0) / max(2.0 * center, vec2f(1.0));
     let uv = local + 0.5;
     let rotated = rotate(local, 0.4363323129985824) + 0.5;
     let size = 2.0 * max(center, vec2f(1.0));
@@ -94,7 +96,7 @@ fn reflection(point: vec2f, center: vec2f, phase: f32) -> vec3f {
         * smoothstep(0.4, 0.6, bump) * (1.0 - smoothstep(0.4, 0.8, bump));
     blue = (blue - 0.2 * edge) * -0.015;
     w.y -= 0.02 * smoothstep(0.0, 1.0, edge + bump);
-    let blur = clamp(1.5 / max(radius, 1.0), 0.002, 0.05);
+    let blur = clamp(1.5 / max(radius, 1.0), 0.024, 0.065);
     return vec3f(
         bands(0.98, 0.1, fract(direction + red), w, blur, bump),
         bands(0.98, 0.1, fract(direction), w, blur, bump),
@@ -111,17 +113,22 @@ fn fs_main(input: RuneShaderIn) -> @location(0) vec4f {
     let radius = clamp(u_rune.params[0].x * px, 0.0, min(center.x, center.y));
     let q = abs(local) - center + radius;
     let depth = radius - length(max(q, vec2f(0.0))) - min(max(q.x, q.y), 0.0);
-    let ring = 1.5 * px;
-    if (depth <= 0.0 || depth >= ring + 0.5) {
+    let ring = 1.65 * px;
+    if (depth <= -0.5 || depth >= ring + 0.5) {
         return vec4f(0.0);
     }
-    let alpha = smoothstep(0.0, 1.0, depth) * (1.0 - smoothstep(ring - 0.5, ring + 0.5, depth));
+    let alpha = smoothstep(-0.5, 0.5, depth) * (1.0 - smoothstep(ring - 0.5, ring + 0.5, depth));
     let reflected = reflection(point, center, u_rune.params[0].y);
-    let normal = (local + sign(local) * max(abs(q) - radius, vec2f(0.0))) / max(length(local), 0.001);
+    // Use the rounded rectangle's actual outward normal, including on the
+    // straight sections. Bound chroma and retain a silver base in shadow.
+    let axis = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), q.x > q.y);
+    let normal = sign(local) * normalize(max(q, vec2f(0.0)) + axis * 0.001);
     let fresnel = pow(clamp(1.0 - abs(normal.y), 0.0, 1.0), 2.0);
     let inner = (depth / px - 1.7) / 0.8;
     let caustic = exp(-inner * inner);
     let directional = pow(max(dot(normal, normalize(vec2f(-0.45, -1.0))), 0.0), 3.0);
-    let color = reflected + fresnel * 0.06 + caustic * directional * 0.035;
+    let luminance = dot(reflected, vec3f(0.24, 0.68, 0.08));
+    let silver = mix(vec3f(0.36, 0.38, 0.42), vec3f(0.94, 0.96, 0.99), luminance);
+    let color = mix(silver, reflected, 0.055) + fresnel * 0.045 + caustic * directional * 0.055;
     return rune_from_srgb(vec4f(color, alpha));
 }

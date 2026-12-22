@@ -161,6 +161,7 @@ impl Save {
             );
         }
         s.pages.motion.save(&mut data);
+        s.player.video.save(&mut data);
         s.pages.designs.save(&mut data);
         s.pages.fonts.save(&mut data);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

@@ -1,0 +1,172 @@
+//! Keep player artwork ahead of the actual queue, including shuffle. Album
+//! tiles share the same live image, but have a bounded, lower-resolution cache.
+use super::{TRACKS, album_mate, folder_cover, has_local_cover, large, raster, sleeve};
+use girabrani_library::local_track;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+
+const GRID: u32 = 384;
+const PLAYER: u32 = 640;
+// 48 tiles and three player images take at most 32 MiB of RGBA data.
+const LIMIT: usize = 48;
+
+#[derive(Clone, Default)]
+struct Targets {
+    player: [Option<usize>; 3],
+    tiles: VecDeque<usize>,
+}
+
+impl Targets {
+    fn touch(&mut self, i: usize) -> bool {
+        if let Some(at) = self.tiles.iter().position(|&id| id == i) {
+            self.tiles.remove(at);
+            self.tiles.push_back(i);
+            return false;
+        }
+        if self.tiles.len() == LIMIT {
+            self.tiles.pop_front();
+        }
+        self.tiles.push_back(i);
+        true
+    }
+
+    fn side(&self, i: usize) -> Option<u32> {
+        if self.player.contains(&Some(i)) {
+            Some(PLAYER)
+        } else {
+            self.tiles.contains(&i).then_some(GRID)
+        }
+    }
+}
+
+struct Worker {
+    targets: Arc<Mutex<Targets>>,
+    wake: mpsc::SyncSender<()>,
+}
+
+fn update(edit: impl FnOnce(&mut Targets) -> bool) {
+    static WORKER: OnceLock<Worker> = OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let targets = Arc::new(Mutex::new(Targets::default()));
+        let requests = targets.clone();
+        let (wake, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut resident = HashMap::new();
+            let mut refresh = false;
+            while refresh || rx.recv().is_ok() {
+                refresh = false;
+                let wanted = requests.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                resident.retain(|&i, _| {
+                    if wanted.side(i).is_some() {
+                        return true;
+                    }
+                    sleeve(i).with_rgba(|w, h, bytes| large(i).set(w, h, bytes.to_vec()));
+                    false
+                });
+                // Re-read the latest targets between decodes, never a backlog of skips.
+                for i in wanted
+                    .player
+                    .into_iter()
+                    .flatten()
+                    .chain(wanted.tiles.iter().copied())
+                {
+                    if rx.try_recv().is_ok() {
+                        // This pass is obsolete. Refresh before doing any more file I/O.
+                        refresh = true;
+                        break;
+                    }
+                    let side = wanted.side(i).unwrap();
+                    if resident.get(&i) == Some(&side) {
+                        continue;
+                    }
+                    if let Some((size, pixels)) = load(i, side) {
+                        large(i).set(size, size, pixels);
+                    }
+                    resident.insert(i, side);
+                }
+            }
+        });
+        Worker { targets, wake }
+    });
+    let changed = edit(&mut worker.targets.lock().unwrap_or_else(|e| e.into_inner()));
+    if changed {
+        let _ = worker.wake.try_send(());
+    }
+}
+
+pub(super) fn request_tile(i: usize) {
+    if i >= TRACKS && local_track(i).is_some() {
+        update(|targets| targets.touch(i));
+    }
+}
+
+pub(super) fn request_player(mut ids: [Option<usize>; 3]) {
+    for id in &mut ids {
+        *id = id.filter(|&i| i >= TRACKS && local_track(i).is_some());
+    }
+    update(|targets| {
+        let changed = targets.player != ids;
+        targets.player = ids;
+        changed
+    });
+}
+
+fn load(i: usize, side: u32) -> Option<(u32, Vec<u8>)> {
+    let resize = |image: &rune::Pixels| {
+        image
+            .with_rgba(|w, h, bytes| {
+                let size = side.min(w).min(h);
+                rune::downsample_rgba(w, h, bytes, size, size)
+                    .ok()
+                    .map(|pixels| (size, pixels))
+            })
+            .flatten()
+    };
+    // When leaving the queue, retain a sharp grid image without reopening the file.
+    if side == GRID && large(i).size().0 >= PLAYER {
+        return resize(large(i));
+    }
+    let track = local_track(i)?;
+    if !has_local_cover(i) && track.path.is_file() {
+        let cover = super::landscape::fallback(track, false);
+        return resize(&cover.full);
+    }
+    let track = if has_local_cover(i) {
+        track
+    } else {
+        local_track(album_mate(i)?)?
+    };
+    let mut image = None;
+    if let Ok(file) = track.open() {
+        let _ =
+            girabrani_audio::inspect_file(&track.path, file, |bytes| image = raster(bytes, side));
+    }
+    image.map(|pixels| (side, pixels)).or_else(|| {
+        let cover = folder_cover(&track.path, false)?;
+        resize(&cover.full)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn revisiting_a_tile_keeps_it_sharp_without_evicting_the_player() {
+        let mut wanted = Targets {
+            player: [Some(71), Some(18), Some(97)],
+            ..Default::default()
+        };
+        for i in 0..LIMIT {
+            assert!(wanted.touch(i));
+        }
+        assert!(!wanted.touch(0));
+        assert!(wanted.touch(LIMIT));
+        assert_eq!(wanted.tiles.len(), LIMIT);
+        assert_eq!(wanted.side(0), Some(GRID));
+        assert_eq!(wanted.side(1), None);
+        assert_eq!(wanted.side(18), Some(PLAYER));
+        wanted.player = [Some(71), Some(97), None];
+        assert_eq!(wanted.side(18), Some(GRID));
+        assert_eq!(wanted.side(71), Some(PLAYER));
+    }
+}

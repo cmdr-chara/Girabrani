@@ -275,6 +275,18 @@ impl Layout {
     pub fn seek_thumb(self, player: &crate::player::Player, width: f32, height: f32) -> El {
         let thumb = el().size(width, height).radius(width / 2.).inert();
         if self.metal {
+            // A 4 pt playhead is too narrow for two animated rims. Keep
+            // a single continuous highlight across the handle instead.
+            if width < 8. {
+                return thumb.linear_gradient(
+                    std::f32::consts::FRAC_PI_2,
+                    [
+                        (0., self.primary.alpha(0.7)),
+                        (0.45, self.primary),
+                        (1., self.primary.alpha(0.8)),
+                    ],
+                );
+            }
             return super::metal::rim(thumb.fill(self.primary), width / 2.);
         }
         if self.style == Style::Liquid {
