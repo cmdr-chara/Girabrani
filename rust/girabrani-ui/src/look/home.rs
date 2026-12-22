@@ -252,7 +252,7 @@ impl Layout {
             let image = el()
                 .absolute(0., 0.)
                 .size(side, height * 0.8)
-                .pixels_fit(art::large(id), rune::SurfaceFit::Fill)
+                .pixels_fit(art::tile(id), rune::SurfaceFit::Fill)
                 .inert();
             (
                 card.fill(base).child(image).child(melt),
@@ -373,9 +373,13 @@ impl Layout {
         let ink = Color::srgb(tone.primary);
         let quiet = Color::srgb(tone.secondary);
         let surface = Color::srgb(tone.top);
-        let art = el()
-            .pixels_fit(art::large(cover), rune::SurfaceFit::Fill)
-            .inert();
+        let art = |side: f32| {
+            el().pixels_fit(
+                art::featured(cover, side * self.pixel_scale),
+                rune::SurfaceFit::Fill,
+            )
+            .inert()
+        };
         let base = col()
             .w(width)
             .min_h(height)
@@ -413,7 +417,7 @@ impl Layout {
                     .clip_rounded(18.)
                     .continuous_corners()
                     .fill(shade)
-                    .child(art.absolute(0., 0.).w_full().h_full())
+                    .child(art(width.max(height)).absolute(0., 0.).w_full().h_full())
                     .child(
                         el().absolute(0., 0.)
                             .w_full()
@@ -468,8 +472,9 @@ impl Layout {
                     .child(self.home_label(verb, 16., 640., surface).max_lines(1));
                 let card = base.radius(36.).fill(surface).padding(20.).gap(16.);
                 if compact || self.scale > 1.35 {
+                    let side = side.min(140.);
                     return card
-                        .child(self.cookie(art, side.min(140.), surface))
+                        .child(self.cookie(art(side), side, surface))
                         .child(words)
                         .child(button);
                 }
@@ -487,7 +492,7 @@ impl Layout {
                                 .child(words.w(column))
                                 .child(row().w(column).child(button.max_w(column))),
                         )
-                        .child(self.cookie(art, side, surface)),
+                        .child(self.cookie(art(side), side, surface)),
                 )
             }
             Style::Miuix => {
@@ -500,7 +505,8 @@ impl Layout {
                     .gap(10.)
                     .child(
                         el().child(
-                            art.size(side, (height - 86. * self.scale).clamp(84., side))
+                            art(side)
+                                .size(side, (height - 86. * self.scale).clamp(84., side))
                                 .radius(14.),
                         )
                         .child(
@@ -540,7 +546,7 @@ impl Layout {
             .child(
                 el().size(w, h)
                     .absolute(0., 0.)
-                    .pixels_fit(art::large(id), rune::SurfaceFit::Fill)
+                    .pixels_fit(art::tile(id), rune::SurfaceFit::Fill)
                     .inert(),
             )
             .child(

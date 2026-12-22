@@ -104,7 +104,7 @@ impl super::State {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) use desktop::request_carousel;
+pub(super) use desktop::{clear_featured, request_carousel};
 mod landscape;
 
 /// Share one small sleeve across a synthetic library.
@@ -418,6 +418,15 @@ pub(super) fn tile(index: usize) -> &'static Pixels {
     let image = large(index);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     desktop::request_tile(index);
+    image
+}
+
+/// The Home row shares the player's image handles. Request the actual card
+/// size first, ahead of the album and discovery shelves farther down the page.
+pub(super) fn featured(index: usize, _pixels: f32) -> &'static Pixels {
+    let image = large(index);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    desktop::request_featured(index, _pixels);
     image
 }
 
