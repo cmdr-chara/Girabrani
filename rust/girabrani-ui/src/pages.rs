@@ -2,6 +2,7 @@
 use super::{
     Layout, State, art, library, navigation::section, player, settings::entry, strings::Strings,
 };
+use crate::held::{Holds, Target};
 use girabrani_library::{Playlist, Rule, duration_ms};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
@@ -562,7 +563,8 @@ fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                     side,
                 )
                 .key(format!("library-list-{i}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                .holds(Some(Target::List(i)));
             shelf = shelf.child(tile);
         }
         body = body.child(shelf);
