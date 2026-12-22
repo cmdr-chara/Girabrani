@@ -4,7 +4,7 @@ use girabrani_themes::Style;
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row};
 
 mod collection;
-pub(super) use collection::Heading;
+pub(super) use collection::{EDIT, Heading, PIN};
 mod desktop;
 mod home;
 pub(super) use home::SHUFFLE;

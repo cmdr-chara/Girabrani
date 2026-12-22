@@ -1,0 +1,886 @@
+//! Long press or secondary click on a song, artist or collection: the item lifts, a menu opens
+//! beside it, and albums and playlists play a short preview.
+mod preview;
+
+use super::{
+    Layout, State, Style, art,
+    controls::PLAY,
+    library::{self, ALBUM, ARTIST, Page},
+    look::{EDIT, PIN, SHUFFLE},
+    navigation::DockLayout,
+    pages::{ADD, MORE, Route},
+    player::{HEART, LIST},
+    strings::Strings,
+};
+use rune::{
+    Color, Curve, Drag, Easing, El, Haptic, Icon, ImpactStrength, Phase, Picked, Spring,
+    Transition, Tx, col, el, icon, row,
+};
+
+const NEXT_UP: Icon = Icon {
+    name: "held-next",
+    view: 24.,
+    body: r#"<path d="M4 7h9M4 12h9M4 17h5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"/><path d="m15 12 6 3.5-6 3.5Z" fill="currentColor"/>"#,
+};
+const TRASH: Icon = Icon {
+    name: "held-delete",
+    view: 24.,
+    body: r#"<path d="M4 6.5h16M9.5 6V4h5v2M6.5 7l.8 13h9.4l.8-13M10.2 10.5v6M13.8 10.5v6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
+};
+/// Travel before a held finger starts choosing, so a small tremor picks nothing.
+const SLOP: f32 = 12.;
+const PAD: f32 = 6.;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Target {
+    Track(usize),
+    Album(usize),
+    Artist(&'static str),
+    List(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Action {
+    Play,
+    Shuffle,
+    Next,
+    Enqueue,
+    Favorite,
+    AddTo,
+    Album,
+    Artist,
+    Pin,
+    Customize,
+    Edit,
+    Delete,
+    Details,
+}
+
+/// The menu on screen and the preview playing in it.
+struct Open {
+    target: Target,
+    /// Where the item is, in window points.
+    rect: [f32; 4],
+    /// The pointer that asked for the menu, when it was a secondary click.
+    at: Option<[f32; 2]>,
+    /// The finger that opened the menu is still down.
+    held: bool,
+    choice: Option<usize>,
+    preview: Option<preview::Preview>,
+}
+
+#[derive(Default)]
+pub(super) struct Held {
+    open: Option<Open>,
+    muted: bool,
+    /// Previewed songs whose late playback reports must not reach the player.
+    echo: Vec<usize>,
+}
+
+/// Lets `item` open its menu. The item keeps its own tap.
+pub(super) fn holds(item: El, target: Target) -> El {
+    item.data(target)
+        .on_long_press_drag(move |s: &mut State, drag: &mut Drag, tx| {
+            let [x, y] = drag.window;
+            match drag.phase {
+                Phase::Down => {
+                    let rect = [x - drag.x, y - drag.y, drag.w, drag.h];
+                    s.hold(target, rect, None, tx);
+                }
+                Phase::Move if drag.dx.hypot(drag.dy) > SLOP => {
+                    tx.element_at_in("held-menu", x, y, |s: &mut State, picked, tx| {
+                        let choice = picked.and_then(|p| p.data::<Choice>().map(|c| c.0));
+                        s.choose(choice, tx);
+                    });
+                }
+                Phase::Up => {
+                    if let Some(open) = &mut s.held.open {
+                        open.held = false;
+                        match open.choice.take() {
+                            _ if drag.cancelled() => s.release(true),
+                            Some(choice) => s.pick(choice, tx),
+                            None => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        })
+        .on_secondary_press(move |_: &mut State, press, tx| {
+            let at = [press.x, press.y];
+            tx.elements_at(
+                at[0],
+                at[1],
+                move |s: &mut State, picks: Vec<Picked>, tx| {
+                    let item = picks
+                        .iter()
+                        .rfind(|p| p.data::<Target>() == Some(&target))
+                        .map_or([at[0], at[1], 0., 0.], Picked::rect);
+                    s.hold(target, item, Some(at), tx);
+                    if let Some(open) = &mut s.held.open {
+                        open.held = false;
+                    }
+                },
+            );
+        })
+}
+
+/// Chains [`holds`] onto an element.
+pub(super) trait Holds {
+    fn holds(self, target: Option<Target>) -> Self;
+}
+
+impl Holds for El {
+    fn holds(self, target: Option<Target>) -> Self {
+        match target {
+            Some(target) => holds(self, target),
+            None => self,
+        }
+    }
+}
+
+/// A menu row's position, for picking the one under a held finger.
+struct Choice(usize);
+
+impl Target {
+    pub fn of(page: Page) -> Option<Self> {
+        match page {
+            Page::Album => Some(Self::Album(0)),
+            Page::Release(i) => Some(Self::Album(i)),
+            Page::Artist(name) => Some(Self::Artist(name)),
+            _ => None,
+        }
+    }
+
+    fn tracks(self, s: &State) -> Vec<usize> {
+        match self {
+            Self::Track(i) => vec![i],
+            Self::Album(i) => {
+                let mut ids = if girabrani_library::local_count() > 0 {
+                    art::release_tracks(i).to_vec()
+                } else {
+                    s.library_ids().collect()
+                };
+                ids.retain(|&i| s.visible_in_library(i));
+                library::sort_album(&mut ids);
+                ids
+            }
+            Self::Artist(name) => {
+                let mut ids = s.matching_tracks("");
+                ids.retain(|&i| s.catalog.artist(i) == name);
+                ids
+            }
+            Self::List(i) => s
+                .pages
+                .lists
+                .get(i)
+                .map(|list| s.playlist_ids(list))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn page(self) -> Option<Page> {
+        match self {
+            Self::Album(_) if girabrani_library::local_count() == 0 => Some(Page::Album),
+            Self::Album(i) => Some(Page::Release(
+                art::release_tracks(i).first().copied().unwrap_or(i),
+            )),
+            Self::Artist(name) => Some(Page::Artist(name)),
+            _ => None,
+        }
+    }
+
+    fn open(self, s: &mut State, tx: &mut Tx) {
+        match self {
+            Self::Track(i) => s.show(Route::Track(i), tx),
+            Self::Album(i) => s.open_album(i, tx),
+            Self::Artist(name) => Page::Artist(name).open(s, tx),
+            Self::List(i) => s.show(Route::List(i), tx),
+        }
+    }
+
+    fn cover<'a>(self, s: &State) -> Option<&'a rune::Pixels> {
+        match self {
+            Self::Track(i) => Some(art::large(s.cover_id(i))),
+            Self::Album(i) => Some(art::large(s.release_cover(i))),
+            Self::Artist(name) => {
+                let credit = s.catalog.artists().position(|artist| artist == name)?;
+                Some(art::portrait(credit))
+            }
+            Self::List(_) => {
+                let first = *self.tracks(s).first()?;
+                Some(art::large(s.cover_id(first)))
+            }
+        }
+    }
+
+    /// The title and the line under it.
+    fn names(self, s: &State, t: &Strings) -> (String, String) {
+        match self {
+            Self::Track(i) => (
+                s.catalog.tracks()[i].title.clone(),
+                s.track_credit(i).to_string(),
+            ),
+            Self::Album(i) => {
+                let key = library::album_key(i);
+                let credit = library::album_credit(key, s, &self.tracks(s), t);
+                (key.title.to_string(), credit.to_string())
+            }
+            Self::Artist(name) => (t.artist_name(name).to_string(), t.artist.to_string()),
+            Self::List(i) => (
+                s.pages.lists[i].name.clone(),
+                library::song_count(self.tracks(s).len(), t).to_string(),
+            ),
+        }
+    }
+
+    /// The menu's groups, a divider between each.
+    fn groups(self, s: &State) -> Vec<Vec<Action>> {
+        use Action::*;
+        let current = matches!(self, Self::Track(i) if s.player.has_session && i == s.selected);
+        match self {
+            Self::Track(_) if current => vec![vec![Favorite, AddTo], vec![Album, Artist, Details]],
+            Self::Track(_) => vec![
+                vec![Play, Next, Enqueue],
+                vec![Favorite, AddTo],
+                vec![Album, Artist, Details],
+            ],
+            Self::Album(_) => vec![
+                vec![Play, Shuffle, Next, Enqueue],
+                vec![AddTo, Pin, Customize],
+            ],
+            Self::Artist(_) => vec![vec![Play, Shuffle, Enqueue], vec![AddTo, Pin, Customize]],
+            Self::List(_) => vec![
+                vec![Play, Shuffle, Next, Enqueue],
+                vec![AddTo, Customize, Edit],
+                vec![Delete],
+            ],
+        }
+    }
+}
+
+impl Action {
+    fn key(self) -> String {
+        format!("held-{self:?}").to_lowercase()
+    }
+
+    fn label(
+        self,
+        s: &State,
+        target: Target,
+        t: &'static Strings,
+    ) -> (&'static str, &'static Icon) {
+        let pinned = || {
+            target
+                .page()
+                .is_some_and(|page| s.pages.pinned_collections.contains(&page))
+        };
+        match self {
+            Self::Play => (t.play, &PLAY),
+            Self::Shuffle => (t.shuffle, &SHUFFLE),
+            Self::Next => (t.next_up, &NEXT_UP),
+            Self::Enqueue => (t.enqueue, &LIST),
+            Self::Favorite if matches!(target, Target::Track(i) if s.favorites[i]) => {
+                (t.unfavorite, &super::player::HEART_FILLED)
+            }
+            Self::Favorite => (t.favorite, &HEART),
+            Self::AddTo => (t.add_to, &ADD),
+            Self::Album => (t.go_album, &ALBUM),
+            Self::Artist => (t.go_artist, &ARTIST),
+            Self::Pin if pinned() => (t.unpin, &PIN),
+            Self::Pin => (t.pin, &PIN),
+            Self::Customize => (t.customize, &super::look::PALETTE),
+            Self::Edit => (t.edit, &EDIT),
+            Self::Delete => (t.delete, &TRASH),
+            Self::Details => (t.more, &MORE),
+        }
+    }
+}
+
+impl State {
+    fn hold(&mut self, target: Target, rect: [f32; 4], at: Option<[f32; 2]>, tx: &mut Tx) {
+        self.release(true);
+        tx.blur();
+        tx.haptic(Haptic::Impact(ImpactStrength::Medium));
+        let preview = preview::Preview::new(self, target, tx);
+        self.held.open = Some(Open {
+            target,
+            rect,
+            at,
+            held: true,
+            choice: None,
+            preview,
+        });
+    }
+
+    fn choose(&mut self, choice: Option<usize>, tx: &mut Tx) {
+        if let Some(open) = &mut self.held.open
+            && open.choice != choice
+        {
+            open.choice = choice;
+            if choice.is_some() {
+                tx.haptic(Haptic::Selection);
+            }
+        }
+    }
+
+    /// Closes the menu. `resume` gives the player back what the preview interrupted.
+    fn release(&mut self, resume: bool) {
+        if let Some(open) = self.held.open.take()
+            && let Some(preview) = open.preview
+        {
+            preview.finish(self, resume);
+        }
+    }
+
+    fn pick(&mut self, choice: usize, tx: &mut Tx) {
+        let Some(target) = self.held.open.as_ref().map(|open| open.target) else {
+            return;
+        };
+        let Some(&action) = target.groups(self).concat().get(choice) else {
+            return;
+        };
+        let ids = target.tracks(self);
+        self.release(!matches!(action, Action::Play | Action::Shuffle) || ids.is_empty());
+        if self.settings.open
+            && !matches!(
+                action,
+                Action::Favorite | Action::Pin | Action::Next | Action::Enqueue
+            )
+        {
+            self.settings.close();
+        }
+        match action {
+            Action::Play => {
+                if let Target::Track(i) = target {
+                    self.request(i, true);
+                } else {
+                    self.play_collection(ids, false);
+                }
+            }
+            Action::Shuffle => {
+                self.play_collection(ids, true);
+            }
+            Action::Next if self.player.has_session => self.insert_next(&ids),
+            Action::Next | Action::Enqueue => self.enqueue(&ids),
+            Action::Favorite => {
+                if let Target::Track(i) = target {
+                    self.toggle_favorite(i);
+                }
+            }
+            Action::AddTo => {
+                if let Target::Track(i) = target {
+                    self.show(Route::Add(i), tx);
+                } else {
+                    self.pages.select_tracks(&ids);
+                    self.show(Route::AddSelection, tx);
+                }
+            }
+            Action::Album => {
+                if let Target::Track(i) = target {
+                    self.open_album(i, tx);
+                }
+            }
+            Action::Artist => {
+                if let Target::Track(i) = target {
+                    Page::Artist(self.catalog.artist(i)).open(self, tx);
+                }
+            }
+            Action::Pin => {
+                if let Some(page) = target.page() {
+                    library::toggle_pin(self, page);
+                }
+            }
+            Action::Customize => {
+                target.open(self, tx);
+                self.show(Route::Design, tx);
+            }
+            Action::Edit | Action::Delete => {
+                if let Target::List(i) = target {
+                    self.show(
+                        if action == Action::Edit {
+                            Route::Editor(Some(i))
+                        } else {
+                            Route::Delete(i)
+                        },
+                        tx,
+                    );
+                }
+            }
+            Action::Details => target.open(self, tx),
+        }
+    }
+
+    /// Whether this playback report comes from a preview rather than the listener's queue.
+    pub(super) fn previewed(&mut self, index: usize) -> bool {
+        if self
+            .held
+            .open
+            .as_ref()
+            .and_then(|open| open.preview.as_ref())
+            .is_some_and(preview::Preview::sounded)
+        {
+            return true;
+        }
+        let ours = self.player.has_session && index == self.selected;
+        if ours || !self.held.echo.contains(&index) {
+            self.held.echo.clear();
+            return false;
+        }
+        true
+    }
+}
+
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    preview::poll(s, now, tx)
+}
+
+fn enters(layer: El, reduced: bool, effect: Transition) -> El {
+    if reduced {
+        return layer.mount_whole().transition(Transition::none());
+    }
+    layer
+        .transition(effect)
+        .transition_motion(Spring::new(0.32, 0.18), Curve::tween(0.16, Easing::EASE_IN))
+}
+
+/// Draws the menu over the whole app.
+pub(super) fn layer(
+    root: El,
+    s: &State,
+    cx: &rune::Cx<State>,
+    l: Layout,
+    t: &'static Strings,
+) -> El {
+    let Some(open) = &s.held.open else {
+        return root;
+    };
+    let window = [cx.window_width(), cx.window_height()];
+    let [top, right, bottom, left] = cx.safe_area();
+    let reduced = cx.is_reduced_motion();
+    let dock = DockLayout::new(cx, l, window[0], &s.settings);
+    let width = (252. * l.scale).min(window[0] - 32.);
+    let (menu, height) = menu(s, open, dock, t, width, reduced);
+    let dismiss = |s: &mut State| s.release(true);
+    let scrim = enters(el(), reduced, Transition::opacity())
+        .key("held-scrim")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK.alpha(if l.dark { 0.46 } else { 0.24 }))
+        .on_press(dismiss);
+    let mut layer = el()
+        .key("held")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .mount_whole()
+        .role("dialog")
+        .label(open.target.names(s, t).0)
+        .child(scrim);
+    if !open.held {
+        // Taking focus ends a press in progress, so wait for the finger to lift.
+        layer = layer.modal(false, dismiss);
+    }
+    let room = window[1] - top - bottom;
+    layer = if let Some(preview) = &open.preview {
+        let gap = 12.;
+        let tall = (room - height - gap - 32.).min(window[0] - left - right - 56.);
+        let beside = tall < 190. && window[0] > width + 260.;
+        let side = if beside { room - 48. } else { tall }.clamp(96., 340.);
+        let (card, spot) = if beside {
+            let x = (window[0] - side - gap - width) / 2.;
+            (
+                [x, top + (room - side) / 2.],
+                [x + side + gap, top + (room - height).max(0.) / 2.],
+            )
+        } else {
+            let y = top + (room - side - gap - height).max(0.) / 2.;
+            let x = (window[0] - side) / 2.;
+            // Line the menu up with the card, unless it is the wider of the two.
+            (
+                [x, y],
+                [x.min(window[0] - right - 16. - width), y + side + gap],
+            )
+        };
+        layer
+            .child(preview.card(s, open, l, t, card, side, reduced))
+            .child(place(menu, spot, [0., 0.], reduced))
+    } else {
+        let [x, y, w, h] = open.rect;
+        let below = y + h + 10. + height <= window[1] - bottom - 8.;
+        let above = y - 10. - height >= top + 8.;
+        let highest = top + 8.;
+        let lowest = (window[1] - bottom - 8. - height).max(highest);
+        let edge = (window[0] - right - 8. - width).max(left + 8.);
+        let (spot, origin) = match open.at {
+            Some([px, py]) => (
+                [px.min(edge), py.clamp(highest, lowest)],
+                [((px - px.min(edge)) / width).clamp(0., 1.), 0.],
+            ),
+            None => {
+                let start = if x + w / 2. > window[0] / 2. && w < window[0] * 0.6 {
+                    x + w - width
+                } else {
+                    x
+                };
+                let start = start.clamp(left + 8., edge);
+                let from = ((x + w / 2. - start) / width).clamp(0., 1.);
+                if below || !above {
+                    ([start, (y + h + 10.).clamp(highest, lowest)], [from, 0.])
+                } else {
+                    ([start, y - 10. - height], [from, 1.])
+                }
+            }
+        };
+        layer
+            .child(lifted(s, open, l, t, reduced))
+            .child(place(menu, spot, origin, reduced))
+    };
+    root.child(layer)
+}
+
+fn place(menu: El, [x, y]: [f32; 2], origin: [f32; 2], reduced: bool) -> El {
+    let grow = Transition::scale_anchor(0.55, rune::Vec2::new(origin[0], origin[1]))
+        .combined(Transition::opacity())
+        .allow_small_scale();
+    enters(el(), reduced, grow)
+        .key("held-menu")
+        .absolute(x, y)
+        .child(menu)
+}
+
+/// The pressed item, drawn again above the dimmed page.
+fn lifted(s: &State, open: &Open, l: Layout, t: &Strings, reduced: bool) -> El {
+    let [x, y, w, h] = open.rect;
+    if w <= 0. || h <= 0. {
+        return el().inert();
+    }
+    let item = enters(el(), reduced, Transition::scale(0.96))
+        .key("held-item")
+        .absolute(x, y)
+        .size(w, h)
+        .scale(if reduced { 1. } else { 1.03 })
+        .inert();
+    let artist = matches!(open.target, Target::Artist(_));
+    let image = |side: f32| {
+        let radius = if artist && l.style != Style::Material {
+            side / 2.
+        } else {
+            l.style.tokens(l.dark).cover_radius.min(side * 0.16)
+        };
+        let image = el().size(side, side).radius(radius);
+        match open.target.cover(s) {
+            Some(cover) => image.pixels(cover),
+            None => image.fill(l.surface()),
+        }
+    };
+    if h > w {
+        return item.child(image(w).shadow(12., 32., Color::BLACK.alpha(0.36)));
+    }
+    let (name, detail) = open.target.names(s, t);
+    let side = (h - 16.).clamp(24., 64.);
+    item.child(
+        row()
+            .w_full()
+            .h_full()
+            .center_y()
+            .gap(12.)
+            .px(10.)
+            .radius(18.)
+            .fill(l.surface())
+            .shadow(10., 28., Color::BLACK.alpha(0.3))
+            .child(image(side))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(2.)
+                    .child(l.home_label(&name, 16., 600., l.primary).truncate())
+                    .child(l.home_label(&detail, 13., 450., l.secondary).truncate()),
+            ),
+    )
+}
+
+fn menu(
+    s: &State,
+    open: &Open,
+    dock: DockLayout,
+    t: &'static Strings,
+    width: f32,
+    reduced: bool,
+) -> (El, f32) {
+    const DIVIDER: f32 = 9.;
+    let l = dock.layout;
+    let line = 42. * l.scale.max(1.);
+    let mut rows = col()
+        .w_full()
+        .role("menu")
+        .label(open.target.names(s, t).0)
+        .focus_group()
+        // The menu takes focus itself, so opening it highlights nothing yet.
+        .key("held-actions")
+        .focusable(true)
+        .autofocus()
+        .no_focus_ring()
+        .on_key(|s: &mut State, key, tx| {
+            let Some(open) = s.held.open.as_ref().filter(|open| open.choice.is_none()) else {
+                return false;
+            };
+            let actions = open.target.groups(s).concat();
+            let action = match key.key {
+                rune::Key::Down => actions.first(),
+                rune::Key::Up => actions.last(),
+                _ => return false,
+            };
+            if let Some(action) = action {
+                tx.focus(action.key(), true);
+            }
+            true
+        });
+    let mut y = PAD;
+    let mut at = 0;
+    let mut chosen = None;
+    for (n, group) in open.target.groups(s).into_iter().enumerate() {
+        if n > 0 {
+            rows = rows.child(
+                el().w_full()
+                    .h(DIVIDER)
+                    .center()
+                    .child(el().w_full().h(1.).mx(12.).fill(l.primary.alpha(0.12)))
+                    .inert(),
+            );
+            y += DIVIDER;
+        }
+        for action in group {
+            if open.choice == Some(at) {
+                chosen = Some(y);
+            }
+            let (name, symbol) = action.label(s, open.target, t);
+            let ink = if action == Action::Delete {
+                Color::srgb(if l.dark { 0xff6b6b } else { 0xc9252d })
+            } else {
+                l.primary
+            };
+            rows = rows.child(
+                row()
+                    .key(action.key())
+                    .data(Choice(at))
+                    .w_full()
+                    .h(line)
+                    .px(14.)
+                    .gap(14.)
+                    .center_y()
+                    .role("menuitem")
+                    .focusable(true)
+                    .label(name)
+                    .focus_highlight(Color::TRANSPARENT)
+                    .no_focus_ring()
+                    .on_focus_change(move |s: &mut State, focused, tx| {
+                        if focused {
+                            s.choose(Some(at), tx);
+                        }
+                    })
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.pick(at, tx))
+                    .child(icon(symbol, 20.).color(ink))
+                    .child(l.home_label(name, 16., 500., ink).truncate()),
+            );
+            y += line;
+            at += 1;
+        }
+    }
+    let height = y + PAD;
+    let radius = match l.style {
+        Style::Liquid => 24.,
+        Style::Material => 18.,
+        Style::Miuix => 22.,
+    };
+    let mut panel = el().w(width).h(height);
+    if let Some(y) = chosen {
+        // One pill slides between the rows, whether a finger, pointer or key moves it.
+        let motion = if reduced {
+            Spring::NONE
+        } else {
+            Spring::new(0.2, 0.1)
+        };
+        panel = panel.child(
+            el().key("held-choice")
+                .absolute(PAD, y)
+                .size(width - 2. * PAD, line)
+                .radius(radius - PAD)
+                .fill(match l.style {
+                    Style::Liquid => l.primary.alpha(if l.dark { 0.16 } else { 0.09 }),
+                    _ => l.accent.alpha(0.18),
+                })
+                .frame_motion(motion)
+                .transition(Transition::none())
+                .inert(),
+        );
+    }
+    let panel = panel.child(rows.absolute(0., 0.).py(PAD).px(PAD));
+    (
+        dock.menu_surface(panel, radius)
+            .shadow(12., 36., Color::BLACK.alpha(0.28)),
+        height,
+    )
+}
+
+/// Opens a menu for a screenshot, as if an item halfway down the page were pressed.
+#[cfg(feature = "capture")]
+pub(super) fn preview(s: &mut State, target: &str) {
+    let (target, rect) = match target {
+        "album" => (Target::Album(1), [24., 420., 150., 150.]),
+        "list" => (Target::List(0), [24., 420., 150., 150.]),
+        "artist" => (Target::Artist(s.catalog.artist(1)), [20., 500., 390., 64.]),
+        _ => (Target::Track(4), [20., 500., 390., 64.]),
+    };
+    let preview = preview::Preview::still(s, target);
+    s.held.open = Some(Open {
+        target,
+        rect,
+        at: None,
+        held: false,
+        choice: Some(1),
+        preview,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{album_runtime, tap};
+
+    fn hold(rt: &mut rune::Runtime<State>, key: &str) -> (f32, f32) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.state.held.open.is_some(), "{key} opened no menu");
+        (x, y)
+    }
+
+    fn songs() -> rune::Runtime<State> {
+        let mut rt = album_runtime(430., 920., 1.);
+        rt.update(|s, _| {
+            s.tab = crate::Tab::Library;
+            s.collection = Page::Songs;
+            s.query = Default::default();
+            s.player.has_session = true;
+        });
+        rt.frame(0.016);
+        rt
+    }
+
+    #[test]
+    fn a_held_finger_slides_onto_an_action_and_lifting_runs_it() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = songs();
+            rt.update(move |s, _| s.style = style);
+            rt.frame(0.016);
+            let key = rt.state.catalog.tracks()[2].key.clone();
+            let selected = rt.state.selected;
+            hold(&mut rt, &key);
+            let (x, y) = rt.find("held-favorite").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            rt.frame(0.016);
+            let open = rt.state.held.open.as_ref().unwrap();
+            assert_eq!(open.choice, Some(3));
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+            assert!(rt.state.favorites[2]);
+            assert!(rt.state.held.open.is_none());
+            assert_eq!(rt.state.selected, selected);
+            assert!(rt.panic_report().is_none());
+        }
+    }
+
+    #[test]
+    fn lifting_in_place_keeps_the_menu_for_a_tap() {
+        let mut rt = songs();
+        let key = rt.state.catalog.tracks()[2].key.clone();
+        let (x, y) = hold(&mut rt, &key);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert!(rt.state.held.open.is_some());
+        tap(&mut rt, "held-enqueue");
+        assert!(rt.state.held.open.is_none());
+        assert!(rt.state.additions.contains(&2) || rt.state.queue.contains(&2));
+
+        let (x, y) = hold(&mut rt, &key);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(4., 4.);
+        rt.pointer_up(4., 4.);
+        rt.frame(0.016);
+        assert!(rt.state.held.open.is_none());
+    }
+
+    #[test]
+    fn a_preview_leaves_the_queue_and_history_alone() {
+        let mut rt = album_runtime(430., 920., 1.);
+        rt.update(|s, tx| {
+            s.pages.lists.push(girabrani_library::Playlist {
+                name: "Sera".into(),
+                tracks: vec![4, 2],
+                rule: None,
+            });
+            s.start_collection(vec![0, 1, 3], 1, false, None);
+            s.show(Route::Lists, tx);
+        });
+        rt.poll = Some(crate::poll);
+        rt.frame(0.016);
+        let before = (
+            rt.state.queue.clone(),
+            rt.state.selected,
+            rt.state.recently_played.clone(),
+        );
+        let (x, y) = hold(&mut rt, "playlist-0");
+        rt.pointer_up(x, y);
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.find("held-story").is_some());
+        assert!(rt.state.previewed(4));
+        rt.update(|s, _| s.release(true));
+        rt.frame(0.016);
+        assert!(rt.state.previewed(4), "a late report must stay out");
+        assert!(!rt.state.previewed(rt.state.selected));
+        let after = (
+            rt.state.queue.clone(),
+            rt.state.selected,
+            rt.state.recently_played.clone(),
+        );
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_secondary_click_opens_a_menu_the_keyboard_can_drive() {
+        let mut rt = songs();
+        let key = rt.state.catalog.tracks()[2].key.clone();
+        let (x, y) = rt.find(&key).unwrap();
+        let press = |rt: &mut rune::Runtime<State>, key| {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.016);
+            rt.frame(0.016);
+        };
+        let choice = |rt: &rune::Runtime<State>| rt.state.held.open.as_ref().unwrap().choice;
+        for _ in 0..2 {
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(0.016);
+            rt.frame(0.016);
+            assert_eq!(choice(&rt), None);
+            press(&mut rt, rune::Key::Down);
+            assert_eq!(choice(&rt), Some(0));
+            press(&mut rt, rune::Key::Down);
+            assert_eq!(choice(&rt), Some(1));
+            press(&mut rt, rune::Key::Escape);
+            assert!(rt.state.held.open.is_none());
+        }
+    }
+}

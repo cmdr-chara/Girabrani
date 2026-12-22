@@ -383,7 +383,7 @@ impl State {
         self.command(self.selected, self.status.active(), Some(target));
     }
 
-    fn send_command(
+    pub(super) fn send_command(
         &self,
         index: usize,
         play: bool,

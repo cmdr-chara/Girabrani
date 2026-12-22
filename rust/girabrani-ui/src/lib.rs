@@ -13,6 +13,7 @@ mod capture;
 pub use capture::{measure_dock, measure_library};
 mod controls;
 mod desktop;
+mod held;
 mod lens;
 mod library;
 mod look;
@@ -87,6 +88,7 @@ struct State {
     #[cfg(feature = "capture")]
     baseline: bool,
     pages: pages::Pages,
+    held: held::Held,
     queue: Vec<usize>,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
@@ -231,6 +233,11 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
             .min_h(layout.height)
             .py(6.)
             .press_fill(layout.primary.alpha(0.08))
+    };
+    let item = if s.benchmark {
+        item
+    } else {
+        held::holds(item, held::Target::Track(index))
     };
     item.w_full()
         .gap(14.0)
@@ -939,7 +946,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
-    settings::with_picker(root, s, cx, layout, strings, width)
+    let root = settings::with_picker(root, s, cx, layout, strings, width);
+    held::layer(root, s, cx, layout, strings)
 }
 
 fn album_scene(s: &mut State, style: Style) {
@@ -983,7 +991,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = look::metal::Motion::poll(s, now, tx);
+    let redraw = held::poll(s, now, tx) | look::metal::Motion::poll(s, now, tx);
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     let redraw = s.pages.import.poll(tx) || redraw;
     redraw

@@ -4,6 +4,7 @@ use super::{
     pages::Route,
     strings::Strings,
 };
+use crate::held::{Holds, Target};
 use rune::{El, Tx, col, row};
 use std::sync::Arc;
 
@@ -113,7 +114,11 @@ fn collection(
             } else {
                 s.open_album(first, tx);
             }
-        });
+        })
+        .holds(Some(match artist {
+            Some((_, name)) => Target::Artist(name),
+            None => Target::Album(first),
+        }));
     // An artist or a demo release plays in Library's order, resolved on press.
     let release = (artist.is_none() && girabrani_library::local_count() > 0).then(|| {
         let mut tracks = tracks.to_vec();
@@ -157,6 +162,7 @@ fn result(
     kind: &str,
     image: Image,
     l: Layout,
+    held: Option<Target>,
     open: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let button = row()
@@ -167,7 +173,8 @@ fn result(
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.remember_search();
             open(s, tx);
-        });
+        })
+        .holds(held);
     l.search_result(button, name, kind, image)
 }
 
@@ -267,6 +274,7 @@ impl Matches {
                     t.playlist,
                     Image::Playlist(s.playlist_ids(list).last().map(|&id| s.cover_id(id))),
                     l,
+                    Some(Target::List(i)),
                     move |s, tx| s.show(Route::List(i), tx),
                 )
             }
@@ -279,9 +287,15 @@ impl Matches {
                     3 => (format!("found-folder-{track}"), t.folder),
                     _ => (format!("found-genre-{track}"), t.genres),
                 };
-                result(&key, &entry.name, label, Image::Credit, l, move |s, tx| {
-                    s.show(Route::Group(kind, track), tx)
-                })
+                result(
+                    &key,
+                    &entry.name,
+                    label,
+                    Image::Credit,
+                    l,
+                    None,
+                    move |s, tx| s.show(Route::Group(kind, track), tx),
+                )
             }
         })
     }

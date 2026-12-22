@@ -1,4 +1,5 @@
 use super::*;
+use crate::held::{Holds, Target};
 
 fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32) -> El {
     let button = |key: &str, shuffle| {
@@ -710,6 +711,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                 } else {
                     tile.role("button")
                         .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                        .holds(Some(Target::List(i)))
                 };
                 items.push(item);
             }

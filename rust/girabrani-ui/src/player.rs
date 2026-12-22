@@ -20,7 +20,7 @@ pub(super) const HEART: Icon = Icon {
     view: 24.,
     body: r#"<path d="M12 20.7C10 19 2 14 2 8.3A5.2 5.2 0 0 1 12 6.4A5.2 5.2 0 0 1 22 8.3C22 14 14 19 12 20.7Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/>"#,
 };
-const HEART_FILLED: Icon = Icon {
+pub(super) const HEART_FILLED: Icon = Icon {
     name: "favorite-filled",
     view: 24.,
     body: r#"<path d="M12 21.3C10 19.6 1.6 14.3 1.6 8.3A5.5 5.5 0 0 1 12 5.8A5.5 5.5 0 0 1 22.4 8.3C22.4 14.3 14 19.6 12 21.3Z" fill="currentColor"/>"#,

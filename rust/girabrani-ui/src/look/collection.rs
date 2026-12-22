@@ -1,7 +1,7 @@
 use super::*;
 use crate::{art, library::CHEVRON, player::LIST, settings::ArtworkStyle};
 
-const PIN: Icon = Icon {
+pub(crate) const PIN: Icon = Icon {
     name: "collection-pin",
     view: 24.,
     body: r#"<path fill="currentColor" d="M9 3.5h6q1 0 .6 1l-1 2.5v4l2.6 2.6q.6 .9-.4 .9H7.2q-1 0-.4-.9L9.4 11V7l-1-2.5Q8 3.5 9 3.5Z"/><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 14.5v6"/>"#,
@@ -15,7 +15,7 @@ pub struct Heading<'a> {
     pub centered: bool,
 }
 
-const EDIT: Icon = Icon {
+pub(crate) const EDIT: Icon = Icon {
     name: "edit-artwork",
     view: 24.,
     body: r#"<path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z M14 6l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>"#,

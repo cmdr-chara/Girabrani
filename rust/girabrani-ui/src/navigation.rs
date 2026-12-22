@@ -1,4 +1,5 @@
 use super::{Layout, State, art, strings::Strings, track_row};
+use crate::held::{Holds, Target};
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, Spring, Tx, col, el, icon, row};
 
@@ -105,6 +106,7 @@ fn collection_shortcuts(
                 tile.key(format!("shortcut-list-{i}"))
                     .label(format!("{}, {}", strings.playlist, list.name))
                     .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                    .holds(Some(Target::List(i)))
             })
             .collect::<Vec<_>>();
         let lists = if layout.style == Style::Liquid {
@@ -135,7 +137,8 @@ fn collection_shortcuts(
                 .artist_shortcut(name, s.catalog.artist_index(i), width)
                 .key(format!("shortcut-artist-{i}"))
                 .label(format!("{}, {name}", strings.artist))
-                .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx)),
+                .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx))
+                .holds(Some(Target::Artist(artist))),
         );
     }
     top.child(layout.home_shelf(strings.artists, artists))
@@ -163,6 +166,7 @@ fn featured_song(s: &State, l: Layout, t: &Strings, width: f32, i: usize, contex
                 s.select_track(i, None);
             }
         })
+        .holds(Some(Target::Track(i)))
 }
 
 fn listening_shelves(
@@ -196,6 +200,7 @@ fn listening_shelves(
         )
         .key(format!("{prefix}-{i}"))
         .on_press(move |s: &mut State| s.select_track(i, None))
+        .holds(Some(Target::Track(i)))
     };
     let title = if history {
         t.keep_listening
@@ -250,7 +255,8 @@ fn listening_shelves(
             let card = l
                 .home_cover(s.release_cover(i), side, key.title, artist)
                 .key(format!("new-album-{i}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx))
+                .holds(Some(Target::Album(i)));
             albums = albums.child(card);
         }
         let shelf = l.home_shelf(t.new_albums, albums).key("albums-shelf");
@@ -304,7 +310,8 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         .role("button")
         .focusable(true)
         .label(format!("{}, {artist_name}", strings.artist))
-        .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx))
+        .holds(Some(Target::Artist(artist)));
     let album = super::library::album_key(current).title;
     let album_link = layout
         .recommendation(
@@ -318,7 +325,8 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         .role("button")
         .focusable(true)
         .label(format!("{}, {album}", strings.album))
-        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(current, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(current, tx))
+        .holds(Some(Target::Album(current)));
     top = top.child(
         col()
             .key("home-highlights")
@@ -625,6 +633,15 @@ impl DockLayout {
         viewport
             .scroll_fade(rune::ScrollFade::strength(16.).with_end(edge))
             .scroll_margin(reserved)
+    }
+
+    /// A floating menu's surface: the dock's, dense enough to read over any page.
+    pub fn menu_surface(self, base: El, radius: f32) -> El {
+        Self {
+            stacked: true,
+            ..self
+        }
+        .surface(base, radius)
     }
 
     fn glass_surface(self, base: El, radius: f32) -> El {
