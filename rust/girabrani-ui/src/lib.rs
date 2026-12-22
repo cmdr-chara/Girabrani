@@ -393,11 +393,12 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         layout
     };
     let artist = in_library && matches!(s.collection, library::Page::Artist(_));
-    let tint = (artist || mobile_album || album)
+    // Settings cover the page but keep the sidebar and queue in view.
+    let tint = (!s.settings.open && (artist || mobile_album || album))
         .then(|| pages::design::page_tint(s))
         .flatten();
     let page_layout = tint.map_or(page_layout, |color| page_layout.tinted(color));
-    let background = if tint.is_some() && !s.settings.open {
+    let background = if tint.is_some() {
         page_layout.background
     } else if landing && !s.settings.open {
         home_layout.home_background()
