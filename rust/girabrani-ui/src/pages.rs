@@ -9,6 +9,7 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 mod collections;
 pub(super) mod design;
 pub(super) mod fonts;
+mod format;
 pub(super) mod motion;
 pub(super) const FOLDER: rune::Icon = rune::Icon {
     name: "song-music-folder",
@@ -59,6 +60,7 @@ pub(super) enum Route {
     Online(Option<usize>),
     Info(usize),
     AudioFile(usize),
+    Format(usize),
     Processing,
     Home,
     Library,
@@ -81,6 +83,7 @@ pub(super) struct Pages {
     pub(super) motion: motion::Covers,
     pub(super) designs: design::Designs,
     pub(super) fonts: fonts::Fonts,
+    format: format::Details,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub(crate) import: imports::Progress,
     tools_open: bool,
@@ -217,6 +220,7 @@ impl State {
         match route {
             Route::Artwork(_) => self.prepare_cover_grid(),
             Route::Fonts(_) => self.prepare_fonts(),
+            Route::Format(i) => self.prepare_format(i),
             Route::Online(index) => self.prepare_artwork(index),
             #[cfg(any(test, feature = "capture"))]
             Route::Visual if self.handle.is_none() && (cfg!(test) || rune::is_headless()) => {
@@ -374,6 +378,7 @@ impl Route {
             Self::Online(_) => t.online,
             Self::Info(_) => t.info,
             Self::AudioFile(_) => t.audio_file,
+            Self::Format(_) => t.audio_format,
             Self::Processing => t.processing,
             Self::Home => t.custom,
             Self::Library => t.library_data,
@@ -730,6 +735,7 @@ pub(super) fn page(
             collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
         }
         Track(i) => collections::track(s, i, l, t, width),
+        Format(i) => format::page(s, i, l, t),
         SelectTracks => collections::track_selection(s, l, t),
         Tags(index) => collections::tags(s, index, l, t),
         ReviewTags => collections::review_tags(s, l, t),

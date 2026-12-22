@@ -1684,7 +1684,11 @@ mod tests {
             assert!(rt.state.player.elapsed() > girabrani_library::duration_ms(1) / 2);
             swipe(&mut rt, key, 2., -110.);
             assert!(rt.find("lyrics-list").is_some(), "{style:?}");
-            tap(&mut rt, "audio-analysis");
+            tap(&mut rt, "audio-format");
+            assert_eq!(rt.state.pages.current(), Some(pages::Route::Format(1)));
+            assert!(rt.find("format-tier").is_some());
+            tap(&mut rt, "copy-format");
+            tap(&mut rt, "page-Visual");
             assert_eq!(rt.state.pages.current(), Some(pages::Route::Visual));
             swipe(&mut rt, "analysis-seek", -80., 0.);
             assert!(rt.state.player.elapsed() < girabrani_library::duration_ms(1) / 2);
