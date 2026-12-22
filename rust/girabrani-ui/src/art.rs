@@ -632,7 +632,11 @@ impl PreviewCover {
     }
 
     pub fn sleeve(self) -> &'static Pixels {
-        self.0.map_or_else(|| welcome_cover(1), sleeve)
+        static THUMB: OnceLock<Pixels> = OnceLock::new();
+        self.0.map_or_else(
+            || THUMB.get_or_init(|| decode(include_bytes!("../assets/blue-hour-thumb.png"))),
+            sleeve,
+        )
     }
 
     pub fn large(self) -> &'static Pixels {
@@ -640,7 +644,9 @@ impl PreviewCover {
     }
 
     pub fn palette(self) -> Artwork {
-        self.0.map_or_else(|| welcome_palette(1), palette)
+        static COLORS: OnceLock<Artwork> = OnceLock::new();
+        self.0
+            .map_or_else(|| *COLORS.get_or_init(|| extract(self.sleeve())), palette)
     }
 }
 

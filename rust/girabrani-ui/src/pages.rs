@@ -114,6 +114,7 @@ pub(super) struct Pages {
     pub marked: Vec<(usize, u32)>,
     pub pins: Vec<usize>,
     model: TextEdit,
+    model_matches: std::cell::OnceCell<Vec<usize>>,
     limit: usize,
     pub searches: Vec<String>,
     pub backup: Option<super::settings::Backup>,
@@ -259,6 +260,7 @@ impl State {
             Route::AutoEq => {
                 self.pages.limit = 30;
                 self.pages.model = TextEdit::default();
+                self.pages.model_matches.take();
             }
             Route::Backup => {
                 self.pages.backup = None;
@@ -1078,7 +1080,20 @@ mod tests {
         tap(&mut rt, "band-0--1");
         assert_eq!(rt.state.settings.gains[0], 5);
         tap(&mut rt, "eq-catalog");
-        rt.update(|s, _| s.pages.model = TextEdit::new("1custom sa03"));
+        let elements = rt.elements();
+        let search = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("model"))
+            .unwrap();
+        assert!(search.label.is_some());
+        assert!(!elements.iter().any(|e| {
+            e.path.contains("secondary-page/") && e.role == "text" && e.text == search.label
+        }));
+        tap(&mut rt, "model");
+        rt.paste("1custom sa0");
+        rt.frame(0.016);
+        assert!(rt.find("model-0").is_some());
+        rt.paste("3");
         rt.frame(0.016);
         assert!(rt.find("model-0").is_none());
         tap(&mut rt, "model-1");
@@ -1087,6 +1102,12 @@ mod tests {
         assert_eq!(rt.state.pages.model.text, "1custom sa03");
         tap(&mut rt, "page-back");
         assert_eq!(rt.state.settings.gains[0], 5);
+        tap(&mut rt, "eq-catalog");
+        tap(&mut rt, "model");
+        rt.paste("HYPETHESONICS");
+        rt.frame(0.016);
+        assert!(rt.find("model-0").is_none());
+        assert!(rt.find("model-3").is_some());
     }
 
     #[test]

@@ -10,7 +10,7 @@ pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "capture")]
-pub use capture::{measure_dock, measure_library};
+pub use capture::{measure_dock, measure_library, measure_settings};
 mod controls;
 mod desktop;
 mod held;
@@ -894,7 +894,9 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
     let mut root = el()
         .w_full()
         .h_full()
-        .child(if preferences { page.inert() } else { page });
+        // Settings covers the tab. Retain its scroll and input state without
+        // laying out and painting the whole library under every settings frame.
+        .child(page.hidden(s.settings.open));
     if let Some(driver) = s.player.frame_driver(progress) {
         root = root.child(driver);
     }

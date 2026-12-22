@@ -900,7 +900,7 @@ fn choice(key: &str, title: &str, selected: bool, layout: Layout) -> El {
         .child(layout.radio(selected))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Picker {
     PlayerView,
     LyricStyle,
@@ -1096,30 +1096,28 @@ impl Picker {
                 value.to_owned()
             };
             let key = format!("{prefix}-{i}");
-            let preview = match self {
-                Self::Style => Some(layout.style_preview(STYLES[i], PreviewCover::current(s))),
-                Self::Finish => Some(layout.finish_preview(i == 1)),
+            // Search can return every option on one keystroke. Load artwork
+            // and font samples only when their own picker is on screen.
+            let checked = i == selected;
+            let visual = |preview| layout.visual_choice(&key, &title, preview, checked);
+            let option = match self {
+                _ if s.settings.picker != Some(self) => choice(&key, &title, checked, layout),
+                Self::Style => visual(layout.style_preview(STYLES[i], PreviewCover::current(s))),
+                Self::Finish => visual(layout.finish_preview(i == 1)),
                 Self::Artwork => {
-                    Some(layout.artwork_preview(PreviewCover::current(s), ARTWORK_STYLES[i]))
+                    visual(layout.artwork_preview(PreviewCover::current(s), ARTWORK_STYLES[i]))
                 }
-                Self::Artist => Some(layout.artist_preview(s, ARTIST_PAGES[i])),
-                _ => None,
-            };
-            let option = if matches!(self, Self::PlayerView)
-                && matches!(s.settings.picker, Some(Self::PlayerView))
-            {
-                let preview = layout.player_preview(
-                    PreviewCover::current(s),
-                    PLAYER_VIEWS[i],
-                    s.settings.artwork,
-                );
-                layout.player_choice(&key, &title, preview, i == selected)
-            } else if matches!(self, Self::LyricStyle) {
-                layout.lettering_option(&key, &title, i, i == selected)
-            } else if let Some(preview) = preview {
-                layout.visual_choice(&key, &title, preview, i == selected)
-            } else {
-                choice(&key, &title, i == selected, layout)
+                Self::Artist => visual(layout.artist_preview(s, ARTIST_PAGES[i])),
+                Self::PlayerView => {
+                    let preview = layout.player_preview(
+                        PreviewCover::current(s),
+                        PLAYER_VIEWS[i],
+                        s.settings.artwork,
+                    );
+                    layout.player_choice(&key, &title, preview, checked)
+                }
+                Self::LyricStyle => layout.lettering_option(&key, &title, i, checked),
+                _ => choice(&key, &title, checked, layout),
             };
             let button = option.on_press(move |s: &mut State, tx: &mut Tx| {
                 // A new hierarchy or line layout must not morph from the old one.
@@ -1399,9 +1397,11 @@ fn sections(
                 .preference(name, summary, Field::Destination(symbol, color), width)
                 .key(format!("pane-{key}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    tx.read_scroll_offset("preferences-list", |s: &mut State, pos, _| {
-                        s.settings.overview_scroll = pos.map_or(0., |p| p.offset[1]);
-                    });
+                    if part == Part::Whole {
+                        tx.read_scroll_offset("preferences-list", |s: &mut State, pos, _| {
+                            s.settings.overview_scroll = pos.map_or(0., |p| p.offset[1]);
+                        });
+                    }
                     s.settings.pane = Some(group);
                     s.settings.confirming_reset = false;
                     s.settings.query = TextEdit::default();
@@ -1432,11 +1432,9 @@ fn sections(
                 _ => &[],
             }
         };
+        let all = query.is_empty() || name.to_lowercase().contains(&query);
         let mut add = |label: &str, item: El| {
-            if query.is_empty()
-                || name.to_lowercase().contains(&query)
-                || label.to_lowercase().contains(&query)
-            {
+            if all || label.to_lowercase().contains(&query) {
                 options.push(item);
             }
         };
@@ -1911,10 +1909,12 @@ fn sections(
                 }
                 _ => &[],
             };
-            let matches = terms
-                .iter()
-                .any(|value| value.to_lowercase().contains(&query));
-            if pane.is_some() || matches || title.to_lowercase().contains(&query) {
+            if pane.is_some()
+                || title.to_lowercase().contains(&query)
+                || terms
+                    .iter()
+                    .any(|value| value.to_lowercase().contains(&query))
+            {
                 options.push(route.link(&format!("settings-{route:?}"), layout, t));
             }
         }
@@ -2101,6 +2101,31 @@ pub(super) fn desktop(
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn closing_settings_restores_the_library_scroll_position() {
+        for width in [390., 1280.] {
+            let mut rt = album_runtime(width, 630., 1.);
+            rt.update(|s, tx| {
+                s.query = TextEdit::default();
+                tx.scroll_to_instant("viewport", 0., 180.);
+            });
+            rt.frame(0.005);
+            let before = rt.scroll_offset_f64("viewport").unwrap().1;
+            assert!(before > 0.);
+            tap(&mut rt, "settings");
+            tap(&mut rt, "pane-sound");
+            assert!(rt.find("settings-AutoEq").is_some());
+            if width < 1080. {
+                tap(&mut rt, "settings-back");
+                tap(&mut rt, "settings-back");
+            } else {
+                tap(&mut rt, "tab-library");
+            }
+            assert!(!rt.state.settings.open);
+            assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, before);
+        }
+    }
 
     #[test]
     fn animated_panes_replace_outgoing_rows_and_restore_overview_scroll() {

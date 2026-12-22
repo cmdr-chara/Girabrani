@@ -727,7 +727,7 @@ impl Layout {
                     .center()
                     .child(el().size(60., 60.).radius(30.).pixels(
                         if s.catalog.tracks().is_empty() {
-                            art::welcome_cover(1)
+                            art::PreviewCover::current(s).sleeve()
                         } else {
                             art::portrait(s.catalog.artist_index(s.selected))
                         },

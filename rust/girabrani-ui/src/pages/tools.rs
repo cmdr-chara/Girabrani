@@ -19,39 +19,57 @@ fn catalog() -> &'static Vec<(&'static str, &'static str, &'static str)> {
     })
 }
 
+fn matching_models(query: &str) -> Vec<usize> {
+    // Keep the original indices for profile navigation and downloads.
+    static SEARCH: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    let index = SEARCH.get_or_init(|| {
+        catalog()
+            .iter()
+            .map(|(name, source, _)| (name.to_lowercase(), source.to_lowercase()))
+            .collect()
+    });
+    let query = query.to_lowercase();
+    index
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, source))| name.contains(&query) || source.contains(&query))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 fn autoeq(s: &State, l: Layout, t: &Strings) -> El {
-    let query = s.pages.model.text.trim().to_lowercase();
-    let mut body =
-        col()
-            .w_full()
-            .gap(10.)
-            .child(field("model", t.search_short, &s.pages.model, l, |s| {
-                &mut s.pages.model
-            }));
-    let mut entries = Vec::new();
-    let mut count = 0;
-    for (i, &(name, source, _)) in catalog().iter().enumerate() {
-        if !query.is_empty()
-            && !name.to_lowercase().contains(&query)
-            && !source.to_lowercase().contains(&query)
-        {
-            continue;
-        }
-        count += 1;
-        if entries.len() < s.pages.limit {
-            entries.push(Route::Profile(i).named(
-                &format!("model-{i}"),
-                &format!("{name} · {source}"),
-                l,
-            ));
-        }
-    }
+    let query = s.pages.model.text.trim();
+    let input = rune::text_input(&s.pages.model, l.search_font())
+        .key("model")
+        .label(t.search_short)
+        .single_line()
+        .color(l.primary)
+        .placeholder(t.search_short, l.secondary)
+        .on_edit(|s: &mut State| {
+            s.pages.model_matches.take();
+            &mut s.pages.model
+        });
+    let mut body = col()
+        .w_full()
+        .gap(10.)
+        .child(l.search_field(input).key("model-field").w_full());
+    let models = catalog();
+    let matches =
+        (!query.is_empty()).then(|| s.pages.model_matches.get_or_init(|| matching_models(query)));
+    let count = matches.map_or(models.len(), Vec::len);
     if count == 0 {
         return body.child(note(t.empty, l));
     }
+    let entries = (0..count.min(s.pages.limit))
+        .map(|row| {
+            let i = matches.map_or(row, |ids| ids[row]);
+            let (name, source, _) = models[i];
+            Route::Profile(i).named(&format!("model-{i}"), &format!("{name} · {source}"), l)
+        })
+        .collect();
     body = body
-        .child(section(&format!("AutoEQ · {count}"), l))
-        .child(l.preference_group(entries, 16.));
+        .child(section(&format!("AutoEQ · {count}"), l).key("model-count"))
+        .child(l.preference_group(entries, 16.).key("model-results"));
     if count > s.pages.limit {
         body = body.child(
             action("more-models", t.browse, l).on_press(|s: &mut State| s.pages.limit += 30),

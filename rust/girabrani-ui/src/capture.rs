@@ -57,6 +57,17 @@ pub fn measure_dock() {
     }
 }
 
+fn report(name: &str, mut samples: Vec<u128>) {
+    samples.sort_unstable();
+    let at = |q: usize| samples[(samples.len() - 1) * q / 100] as f64 / 1e6;
+    println!(
+        "{name:<14} median {:8.3} ms   p95 {:8.3} ms   max {:8.3} ms",
+        at(50),
+        at(95),
+        at(100)
+    );
+}
+
 /// Search and motion cost over a large imported library: handlers, view, layout and
 /// scene for each frame. GPU work and presentation are not included.
 pub fn measure_library() {
@@ -109,16 +120,6 @@ pub fn measure_library() {
     for _ in 0..4 {
         rt.frame(dt);
     }
-    let report = |name: &str, mut samples: Vec<u128>| {
-        samples.sort_unstable();
-        let at = |q: usize| samples[(samples.len() - 1) * q / 100] as f64 / 1e6;
-        println!(
-            "{name:<14} median {:8.3} ms   p95 {:8.3} ms   max {:8.3} ms",
-            at(50),
-            at(95),
-            at(100)
-        );
-    };
     let time = |rt: &mut rune::Runtime<State>, change: &dyn Fn(&mut State)| {
         let start = Instant::now();
         rt.update(|s, _| change(s));
@@ -222,6 +223,96 @@ pub fn measure_library() {
         }
         report(name, frames.split_off(200));
     }
+}
+
+/// Exercise both Settings columns at a simulated 200 Hz. Timings cover event
+/// handling and frame construction on the UI thread, excluding the GPU.
+pub fn measure_settings() {
+    const DT: f64 = 1. / 200.;
+    let mut state = State {
+        catalog: Catalog::album(),
+        library_ready: true,
+        ..State::default()
+    };
+    state.settings.open = true;
+    let mut rt = rune::Runtime::new(state, view, (1280., 820.), rune::Env::default());
+    rt.core_mut().enable_motion_needs_cause();
+    rt.frame(DT);
+    for key in ["preferences-list", "preferences-index"] {
+        let (x, y) = rt.find(key).unwrap();
+        let mut times = Vec::new();
+        for i in 0..400 {
+            let at = Instant::now();
+            rt.wheel(x, y, if i % 80 < 40 { -4. } else { 4. });
+            rt.frame(DT);
+            times.push(at.elapsed().as_nanos());
+            if i == 39 {
+                assert!(rt.scroll_offset_f64(key).unwrap().1 > 0.);
+            }
+        }
+        report(key, times);
+    }
+    let mut taps = Vec::new();
+    let mut frames = Vec::new();
+    for key in [
+        "pane-sound",
+        "pane-library",
+        "pane-player",
+        "pane-appearance",
+    ]
+    .into_iter()
+    .cycle()
+    .take(32)
+    {
+        let (x, y) = rt.find(key).unwrap();
+        let at = Instant::now();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(DT);
+        taps.push(at.elapsed().as_nanos());
+        for _ in 0..38 {
+            let at = Instant::now();
+            rt.frame(DT);
+            frames.push(at.elapsed().as_nanos());
+        }
+    }
+    report("switch", taps);
+    report("transition", frames);
+    for (name, field, word) in [
+        ("settings filter", "settings-query", "autoeq"),
+        ("AutoEQ filter", "model", "sony wh"),
+    ] {
+        if field == "model" {
+            rt.update(|s, tx| s.show(super::pages::Route::AutoEq, tx));
+            for _ in 0..100 {
+                rt.frame(DT);
+            }
+        }
+        let (x, y) = rt.find(field).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(DT);
+        let mut search = Vec::new();
+        for _ in 0..6 {
+            for c in word.chars() {
+                let at = Instant::now();
+                rt.paste(c.to_string());
+                rt.frame(DT);
+                search.push(at.elapsed().as_nanos());
+            }
+            for _ in word.chars() {
+                let at = Instant::now();
+                rt.key(rune::KeyEvent {
+                    key: rune::Key::Backspace,
+                    mods: Default::default(),
+                });
+                rt.frame(DT);
+                search.push(at.elapsed().as_nanos());
+            }
+        }
+        report(name, search);
+    }
+    assert!(rt.panic_report().is_none());
 }
 
 /// Optional desktop measurement. Keep wall-clock samples separate from virtual time.
