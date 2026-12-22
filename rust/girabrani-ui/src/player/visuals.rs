@@ -223,10 +223,10 @@ pub(crate) fn preview_record(id: usize, side: f32, playing: bool) -> El {
 
 /// Black vinyl, before it has any artwork to take its color from.
 pub(crate) fn blank_record(side: f32) -> El {
-    let colors = [0x34363f, 0x9a9dab, 0x15161a];
-    let label = el().size(side * 0.35, side * 0.35);
     el().size(side, side)
-        .child(disc(colors, side, 1., 0., 0., None, label))
+        .radius(side * 0.5)
+        .shadow(side * 0.045, side * 0.09, Color::BLACK.alpha(0.55))
+        .pixels(art::record())
 }
 
 /// `played` is the fraction of the track under the needle, or `None` with the arm parked.
@@ -234,34 +234,22 @@ fn tonearm(side: f32, grow: f32, played: Option<f32>) -> El {
     const PARKED: f32 = -0.19;
     const OUTER: f32 = -0.04;
     const INNER: f32 = 0.42;
-    let width = side * 0.12;
-    let height = side * 0.62;
-    let [x, y] = [width * 0.5, side * 0.09];
-    let tip = y + side * 0.5;
-    let unit = side / 380.;
-    let metal = Color::srgb(0xe9ebef);
-    let shade = Color::srgb(0x8d929b);
-    let bar = |w: f32, top: f32, h: f32| [x - w * unit * 0.5, top, w * unit, h];
-    let shape = rune::Shape::new()
-        .rounded_rect(bar(16., y - 30. * unit, 24. * unit), 4. * unit, shade)
-        .rounded_rect(
-            bar(5., y - 10. * unit, tip - y - 12. * unit),
-            2.5 * unit,
-            metal,
-        )
-        .rounded_rect(bar(13., tip - 26. * unit, 28. * unit), 3. * unit, metal)
-        .rounded_rect(bar(13., tip - 6. * unit, 8. * unit), 3. * unit, shade)
-        .rounded_rect(bar(34., y - 17. * unit, 34. * unit), 17. * unit, shade)
-        .rounded_rect(bar(24., y - 12. * unit, 24. * unit), 12. * unit, metal)
-        .rounded_rect(bar(8., y - 4. * unit, 8. * unit), 4. * unit, shade);
+    use crate::look::welcome::{ARM_ORIGIN, arm_image, pivot_image};
+    let length = side * 0.5;
+    let base = length * 0.27;
+    let (x, y) = (side * 0.93, side * 0.07);
     let angle = played.map_or(PARKED, |at| OUTER + (INNER - OUTER) * at);
-    el().size(width, height)
-        .key("tonearm")
-        .absolute(side * 0.93 - x, side * 0.07 - y)
-        .shape(shape)
-        .origin(0.5, y / height)
-        .rotate(angle)
-        .rotate_motion(Curve::ease_in_out(0.7))
+    el().size(side, side)
+        .absolute(0., 0.)
+        .child(pivot_image(base).absolute(x - base * 0.5, y - base * 0.5))
+        .child(
+            arm_image(length)
+                .key("tonearm")
+                .absolute(x - length * 0.1, y - length * 0.17)
+                .origin(0.5, ARM_ORIGIN)
+                .rotate(angle)
+                .rotate_motion(rune::Spring::new(0.36, 0.08)),
+        )
         .opacity(grow * grow)
         .opacity_motion(rune::Spring::NONE)
         .inert()
@@ -328,19 +316,12 @@ fn disc(
         Some(spin) => sheen.live_conic_angle(spin.sheen.smooth_with(Curve::linear(0.25))),
         None => sheen,
     };
-    let mut grooves = face.child(sheen);
-    for i in 0..28 {
-        let r = radius * (0.40 + i as f32 * 0.020);
-        let ring = el()
-            .size(r * 2., r * 2.)
-            .absolute(radius - r, radius - r)
-            .radius(r)
-            .border(
-                0.65,
-                Color::WHITE.alpha(if i % 7 == 0 { 0.16 } else { 0.055 }),
-            );
-        grooves = grooves.child(ring);
-    }
+    let grooves = face.child(sheen).child(
+        el().absolute(0., 0.)
+            .size(side, side)
+            .pixels(art::record())
+            .opacity(0.82),
+    );
     // The mini-player's single picture becomes the printed label.
     let label = side * (1. - grow * 0.65);
     let artwork = artwork

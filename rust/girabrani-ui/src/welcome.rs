@@ -7,6 +7,9 @@ use super::{
 };
 use rune::{Align, Anim, Color, Curve, Cx, Easing, El, ScrollSpec, Transition, Tx, col, el, row};
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) mod music;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     Intro,
@@ -27,7 +30,7 @@ impl Frame {
     const MAX_WIDTH: f32 = 1400.;
 
     fn new(cx: &Cx<State>, l: Layout) -> Self {
-        let [top, right, bottom, left] = cx.safe_area();
+        let [top, right, bottom, left] = crate::safe_area(cx);
         let available = cx.window_width() - left - right;
         let height = cx.window_height() - top - bottom;
         let wide = available >= 860. * l.scale.max(1.) && height >= 520.;
@@ -80,6 +83,10 @@ fn rise(item: El, order: usize) -> El {
 }
 
 fn navigate(s: &mut State, tx: &mut Tx, step: Step) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        s.turntable = Default::default();
+    }
     s.welcome = Some(step);
     s.welcome_pull = 0.;
     tx.blur();
@@ -87,6 +94,10 @@ fn navigate(s: &mut State, tx: &mut Tx, step: Step) {
 }
 
 pub(super) fn finish(s: &mut State, tx: &mut Tx) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        s.turntable = Default::default();
+    }
     s.welcome = None;
     s.welcome_turn = None;
     s.welcome_pull = 0.;
@@ -740,7 +751,7 @@ pub(super) fn ready(
     t: &Strings,
     result: crate::pages::imports::Summary,
 ) -> El {
-    let [top, right, bottom, left] = cx.safe_area();
+    let [top, right, bottom, left] = crate::safe_area(cx);
     let f = Frame::new(cx, l);
     let [title, play, home, playlists] = t.import_ready;
     let crate::pages::imports::Summary {
@@ -990,7 +1001,7 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -
 const HEADER: f32 = 56.;
 
 pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
-    let top = cx.safe_area()[0];
+    let top = crate::safe_area(cx)[0];
     let f = Frame::new(cx, l);
     let bar = header(s, step, l, t, top, f).w(f.width).self_center();
     scene(step, s, cx, l, t, Some(bar))
@@ -1005,7 +1016,11 @@ pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings
 
 /// Artwork lights the whole window. The page scrolls over it when text is large.
 fn scene(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Option<El>) -> El {
-    let [top, right, bottom, left] = cx.safe_area();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if step == Step::Music && s.pages.current().is_none() {
+        return music::screen(s, cx, l, t, bar);
+    }
+    let [top, right, bottom, left] = crate::safe_area(cx);
     let f = Frame::new(cx, l);
     let opening = step == Step::Intro;
     s.welcome_still.set(cx.is_reduced_motion());

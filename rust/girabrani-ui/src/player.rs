@@ -1166,7 +1166,7 @@ pub(super) fn sheet(
     progress: f32,
 ) -> El {
     let layout = dock.layout;
-    let [top, right, bottom, left] = cx.safe_area();
+    let [top, right, bottom, left] = crate::safe_area(cx);
     let width = cx.window_width() - left - right;
     let viewport = cx.window_height() - top - bottom - 48.;
     let relaxed = viewport > 600. && layout.scale <= 1.3;

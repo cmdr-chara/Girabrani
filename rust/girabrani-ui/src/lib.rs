@@ -109,7 +109,7 @@ struct State {
     benchmark: bool,
     style: Style,
     settings: settings::Settings,
-    #[cfg(target_os = "android")]
+    #[cfg(not(target_os = "ios"))]
     bar_scheme: rune::ColorScheme,
     welcome: Option<welcome::Step>,
     /// When the wheel of sleeves turns on its own next.
@@ -118,6 +118,8 @@ struct State {
     welcome_still: std::cell::Cell<bool>,
     /// How far a finger has pulled the sleeves, the players or the tonearm.
     welcome_pull: f32,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    turntable: welcome::music::Preview,
     /// When the player opens after the needle lands on the first record.
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     needle: Option<f64>,
@@ -300,8 +302,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.metal_motion.provide(s, cx)
 }
 
+// Keep the window controls outside every page, including full-window sheets.
+fn safe_area(cx: &Cx<State>) -> [f32; 4] {
+    let mut insets = cx.safe_area();
+    insets[0] = insets[0].max(desktop::bar_height(cx));
+    insets
+}
+
 fn content(s: &State, cx: &mut Cx<State>) -> El {
-    let [top, right, bottom, left] = cx.safe_area();
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
     let tokens = s.style.themed(dark, s.settings.theme);
@@ -311,19 +319,6 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         _ => cx.locale().is_some_and(|tag| tag.starts_with("it")),
     };
     let strings = if italian { &strings::IT } else { &strings::EN };
-    if !s.library_ready && s.catalog.tracks().is_empty() {
-        return el()
-            .w_full()
-            .h_full()
-            .fill(Color::srgb(tokens.background))
-            .center()
-            .child(label(
-                strings.loading,
-                16. * scale,
-                500.,
-                Color::srgb(tokens.accent),
-            ));
-    }
     let layout = Layout {
         center_lyrics: s.settings.center_lyrics,
         lyric_style: s.settings.lyric_style,
@@ -346,6 +341,22 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         accent: Color::srgb(tokens.accent),
         height: 68.0 + 42.0 * (scale - 1.0),
     };
+    let body = if !s.library_ready && s.catalog.tracks().is_empty() {
+        el().w_full()
+            .h_full()
+            .fill(layout.background)
+            .center()
+            .child(label(strings.loading, 16. * scale, 500., layout.accent))
+    } else {
+        page(s, cx, layout, strings)
+    };
+    desktop::window(s, cx, layout, body)
+}
+
+fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings::Strings) -> El {
+    let [top, right, bottom, left] = safe_area(cx);
+    let scale = layout.scale;
+    let tokens = layout.tokens();
     if let Some(step) = s.welcome {
         return welcome::page(step, s, cx, layout, strings);
     }
@@ -919,12 +930,11 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     if desktop {
-        root = root.child(desktop::sidebar(s, dock_layout, strings).w(margin).pin(
-            Some(left),
-            Some(top),
-            None,
-            Some(bottom),
-        ));
+        root = root.child(
+            desktop::sidebar(s, dock_layout, strings, desktop::bar_height(cx) == 0.)
+                .w(margin)
+                .pin(Some(left), Some(top), None, Some(bottom)),
+        );
     }
     if show_queue {
         root = root.child(
@@ -1017,12 +1027,15 @@ fn album_scene(s: &mut State, style: Style) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
-    // Android's system bars otherwise follow the OS even when the app
-    // overrides its theme. The intro and immersive player have dark headers.
-    #[cfg(target_os = "android")]
+    // Keep caption buttons and Android's system icons legible when the app
+    // overrides the system theme.
+    #[cfg(not(target_os = "ios"))]
     {
         use rune::ColorScheme;
+        #[cfg(target_os = "android")]
         let immersive = s.player.open && s.pages.current().is_none() && s.player.dark_header.get();
+        #[cfg(not(target_os = "android"))]
+        let immersive = false;
         let scheme = if s.welcome == Some(welcome::Step::Intro) || immersive {
             ColorScheme::Dark
         } else {
@@ -1045,12 +1058,19 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     }
     let redraw =
         held::poll(s, now, tx) | look::metal::Motion::poll(s, now, tx) | welcome::turn(s, now, tx);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let redraw = s.turntable.poll(now, tx) | redraw;
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     let redraw = s.pages.import.poll(tx) | welcome::poll(s, now, tx) | redraw;
     redraw
 }
 
 pub fn start() {
+    let initial_size = if cfg!(any(target_os = "android", target_os = "ios")) {
+        (430., 840.)
+    } else {
+        (1280., 820.)
+    };
     #[cfg(feature = "capture")]
     let started = std::time::Instant::now();
     let spec = AppSpec::<State> {
@@ -1135,8 +1155,12 @@ pub fn start() {
                 s.player.open = true;
             }),
         ],
-        ..AppSpec::new("Girabrani", (430.0, 840.0), initial_state, view)
+        ..AppSpec::new("Girabrani", initial_size, initial_state, view)
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Err(error) = rune::set_app_icon(art::ICON_PNG) {
+        eprintln!("Girabrani: {error}");
+    }
     let app = App::new(spec)
         .on_frame_drawn(look::metal::Motion::observe_scroll)
         .effect_compositor(lens::Glass::default())
@@ -1144,6 +1168,8 @@ pub fn start() {
             full_size_content: false,
             ..rune::Chrome::DEFAULT
         });
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let app = app.titlebar(desktop::TITLEBAR);
     #[cfg(feature = "capture")]
     let app = capture::instrument(app, started);
     let handle = app.handle();

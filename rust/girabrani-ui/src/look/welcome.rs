@@ -146,6 +146,30 @@ pub(crate) fn crate_wheel(
     wheel
 }
 
+// The pivot is 17% of one arm length below its counterweight.
+pub(crate) const ARM_ORIGIN: f32 = 0.17 / 1.17;
+
+pub(crate) fn arm_image(length: f32) -> El {
+    el().size(length * 0.2, length * 1.17)
+        .child(
+            el().absolute(length * 0.085, length * 0.13)
+                .size(length * 0.03, length * 0.98)
+                .shadow(length * 0.03, length * 0.035, Color::BLACK.alpha(0.65)),
+        )
+        .child(
+            el().absolute(length * 0.025, -length * 0.0175)
+                .size(length * 0.15, length * 1.20)
+                .pixels(crate::art::tonearm()),
+        )
+}
+
+pub(crate) fn pivot_image(side: f32) -> El {
+    el().size(side, side)
+        .radius(side * 0.5)
+        .shadow(side * 0.09, side * 0.16, Color::BLACK.alpha(0.55))
+        .pixels(crate::art::pivot())
+}
+
 impl Layout {
     fn on_accent(self) -> Color {
         if self.dark {
@@ -199,68 +223,23 @@ impl Layout {
             Beat::new(2.7),
             Beat::new(4.4),
         ];
-        let [width, head] = [length * 0.2, length * 0.17];
-        let top = length * 0.17;
-        let tube = length * 0.022;
-        let arm = el()
-            .size(width, top + length)
-            .child(
-                el().size(length * 0.085, length * 0.11)
-                    .absolute((width - length * 0.085) * 0.5, 0.)
-                    .radius(length * 0.018)
-                    .gradient(Color::srgb(0x5b5d66), Color::srgb(0x24252b))
-                    .border(0.8, Color::WHITE.alpha(0.2)),
-            )
-            .child(
-                el().size(tube, length * 0.93)
-                    .absolute((width - tube) * 0.5, top * 0.4)
-                    .radius(tube * 0.5)
-                    .gradient(Color::srgb(0xf4f5f8), Color::srgb(0xa9acb8))
-                    .shadow(6., 10., Color::BLACK.alpha(0.4)),
-            )
-            .child(
-                el().size(length * 0.075, head)
-                    .absolute((width - length * 0.075) * 0.5, top + length - head)
-                    .radius(length * 0.016)
-                    .rotate(0.14)
-                    .gradient(Color::srgb(0x4a4c55), Color::srgb(0x17181c))
-                    .border(0.8, Color::WHITE.alpha(0.24))
-                    .shadow(6., 10., Color::BLACK.alpha(0.45))
-                    .child(
-                        el().size(length * 0.075, head * 0.13)
-                            .absolute(0., head * 0.7)
-                            .fill(self.accent),
-                    ),
-            );
+        let arm = arm_image(length);
         let arm = if idle {
             arm.sequence(Sequence::new(SWAY).repeating())
         } else {
             arm
         };
-        el().size(width, top + length)
-            .child(arm.origin(0.5, top / (top + length)))
-            .origin(0.5, top / (top + length))
+        arm.origin(0.5, ARM_ORIGIN)
             .rotate(angle)
             .rotate_motion(if held {
                 rune::Spring::NONE
             } else {
-                rune::Spring::new(0.6, 0.12)
+                rune::Spring::new(0.36, 0.08)
             })
     }
 
     pub fn tonearm_base(self, side: f32) -> El {
-        el().size(side, side)
-            .radius(side * 0.5)
-            .center()
-            .gradient(Color::srgb(0x44464f), Color::srgb(0x1b1c21))
-            .border_gradient(1., Color::WHITE.alpha(0.42), Color::WHITE.alpha(0.06))
-            .shadow(8., 18., Color::BLACK.alpha(0.42))
-            .child(
-                el().size(side * 0.52, side * 0.52)
-                    .radius(side * 0.26)
-                    .gradient(Color::srgb(0xd9dbe2), Color::srgb(0x83868f))
-                    .shadow(2., 5., Color::BLACK.alpha(0.4)),
-            )
+        pivot_image(side)
     }
 
     pub fn welcome_title(self, label: &str) -> El {
@@ -570,10 +549,10 @@ impl Layout {
     }
 
     pub fn blank_label(self, side: f32, count: Option<(usize, usize)>) -> El {
-        let label = el()
-            .size(side, side)
-            .center()
-            .gradient(self.accent.mix(Color::WHITE, 0.16), self.accent);
+        let label = el().size(side, side).center().gradient(
+            self.accent.mix(Color::WHITE, 0.06),
+            self.accent.mix(Color::BLACK, 0.12),
+        );
         let ink = self.on_accent();
         match count {
             Some((done, total)) => label.child(
@@ -586,7 +565,86 @@ impl Layout {
         }
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn desktop_source(
+        self,
+        name: &str,
+        hint: Option<&str>,
+        symbol: &'static Icon,
+        unit: f32,
+        tiled: bool,
+    ) -> El {
+        let accent = self.accent;
+        let ink = self.on_accent();
+        let radius = match self.style {
+            Style::Liquid => 20.,
+            Style::Material => 32.,
+            Style::Miuix => 16.,
+        } * unit;
+        let line = row()
+            .center_y()
+            .radius(radius)
+            .continuous_corners()
+            .focus_ring(2., 4., self.primary)
+            .cursor(rune::Cursor::Pointer)
+            .press_scale(0.978)
+            .press_scale_snap_reduced_motion(true);
+        let label = |text, size, weight, tint| {
+            Self::panel_text(
+                text,
+                self.home_font(TextStyle::new(size * unit, weight)),
+                tint,
+            )
+            .wrap_anywhere()
+        };
+        if let Some(hint) = hint {
+            let face = el()
+                .size(62. * unit, 62. * unit)
+                .radius(17. * unit)
+                .fill(ink.alpha(0.13))
+                .center()
+                .child(icon(symbol, 35. * unit).color(ink));
+            let words = col()
+                .min_w(0.)
+                .grow(1.)
+                .gap(3. * unit)
+                .child(label(name, 26., 660., ink))
+                .child(label(hint, 19., 460., ink));
+            return line
+                .w_full()
+                .min_h(98. * unit)
+                .px(17. * unit)
+                .py(12. * unit)
+                .gap(16. * unit)
+                .gradient(accent, accent.mix(Color::BLACK, 0.12))
+                .hover_fill(Color::WHITE.alpha(0.08))
+                .press_fill(ink.alpha(0.09))
+                .children((self.scale <= 1.35).then_some(face))
+                .child(words)
+                .children(
+                    (self.scale <= 1.35).then(|| icon(&library::CHEVRON, 22. * unit).color(ink)),
+                );
+        }
+        let line = if tiled {
+            line.w(0.).grow(1.)
+        } else {
+            line.w_full()
+        };
+        line.min_h(70. * unit)
+            .px(12. * unit)
+            .py(10. * unit)
+            .gap(17. * unit)
+            .center()
+            .border(1., self.primary.alpha(0.25))
+            .fill(self.primary.alpha(0.025))
+            .hover_fill(self.primary.alpha(0.07))
+            .press_fill(accent.alpha(0.15))
+            .child(icon(symbol, 31. * unit).color(accent))
+            .child(label(name, 21., 620., self.primary).min_w(0.))
+    }
+
     /// The first source leads with a full row. Tiles hold the two smaller choices.
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub fn welcome_source(
         self,
         name: &str,

@@ -32,6 +32,9 @@ rune = { workspace = true, features = ["macos-media"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 rune = { workspace = true, features = ["windows-media"] }
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(target_os = "ios")'.dependencies]
 # Rune's facade forwards macOS and Windows video, but not the iOS backend.
 rune-media-av = { workspace = true, features = ["ios-media"] }

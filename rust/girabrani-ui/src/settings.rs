@@ -1195,7 +1195,7 @@ pub(super) fn with_picker(
                 .label(t.close)
                 .on_press(close),
         );
-    let [top, _, bottom, _] = cx.safe_area();
+    let [top, _, bottom, _] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 48.).max(80.);
     let mut options = col()
         .key("choice-list")
@@ -1981,7 +1981,7 @@ pub(super) fn page(
     width: f32,
     reserved: f32,
 ) -> El {
-    let [top, _, bottom, left] = cx.safe_area();
+    let [top, _, bottom, left] = crate::safe_area(cx);
     let pane = s.settings.pane;
     let title = pane.map_or(t.settings, |p| p.title(t));
     let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
@@ -2031,7 +2031,7 @@ pub(super) fn desktop(
     [x, width]: [f32; 2],
     reserved: f32,
 ) -> El {
-    let [top, _, bottom, _] = cx.safe_area();
+    let [top, _, bottom, _] = crate::safe_area(cx);
     let back = |s: &mut State, tx: &mut Tx| {
         tx.blur();
         let p = &mut s.settings;

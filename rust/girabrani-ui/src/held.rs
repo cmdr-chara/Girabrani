@@ -474,7 +474,7 @@ pub(super) fn layer(
         return root;
     };
     let window = [cx.window_width(), cx.window_height()];
-    let [top, right, bottom, left] = cx.safe_area();
+    let [top, right, bottom, left] = crate::safe_area(cx);
     let reduced = cx.is_reduced_motion();
     let dock = DockLayout::new(cx, l, window[0], &s.settings);
     let width = (252. * l.scale).min(window[0] - 32.);
