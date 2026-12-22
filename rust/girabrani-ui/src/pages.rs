@@ -1401,4 +1401,32 @@ mod tests {
         assert!(rt.state.player.open && rt.state.pages.current().is_none());
         assert_eq!(rt.state.selected, 3);
     }
+
+    #[test]
+    fn the_player_menu_changes_the_player_view() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(430., 900., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.settings.player_view = crate::settings::PlayerView::Fullscreen;
+                s.sync_playback(1, Status::Paused, 4250);
+                s.player.expand();
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "player-actions");
+            tap(&mut rt, "player-view");
+            for _ in 0..60 {
+                rt.frame(0.016);
+            }
+            let (x, _) = rt.find("player-view-2").unwrap();
+            assert!(x < 400., "the current view is on screen");
+            tap(&mut rt, "player-view-1");
+            assert!(rt.state.settings.player_view == crate::settings::PlayerView::Vinyl);
+            assert!(rt.state.player.open && rt.state.pages.current().is_none());
+        }
+    }
 }

@@ -148,6 +148,12 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn choose_player_view(&mut self, tx: &mut Tx) {
+        self.picker = Some(Picker::PlayerView);
+        let current = format!("player-view-{}", self.player_view as usize);
+        tx.scroll_into_view_in("player-previews", current);
+    }
+
     pub(super) fn choose_order(&mut self) {
         self.picker = Some(Picker::Order);
     }
@@ -1008,7 +1014,10 @@ impl Picker {
         layout
             .preference(self.title(t), self.value(self.current(s), t), field, width)
             .key(self.key())
-            .on_press(move |s: &mut State| s.settings.picker = Some(self))
+            .on_press(move |s: &mut State, tx: &mut Tx| match self {
+                Self::PlayerView => s.settings.choose_player_view(tx),
+                _ => s.settings.picker = Some(self),
+            })
     }
     fn options(self, s: &State, layout: Layout, t: &Strings) -> impl Iterator<Item = (String, El)> {
         let (prefix, count) = match self {
@@ -1060,7 +1069,16 @@ impl Picker {
                 Self::Artist => Some(layout.artist_preview(s, ARTIST_PAGES[i])),
                 _ => None,
             };
-            let option = if matches!(self, Self::LyricStyle) {
+            let option = if matches!(self, Self::PlayerView)
+                && matches!(s.settings.picker, Some(Self::PlayerView))
+            {
+                let preview = layout.player_preview(
+                    s.cover_id(s.selected),
+                    PLAYER_VIEWS[i],
+                    s.settings.artwork,
+                );
+                layout.player_choice(&key, &title, preview, i == selected)
+            } else if matches!(self, Self::LyricStyle) {
                 layout.lettering_option(&key, &title, i, i == selected)
             } else if let Some(preview) = preview {
                 layout.visual_choice(&key, &title, preview, i == selected)
@@ -1169,9 +1187,22 @@ pub(super) fn with_picker(
                 .pb(8.),
         );
     }
-    for (_, item) in picker.options(s, layout, t) {
-        options = options.child(item);
-    }
+    let items = picker.options(s, layout, t).map(|(_, item)| item);
+    options = if matches!(picker, Picker::PlayerView) {
+        options.child(
+            row()
+                .key("player-previews")
+                .w_full()
+                .gap(6.)
+                .pb(8.)
+                .scroll_x()
+                .scroll_edge_fade(20.)
+                .scroll_mouse_drag(true)
+                .children(items),
+        )
+    } else {
+        options.children(items)
+    };
     if matches!(picker, Picker::Order) {
         options = options.child(reverse_sort(s, t, layout));
     }
