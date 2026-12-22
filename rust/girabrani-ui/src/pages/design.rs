@@ -177,6 +177,13 @@ pub(crate) fn page_heading<'a>(s: &'a State, name: &'a str) -> Heading<'a> {
         .heading(&motion::page_key(s.collection), name)
 }
 
+#[cfg(any(test, feature = "capture"))]
+pub(crate) fn center_page(s: &mut State, page: crate::library::Page) {
+    let id = motion::page_key(page);
+    s.pages.designs.center(id.clone());
+    s.pages.designs.items.entry(id).or_default().tint = Some(SWATCHES[8]);
+}
+
 /// The playing release's own lyrics font, or the one chosen for the app.
 pub(crate) fn lyric_font(s: &State) -> Option<rune::Family> {
     let designs = &s.pages.designs.items;
@@ -674,6 +681,37 @@ mod tests {
             tap(&mut rt, "reset-page");
             assert!(rt.state.pages.designs.items.is_empty());
             assert!(rt.panic_report().is_none());
+        }
+    }
+
+    #[test]
+    fn a_centered_artist_title_is_centered_on_every_wide_layout() {
+        use crate::settings::ArtistPage;
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            for artist_page in [
+                ArtistPage::Spotlight,
+                ArtistPage::Full,
+                ArtistPage::AlbumCover,
+            ] {
+                let mut rt = album_runtime(1280., 900., 1.);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.settings.artist_page = artist_page;
+                    s.query = rune::TextEdit::default();
+                    s.tab = crate::Tab::Library;
+                    s.collection = library::Page::Artist(s.catalog.artist(1));
+                    center_page(s, s.collection);
+                });
+                rt.frame(0.016);
+                let middle = |key| rt.find(key).unwrap().0;
+                let gap = middle("artist-title") - middle("artist-header");
+                assert!(gap.abs() < 1., "{gap}");
+                assert!(rt.panic_report().is_none());
+            }
         }
     }
 

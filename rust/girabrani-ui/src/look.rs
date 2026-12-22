@@ -34,14 +34,19 @@ impl Layout {
     }
 
     pub fn surface(self) -> Color {
-        match self.style {
+        self.tone(match self.style {
             Style::Material => Color::srgb(if self.dark { 0x192940 } else { 0xffffff }),
             _ => Color::srgb(self.style.tokens(self.dark).dock.surface),
-        }
+        })
     }
 
     pub fn container(self) -> Color {
-        Color::srgb(if self.dark { 0x30456e } else { 0xdbe3ff })
+        self.tone(Color::srgb(if self.dark { 0x30456e } else { 0xdbe3ff }))
+    }
+
+    /// On a page with its own color, surfaces are a shade of it.
+    fn tone(self, surface: Color) -> Color {
+        self.tint.map_or(surface, |tint| tint.mix(surface, 0.3))
     }
 
     pub fn page_font(self, nested: bool) -> TextStyle {

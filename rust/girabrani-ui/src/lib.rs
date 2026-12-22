@@ -392,7 +392,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         layout
     };
-    let tint = (spotlight.is_some() || mobile_album || album)
+    let artist = in_library && matches!(s.collection, library::Page::Artist(_));
+    let tint = (artist || mobile_album || album)
         .then(|| pages::design::page_tint(s))
         .flatten();
     let page_layout = tint.map_or(page_layout, |color| page_layout.tinted(color));
@@ -409,6 +410,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         Color::srgb(tokens.background)
     };
+    // Controls above the page need ink that reads on its chosen color.
+    let toolbar = if tint.is_some() { page_layout } else { layout };
     let margin = if desktop {
         (available * 0.22).min(310. * scale.max(1.))
     } else {
@@ -429,7 +432,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if count == 0 {
         return page
             .center()
-            .child(label(strings.loading, 18.0 * scale, 500.0, layout.primary));
+            .child(label(strings.loading, 18.0 * scale, 500.0, toolbar.primary));
     };
     let nested = in_library && s.collection != library::Page::Overview;
     let compact_toolbar = album || spotlight.is_some();
@@ -442,15 +445,15 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         home_layout.home_page_title(name)
     } else {
         text(name)
-            .font(layout.page_font(nested))
-            .color(layout.primary)
+            .font(toolbar.page_font(nested))
+            .color(toolbar.primary)
             .wrap_anywhere()
     };
     let width = cx.window_width() - left - right - 2.0 * margin;
     let switch = if desktop && !nested {
         el().inert()
     } else if !s.benchmark && !nested {
-        layout.settings_button(
+        toolbar.settings_button(
             el().key("settings")
                 .role("button")
                 .focusable(true)
@@ -466,14 +469,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .role("button")
             .label(format!("{}, {}", strings.switch, tokens.name))
             .focusable(true)
-            .fill(layout.accent.alpha(0.10))
+            .fill(toolbar.accent.alpha(0.10))
             .on_press(|s: &mut State| s.change_style(s.style.next()));
         if s.benchmark && width >= 370.0 * scale {
             switch
                 .px(14.0)
-                .child(label(tokens.name, 14.0 * scale, 600.0, layout.accent))
+                .child(label(tokens.name, 14.0 * scale, 600.0, toolbar.accent))
         } else {
-            layout.action(switch, &player::THEME)
+            toolbar.action(switch, &player::THEME)
         }
     };
     let stacked = width < 100.0 + 135.0 * scale || (nested && width < 420.0 * scale);
@@ -491,7 +494,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .growth(GrowthSpec::default())
             .virtual_rows(
                 count,
-                layout.height,
+                toolbar.height,
                 |s: &State, i| s.catalog.tracks()[i].key.as_str().into(),
                 move |s: &State, i| track_row(s, i, layout),
             )
@@ -544,14 +547,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             &total.to_string(),
             14.0 * scale,
             500.0,
-            layout.secondary,
+            toolbar.secondary,
         ));
     }
     let heading = if nested {
         row()
             .center_y()
             .gap(10.0)
-            .child(layout.back_button(strings).on_press(library::Page::back))
+            .child(toolbar.back_button(strings).on_press(library::Page::back))
             .child(heading.grow(1.0))
     } else {
         heading
@@ -589,9 +592,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         )
     } else if mobile_library && nested {
         (
-            layout.preferences_header(
+            toolbar.preferences_header(
                 name,
-                layout.back_button(strings).on_press(library::Page::back),
+                toolbar.back_button(strings).on_press(library::Page::back),
                 true,
             ),
             None,
@@ -627,14 +630,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .px(16.)
             .pb(8.)
             .center_y()
-            .child(layout.back_button(strings).on_press(library::Page::back))
+            .child(toolbar.back_button(strings).on_press(library::Page::back))
             .child(el().grow(1.))
             .child(switch);
         (actions, None)
     } else if compact_toolbar {
         (el().h(0.), Some(switch))
     } else if !s.benchmark && !nested && (searching || !stacked) {
-        layout.media_heading(heading, switch, name, searching)
+        toolbar.media_heading(heading, switch, name, searching)
     } else {
         (
             header
@@ -655,10 +658,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     {
         let mut tools = row().center_y().gap(6.0).w_full().px(16.0).pb(12.0);
         if compact_toolbar && !split_tools {
-            tools = tools.child(layout.back_button(strings).on_press(library::Page::back));
+            tools = tools.child(toolbar.back_button(strings).on_press(library::Page::back));
         }
         {
-            let field = rune::text_input(query, layout.search_font())
+            let field = rune::text_input(query, toolbar.search_font())
                 .key("search")
                 .label(if searching {
                     strings.search_short
@@ -666,14 +669,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                     strings.search
                 })
                 .single_line()
-                .color(layout.primary)
+                .color(toolbar.primary)
                 .placeholder(
                     if compact_toolbar || width < 160.0 + 216.0 * scale {
                         strings.search_short
                     } else {
                         strings.search
                     },
-                    layout.secondary,
+                    toolbar.secondary,
                 )
                 .on_edit(move |s: &mut State| {
                     if searching {
@@ -690,7 +693,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 tx.blur();
                 tx.scroll_to_instant("viewport", 0., 0.);
             });
-            let mut field = layout.search_field(field).grow(1.0).min_w(0.0);
+            let mut field = toolbar.search_field(field).grow(1.0).min_w(0.0);
             if searching && !query.text.is_empty() {
                 let clear = el()
                     .key("clear-search")
@@ -703,7 +706,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                         tx.scroll_to_instant("viewport", 0., 0.);
                         tx.focus("search", false);
                     });
-                field = layout.clearable_search(field, clear);
+                field = toolbar.clearable_search(field, clear);
             }
             tools = tools.child(field);
         }

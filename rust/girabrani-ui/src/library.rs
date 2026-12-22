@@ -1350,24 +1350,33 @@ pub(super) fn content(
                 } else {
                     ArtworkStyle::Square
                 };
-                col()
-                    .w_full()
-                    .child(cover(art))
-                    .child(actions.self_center())
-                    .child(
-                        link.w_full()
+                let heading = super::pages::design::page_heading(s, name);
+                let mut header = col().w_full().child(cover(art));
+                // The toolbar already shows a plain name.
+                if heading.is_custom() {
+                    let font = layout.home_font(TextStyle::new(34. * layout.scale, 730.));
+                    header = header.child(
+                        layout
+                            .masthead(&heading, font)
+                            .key("artist-title")
                             .px(12.)
-                            .min_h(48.)
-                            .gap(10.)
-                            .center_y()
-                            .child(
-                                layout
-                                    .preference_label(title, 18., 610., layout.primary)
-                                    .grow(1.)
-                                    .min_w(0.),
-                            )
-                            .child(icon(&CHEVRON, 16.).color(layout.secondary)),
-                    )
+                            .py(8.),
+                    );
+                }
+                header.child(actions.self_center()).child(
+                    link.w_full()
+                        .px(12.)
+                        .min_h(48.)
+                        .gap(10.)
+                        .center_y()
+                        .child(
+                            layout
+                                .preference_label(title, 18., 610., layout.primary)
+                                .grow(1.)
+                                .min_w(0.),
+                        )
+                        .child(icon(&CHEVRON, 16.).color(layout.secondary)),
+                )
             }
         };
         rows = rows.child(header.key("artist-header").child(

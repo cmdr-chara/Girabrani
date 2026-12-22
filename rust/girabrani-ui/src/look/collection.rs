@@ -15,6 +15,12 @@ pub struct Heading<'a> {
     pub centered: bool,
 }
 
+impl Heading<'_> {
+    pub fn is_custom(&self) -> bool {
+        self.font.is_some() || self.logo.is_some() || self.centered
+    }
+}
+
 pub(crate) const EDIT: Icon = Icon {
     name: "edit-artwork",
     view: 24.,
@@ -862,6 +868,7 @@ impl Layout {
         let cover = self
             .square_album_cover(id, t.covers, 192., video)
             .child(crate::pages::design::button(self, t).pin(None, Some(4.), Some(4.), None));
+        let centered = title.centered;
         let title = self.masthead(
             title,
             self.home_font(TextStyle::new(31. * self.scale, 700.)),
@@ -873,6 +880,7 @@ impl Layout {
             .child(title)
             .child(self.home_label(subtitle, 15., 510., self.secondary))
             .child(el().pt(12.).child(actions));
+        let details = if centered { details.center() } else { details };
         row()
             .w_full()
             .center_y()
@@ -907,6 +915,7 @@ impl Layout {
                 name,
                 self.home_font(TextStyle::new(size * self.scale, weight)),
             )
+            .key("artist-title")
         };
         let feature = match self.style {
             _ if compact => col()
@@ -925,13 +934,26 @@ impl Layout {
                 let bg = self.artist_background(credit);
                 let height = (width * 0.41).clamp(230., 300.);
                 let span = (width * 0.70).min(height * 1.7);
-                let fade = el().w_full().h_full().linear_gradient(
-                    std::f32::consts::FRAC_PI_2,
-                    [(0., bg), (0.18, bg.alpha(0.88)), (0.55, bg.alpha(0.))],
-                );
+                let fade = el().w_full().h_full();
+                let fade = if name.centered {
+                    fade.linear_gradient(
+                        std::f32::consts::FRAC_PI_2,
+                        [(0., bg), (0.3, bg.alpha(0.)), (0.7, bg.alpha(0.)), (1., bg)],
+                    )
+                } else {
+                    fade.linear_gradient(
+                        std::f32::consts::FRAC_PI_2,
+                        [(0., bg), (0.18, bg.alpha(0.88)), (0.55, bg.alpha(0.))],
+                    )
+                };
+                let left = if name.centered {
+                    (width - span) / 2.
+                } else {
+                    width - span - 10.
+                };
                 let portrait = el()
                     .size(span, height)
-                    .absolute(width - span - 10., 0.)
+                    .absolute(left, 0.)
                     .pixels_fit(portrait, rune::SurfaceFit::Fill)
                     .child(video)
                     .child(fade)
@@ -945,6 +967,19 @@ impl Layout {
                             .size(span, height * 0.45)
                             .gradient(bg.alpha(0.), bg),
                     );
+                if name.centered {
+                    return header.child(
+                        col()
+                            .w_full()
+                            .pt(height * 0.7)
+                            .px(18.)
+                            .gap(16.)
+                            .center()
+                            .child(portrait)
+                            .child(title(42., 730.))
+                            .child(actions),
+                    );
+                }
                 col()
                     .w_full()
                     .min_h(height)
@@ -974,7 +1009,18 @@ impl Layout {
                             .absolute(0., height * 0.48)
                             .gradient(bg.alpha(0.), bg),
                     );
-                col().w_full().pt(height - 16.).child(image).child(
+                let feature = col().w_full().pt(height - 16.).child(image);
+                if name.centered {
+                    return header.child(
+                        feature
+                            .px(10.)
+                            .gap(12.)
+                            .center()
+                            .child(title(34., 750.))
+                            .child(actions),
+                    );
+                }
+                feature.child(
                     row()
                         .w_full()
                         .px(10.)
@@ -997,12 +1043,25 @@ impl Layout {
                 } else {
                     photo.clip_rounded(side / 2.)
                 };
+                let photo = photo.pixels(portrait).child(video);
+                if name.centered {
+                    return header.child(
+                        col()
+                            .w_full()
+                            .px(8.)
+                            .gap(14.)
+                            .center()
+                            .child(photo)
+                            .child(title(32., 610.))
+                            .child(actions),
+                    );
+                }
                 row()
                     .w_full()
                     .px(8.)
                     .center_y()
                     .gap(18.)
-                    .child(photo.pixels(portrait).child(video))
+                    .child(photo)
                     .child(
                         col()
                             .min_w(0.)
