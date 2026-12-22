@@ -104,16 +104,27 @@ impl Layout {
     }
 
     pub fn home_sections(self, width: f32) -> El {
-        let gap = if self.wide_home(width) { 28. } else { 24. };
+        let gap = match self.style {
+            // HyperOS spaces its cards evenly instead of leaving air between sections.
+            Style::Miuix => 12.,
+            _ if self.wide_home(width) => 32.,
+            _ => 28.,
+        };
         col().w_full().px(6.).gap(gap)
     }
 
     pub fn shelf_side(self, width: f32) -> f32 {
         // Leave part of the next cover visible to signal horizontal scrolling.
         let available = (width - 32.).max(96.);
-        (available * 0.39 * self.scale)
+        // Pixel keeps covers large, HyperOS denser inside its cards.
+        let (share, most) = match self.style {
+            Style::Liquid => (0.42, 176.),
+            Style::Material => (0.45, 184.),
+            Style::Miuix => (0.34, 152.),
+        };
+        (available * share * self.scale)
             .min(available * 0.74)
-            .min(168. * self.scale)
+            .min(most * self.scale)
     }
 
     pub fn playlist_action(self, symbol: &'static Icon, label: &str) -> El {
@@ -184,8 +195,8 @@ impl Layout {
     pub fn home_title(self, name: &str) -> El {
         let (size, weight) = match self.style {
             Style::Liquid => (22., 700.),
-            Style::Material => (22., 530.),
-            Style::Miuix => (18., 670.),
+            Style::Material => (24., 600.),
+            Style::Miuix => (17., 620.),
         };
         self.home_label(name, size, weight, self.primary)
     }
@@ -301,133 +312,355 @@ impl Layout {
             )
     }
 
-    pub fn featured_track(
-        self,
-        name: &str,
-        artist: &str,
-        context: &str,
-        cover: usize,
-        width: f32,
-        action: &'static Icon,
-    ) -> El {
-        let compact = width < 304. * self.scale;
-        let tone = self.style.player_colors(art::palette(cover), self.dark);
-        let (radius, size, weight) = match self.style {
-            Style::Liquid => (24., 30., 740.),
-            Style::Material => (32., 26., 620.),
-            Style::Miuix => (20., 23., 600.),
-        };
-        let base = col()
-            .w_full()
-            .clip_rounded(radius)
-            .continuous_corners()
-            .press_scale(0.98)
-            .press_scale_snap_reduced_motion(true);
-        let ink = Color::srgb(tone.primary);
-        let surface = Color::srgb(tone.top);
-        let over_art = self.style == Style::Liquid && !compact;
-        let (primary, secondary, button) = if over_art {
-            (Color::WHITE, Color::WHITE.alpha(0.9), Color::BLACK)
-        } else {
-            (ink, Color::srgb(tone.secondary), surface)
-        };
-        let play = el()
-            .size(52., 52.)
-            .center()
-            .radius(if self.style == Style::Material {
-                18.
+    /// A soft twelve-sided cookie, from the Material 3 Expressive shape set. The card's
+    /// own color covers the corners, so the artwork needs no second texture.
+    fn cookie(self, art: El, side: f32, around: Color) -> El {
+        let mut path = rune::Path::new()
+            .move_to([-1., -1.])
+            .line_to([side + 1., -1.])
+            .line_to([side + 1., side + 1.])
+            .line_to([-1., side + 1.])
+            .close();
+        let steps = 180;
+        for i in 0..steps {
+            let turn = -(i as f32) / steps as f32 * std::f32::consts::TAU;
+            let r = side * (0.472 + 0.028 * (turn * 9.).cos());
+            let point = [side * 0.5 + r * turn.cos(), side * 0.5 + r * turn.sin()];
+            path = if i == 0 {
+                path.move_to(point)
             } else {
-                26.
-            })
-            .fill(primary)
-            .child(icon(action, 26.).color(button));
-        let title = self
-            .home_label(name, if compact { 20. } else { size }, weight, primary)
-            .max_lines(2);
-        let credit = self.home_label(artist, 16., 480., secondary).max_lines(2);
-        let tag = self.home_label(context, 14., 620., primary);
-        let art = el()
-            .pixels_fit(art::large(cover), rune::SurfaceFit::Fill)
-            .inert();
-        if self.style == Style::Miuix && !compact {
-            return base.fill(surface).padding(12.).child(
-                row()
-                    .w_full()
-                    .gap(12.)
-                    .center_y()
-                    .child(art.size(100., 100.).radius(12.))
-                    .child(
-                        col()
-                            .grow(1.)
-                            .min_w(0.)
-                            .gap(4.)
-                            .child(tag)
-                            .child(title)
-                            .child(credit),
-                    )
-                    .child(play),
-            );
+                path.line_to(point)
+            };
         }
-        let labels = col().min_w(0.).grow(1.).gap(2.).child(title).child(credit);
-        if compact {
-            let side = 64.;
-            let header = row()
-                .w_full()
-                .center_y()
-                .gap(12.)
-                .child(art.size(side, side).radius(12.))
-                .child(tag.min_w(0.).grow(1.));
-            let info = row().w_full().center_y().gap(12.).child(labels).child(play);
-            return base
-                .fill(surface)
-                .padding(16.)
-                .gap(12.)
-                .child(header)
-                .child(info);
-        }
-        let info = row().w_full().center_y().gap(16.).child(labels).child(play);
-        let height = ((width - 32.) * 0.62).clamp(196., 306.);
-        if over_art {
-            let scrim = el()
-                .absolute(0., 0.)
-                .w_full()
-                .h_full()
-                .linear_gradient(
-                    std::f32::consts::PI,
-                    [
-                        (0., Color::BLACK.alpha(0.74)),
-                        (0.16, Color::BLACK.alpha(0.57)),
-                        (0.36, Color::BLACK.alpha(0.05)),
-                        (0.58, Color::BLACK.alpha(0.52)),
-                        (0.78, Color::BLACK.alpha(0.70)),
-                        (1., Color::BLACK.alpha(0.88)),
-                    ],
-                )
-                .inert();
-            return base
-                .min_h(height)
-                .padding(20.)
-                .child(art.absolute(0., 0.).w_full().h_full())
-                .child(scrim)
-                .child(tag)
-                .child(el().grow(1.).min_h(48.))
-                .child(info);
-        }
-        base.fill(surface)
-            .child(art.w_full().h(height * 0.63).clip_rounded(24.))
+        art.size(side, side)
             .child(
-                col()
-                    .w_full()
-                    .px(20.)
-                    .py(16.)
-                    .gap(4.)
-                    .child(tag)
-                    .child(info),
+                el().size(side, side)
+                    .absolute(0., 0.)
+                    .shape(rune::Shape::new().fill_path_with(
+                        &path.close(),
+                        rune::FillRule::EvenOdd,
+                        around,
+                    )),
             )
     }
 
+    /// The song to go back to. Each style lays it out its own way: a tall sleeve that
+    /// melts into its caption, a cookie beside big type, or a framed widget.
+    pub fn featured_track(
+        self,
+        [name, artist, context]: [&str; 3],
+        cover: usize,
+        [width, height]: [f32; 2],
+        action: &'static Icon,
+        verb: &str,
+    ) -> El {
+        let compact = width < 260. * self.scale;
+        let tone = self.style.player_colors(art::palette(cover), self.dark);
+        let ink = Color::srgb(tone.primary);
+        let quiet = Color::srgb(tone.secondary);
+        let surface = Color::srgb(tone.top);
+        let art = el()
+            .pixels_fit(art::large(cover), rune::SurfaceFit::Fill)
+            .inert();
+        let base = col()
+            .w(width)
+            .min_h(height)
+            .press_scale(0.98)
+            .press_scale_snap_reduced_motion(true);
+        let play = |side: f32, radius: f32, fill: Color, tint: Color| {
+            el().size(side, side)
+                .radius(radius)
+                .center()
+                .fill(fill)
+                .child(icon(action, side * 0.46).color(tint))
+        };
+        let label = |size: f32, weight: f32, tint: Color| {
+            self.home_label(name, if compact { 20. } else { size }, weight, tint)
+                .max_lines(2)
+        };
+        match self.style {
+            Style::Liquid => {
+                let base_color = Color::srgb(tone.base);
+                base.clip_rounded(28.)
+                    .fill(base_color)
+                    .child(art.absolute(0., 0.).size(width, height * 0.82).mask_linear(
+                        std::f32::consts::PI,
+                        [(0., 1.), (0.58, 1.), (0.8, 0.5), (1., 0.)],
+                    ))
+                    .child(
+                        el().grow(1.)
+                            .min_h(height * if self.scale > 1.35 { 0.74 } else { 0.52 }),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .px(20.)
+                            .pb(20.)
+                            .gap(14.)
+                            .center_y()
+                            .child(
+                                col()
+                                    .grow(1.)
+                                    .min_w(0.)
+                                    .gap(2.)
+                                    .child(self.home_label(context, 14., 560., quiet))
+                                    .child(label(27., 740., ink))
+                                    .child(self.home_label(artist, 16., 440., quiet).truncate()),
+                            )
+                            .child(play(50., 25., ink, base_color)),
+                    )
+            }
+            Style::Material => {
+                // Narrow phones drop the glyph, so the label never reaches the artwork.
+                let narrow = width < 320. * self.scale;
+                let share = if narrow { 0.38 } else { 0.44 };
+                let side = (height - 40.).min(width * share).max(96.);
+                let words = col()
+                    .gap(4.)
+                    .child(self.home_label(context, 14., 600., quiet))
+                    .child(label(30., 640., ink))
+                    .child(self.home_label(artist, 16., 460., quiet).max_lines(1));
+                let button = row()
+                    .min_h(56.)
+                    .px(if narrow { 20. } else { 24. })
+                    .gap(10.)
+                    .center()
+                    .radius(28.)
+                    .fill(ink)
+                    .children((!narrow).then(|| icon(action, 24.).color(surface)))
+                    .child(self.home_label(verb, 16., 640., surface).max_lines(1));
+                let card = base.radius(36.).fill(surface).padding(20.).gap(16.);
+                if compact || self.scale > 1.35 {
+                    return card
+                        .child(self.cookie(art, side.min(140.), surface))
+                        .child(words)
+                        .child(button);
+                }
+                // Fixed columns, so a title that wraps makes the card taller.
+                let column = width - 56. - side;
+                card.center().child(
+                    row()
+                        .w_full()
+                        .gap(16.)
+                        .center_y()
+                        .child(
+                            col()
+                                .w(column)
+                                .gap(18.)
+                                .child(words.w(column))
+                                .child(row().w(column).child(button.max_w(column))),
+                        )
+                        .child(self.cookie(art, side, surface)),
+                )
+            }
+            Style::Miuix => {
+                let card = self.home_surface();
+                let side = width - 20.;
+                base.radius(20.)
+                    .continuous_corners()
+                    .fill(card)
+                    .padding(10.)
+                    .gap(10.)
+                    .child(
+                        el().child(
+                            art.size(side, (height - 86. * self.scale).clamp(84., side))
+                                .radius(14.),
+                        )
+                        .child(
+                            play(40., 20., Color::WHITE.alpha(0.94), Color::srgb(0x17181c)).pin(
+                                None,
+                                None,
+                                Some(8.),
+                                Some(8.),
+                            ),
+                        ),
+                    )
+                    .child(
+                        col()
+                            .px(4.)
+                            .pb(2.)
+                            .gap(1.)
+                            .child(label(17., 560., self.primary).max_lines(1))
+                            .child(
+                                self.home_label(artist, 14., 400., self.secondary)
+                                    .max_lines(1),
+                            ),
+                    )
+            }
+        }
+    }
+
+    /// A smaller sleeve beside the featured one, in the same Liquid Glass carousel.
+    pub fn listening_card(self, id: usize, [w, h]: [f32; 2], title: &str, credit: &str) -> El {
+        let tone = self.style.player_colors(art::palette(id), self.dark);
+        let base = Color::srgb(tone.base);
+        col()
+            .size(w, h)
+            .clip_rounded(28.)
+            .fill(base)
+            .role("button")
+            .focusable(true)
+            .label(format!("{title}, {credit}"))
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .child(
+                el().absolute(0., 0.)
+                    .size(w, h * 0.82)
+                    .pixels_fit(art::large(id), rune::SurfaceFit::Fill)
+                    .mask_linear(
+                        std::f32::consts::PI,
+                        [(0., 1.), (0.58, 1.), (0.8, 0.5), (1., 0.)],
+                    )
+                    .inert(),
+            )
+            .child(el().grow(1.))
+            .child(
+                col()
+                    .w_full()
+                    .px(16.)
+                    .pb(18.)
+                    .gap(2.)
+                    .child(
+                        self.home_label(title, 18., 690., Color::srgb(tone.primary))
+                            .max_lines(2),
+                    )
+                    .child(
+                        self.home_label(credit, 14., 440., Color::srgb(tone.secondary))
+                            .truncate(),
+                    ),
+            )
+    }
+
+    /// Pixel carousels open with a wide item and crop the ones that follow.
+    pub fn carousel_cover(self, id: usize, [w, h]: [f32; 2], title: &str, credit: &str) -> El {
+        let shade = rune::Color::BLACK;
+        el().size(w, h)
+            .clip_rounded(28.)
+            .role("button")
+            .focusable(true)
+            .label(format!("{title}, {credit}"))
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .child(
+                el().size(w, h)
+                    .absolute(0., 0.)
+                    .pixels_fit(art::large(id), rune::SurfaceFit::Fill)
+                    .inert(),
+            )
+            .child(
+                el().size(w, h)
+                    .absolute(0., 0.)
+                    .linear_gradient(
+                        std::f32::consts::PI,
+                        [
+                            (0.35, shade.alpha(0.)),
+                            (0.7, shade.alpha(0.5)),
+                            (1., shade.alpha(0.78)),
+                        ],
+                    )
+                    .inert(),
+            )
+            .child(
+                col()
+                    .size(w, h)
+                    .padding(14.)
+                    .gap(1.)
+                    .child(el().grow(1.))
+                    .child(self.home_label(title, 16., 620., Color::WHITE).max_lines(2))
+                    .child(
+                        self.home_label(credit, 13., 460., Color::WHITE.alpha(0.9))
+                            .truncate(),
+                    ),
+            )
+    }
+
+    /// HyperOS places shelves inside cards on a gray page. The others sit on the page.
+    pub fn shelf_card(self, shelf: El) -> El {
+        if self.style != Style::Miuix {
+            return shelf;
+        }
+        shelf
+            .padding(14.)
+            .radius(20.)
+            .continuous_corners()
+            .fill(self.home_surface())
+    }
+
+    /// One of the two small widgets beside the featured song on HyperOS.
+    pub fn home_widget(self, kind: &str, name: &str, image: &rune::Pixels, round: bool) -> El {
+        row()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .center_y()
+            .padding(12.)
+            .gap(12.)
+            .radius(20.)
+            .continuous_corners()
+            .fill(self.home_surface())
+            .hover_fill(self.primary.alpha(0.05))
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .child(
+                el().size(46., 46.)
+                    .radius(if round { 23. } else { 12. })
+                    .pixels(image),
+            )
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(1.)
+                    .child(self.home_label(name, 15., 540., self.primary).max_lines(2))
+                    .child(
+                        self.home_label(kind, 13., 400., self.secondary)
+                            .max_lines(1),
+                    ),
+            )
+    }
+
+    /// Recent songs beside the featured one, when a window has room for both.
+    pub fn quick_picks(self, title: &str, rows: Vec<El>) -> El {
+        let list = col().w_full().grow(1.).justify_between().children(rows);
+        let panel = col()
+            .h_full()
+            .gap(8.)
+            .child(self.home_title(title))
+            .child(list);
+        match self.style {
+            Style::Liquid => panel,
+            Style::Material => panel.padding(18.).radius(36.).fill(self.surface()),
+            Style::Miuix => panel
+                .padding(16.)
+                .radius(20.)
+                .continuous_corners()
+                .fill(self.home_surface()),
+        }
+    }
+
+    pub fn quick_pick(self, id: usize, title: &str, credit: &str) -> El {
+        let radius = match self.style {
+            Style::Liquid => 9.,
+            Style::Material => 16.,
+            Style::Miuix => 10.,
+        };
+        row()
+            .w_full()
+            .center_y()
+            .gap(12.)
+            .py(5.)
+            .radius(radius + 5.)
+            .role("button")
+            .focusable(true)
+            .label(format!("{title}, {credit}"))
+            .hover_fill(self.primary.alpha(0.06))
+            .press_fill(self.accent.alpha(0.14))
+            .child(el().size(52., 52.).radius(radius).pixels(art::large(id)))
+            .child(self.home_labels(title, credit))
+    }
+
     pub fn shortcuts(self, mut items: Vec<El>, width: f32) -> El {
-        if items.len() >= 5 && self.wide_home(width) {
+        if items.len() >= 3 && self.wide_home(width) {
             let mut grid = col().w_full().gap(12.);
             let mut tiles = items.into_iter();
             while tiles.len() > 0 {
@@ -480,7 +713,7 @@ impl Layout {
         }
     }
 
-    fn wide_home(self, width: f32) -> bool {
+    pub fn wide_home(self, width: f32) -> bool {
         width >= 600. * self.scale.max(1.)
     }
 

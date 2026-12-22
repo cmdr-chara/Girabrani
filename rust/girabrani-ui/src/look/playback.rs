@@ -37,11 +37,8 @@ impl Layout {
                     .child(el().size(36., 5.).radius(2.5).fill(self.primary.alpha(0.5)));
             }
             return button.child(
-                el().size(36., 36.)
+                self.cover_face(if self.glass { 40. } else { 36. })
                     .ml(2.)
-                    .center()
-                    .radius(18.)
-                    .fill(self.background.alpha(0.82))
                     .child(icon(down, 22.).color(self.primary)),
             );
         }

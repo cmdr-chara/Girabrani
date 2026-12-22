@@ -16,12 +16,12 @@ const NEXT: Icon = Icon {
     view: 24.0,
     body: r#"<path fill="currentColor" d="M17 4h3v16h-3zM4 4v16l12-8z"/>"#,
 };
-const SKIP_BACK: Icon = Icon {
+pub(super) const SKIP_BACK: Icon = Icon {
     name: "player-skip-back",
     view: 24.,
     body: r#"<path fill="currentColor" d="M21.5 5.5 12 12l9.5 6.5zM12 5.5 2.5 12l9.5 6.5z"/>"#,
 };
-const SKIP_FORWARD: Icon = Icon {
+pub(super) const SKIP_FORWARD: Icon = Icon {
     name: "player-skip-forward",
     view: 24.,
     body: r#"<path fill="currentColor" d="M2.5 5.5 12 12l-9.5 6.5zM12 5.5 21.5 12 12 18.5z"/>"#,

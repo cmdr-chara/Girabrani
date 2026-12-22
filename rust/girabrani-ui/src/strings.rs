@@ -1,12 +1,19 @@
 pub struct Strings {
+    pub welcome_heading: &'static str,
     pub welcome: &'static str,
+    pub browse_covers: &'static str,
     pub get_started: &'static str,
     pub skip: &'static str,
     pub continue_setup: &'static str,
-    pub style_hint: &'static str,
+    pub setup_step: &'static str,
+    pub style_descriptions: [&'static str; 3],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    pub source_hints: [&'static str; 4],
+    pub audio_files: &'static str,
     pub music_source: &'static str,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub music_source_hint: &'static str,
+    pub playlist_file: &'static str,
     pub choose_style: &'static str,
     pub show_welcome: &'static str,
     pub album_layout: [&'static str; 2],
@@ -129,7 +136,7 @@ pub struct Strings {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub import_status: [&'static str; 5],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    pub import_ready: [&'static str; 3],
+    pub import_ready: [&'static str; 4],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub choose_folder: &'static str,
     #[cfg(target_os = "android")]
@@ -188,7 +195,6 @@ pub struct Strings {
     pub output_choices: [&'static str; 3],
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub output_eq: &'static str,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub sample_rate: &'static str,
     pub visual: &'static str,
     pub peak: &'static str,
@@ -396,15 +402,35 @@ impl Strings {
 }
 
 pub const IT: Strings = Strings {
-    welcome: "La tua musica, anche offline.\nAlbum, playlist e testi a tempo.",
+    welcome_heading: "La tua\ndiscoteca.",
+    welcome: "Solo i tuoi album, anche offline.",
+    browse_covers: "Sfoglia le copertine",
     get_started: "Inizia",
     skip: "Salta",
     continue_setup: "Continua",
-    style_hint: "Scorri le copertine e prova i temi.",
-    music_source: "La tua musica",
+    setup_step: "Passaggio %1$d di 3",
+    style_descriptions: [
+        "Trasparenze e riflessi",
+        "Forme e colori decisi",
+        "Linee pulite e più spazio",
+    ],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    source_hints: [
+        if cfg!(target_os = "android") {
+            "Copia solo i file che non puoi collegare."
+        } else {
+            "Copia anche i brani delle sottocartelle."
+        },
+        "Salva i brani in Girabrani.",
+        "Seleziona uno o più brani.",
+        "Abbina un file M3U o M3U8 ai tuoi brani.",
+    ],
+    audio_files: "File audio",
+    music_source: "Aggiungi musica",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    music_source_hint: "Apri i brani dal computer, scegli una cartella o importa una playlist M3U.",
-    choose_style: "Il tuo stile",
+    music_source_hint: "I file restano dove sono, sul tuo computer.",
+    playlist_file: "Playlist M3U",
+    choose_style: "Scegli lo stile",
     show_welcome: "Rivedi il benvenuto",
     min_duration: "Durata minima",
     visible_songs: "Brani visibili",
@@ -529,7 +555,12 @@ pub const IT: Strings = Strings {
     #[cfg(target_os = "android")]
     copy_folder: "Copia cartella",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    import_ready: ["La tua musica è pronta", "Vai alla Home", "Vedi playlist"],
+    import_ready: [
+        "La tua musica è pronta",
+        "Avvia la musica",
+        "Vai alla Home",
+        "Vedi playlist",
+    ],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "Nessun file audio trovato. Prova un’altra cartella.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -635,7 +666,6 @@ pub const IT: Strings = Strings {
     treble: "Alti",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     output_eq: "Rune ricorda frequenza, EQ e preamplificatore per ogni uscita.",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     sample_rate: "Frequenza di campionamento",
     device: "Dispositivo di sistema",
     unavailable: "Servizio non collegato a questa versione di Girabrani.",
@@ -815,15 +845,35 @@ pub const IT: Strings = Strings {
 };
 
 pub const EN: Strings = Strings {
-    welcome: "Your music, even offline.\nAlbums, playlists and synced lyrics.",
+    welcome_heading: "Your record\ncollection.",
+    welcome: "All your albums, even offline.",
+    browse_covers: "Browse the album covers",
     get_started: "Get started",
     skip: "Skip",
     continue_setup: "Continue",
-    style_hint: "Swipe through covers and try each theme.",
-    music_source: "Your music",
+    setup_step: "Step %1$d of 3",
+    style_descriptions: [
+        "Glass and reflections",
+        "Bold shapes and colors",
+        "Clean lines and more space",
+    ],
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    source_hints: [
+        if cfg!(target_os = "android") {
+            "Only files that can’t be linked are copied."
+        } else {
+            "Copy songs from this folder and its subfolders."
+        },
+        "Save a copy of your music in Girabrani.",
+        "Select one or more songs.",
+        "Match an M3U or M3U8 file to your songs.",
+    ],
+    audio_files: "Audio files",
+    music_source: "Add music",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    music_source_hint: "Open songs from your computer, choose a folder or import an M3U playlist.",
-    choose_style: "Your style",
+    music_source_hint: "Your files stay where they are on this computer.",
+    playlist_file: "M3U playlist",
+    choose_style: "Choose your style",
     show_welcome: "Show welcome screen",
     min_duration: "Minimum duration",
     visible_songs: "Visible songs",
@@ -948,7 +998,12 @@ pub const EN: Strings = Strings {
     #[cfg(target_os = "android")]
     copy_folder: "Copy folder",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    import_ready: ["Your music is ready", "Go to Home", "View playlists"],
+    import_ready: [
+        "Your music is ready",
+        "Play the first song",
+        "Go to Home",
+        "View playlists",
+    ],
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     no_audio: "No audio files found. Try another folder.",
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -1050,7 +1105,6 @@ pub const EN: Strings = Strings {
     treble: "Treble",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     output_eq: "Rune remembers the sample rate, EQ and preamp for each output.",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     sample_rate: "Sample rate",
     device: "System device",
     unavailable: "Service unavailable in this version of Girabrani.",

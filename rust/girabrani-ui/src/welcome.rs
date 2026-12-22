@@ -1,4 +1,10 @@
-use super::{Layout, State, art, pages::Route, player, settings, strings::Strings};
+use super::{
+    Layout, State, art,
+    look::welcome::{self as design, Tone},
+    pages::Route,
+    player, settings,
+    strings::Strings,
+};
 use rune::{Align, Anim, Color, Curve, Cx, Easing, El, ScrollSpec, Transition, Tx, col, el, row};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,14 +14,82 @@ pub(super) enum Step {
     Music,
 }
 
+/// Wide windows put the words beside the artwork. Narrow ones stack them.
+#[derive(Clone, Copy)]
+struct Frame {
+    width: f32,
+    height: f32,
+    wide: bool,
+}
+
+impl Frame {
+    const MARGIN: f32 = 24.;
+    const MAX_WIDTH: f32 = 1400.;
+
+    fn new(cx: &Cx<State>, l: Layout) -> Self {
+        let [top, right, bottom, left] = cx.safe_area();
+        let available = cx.window_width() - left - right;
+        let height = cx.window_height() - top - bottom;
+        let wide = available >= 860. * l.scale.max(1.) && height >= 520.;
+        let width = if wide { available } else { available.max(208.) };
+        Self {
+            width,
+            height,
+            wide,
+        }
+    }
+
+    /// Words and controls stay this narrow when the artwork has more room.
+    fn column(self) -> f32 {
+        self.width.min(510.)
+    }
+
+    fn text_width(self) -> f32 {
+        if self.wide {
+            (self.width * 0.34).clamp(320., 420.)
+        } else {
+            self.column() - 2. * Self::MARGIN
+        }
+    }
+
+    fn art_width(self) -> f32 {
+        if self.wide {
+            self.width.min(Self::MAX_WIDTH) - self.text_width() - 160.
+        } else {
+            self.width
+        }
+    }
+
+    fn split(self, words: El, art: El) -> El {
+        row()
+            .w(self.width.min(Self::MAX_WIDTH))
+            .self_center()
+            .min_h(self.height)
+            .center_y()
+            .px(56.)
+            .gap(48.)
+            .child(words.w(self.text_width()))
+            .child(el().w(self.art_width()).center().child(art))
+    }
+}
+
+fn rise(item: El, order: usize) -> El {
+    item.transition(Transition::offset(0., 20.).combined(Transition::opacity()))
+        .transition_motion(Curve::tween(0.42, Easing::EASE_OUT), Anim::INSTANT)
+        .enter_delay(0.05 + order as f32 * 0.07)
+}
+
 fn navigate(s: &mut State, tx: &mut Tx, step: Step) {
     s.welcome = Some(step);
+    s.welcome_pull = 0.;
     tx.blur();
     tx.scroll_to_instant("welcome-scroll", 0., 0.);
 }
 
 pub(super) fn finish(s: &mut State, tx: &mut Tx) {
     s.welcome = None;
+    s.welcome_turn = None;
+    s.welcome_pull = 0.;
     s.welcome_track = None;
     tx.blur();
     s.save_settings();
@@ -34,45 +108,25 @@ fn back(s: &mut State, tx: &mut Tx) {
     }
 }
 
-fn center(l: Layout, value: &str, size: f32, weight: f32, ink: Color) -> El {
-    l.preference_label(value, size, weight, ink)
-        .w_full()
-        .align(Align::Center)
-}
-
-fn primary(key: &str, title: &str, l: Layout) -> El {
-    row()
+fn primary(key: &str, title: &str, l: Layout, tone: Tone) -> El {
+    l.welcome_action(title, tone)
         .key(key)
         .role("button")
         .label(title)
         .focusable(true)
-        .w_full()
-        .min_h(58.)
-        .px(14.)
-        .py(12.)
-        .center()
-        .radius(l.tokens().dock_radius)
-        .fill(l.accent)
-        .press_scale(0.98)
-        .press_scale_snap_reduced_motion(true)
-        .child(center(l, title, 17., 680., l.background))
 }
 
-fn progress(step: Step, l: Layout) -> El {
-    let mut dots = row().gap(6.).center().inert();
-    for page in [Step::Intro, Step::Style, Step::Music] {
-        let current = page == step;
-        dots = dots.child(
-            el().size(if current { 24. } else { 7. }, 7.)
-                .radius(4.)
-                .fill(if current {
-                    l.accent
-                } else {
-                    l.secondary.alpha(0.38)
-                }),
-        );
+fn progress(step: Step, l: Layout, t: &Strings) -> El {
+    let n = step as usize;
+    l.welcome_progress(n, 3)
+        .label(t.setup_step.replace("%1$d", &(n + 1).to_string()))
+}
+
+fn cover_count(s: &State) -> usize {
+    match s.catalog.tracks().len() {
+        0 => art::PREVIEW_COVERS,
+        n => n,
     }
-    dots
 }
 
 fn track(s: &State) -> usize {
@@ -81,111 +135,205 @@ fn track(s: &State) -> usize {
     } else {
         1
     };
-    s.welcome_track
-        .unwrap_or(initial)
-        .min(s.catalog.tracks().len() - 1)
+    s.welcome_track.unwrap_or(initial).min(cover_count(s) - 1)
 }
 
-// Layer fine, phase-shifted curves over the reflection at the foot of the sleeve.
-fn reflection(l: Layout, width: f32, height: f32) -> El {
-    use std::f32::consts::TAU;
-    let mut shape = rune::Shape::new();
-    for line in 0..16 {
-        let phase = line as f32 / 15.;
-        let mut path = rune::Path::new();
-        for sample in 0..=96 {
-            let x = sample as f32 / 96.;
-            let y = 0.5
-                + (TAU * (x + 0.21 * phase)).sin() * 0.24
-                + (TAU * (x * 1.5 - 0.24 * phase)).cos() * 0.14;
-            let point = [x * width, y * height];
-            path = if sample == 0 {
-                path.move_to(point)
-            } else {
-                path.line_to(point)
-            };
-        }
-        let color = l.primary.mix(l.accent, phase).alpha(0.18 + phase * 0.48);
-        shape = shape.stroke_path(&path, 1., rune::LineCap::Round, color);
+fn cover(s: &State, index: usize) -> &'static rune::Pixels {
+    if s.catalog.tracks().is_empty() {
+        art::welcome_cover(index)
+    } else {
+        art::large(s.cover_id(index))
     }
-    el().size(width, height).shape(shape).inert()
 }
 
-fn intro(s: &State, l: Layout, t: &Strings, width: f32, height: f32, top: f32) -> El {
-    let height_art = (height * 0.61 / l.scale.sqrt()).clamp(210., width * 1.45) + top;
-    let title = (56. * l.scale).min((width - 48.) / 5.35);
-    let wave = (height_art * 0.23).min(118.);
-    let art = el()
-        .size(width, height_art)
-        .pixels_fit(
-            if s.catalog.tracks().is_empty() {
-                art::vinyl()
-            } else {
-                art::large(s.cover_id(track(s)))
-            },
-            rune::SurfaceFit::Fill,
-        )
-        .child(el().absolute(0., 0.).w_full().h_full().linear_gradient(
-            std::f32::consts::PI,
-            [
-                (0., Color::BLACK.alpha(0.66)),
-                (0.16, Color::BLACK.alpha(0.54)),
-                (0.40, Color::BLACK.alpha(0.)),
-                (0.56, l.background.alpha(0.)),
-                (0.86, l.background.alpha(0.87)),
-                (1., l.background),
-            ],
+fn pulled(drag: &rune::Drag) -> f32 {
+    if drag.phase == rune::Phase::Up {
+        0.
+    } else {
+        drag.dx
+    }
+}
+
+fn swiped(drag: &rune::Drag) -> bool {
+    !drag.cancelled() && drag.dx.abs() > 36. && drag.dx.abs() > drag.dy.abs() * 1.25
+}
+
+fn roll(s: &mut State, tx: &mut Tx, delta: isize) {
+    tx.animated();
+    tx.haptic(rune::Haptic::Selection);
+    s.welcome_track = Some(adjacent(s, delta));
+}
+
+/// The wheel moves by itself until someone touches it.
+pub(super) fn turn(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.welcome != Some(Step::Intro) || s.welcome_still.get() {
+        s.welcome_turn = None;
+        return false;
+    }
+    let due = *s.welcome_turn.get_or_insert(now + 2.4);
+    if now < due {
+        tx.wake_at(due);
+        return false;
+    }
+    s.welcome_turn = Some(now + 2.4);
+    tx.wake_at(now + 2.4);
+    if s.welcome_pull != 0. {
+        return false;
+    }
+    tx.animated();
+    s.welcome_track = Some(adjacent(s, 1));
+    true
+}
+
+fn wheel(s: &State, f: Frame, height: f32, center: f32, side: f32) -> El {
+    let count = cover_count(s) as isize;
+    // Keys need distinct sleeves, so small libraries show fewer of them.
+    let reach = ((count - 1) / 2).min(3);
+    let mut covers = Vec::new();
+    for slot in (1..=reach).rev().flat_map(|n| [-n, n]).chain([0]) {
+        let index = adjacent(s, slot);
+        covers.push((slot, index, cover(s, index)));
+    }
+    let turn = (s.welcome_pull / (side * 0.62)).clamp(-1., 1.);
+    design::crate_wheel([f.art_width(), height], side, center, turn, covers)
+}
+
+/// Rolls under a finger, or with a tap above and below the front sleeve.
+fn wheel_controls(t: &Strings, center: f32, side: f32, height: f32) -> El {
+    let step = |key: &str, name: &str, delta: isize| {
+        el().key(key)
+            .w_full()
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.welcome_turn = Some(tx.clock() + 7.);
+                roll(s, tx, delta);
+            })
+    };
+    let above = (center - side * 0.5).max(24.);
+    col()
+        .key("welcome-wheel")
+        .w_full()
+        .h(height)
+        .label(t.browse_covers)
+        .touch_drag_axis(false)
+        .claims_drag_axis(false)
+        .on_drag(|s: &mut State, drag, tx| {
+            s.welcome_turn = Some(tx.clock() + 7.);
+            let up = drag.phase == rune::Phase::Up;
+            s.welcome_pull = if up { 0. } else { drag.dy };
+            if up {
+                tx.animated();
+                if !drag.cancelled() && drag.dy.abs() > 30. {
+                    roll(s, tx, if drag.dy < 0. { 1 } else { -1 });
+                }
+            }
+        })
+        .child(step("wheel-previous", t.previous, -1).h(above))
+        // No action here: a quick flick across the front sleeve must never count as a tap.
+        .child(el().w_full().h(side))
+        .child(step("wheel-next", t.next, 1).grow(1.).min_h(24.))
+}
+
+fn wheel_size(f: Frame, l: Layout) -> [f32; 3] {
+    if f.wide {
+        let side = (f.height * 0.5).min(f.art_width() * 0.62);
+        return [f.height, f.height * 0.5, side];
+    }
+    let words = f.column() * 0.33 + 30. * l.scale + 60. + 70.;
+    let height = (f.height - words).max(230.);
+    let side = (height * 0.53).min(f.column() * 0.78);
+    [height, height * 0.52, side]
+}
+
+fn intro(s: &State, l: Layout, t: &Strings, f: Frame) -> El {
+    let title = if f.wide {
+        (f.width * 0.066).clamp(56., 96.)
+    } else {
+        (f.column() * 0.165).min((f.column() - 48.) / 5.2)
+    };
+    let words = col()
+        .w_full()
+        .gap(12.)
+        .child(rise(
+            design::headline(t.welcome_heading, title, Color::WHITE),
+            0,
         ))
-        .child(reflection(l, width, wave).absolute(0., height_art - wave))
-        .inert();
-    let actions = col().w_full().px(24.).pb(14.).child(
-        primary("welcome-start", t.get_started, l)
+        .child(rise(
+            l.preference_label(
+                t.welcome,
+                if f.wide { 20. } else { 17. },
+                470.,
+                Color::WHITE.alpha(0.94),
+            ),
+            1,
+        ));
+    let start = rise(
+        primary("welcome-start", t.get_started, l, Tone::Cream)
             .on_press(|s: &mut State, tx: &mut Tx| navigate(s, tx, Step::Style)),
+        2,
     );
+    let [height, center, side] = wheel_size(f, l);
+    let stage = el()
+        .size(f.art_width(), height)
+        .child(wheel(s, f, height, center, side).absolute(0., 0.))
+        .child(wheel_controls(t, center, side, height));
+    if f.wide {
+        let words = col().child(words).child(el().h(34.)).child(start);
+        return f.split(words, stage);
+    }
     col()
         .w_full()
-        .min_h(height + top)
-        .child(art)
-        .child(center(l, "Girabrani", title / l.scale, 780., l.primary))
+        .min_h(f.height)
+        .pb(20.)
+        .child(stage)
+        .child(el().grow(1.).min_h(8.))
         .child(
             col()
-                .w_full()
-                .px(22.)
-                .mt(12.)
-                .child(center(l, t.welcome, 17., 460., l.secondary)),
+                .w(f.text_width())
+                .self_center()
+                .child(words)
+                .child(el().h(22.))
+                .child(start),
         )
-        .child(el().grow(1.).min_h(20.))
-        .child(actions)
 }
 
-fn header(s: &State, step: Step, mut l: Layout, t: &Strings, top: f32) -> El {
+fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> El {
     let intro = step == Step::Intro;
     let replay = s.pages.current() == Some(Route::About);
     let action = if replay { t.done } else { t.skip };
-    if intro {
-        l.primary = Color::WHITE;
-        l.secondary = Color::WHITE;
-        l.accent = Color::WHITE;
-    }
+    // On phones the header sits over artwork that can be any color.
+    let over = !f.wide && step == Step::Style;
+    let ink = if intro || over {
+        Color::WHITE
+    } else {
+        l.primary
+    };
+    // The back button takes a dark face there, so its white arrow stays visible.
+    let l = Layout {
+        primary: ink,
+        dark: l.dark || over,
+        ..l
+    };
     let back = if intro {
-        el().size(48., 48.)
+        design::wordmark(l.scale, f.width).ml(6.)
     } else {
         l.back_button(t).key("welcome-back").on_press(back)
     };
     let mut line = row()
         .w_full()
         .center_y()
-        .px(16.)
+        .px(if f.wide { 48. } else { 16. })
         .justify_between()
         .child(back)
-        .child(
+        .children((!intro).then(|| {
             el().absolute(0., 0.)
                 .w_full()
                 .h_full()
                 .center()
-                .inert()
-                .child(progress(step, l)),
-        );
+                .child(progress(step, l, t))
+        }));
     if step != Step::Music {
         line = line.child(
             row()
@@ -193,204 +341,389 @@ fn header(s: &State, step: Step, mut l: Layout, t: &Strings, top: f32) -> El {
                 .focusable(true)
                 .role("button")
                 .label(action)
+                .min_w(48.)
                 .min_h(48.)
                 .center()
                 .px(10.)
                 .radius(24.)
-                .press_fill(l.primary.alpha(0.12))
+                .press_fill(ink.alpha(0.12))
                 .on_press(finish)
-                .child(l.preference_label(action, 15., 620., l.primary)),
+                .child(l.preference_label(action, 15., 620., ink)),
         );
     }
     col().w_full().pt(top + 8.).child(line)
 }
 
 fn adjacent(s: &State, delta: isize) -> usize {
-    (track(s) as isize + delta).rem_euclid(s.catalog.tracks().len() as isize) as usize
+    (track(s) as isize + delta).rem_euclid(cover_count(s) as isize) as usize
 }
 
-fn preview(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
+fn artwork(s: &State, index: usize) -> girabrani_themes::Artwork {
     if s.catalog.tracks().is_empty() {
-        let side = (height * 0.26 / l.scale.sqrt()).min(width * 0.52);
-        return col()
-            .w_full()
-            .center()
-            .child(l.preview_sleeve(el().pixels(art::vinyl()), side));
+        art::welcome_palette(index)
+    } else {
+        art::palette(s.cover_id(index))
     }
-    let current = track(s);
-    let side = (height * 0.285 / l.scale).clamp(92., width * 0.59);
-    let mut gallery = el()
-        .size(width, side + 36.)
-        .clip_rounded(0.)
-        .key("welcome-gallery")
-        .on_drag(|s: &mut State, drag, tx| {
-            if drag.phase == rune::Phase::Up
-                && !drag.cancelled()
-                && drag.dx.abs() > 36.
-                && drag.dx.abs() > drag.dy.abs() * 1.25
-            {
-                tx.animated();
-                s.welcome_track = Some(adjacent(s, if drag.dx < 0. { 1 } else { -1 }));
-            }
-        });
-    let count = s.catalog.tracks().len();
-    for direction in [-1, 1, 0] {
-        let active = direction == 0;
-        if !active && count == 1 {
+}
+
+fn credits<'a>(s: &'a State, t: &'a Strings, index: usize) -> [&'a str; 2] {
+    match s.catalog.tracks().get(index) {
+        Some(track) => [&track.title, t.artist_name(s.catalog.artist(index))],
+        None => {
+            let (title, artist) = girabrani_library::ALBUM[index];
+            [title, artist]
+        }
+    }
+}
+
+/// On phones each player fills the stage. In a window they stand side by side.
+fn preview(s: &State, l: Layout, t: &Strings, f: Frame, room: f32) -> El {
+    let width = f.art_width();
+    let full = !f.wide;
+    let [w, h] = if full {
+        [width, room]
+    } else {
+        let w = (room * 0.64).min(width * 0.5);
+        [w, room.min(w * 1.62)]
+    };
+    let step = if full { w } else { w * 0.86 };
+    let count = cover_count(s);
+    let motion = if s.welcome_pull == 0. {
+        rune::Spring::new(0.46, 0.06)
+    } else {
+        rune::Spring::NONE
+    };
+    let pull = if count == 1 {
+        0.
+    } else {
+        (s.welcome_pull / step).clamp(-1., 1.)
+    };
+    let top = if full { 0. } else { 24. };
+    let mut players = el().size(width, h + top * 2.5).clip_rounded(0.).inert();
+    if !full {
+        players = players.mask_fade_x(0.12, 0.12);
+    }
+    let reach: &[isize] = if full {
+        &[-1, 1, 0]
+    } else {
+        &[-2, 2, -1, 1, 0]
+    };
+    // Far players first, so the one in front is painted last.
+    for &direction in reach {
+        if direction != 0 && count == 1 || direction.abs() == 2 && count < 5 {
             continue;
         }
         let index = adjacent(s, direction);
-        let sign = direction as f32;
-        let size = if active { side } else { side * 0.76 };
-        let offset = (width - size) * 0.5 + sign * (side * 0.5 + size * 0.5 + 12.);
-        let inset = (side - size) * 0.5 + 18.;
-        // The same sleeve moves between slots. With two tracks it also has a mirrored copy.
-        let key = if count == 2 && direction == 1 {
+        let place = direction as f32 + pull;
+        let away = if full { 0. } else { place.abs().min(2.) };
+        // The same player moves between slots. With two tracks it also has a mirrored copy.
+        let mirrored = count == 2 && direction == 1;
+        let key = if mirrored {
             "welcome-mirror".to_owned()
         } else {
             format!("welcome-cover-{index}")
         };
-        let cover = el().pixels(art::large(s.cover_id(index)));
-        let motion = rune::Spring::new(0.32, 0.);
-        gallery = gallery.child(
-            l.preview_sleeve(cover, size)
-                .key(key)
-                .absolute(offset, inset)
-                .rotate(sign * 0.08)
-                .opacity(if active { 1. } else { 0.57 })
-                .motion(motion)
-                .frame_motion(motion)
+        let card = l
+            .player_card(
+                (!mirrored).then_some((index, direction == 0)),
+                cover(s, index),
+                artwork(s, index),
+                credits(s, t, index),
+                [w, h],
+                full,
+            )
+            .key(key)
+            .absolute((width - w) * 0.5 + place * step, top)
+            .motion(motion)
+            .frame_motion(motion);
+        players = players.child(if full {
+            card.transition(Transition::none())
+        } else {
+            card.scale(1. - away * 0.09)
+                .scale_motion(motion)
+                .perspective(1100.)
+                .rotate_y(-place.clamp(-1., 1.) * 0.62)
+                .rotate_y_motion(motion)
+                .opacity(1. - away * 0.32)
                 .transition(Transition::opacity())
                 .transition_motion(Curve::tween(0.18, Easing::EASE_OUT), Anim::INSTANT)
-                .inert(),
-        );
+        });
     }
-    if count > 1 {
+    players
+}
+
+fn preview_controls(s: &State, t: &Strings, width: f32, height: f32) -> El {
+    let [title, artist] = credits(s, t, track(s));
+    let mut gallery = el()
+        .size(width, height)
+        .key("welcome-gallery")
+        .label(format!("{title}, {artist}"))
+        .touch_drag_axis(true)
+        .on_drag(|s: &mut State, drag, tx| {
+            s.welcome_pull = pulled(drag);
+            if drag.phase == rune::Phase::Up {
+                tx.animated();
+                if swiped(drag) {
+                    roll(s, tx, if drag.dx < 0. { 1 } else { -1 });
+                }
+            }
+        });
+    if cover_count(s) > 1 {
         for (direction, key, name) in [
             (-1, "welcome-previous", t.previous),
             (1, "welcome-forward", t.next),
         ] {
-            let index = adjacent(s, direction);
-            let edge = ((width - side) * 0.5 - 6.).max(44.);
+            let edge = (width * 0.24).max(44.);
             let x = if direction < 0 { 0. } else { width - edge };
+            let [title, _] = credits(s, t, adjacent(s, direction));
             gallery = gallery.child(
-                el().absolute(x, 18.)
-                    .size(edge, side)
+                el().absolute(x, 0.)
+                    .size(edge, height)
                     .key(key)
                     .role("button")
                     .focusable(true)
-                    .label(format!("{name}, {}", s.catalog.tracks()[index].title))
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        tx.animated();
-                        s.welcome_track = Some(index);
-                    }),
+                    .label(format!("{name}, {title}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| roll(s, tx, direction)),
             );
         }
     }
-    let info = col()
-        .w_full()
-        .px(24.)
-        .center()
-        .child(center(l, &s.catalog.tracks()[current].title, 19., 690., l.primary).max_lines(1))
-        .child(
-            center(
-                l,
-                t.artist_name(s.catalog.artist(current)),
-                14.,
-                470.,
-                l.secondary,
-            )
-            .mt(3.)
-            .max_lines(1),
-        );
-    col().w_full().center().child(gallery).child(info)
+    gallery
 }
 
-fn styles(s: &State, l: Layout, width: f32) -> El {
-    let stacked = width < 324. * l.scale;
-    let mut choices = if stacked { col() } else { row() }.w_full().gap(8.);
+fn compact_styles(l: Layout, f: Frame) -> bool {
+    !f.wide && f.text_width() >= 264. * l.scale
+}
+
+fn styles(l: Layout, t: &Strings, f: Frame) -> El {
+    let compact = compact_styles(l, f);
+    let beside = f.text_width() >= 316. * l.scale;
+    let mut choices = if compact {
+        l.welcome_tray()
+    } else {
+        col().w_full().gap(8.)
+    };
     for (index, style) in settings::STYLES.into_iter().enumerate() {
-        let selected = s.style == style;
-        let tokens = style.tokens(l.dark);
-        let name = tokens.name;
-        let label = l.preference_label(name, 14., 610., l.primary);
-        let badge = l.style_sample(style, selected);
-        let option = if stacked {
-            row()
-                .w_full()
-                .px(14.)
-                .center_y()
-                .gap(12.)
-                .child(badge)
-                .child(label.grow(1.).min_w(0.))
-        } else {
-            col()
-                .w((width - 16.) / 3.)
-                .center()
-                .gap(10.)
-                .child(badge)
-                .child(label.align(Align::Center))
-        };
+        let hint = t.style_descriptions[index];
+        let segment = compact.then_some(beside);
         choices = choices.child(
-            option
+            l.welcome_option(style, hint, segment)
                 .key(format!("welcome-style-{index}"))
                 .role("radio")
-                .label(name)
-                .checked(selected)
+                .label(format!("{}. {hint}", style.tokens(l.dark).name))
+                .checked(l.style == style)
                 .focusable(true)
-                .py(14.)
-                .radius(tokens.group_radius)
-                .fill(if selected {
-                    l.accent.alpha(0.12)
-                } else {
-                    l.surface()
-                })
-                .border(2., l.accent.alpha(if selected { 1. } else { 0. }))
-                .press_scale(0.97)
-                .press_scale_snap_reduced_motion(true)
                 .on_press(move |s: &mut State| s.style = style),
         );
     }
     choices
 }
 
-fn sleeves(s: &State, l: Layout, width: f32, height: f32) -> El {
-    if s.catalog.tracks().is_empty() {
-        let side = (height * 0.20 / l.scale.sqrt()).min(width * 0.42);
-        return col().center().w_full().child(
-            el().size(side, side)
-                .pixels(art::vinyl())
-                .radius(side * 0.24)
-                .shadow(6., 18., Color::BLACK.alpha(0.15)),
-        );
-    }
-    album_preview(s.cover_id(track(s)), l, width, height)
+/// Where the turntable stands. Both music screens share it, so it never jumps.
+struct Deck {
+    side: f32,
+    left: f32,
+    width: f32,
 }
 
-fn album_preview(id: usize, l: Layout, width: f32, height: f32) -> El {
-    let side = (height * 0.28 / l.scale.sqrt()).min(width * 0.64);
-    el().size(width, side * 1.15)
-        .inert()
+impl Deck {
+    fn new(f: Frame, room: f32) -> Self {
+        let width = f.art_width();
+        let side = (room * 0.86).min(width * if f.wide { 0.72 } else { 0.8 });
+        // The arm's base reaches 14% past the record. Both stay on screen.
+        let left = (width - side * 1.14) * 0.5;
+        Self { side, left, width }
+    }
+
+    fn base(&self) -> f32 {
+        self.side * 0.19
+    }
+
+    fn pivot(&self) -> [f32; 2] {
+        [self.left + self.side * 1.04, self.side * 0.13]
+    }
+
+    fn arm(&self) -> f32 {
+        self.side * 0.66
+    }
+
+    fn draw(
+        &self,
+        l: Layout,
+        sleeve: Option<El>,
+        record: El,
+        angle: f32,
+        held: bool,
+        idle: bool,
+    ) -> El {
+        let Self { side, left, width } = *self;
+        let [x, y] = self.pivot();
+        let [base, length] = [self.base(), self.arm()];
+        let depth = if sleeve.is_some() { 1.18 } else { 1.06 };
+        el().size(width, side * depth)
+            .child(
+                el().size(side, side)
+                    .absolute(left, side * 0.03)
+                    .key("welcome-platter")
+                    .inert()
+                    .child(record),
+            )
+            // The sleeve leans in front, clear of the label and the needle.
+            .children(sleeve.map(|sleeve| sleeve.absolute(left, side * 0.74).rotate(-0.07).inert()))
+            .child(
+                l.tonearm_base(base)
+                    .absolute(x - base * 0.5, y - base * 0.5)
+                    .inert(),
+            )
+            .child(
+                l.tonearm(length, angle, held, idle)
+                    .key("needle-arm")
+                    .absolute(x - length * 0.1, y - length * 0.17)
+                    .inert(),
+            )
+    }
+}
+
+/// An empty turntable while there is no music. Its ring and label count the files.
+fn waiting(s: &State, l: Layout, f: Frame, room: f32) -> El {
+    let deck = Deck::new(f, room);
+    let side = deck.side;
+    if !s.catalog.tracks().is_empty() {
+        let id = s.cover_id(track(s));
+        let record = player::preview_record(id, side, false);
+        let sleeve = sleeve(id, side * SLEEVE, l);
+        return deck.draw(l, Some(sleeve), record, NEEDLE_REST, false, false);
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    let count = s.pages.import.copied();
+    #[cfg(not(any(target_os = "ios", target_os = "android", feature = "capture")))]
+    let count: Option<(usize, usize)> = None;
+    let done = count.map(|(done, total)| done as f32 / total as f32);
+    let small = side * 0.35;
+    // On top, so the spindle hole never lands on the number.
+    let label = l
+        .blank_label(small, count)
+        .radius(small * 0.5)
+        .absolute((side - small) * 0.5, (side - small) * 0.5);
+    let record = el()
+        .size(side, side)
+        .child(l.platter_ring(side, done))
+        .child(player::blank_record(side).absolute(0., 0.))
+        .child(label);
+    deck.draw(l, None, record, NEEDLE_REST, false, false)
+}
+
+fn sleeve(id: usize, side: f32, l: Layout) -> El {
+    el().size(side, side)
+        .pixels(art::large(id))
+        .radius(l.tokens().cover_radius)
+        .border(1., Color::WHITE.alpha(0.14))
+        .shadow(14., 36., Color::BLACK.alpha(0.34))
+}
+
+const SLEEVE: f32 = 0.42;
+const NEEDLE_REST: f32 = -0.07;
+#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+const NEEDLE_PLAY: f32 = 0.31;
+
+/// Plays what was just imported. The player opens once the needle has landed.
+#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+fn drop_needle(s: &mut State, tx: &mut Tx, summary: crate::pages::imports::Summary) {
+    s.welcome_pull = 0.;
+    tx.animated();
+    if s.needle.is_some() {
+        return;
+    }
+    let tracks = if summary.added > 0 {
+        (summary.first..summary.first + summary.added).collect()
+    } else {
+        let start = s.pages.lists.len().saturating_sub(summary.lists);
+        s.pages
+            .lists
+            .get(start)
+            .map_or_else(|| vec![summary.first], |list| list.tracks.clone())
+    };
+    s.play_collection(tracks, false);
+    let due = tx.clock() + 1.25;
+    s.needle = Some(due);
+    tx.wake_at(due);
+    tx.haptic(rune::Haptic::Impact(rune::ImpactStrength::Medium));
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    match s.needle {
+        Some(due) if now >= due => {
+            open_import(s, tx, false);
+            s.player.expand();
+            true
+        }
+        Some(due) => {
+            tx.wake_at(due);
+            false
+        }
+        None => false,
+    }
+}
+
+/// The first imported album on a turntable. Drag or tap the arm to play it.
+#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+fn turntable(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    f: Frame,
+    room: f32,
+    summary: crate::pages::imports::Summary,
+) -> El {
+    let id = s.cover_id(summary.first);
+    let deck = Deck::new(f, room);
+    let side = deck.side;
+    let playing = s.needle.is_some();
+    let held = !playing && s.welcome_pull != 0.;
+    let angle = if playing {
+        NEEDLE_PLAY
+    } else {
+        (NEEDLE_REST - s.welcome_pull / deck.arm()).clamp(NEEDLE_REST, NEEDLE_PLAY)
+    };
+    let entrance = |item: El, delay: f32| {
+        item.transition(Transition::scale(0.8))
+            .transition_motion(rune::Spring::new(0.7, 0.18), Anim::INSTANT)
+            .enter_delay(delay)
+    };
+    let cover = entrance(sleeve(id, side * SLEEVE, l), 0.22).key("needle-sleeve");
+    let record = entrance(player::preview_record(id, side, playing), 0.05).key("welcome-record");
+    let [x, y] = deck.pivot();
+    let base = deck.base();
+    deck.draw(l, Some(cover), record, angle, held, !playing && !held)
         .child(
-            player::preview_record(id, side)
-                .key("welcome-record")
-                .absolute(width * 0.5 - side * 0.26, side * 0.05)
-                .transition(Transition::offset(-side * 0.42, 0.))
-                .transition_motion(Curve::tween(0.52, Easing::EASE_OUT), Anim::INSTANT),
-        )
-        .child(
-            el().size(side, side)
-                .absolute(width * 0.5 - side * 0.74, side * 0.05)
-                .pixels(art::large(id))
-                .radius(l.tokens().cover_radius)
-                .shadow(8., 18., Color::BLACK.alpha(0.23))
-                .rotate(-0.09),
+            el().key("needle")
+                .role("button")
+                .label(t.import_ready[1])
+                .focusable(true)
+                .absolute(x - side * 0.2, y - base * 0.5)
+                .size(side * 0.3, deck.arm() + base)
+                .touch_drag_axis(true)
+                .on_press(move |s: &mut State, tx: &mut Tx| drop_needle(s, tx, summary))
+                .on_drag(move |s: &mut State, drag, tx| {
+                    if s.needle.is_some() {
+                        return;
+                    }
+                    s.welcome_pull = pulled(drag);
+                    if drag.phase == rune::Phase::Up {
+                        tx.animated();
+                        if swiped(drag) && drag.dx < 0. {
+                            drop_needle(s, tx, summary);
+                        }
+                    }
+                }),
         )
 }
 
 #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
 fn open_import(s: &mut State, tx: &mut Tx, playlists: bool) {
     s.pages.import = crate::pages::imports::Progress::Idle;
+    s.needle = None;
+    s.welcome_pull = 0.;
     s.pages.clear();
     crate::Tab::Home.select(s, tx);
     if playlists {
@@ -405,23 +738,18 @@ pub(super) fn ready(
     cx: &Cx<State>,
     l: Layout,
     t: &Strings,
-    summary: crate::pages::imports::Summary,
+    result: crate::pages::imports::Summary,
 ) -> El {
     let [top, right, bottom, left] = cx.safe_area();
-    let width = (cx.window_width() - left - right).clamp(208., 510.);
-    let height = cx.window_height() - top - bottom;
-    let [title, home, playlists] = t.import_ready;
+    let f = Frame::new(cx, l);
+    let [title, play, home, playlists] = t.import_ready;
     let crate::pages::imports::Summary {
         first,
         added,
         lists,
         skipped,
-    } = summary;
+    } = result;
     let cover = s.cover_id(first);
-    let [vivid, _, dominant] = art::palette(cover).vinyl_colors().map(Color::srgb);
-    let tint = l
-        .background
-        .mix(dominant.mix(vivid, 0.56), if l.dark { 0.38 } else { 0.21 });
     let mut counts = Vec::new();
     if added > 0 {
         counts.push(format!("{added} {}", t.song_count[usize::from(added != 1)]));
@@ -430,46 +758,71 @@ pub(super) fn ready(
         let noun = if lists == 1 { t.playlist } else { t.playlists };
         counts.push(format!("{lists} {}", noun.to_lowercase()));
     }
+    let size = if f.wide {
+        60.
+    } else {
+        (38. * l.scale).min(f.column() * 0.108)
+    };
     let mut summary = col()
         .w_full()
-        .gap(10.)
-        .child(center(l, title, 32., 740., l.primary))
-        .child(center(l, &counts.join("  ·  "), 18., 530., l.secondary));
+        .gap(12.)
+        .child(rise(design::headline(title, size, l.primary), 1))
+        .child(rise(
+            l.preference_label(&counts.join("  ·  "), 18., 530., l.secondary),
+            2,
+        ));
     if skipped > 0 {
         let message = t.import_music[3].replace("%1$d", &skipped.to_string());
-        summary = summary.child(center(l, &message, 15., 450., l.secondary));
+        summary = summary.child(l.preference_label(&message, 15., 450., l.secondary));
     }
     let go_home = |s: &mut State, tx: &mut Tx| open_import(s, tx, false);
-    let mut actions = col()
+    let beside = f.text_width() >= 300. * l.scale;
+    let quiet = |key: &str, name: &str| {
+        let button = settings::button(key, name, l, Align::Center);
+        if beside {
+            button.w(0.).grow(1.)
+        } else {
+            button
+        }
+    };
+    let more = if beside { row() } else { col() }
         .w_full()
         .gap(6.)
-        .child(primary("import-home", home, l).on_press(go_home));
-    if lists > 0 {
-        actions = actions.child(
-            settings::button("import-lists", playlists, l, Align::Center)
-                .on_press(|s: &mut State, tx: &mut Tx| open_import(s, tx, true)),
-        );
-    }
-    let gap = || el().grow(1.).min_h(24.);
-    let content = col()
-        .w(width)
-        .self_center()
-        .min_h(height)
-        .px(24.)
-        .pb(20.)
-        .child(gap())
-        .child(album_preview(cover, l, width - 48., height))
-        .child(gap())
-        .child(summary)
-        .child(gap())
-        .child(actions);
+        .child(quiet("import-home", home).on_press(go_home))
+        .children((lists > 0).then(|| {
+            quiet("import-lists", playlists)
+                .on_press(|s: &mut State, tx: &mut Tx| open_import(s, tx, true))
+        }));
+    let actions = col()
+        .w_full()
+        .gap(6.)
+        .child(
+            primary("import-play", play, l, Tone::Ink)
+                .on_press(move |s: &mut State, tx: &mut Tx| drop_needle(s, tx, result)),
+        )
+        .child(more);
+    let actions = rise(actions, 3);
+    let content = if f.wide {
+        let words = col().child(summary).child(el().h(34.)).child(actions);
+        f.split(words, turntable(s, l, t, f, f.height * 0.8, result))
+    } else {
+        let room = stage_room(f, l);
+        col()
+            .w(f.width)
+            .self_center()
+            .min_h(f.height + bottom)
+            .child(el().h(STAGE_TOP))
+            .child(turntable(s, l, t, f, room, result))
+            .child(el().grow(1.).min_h(20.))
+            .child(l.welcome_sheet(bottom, f.text_width(), vec![summary, actions]))
+    };
     let sheet = col()
         .key("import-ready")
         .w_full()
         .h_full()
-        .gradient(tint, l.background)
+        .child(design::stage_paint(art::palette(cover), l.background, 0.34))
         .pt(top)
-        .pb(bottom)
+        .pb(if f.wide { bottom } else { 0. })
         .pl(left)
         .pr(right)
         .on_escape(go_home)
@@ -511,8 +864,8 @@ fn importing(_s: &State) -> bool {
 }
 
 #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-fn mobile_picker(s: &State, l: Layout, t: &Strings, _: f32) -> (&'static str, El) {
-    (t.import_music[1], crate::pages::imports::actions(s, l, t))
+fn mobile_picker(s: &State, l: Layout, t: &Strings, width: f32) -> (&'static str, El) {
+    ("", crate::pages::imports::actions(s, l, t, Some(width)))
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -526,7 +879,7 @@ fn music_picker(s: &State, l: Layout, t: &Strings, width: f32) -> (&'static str,
     }
     (
         t.music_source_hint,
-        crate::pages::music::actions(s, l, t, width),
+        crate::pages::music::actions(s, l, t, width, true),
     )
 }
 
@@ -541,130 +894,106 @@ fn source(s: &State, l: Layout, t: &Strings, picker: El) -> El {
     )
 }
 
-pub(super) fn empty(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
-    let [top, right, bottom, left] = cx.safe_area();
-    let width = (cx.window_width() - left - right).clamp(208., 510.);
-    let height = cx.window_height() - top - bottom;
-    col()
-        .w_full()
-        .h_full()
-        .fill(l.background)
-        .pt(top)
-        .pl(left)
-        .pr(right)
-        .pb(bottom)
-        .child(
-            col()
-                .key("welcome-scroll")
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(col().w(width).self_center().child(setup(
-                    Step::Music,
-                    s,
-                    l,
-                    t,
-                    width,
-                    height + 56.,
-                ))),
-        )
+/// Space above the turntable, level on both music screens.
+const STAGE_TOP: f32 = 62.;
+
+/// Android offers one more source, so its sheet is taller.
+const SHEET: f32 = if cfg!(target_os = "android") {
+    356.
+} else {
+    260.
+};
+
+fn stage_room(f: Frame, l: Layout) -> f32 {
+    (f.height - STAGE_TOP - SHEET * l.scale - 20.).max(f.height * 0.3)
 }
 
-fn setup(step: Step, s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
-    let inner = width - 48.;
-    let title = if step == Step::Style {
-        t.choose_style
-    } else {
-        t.music_source
-    };
-    let heading = center(
-        l,
-        title,
-        32f32.min(inner / (6.9 * l.scale)),
-        740.,
-        l.primary,
-    );
-    let body = |value| center(l, value, 16., 450., l.secondary).mt(8.);
-    let padding = || col().w_full().px(24.);
-    let gap = || el().grow(1.).min_h(16.);
-    let sheet = col().w_full().min_h(height - 56.).pb(20.).child(gap());
-    if step == Step::Style {
-        let mut header = padding().child(heading);
-        if s.catalog.tracks().len() > 1 {
-            header = header.child(body(t.style_hint));
-        }
-        sheet
-            .child(header)
-            .child(gap())
-            .child(preview(s, l, t, width, height))
-            .child(gap())
-            .child(padding().child(styles(s, l, inner)))
-            .child(gap())
-            .child(
-                padding().child(
-                    primary("welcome-next", t.continue_setup, l)
-                        .on_press(|s: &mut State, tx: &mut Tx| navigate(s, tx, Step::Music)),
-                ),
-            )
-    } else {
-        let (hint, picker) = music_picker(s, l, t, inner);
-        sheet
-            .px(24.)
-            .child(sleeves(s, l, inner, height))
-            .child(gap())
-            .child(heading)
-            .child(body(hint))
-            .child(gap())
-            .child(source(s, l, t, picker))
-    }
+pub(super) fn empty(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
+    scene(Step::Music, s, cx, l, t, None)
 }
+
+fn heading(title: &str, hint: &str, l: Layout) -> El {
+    col()
+        .w_full()
+        .gap(5.)
+        .child(l.welcome_title(title))
+        .children((!hint.is_empty()).then(|| l.preference_label(hint, 16., 450., l.secondary)))
+}
+
+fn style_height(l: Layout, f: Frame) -> f32 {
+    let choices = if compact_styles(l, f) {
+        84.
+    } else {
+        230. * l.scale
+    };
+    let sheet = 26. + 70. * l.scale + choices + 60. + 18. * 3.;
+    // The player always keeps part of the screen, and the sheet scrolls over it.
+    (f.height - sheet).max(f.height * 0.43)
+}
+
+fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -> El {
+    let style = step == Step::Style;
+    let (words, controls) = if style {
+        let hint = settings::STYLES
+            .iter()
+            .position(|style| *style == l.style)
+            .map_or("", |i| t.style_descriptions[i]);
+        (heading(t.choose_style, hint, l), styles(l, t, f))
+    } else {
+        let (hint, picker) = music_picker(s, l, t, f.text_width());
+        (heading(t.music_source, hint, l), source(s, l, t, picker))
+    };
+    let next = style.then(|| {
+        primary("welcome-next", t.continue_setup, l, Tone::Accent)
+            .on_press(|s: &mut State, tx: &mut Tx| navigate(s, tx, Step::Music))
+    });
+    if f.wide {
+        let room = (f.height - 96.).min(780.);
+        let width = f.art_width();
+        let art = if style {
+            el().w(width)
+                .child(preview(s, l, t, f, room).absolute(0., 0.))
+                .child(preview_controls(s, t, width, room + 48.))
+        } else {
+            waiting(s, l, f, room * 0.92)
+        };
+        let words = col()
+            .child(words)
+            .child(el().h(28.))
+            .child(controls)
+            .children(next.map(|next| el().w_full().pt(20.).child(next)));
+        return f.split(words, art).pb(40.);
+    }
+    let sheet = l.welcome_sheet(
+        bottom,
+        f.text_width(),
+        vec![words, controls].into_iter().chain(next).collect(),
+    );
+    let stage = if style {
+        // The players are painted behind the page, up to the top of the window.
+        preview_controls(s, t, f.width, style_height(l, f) - HEADER)
+    } else {
+        col()
+            .w_full()
+            .child(el().h(STAGE_TOP - HEADER))
+            .child(waiting(s, l, f, stage_room(f, l)))
+            .child(el().h(20.))
+    };
+    col()
+        .w_full()
+        .min_h(f.height - HEADER + bottom)
+        .child(stage)
+        .child(el().grow(1.))
+        .child(sheet)
+}
+
+const HEADER: f32 = 56.;
 
 pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
-    let [top, right, bottom, left] = cx.safe_area();
-    let width = (cx.window_width() - left - right).clamp(208., 510.);
-    let height = cx.window_height() - top - bottom;
-    let header = header(s, step, l, t, top);
-    let mut sheet = col().w(width).min_h(height + top).self_center();
-    sheet = if step == Step::Intro {
-        sheet
-            .child(intro(s, l, t, width, height, top))
-            .child(header.absolute(0., 0.))
-    } else {
-        sheet
-            .child(header)
-            .child(setup(step, s, l, t, width, height))
-    };
-    sheet = sheet.key(format!("welcome-step-{}", step as usize));
-    let background = if step == Step::Intro || s.catalog.tracks().is_empty() {
-        l.background
-    } else {
-        let [vivid, _, dominant] = art::palette(s.cover_id(track(s))).vinyl_colors();
-        l.background.mix(
-            Color::srgb(dominant)
-                .mix(Color::srgb(vivid), 0.48)
-                .mix(l.accent, 0.12),
-            if l.dark { 0.23 } else { 0.10 },
-        )
-    };
-    sheet = if cx.is_reduced_motion() {
-        sheet.mount_whole().transition(Transition::none())
-    } else {
-        sheet
-            .transition(Transition::offset(0., 14.).combined(Transition::opacity()))
-            .transition_motion(Curve::tween(0.2, Easing::EASE_OUT), Anim::INSTANT)
-    };
-    col()
-        .key("welcome")
-        .transition(Transition::none())
-        .w_full()
-        .h_full()
-        .pb(bottom)
-        .pl(left)
-        .pr(right)
-        .gradient(background, l.background)
+    let top = cx.safe_area()[0];
+    let f = Frame::new(cx, l);
+    let bar = header(s, step, l, t, top, f).w(f.width).self_center();
+    scene(step, s, cx, l, t, Some(bar))
         .on_escape(back)
         .on_back_gesture(|s: &mut State, event, tx| {
             if event == rune::BackGestureEvent::Committed {
@@ -672,6 +1001,74 @@ pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings
             }
             true
         })
+}
+
+/// Artwork lights the whole window. The page scrolls over it when text is large.
+fn scene(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Option<El>) -> El {
+    let [top, right, bottom, left] = cx.safe_area();
+    let f = Frame::new(cx, l);
+    let opening = step == Step::Intro;
+    s.welcome_still.set(cx.is_reduced_motion());
+    let body = if opening {
+        let f = Frame {
+            height: f.height - HEADER,
+            ..f
+        };
+        intro(s, l, t, f)
+    } else if f.wide {
+        let f = Frame {
+            height: f.height - HEADER,
+            ..f
+        };
+        setup(step, s, l, t, f, 0.)
+    } else {
+        setup(step, s, l, t, f, bottom)
+    };
+    let sheet = col()
+        .w(f.width)
+        .self_center()
+        .key(format!("welcome-step-{}", step as usize))
+        .child(body);
+    let base = if opening {
+        Color::srgb(0x08080d)
+    } else {
+        l.background
+    };
+    let mut backdrop = el()
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .inert()
+        .child(design::stage_paint(artwork(s, track(s)), base, 0.34));
+    if step == Step::Style && !f.wide {
+        let height = style_height(l, f) + top + 38.;
+        let x = left + (cx.window_width() - left - right - f.width) * 0.5;
+        backdrop = backdrop.child(
+            el().absolute(x, 0.)
+                .size(f.width, height)
+                .key("welcome-players")
+                .child(preview(s, l, t, f, height))
+                .child(
+                    el().absolute(0., 0.)
+                        .size(f.width, top + 110.)
+                        .gradient(Color::BLACK.alpha(0.5), Color::BLACK.alpha(0.)),
+                ),
+        );
+    }
+    let sheet = l.preferences_content(sheet, !opening, cx.is_reduced_motion());
+    let has_bar = bar.is_some();
+    col()
+        .key("welcome")
+        .transition(Transition::none())
+        .w_full()
+        .h_full()
+        .pt(if has_bar { 0. } else { top })
+        .pb(if opening || f.wide { bottom } else { 0. })
+        .pl(left)
+        .pr(right)
+        .child(backdrop)
+        .children(bar)
+        .children((!has_bar).then(|| el().h(HEADER)))
         .child(
             col()
                 .key("welcome-scroll")

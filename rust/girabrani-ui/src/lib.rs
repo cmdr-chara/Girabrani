@@ -112,6 +112,15 @@ struct State {
     #[cfg(target_os = "android")]
     bar_scheme: rune::ColorScheme,
     welcome: Option<welcome::Step>,
+    /// When the wheel of sleeves turns on its own next.
+    welcome_turn: Option<f64>,
+    /// The view reports Reduce Motion here, so the wheel waits for a tap instead.
+    welcome_still: std::cell::Cell<bool>,
+    /// How far a finger has pulled the sleeves, the players or the tonearm.
+    welcome_pull: f32,
+    /// When the player opens after the needle lands on the first record.
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    needle: Option<f64>,
     welcome_track: Option<usize>,
     selected: usize,
     output: Option<Output>,
@@ -156,6 +165,8 @@ struct Layout {
     style: Style,
     background: Color,
     player_glass: bool,
+    /// Buttons over artwork are glass.
+    glass: bool,
     metal: bool,
     dark: bool,
     scale: f32,
@@ -323,6 +334,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
+        glass: s.style == Style::Liquid
+            && !s.settings.metal
+            && tokens.blur * s.settings.blur_scale() > 0.
+            && navigation::translucent(cx, &s.settings),
         metal: s.settings.metal && s.style.offers_finish(),
         dark,
         scale,
@@ -361,6 +376,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let in_library = !s.benchmark && s.tab == Tab::Library;
     let available = cx.window_width() - left - right;
     let desktop = !s.benchmark && available >= 1080. * scale.max(1.);
+    let preferences = desktop && s.settings.open;
     let album_artist = in_library && matches!(s.collection, library::Page::AlbumArtist(_));
     let album = in_library && (s.collection == library::Page::Album || album_artist);
     // Keep a desktop album filter editable if the window narrows with a query.
@@ -396,7 +412,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         layout
     };
     let artist = in_library && matches!(s.collection, library::Page::Artist(_));
-    // Settings cover the page but keep the sidebar and queue in view.
+    // Keep an artist's or album's custom color out of Settings.
     let tint = (!s.settings.open && (artist || mobile_album || album))
         .then(|| pages::design::page_tint(s))
         .flatten();
@@ -421,13 +437,21 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         ((cx.window_width() - 760.0) / 2.0).max(0.0)
     };
+    // Keep the queue beside Settings when the center can fit both the index
+    // and the detail pane. In a narrower window lend Settings that column.
+    let show_queue = desktop && (!preferences || available - 2. * margin >= 700. * scale.max(1.));
+    let trailing = if preferences && !show_queue {
+        24.
+    } else {
+        margin
+    };
     let mut page = col()
         .w_full()
         .h_full()
         .pt(if mobile_album { 0. } else { top + 12.0 })
         .pb(bottom + 12.0)
         .pl(left + margin)
-        .pr(right + margin)
+        .pr(right + trailing)
         .fill(background);
     if desktop && album && !mobile_album {
         page = page_layout.album_wash(page, s.album_cover());
@@ -453,7 +477,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .color(toolbar.primary)
             .wrap_anywhere()
     };
-    let width = cx.window_width() - left - right - 2.0 * margin;
+    let width = cx.window_width() - left - right - margin - trailing;
     let switch = if desktop && !nested {
         el().inert()
     } else if !s.benchmark && !nested {
@@ -741,7 +765,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if s.benchmark {
         return page.child(viewport.child(list));
     }
-    s.schedule_progress(cx, desktop && s.desktop_lyrics && !s.player.open);
+    s.schedule_progress(cx, show_queue && s.desktop_lyrics && !s.player.open);
     let browser = s
         .pages
         .current()
@@ -836,10 +860,11 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .mount_whole()
         .transition(rune::Transition::none())
         .pb(bottom + inset);
+    let page = page.child(viewport.child(list));
     let mut root = el()
         .w_full()
         .h_full()
-        .child(page.child(viewport.child(list)));
+        .child(if preferences { page.inert() } else { page });
     if let Some(driver) = s.player.frame_driver(progress) {
         root = root.child(driver);
     }
@@ -881,20 +906,19 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             ));
         }
     }
-    let frame = |root: El| {
-        if !desktop {
-            return root;
-        }
-        root.child(desktop::sidebar(s, page_layout, strings).w(margin).pin(
+    if desktop {
+        root = root.child(desktop::sidebar(s, dock_layout, strings).w(margin).pin(
             Some(left),
             Some(top),
             None,
             Some(bottom),
-        ))
-        .child(
+        ));
+    }
+    if show_queue {
+        root = root.child(
             desktop::panel(
                 s,
-                page_layout,
+                dock_layout,
                 strings,
                 margin,
                 cx.window_height() - top - bottom,
@@ -903,10 +927,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             )
             .w(margin)
             .pin(None, Some(top), Some(right), Some(bottom)),
-        )
-    };
-    if !s.settings.open {
-        root = frame(root);
+        );
     }
     if let Some(route) = browser {
         let panel = pages::page(
@@ -920,9 +941,19 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(bar);
         root = root.child(panel);
+    } else if preferences {
+        let area = [
+            left + margin,
+            if show_queue {
+                width
+            } else {
+                available - margin
+            },
+        ];
+        let prefs = settings::desktop(s, cx, layout, strings, area, reserved);
+        root = root.child(prefs).child(bar);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, margin, reserved).child(bar);
-        let prefs = frame(prefs);
+        let prefs = settings::page(s, cx, layout, strings, width, reserved).child(bar);
         root = root.child(prefs);
     } else {
         root = root.child(bar);
@@ -998,9 +1029,10 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = held::poll(s, now, tx) | look::metal::Motion::poll(s, now, tx);
+    let redraw =
+        held::poll(s, now, tx) | look::metal::Motion::poll(s, now, tx) | welcome::turn(s, now, tx);
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    let redraw = s.pages.import.poll(tx) || redraw;
+    let redraw = s.pages.import.poll(tx) | welcome::poll(s, now, tx) | redraw;
     redraw
 }
 
@@ -1587,6 +1619,27 @@ mod tests {
     }
 
     #[test]
+    fn liquid_dock_respects_glass_density_and_keeps_stacked_controls_readable() {
+        let mut rt = album_runtime(390., 800., 1.);
+        let surface = |rt: &rune::Runtime<State>| {
+            rt.effect_slots()
+                .find(|slot| slot.mark == lens::SURFACE)
+                .map(|slot| (slot.data[2], slot.data[3]))
+        };
+        rt.frame(0.016);
+        assert_eq!(surface(&rt), Some((0., 1.)));
+        rt.update(|s, _| s.settings.glass = Some(0));
+        rt.frame(0.016);
+        assert_eq!(surface(&rt), Some((0., 0.4)));
+        rt.set_viewport((320., 800.), 1.);
+        rt.frame(0.016);
+        assert_eq!(surface(&rt), Some((1., 1.)));
+        rt.update(|s, _| s.settings.glass = Some(100));
+        rt.frame(0.016);
+        assert_eq!(surface(&rt), None);
+    }
+
+    #[test]
     fn dock_lens_tracks_the_drag_and_respects_accessibility() {
         use rune::TouchPhase;
         let mut rt = album_runtime(360., 800., 1.);
@@ -1814,6 +1867,116 @@ mod tests {
         rt.frame(0.016);
         assert_eq!(rt.state.pages.current(), Some(pages::Route::OpenMusic));
         assert!(!rt.state.player.open);
+    }
+
+    #[test]
+    fn welcome_artwork_wraps_without_adding_songs_or_changing_playback() {
+        let mut rt = album_runtime(393., 852., 1.);
+        rt.update(|s, _| {
+            s.catalog = Catalog::default();
+            s.library_ready = true;
+            s.welcome = Some(welcome::Step::Intro);
+        });
+        rt.frame(0.016);
+        // Turning the wheel picks the sleeve that the next screens show.
+        tap(&mut rt, "wheel-next");
+        assert_eq!(rt.state.welcome_track, Some(2));
+        let (x, y) = rt.find("welcome-wheel").unwrap();
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.);
+        rt.touch(1, rune::TouchPhase::Moved, x, y + 90., 0.12);
+        rt.touch(1, rune::TouchPhase::Ended, x, y + 90., 0.18);
+        rt.frame(0.016);
+        assert_eq!(rt.state.welcome_track, Some(1));
+        assert_eq!(rt.state.welcome_pull, 0.);
+        // A busy phone can deliver a flick without any moves in between. It still
+        // rolls the wheel, and never counts as a tap.
+        for (id, dy, track) in [(2, -60., 2), (3, 60., 1)] {
+            let at = f64::from(id as u32);
+            rt.touch(id, rune::TouchPhase::Started, x, y, at);
+            rt.touch(id, rune::TouchPhase::Ended, x, y + dy, at + 0.1);
+            rt.frame(0.016);
+            assert!(rt.state.welcome == Some(welcome::Step::Intro));
+            assert_eq!(rt.state.welcome_track, Some(track));
+        }
+        tap(&mut rt, "welcome-start");
+        for (index, style) in settings::STYLES.into_iter().enumerate() {
+            tap(&mut rt, &format!("welcome-style-{index}"));
+            assert!(rt.state.style == style);
+            tap(&mut rt, "welcome-forward");
+            assert_eq!(
+                rt.state.welcome_track,
+                Some((index + 2) % art::PREVIEW_COVERS)
+            );
+        }
+        for _ in settings::STYLES.len()..art::PREVIEW_COVERS {
+            tap(&mut rt, "welcome-forward");
+        }
+        tap(&mut rt, "welcome-previous");
+        assert_eq!(rt.state.welcome_track, Some(0));
+        tap(&mut rt, "welcome-next");
+        assert!(rt.find("welcome-platter").is_some());
+        tap(&mut rt, "welcome-back");
+        assert_eq!(rt.state.welcome_track, Some(0));
+        tap(&mut rt, "welcome-previous");
+        assert_eq!(rt.state.welcome_track, Some(art::PREVIEW_COVERS - 1));
+        tap(&mut rt, "welcome-skip");
+        assert!(rt.state.welcome_track.is_none());
+        assert!(rt.state.catalog.tracks().is_empty());
+        assert!(rt.state.queue.is_empty());
+        assert!(!rt.state.player.open);
+    }
+
+    #[test]
+    fn welcome_actions_remain_reachable_with_large_text() {
+        let mut rt = album_runtime(320., 640., 2.);
+        rt.update(|s, _| {
+            s.catalog = Catalog::default();
+            s.library_ready = true;
+            s.settings.language = 1;
+            s.welcome = Some(welcome::Step::Intro);
+        });
+        rt.frame(0.016);
+        for key in ["welcome-start", "welcome-next"] {
+            rt.update(|_, tx| tx.scroll_to_instant("welcome-scroll", 0., 5000.));
+            rt.frame(0.016);
+            let (_, y) = rt.find(key).unwrap();
+            assert!((56.0..640.).contains(&y), "{key} is at {y}");
+            let (_, header_y) = rt.find("welcome-skip").unwrap();
+            assert!((0.0..56.).contains(&header_y));
+            tap(&mut rt, key);
+            let (_, y) = rt.find("welcome-back").unwrap();
+            assert!((0.0..64.).contains(&y), "missing back button at {y}");
+        }
+        assert!(rt.find("pick-music").is_some());
+    }
+
+    #[test]
+    fn welcome_controls_fit_a_desktop_window() {
+        for (width, height) in [(880., 620.), (1180., 760.), (2200., 1200.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, _| {
+                s.catalog = Catalog::default();
+                s.library_ready = true;
+                s.welcome = Some(welcome::Step::Intro);
+            });
+            rt.frame(0.016);
+            for (keys, next) in [
+                (&["welcome-wheel", "welcome-skip"][..], "welcome-start"),
+                (
+                    &["welcome-style-0", "welcome-style-2", "welcome-forward"][..],
+                    "welcome-next",
+                ),
+                (&["pick-music", "pick-playlist"][..], "pick-folder"),
+            ] {
+                for key in keys.iter().chain([&next]) {
+                    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+                    assert!((0.0..width).contains(&x) && (0.0..height - 24.).contains(&y));
+                }
+                if next != "pick-folder" {
+                    tap(&mut rt, next);
+                }
+            }
+        }
     }
 
     #[test]

@@ -57,10 +57,10 @@ pub fn choose(
     import: impl FnOnce(Selection) + Send + 'static,
 ) -> bool {
     use std::sync::atomic::{AtomicU32, Ordering};
-    // Reserve this range in ProbeActivity. A late result from an abandoned
-    // provider must never be delivered to a subsequent picker.
+    // Match FOLDER_REQUESTS in MusicFolder.kt, outside Rune's 0x525x codes.
+    // A late provider result must not reach a subsequent picker.
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let id = 0x5000 + (NEXT.fetch_add(1, Ordering::Relaxed) % 0x1000) as i32;
+    let id = 0x6000 + (NEXT.fetch_add(1, Ordering::Relaxed) % 0x1000) as i32;
     let mut slot = PENDING.lock().unwrap();
     if slot.is_some() {
         return false;

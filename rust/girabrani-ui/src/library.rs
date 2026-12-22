@@ -1,5 +1,6 @@
 use super::{
-    Layout, State, art, label,
+    Layout, State, Style, art, label,
+    look::Place,
     navigation::{Tab, section},
     player,
     settings::{ArtistPage, ArtworkStyle},
@@ -504,23 +505,48 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
     if ids.is_empty() {
         return None;
     }
-    let side = l.shelf_side(width);
-    let mut strip = row().key("library-covers");
-    for i in ids {
-        let title = &s.catalog.tracks()[i].title;
-        let item = l
-            .home_cover(s.cover_id(i), side, title, s.playback_credit(i))
-            .key(format!("library-cover-{i}"))
-            .on_press(move |s: &mut State| s.select_track(i, None))
-            .holds(Some(Target::Track(i)));
-        strip = strip.child(item);
-    }
     let title = if count == 0 {
         t.from_library
     } else {
         t.recent_additions
     };
-    Some(l.home_shelf(title, strip).px(6.).pb(16.))
+    // iOS shows recent additions as a grid. Everywhere else they stay on one shelf.
+    let columns = if l.style == Style::Liquid && !l.wide_home(width) && l.scale <= 1.45 {
+        2
+    } else {
+        0
+    };
+    let room = width - 32.;
+    let side = if columns > 0 {
+        (room - 14.) / columns as f32
+    } else {
+        l.shelf_side(width)
+    };
+    let mut covers = ids.into_iter().map(|i| {
+        let title = &s.catalog.tracks()[i].title;
+        l.home_cover(s.cover_id(i), side, title, s.playback_credit(i))
+            .key(format!("library-cover-{i}"))
+            .on_press(move |s: &mut State| s.select_track(i, None))
+            .holds(Some(Target::Track(i)))
+    });
+    if columns == 0 {
+        let strip = covers.fold(row().key("library-covers"), El::child);
+        let shelf = l.shelf_card(l.home_shelf(title, strip));
+        return Some(el().w_full().px(6.).pb(16.).child(shelf));
+    }
+    let mut grid = col()
+        .key("library-covers")
+        .w_full()
+        .gap(18.)
+        .child(l.home_title(title));
+    for _ in 0..2 {
+        let line: Vec<_> = covers.by_ref().take(columns).collect();
+        if line.is_empty() {
+            break;
+        }
+        grid = grid.child(row().w_full().gap(14.).children(line));
+    }
+    Some(grid.px(6.).pb(20.))
 }
 
 pub(super) fn filtered_library(l: Layout, t: &Strings) -> El {
@@ -559,12 +585,15 @@ fn categories(s: &State, layout: Layout, strings: &Strings, width: f32) -> El {
             0xff708c,
         ),
     ];
-    let tiles = items
+    let line = layout.category_line(width);
+    let count = items.len();
+    let mut tiles: Vec<_> = items
         .into_iter()
-        .map(|(key, page, total, symbol, color)| {
+        .enumerate()
+        .map(|(index, (key, page, total, symbol, color))| {
             let name = page.title(strings);
             layout
-                .category(symbol, name, total, color)
+                .category(symbol, name, total, color, Place { index, count, line })
                 .key(key)
                 .focusable(true)
                 .role("button")
@@ -572,10 +601,36 @@ fn categories(s: &State, layout: Layout, strings: &Strings, width: f32) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| page.open(s, tx))
         })
         .collect();
+    if line == 1 && !s.settings.hide_lists {
+        // The list starts with playlists. Their shelf sits below the covers.
+        let place = Place {
+            index: 0,
+            count: 1,
+            line,
+        };
+        let total = s.pages.lists.len();
+        let name = strings.playlists;
+        tiles.insert(
+            0,
+            layout
+                .category(&player::LIST, name, total, 0x6f8cff, place)
+                .key("library-playlists")
+                .focusable(true)
+                .role("button")
+                .label(format!("{name}, {total}"))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.show(super::pages::Route::Lists, tx);
+                }),
+        );
+    }
     el().w_full()
         .px(6.)
-        .pb(16.)
-        .child(layout.shortcuts(tiles, width))
+        .pb(if line == 1 && layout.style == Style::Liquid {
+            0.
+        } else {
+            16.
+        })
+        .child(layout.categories(tiles, line))
 }
 
 const SELECT_TRACKS: Icon = Icon {
@@ -970,7 +1025,9 @@ pub(super) fn compact_header(
                 .grow(1.),
         )
         .child(
-            l.cover_action(symbol, label)
+            // The compact header is opaque, so glass would have nothing to bend.
+            Layout { glass: false, ..l }
+                .cover_action(symbol, label)
                 .key("collection-transport")
                 .disabled(tracks.is_empty())
                 .on_press(move |s: &mut State| {
@@ -1142,22 +1199,28 @@ pub(super) fn content(
     if !searching && query.trim().is_empty() && !s.favorites_only {
         match s.collection {
             Page::Overview => {
-                #[cfg(any(target_os = "android", target_os = "ios"))]
-                {
-                    rows = rows.child(super::pages::imports::link(layout, strings));
-                }
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                if !desktop {
-                    rows = rows.child(super::pages::music::link(layout, strings, false));
-                }
                 if !s.pages.pinned_collections.is_empty() {
                     rows = rows.child(pinned(s, layout, strings, width));
                 }
                 rows = rows.child(categories(s, layout, strings, width).key("library-categories"));
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    let add = super::pages::imports::link(layout, strings);
+                    rows = rows.child(layout.add_music(add));
+                }
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                if !desktop {
+                    let add = super::pages::music::link(layout, strings, false);
+                    rows = rows.child(layout.add_music(add));
+                }
                 if !desktop && s.library_ids().next().is_none() {
                     rows = rows.child(filtered_library(layout, strings));
                 }
-                if !desktop && let Some(shelf) = library_shelf(s, layout, strings, width) {
+                // Liquid on desktop has a scrolling strip for the entire library.
+                let strip = desktop.then(|| layout.library_strip(width)).flatten();
+                if strip.is_none()
+                    && let Some(shelf) = library_shelf(s, layout, strings, width)
+                {
                     rows = rows.child(shelf);
                 }
                 rows = rows
@@ -1166,7 +1229,7 @@ pub(super) fn content(
                     return rows;
                 }
                 let matches = desktop_tracks.insert(s.matching_rows(query));
-                if let Some((strip, side)) = layout.library_strip(width)
+                if let Some((strip, side)) = strip
                     && !matches.is_empty()
                 {
                     let ids = matches.clone();
