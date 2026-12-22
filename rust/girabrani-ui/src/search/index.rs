@@ -1,7 +1,11 @@
 //! Search results kept between frames. Each part is rebuilt only when what it reads changes.
 use crate::{State, library, strings::Strings};
 use girabrani_library::{AlbumKey, LibraryFilter, Sort, TextIndex};
-use std::{cell::RefCell, collections::HashSet, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// The library's own rows plus the last few queries, so clearing one is immediate.
 const QUERIES: usize = 4;
@@ -34,6 +38,7 @@ struct Parts {
     found: Option<(String, Arc<Found>)>,
     totals: Option<((RowStamp, u64), Totals)>,
     releases: Option<(RowStamp, Arc<[library::Release]>)>,
+    genres: Option<(RowStamp, Arc<[usize]>)>,
 }
 
 /// Counts of what the library filters leave visible.
@@ -240,6 +245,31 @@ impl State {
         }
         parts.queries.push((query.into(), rows.clone()));
         rows
+    }
+
+    /// The first visible song of each of the largest genres.
+    pub(crate) fn top_genres(&self) -> Arc<[usize]> {
+        let stamp = self.row_stamp();
+        let parts = &mut *self.search_cache.0.borrow_mut();
+        if let Some((held, genres)) = &parts.genres
+            && *held == stamp
+        {
+            return genres.clone();
+        }
+        let mut sizes: HashMap<&str, (usize, usize)> = HashMap::new();
+        for i in self.library_ids() {
+            if let Some(genre) = girabrani_library::local_track(i)
+                .and_then(|track| track.genre.as_deref())
+                .filter(|genre| !genre.is_empty())
+            {
+                sizes.entry(genre).or_insert((i, 0)).1 += 1;
+            }
+        }
+        let mut genres: Vec<_> = sizes.into_values().collect();
+        genres.sort_unstable_by_key(|&(first, count)| (std::cmp::Reverse(count), first));
+        let genres: Arc<[usize]> = genres.into_iter().take(6).map(|(first, _)| first).collect();
+        parts.genres = Some((stamp, genres.clone()));
+        genres
     }
 
     pub(crate) fn library_totals(&self) -> Totals {

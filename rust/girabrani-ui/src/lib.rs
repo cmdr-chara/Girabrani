@@ -788,7 +788,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         reserved + if idle_home { -24. } else { 8. }
     };
     if mobile_album && !mobile_artist {
-        let threshold = width.min(cx.window_height() * 0.4) / scale.max(1.);
+        let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
         viewport = library::watch_banner(viewport, false, threshold);
     }
     // Swap the header and rows as one surface. Only the matched sleeve should

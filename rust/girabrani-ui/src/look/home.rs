@@ -188,13 +188,83 @@ impl Layout {
     }
 
     pub fn home_shelf(self, title: &str, items: El) -> El {
-        col().w_full().gap(10.).child(self.home_title(title)).child(
-            items
+        col()
+            .w_full()
+            .gap(10.)
+            .child(self.home_title(title))
+            .child(self.shelf(items))
+    }
+
+    pub fn shelf(self, items: El) -> El {
+        items
+            .w_full()
+            .gap(12.)
+            .scroll_x()
+            .scroll_edge_fade(20.)
+            .scroll_mouse_drag(true)
+    }
+
+    /// Artwork that melts into the same tint as the page it opens.
+    pub fn tall_card(self, name: &str, detail: &str, cover: Option<usize>, width: f32) -> El {
+        let side = ((width - 32.) * 0.54).clamp(132., 220.);
+        let height = side * 1.34;
+        let card = col()
+            .size(side, height)
+            .clip_rounded(20.)
+            .continuous_corners()
+            .role("button")
+            .focusable(true)
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true);
+        let (card, primary, secondary) = if let Some(id) = cover {
+            let colors = art::hero_palette(id).collection_colors(self.dark);
+            let base = Color::srgb(colors.base);
+            let melt = el()
+                .absolute(0., 0.)
                 .w_full()
-                .gap(12.)
-                .scroll_x()
-                .scroll_edge_fade(20.)
-                .scroll_mouse_drag(true),
+                .h_full()
+                .linear_gradient(
+                    std::f32::consts::PI,
+                    [
+                        (0., base.alpha(0.)),
+                        (0.42, base.alpha(0.)),
+                        (0.60, base.alpha(0.52)),
+                        (0.72, base.alpha(0.92)),
+                        (0.8, base),
+                        (1., base),
+                    ],
+                )
+                .inert();
+            let image = el()
+                .absolute(0., 0.)
+                .size(side, height * 0.8)
+                .pixels_fit(art::large(id), rune::SurfaceFit::Fill)
+                .inert();
+            (
+                card.fill(base).child(image).child(melt),
+                Color::srgb(colors.primary),
+                Color::srgb(colors.secondary),
+            )
+        } else {
+            let glyph = icon(&crate::player::LIST, 44.).color(self.accent);
+            let glyph = el()
+                .absolute(0., 0.)
+                .size(side, height * 0.72)
+                .center()
+                .child(glyph);
+            (
+                card.fill(self.home_surface()).child(glyph),
+                self.primary,
+                self.secondary,
+            )
+        };
+        card.child(el().grow(1.)).child(
+            col()
+                .w_full()
+                .padding(14.)
+                .gap(2.)
+                .child(self.home_label(name, 20., 700., primary).max_lines(2))
+                .child(self.home_label(detail, 14., 450., secondary)),
         )
     }
 

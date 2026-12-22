@@ -318,9 +318,53 @@ impl Layout {
                 .pt(top + 52.);
         }
         let (image, fade, height) = self.banner_frame(width, viewport, top, false);
-        self.album_cover(id, title, image.child(video))
+        let cover = self
+            .album_cover(id, title, image.child(video))
             .size(width, height)
-            .child(fade)
+            .child(fade);
+        self.lift_heading(cover, width, height)
+    }
+
+    /// Lets the heading below start on the faded end of the artwork.
+    fn lift_heading(self, banner: El, width: f32, height: f32) -> El {
+        let lift = if self.style == Style::Liquid { 44. } else { 0. };
+        el().size(width, height - lift)
+            .child(banner.absolute(0., 0.))
+    }
+
+    /// How far a page scrolls before its artwork has passed under the header.
+    pub fn banner_threshold(self, width: f32, viewport: f32, playlist: bool) -> f32 {
+        let ratio = self.banner_ratio(viewport, playlist);
+        self.banner_limit(width, viewport, playlist)
+            .min(viewport * ratio)
+            / self.scale.max(1.)
+            - 24.
+    }
+
+    fn banner_limit(self, width: f32, viewport: f32, playlist: bool) -> f32 {
+        if self.tall_artwork(viewport, playlist) {
+            width * 1.2
+        } else {
+            width
+        }
+    }
+
+    /// Short windows keep the smaller artwork so Play stays above the mini player.
+    /// A playlist's viewport already leaves out the bottom bars.
+    fn tall_artwork(self, viewport: f32, playlist: bool) -> bool {
+        let min = if playlist { 620. } else { 780. };
+        self.style == Style::Liquid && viewport >= min * self.scale.max(1.)
+    }
+
+    fn banner_ratio(self, viewport: f32, playlist: bool) -> f32 {
+        match (self.style, playlist) {
+            (_, false) if self.tall_artwork(viewport, false) => 0.55,
+            (_, true) if self.tall_artwork(viewport, true) => 0.44,
+            (_, true) => 0.25,
+            (Style::Liquid, _) => 0.445,
+            (Style::Material, _) => 0.405,
+            (Style::Miuix, _) => 0.365,
+        }
     }
 
     pub fn artist_banner(
@@ -383,21 +427,24 @@ impl Layout {
                 ),
             );
         }
-        let (image, fade, _) = self.banner_frame(width, viewport, top, playlist);
-        self.release_image(image, cover, release)
+        let (image, fade, height) = self.banner_frame(width, viewport, top, playlist);
+        let banner = self
+            .release_image(image, cover, release)
             .child(video)
-            .child(fade)
+            .child(fade);
+        self.lift_heading(banner, width, height)
     }
 
     fn banner_frame(self, width: f32, viewport: f32, top: f32, playlist: bool) -> (El, El, f32) {
         let scale = self.scale.max(1.);
-        let (ratio, corners) = match self.style {
-            Style::Liquid => (0.40, [0.; 4]),
-            Style::Material => (0.36, [0., 0., 64., 24.]),
-            Style::Miuix => (0.32, [0., 0., 22., 22.]),
+        let corners = match self.style {
+            Style::Liquid => [0.; 4],
+            Style::Material => [0., 0., 64., 24.],
+            Style::Miuix => [0., 0., 22., 22.],
         };
-        let ratio = if playlist { 0.25 } else { ratio + 0.045 };
-        let height = (width.min(viewport * ratio) / scale).max(top + 64.);
+        let ratio = self.banner_ratio(viewport, playlist);
+        let limit = self.banner_limit(width, viewport, playlist);
+        let height = (limit.min(viewport * ratio) / scale).max(top + 64.);
         let image = el()
             .size(width, height)
             .corners(corners)

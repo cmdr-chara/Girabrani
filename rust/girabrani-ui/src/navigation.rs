@@ -96,24 +96,27 @@ fn collection_shortcuts(
                     .take(4)
                     .map(|id| s.cover_id(id))
                     .collect();
-                layout
-                    .shortcut(&list.name, &covers)
-                    .key(format!("shortcut-list-{i}"))
+                let tile = if layout.style == Style::Liquid {
+                    let count = super::library::song_count(tracks.len(), strings);
+                    layout.tall_card(&list.name, &count, covers.first().copied(), width)
+                } else {
+                    layout.shortcut(&list.name, &covers)
+                };
+                tile.key(format!("shortcut-list-{i}"))
                     .label(format!("{}, {}", strings.playlist, list.name))
                     .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let lists = if layout.style == Style::Liquid {
+            layout.shelf(row().key("home-lists").children(tiles))
+        } else {
+            layout.shortcuts(tiles, width)
+        };
         let link = layout
             .section_link(strings.playlists)
             .key("home-playlists")
             .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx));
-        top = top.child(
-            col()
-                .w_full()
-                .gap(8.)
-                .child(link)
-                .child(layout.shortcuts(tiles, width)),
-        );
+        top = top.child(col().w_full().gap(8.).child(link).child(lists));
     }
     if s.settings.hide_discover || ids.is_empty() {
         return top;
@@ -481,8 +484,30 @@ pub(super) fn artists(s: &State, layout: Layout, strings: &Strings, width: f32) 
             layout.song_suggestion(button, title, artist, art::sleeve(s.cover_id(i)))
         })
         .collect();
-    rows.child(layout.artist_shelf(credits, width))
-        .child(heading(super::library::Page::Albums, "search-albums"))
+    rows = rows.child(layout.artist_shelf(credits, width));
+    let genres = s.top_genres();
+    if !genres.is_empty() {
+        use super::pages::Route;
+        let tiles = genres
+            .iter()
+            .filter_map(|&i| {
+                let name = girabrani_library::local_track(i)?.genre.as_deref()?;
+                Some(
+                    layout
+                        .genre_tile(name, s.cover_id(i))
+                        .key(format!("genre-{i}"))
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Group(4, i), tx)),
+                )
+            })
+            .collect();
+        let link = layout
+            .section_link(strings.genres)
+            .key("search-genres")
+            .px(6.)
+            .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Facets(4), tx));
+        rows = rows.child(link).child(layout.genre_tiles(tiles, width));
+    }
+    rows.child(heading(super::library::Page::Albums, "search-albums"))
         .child(
             el().w_full()
                 .px(6.)

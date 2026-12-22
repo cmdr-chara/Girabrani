@@ -435,6 +435,67 @@ impl Layout {
         strip
     }
 
+    pub fn genre_tiles(self, tiles: Vec<El>, width: f32) -> El {
+        if width >= 600. * self.scale.max(1.) {
+            let mut line = row().w_full().gap(10.).px(6.);
+            for tile in tiles {
+                line = line.child(tile.flex_basis(0.).grow(1.).min_w(0.));
+            }
+            return line;
+        }
+        columns(tiles, width >= 300. * self.scale).px(6.)
+    }
+
+    /// The cover printed in one of its own colors, with the genre over it.
+    pub fn genre_tile(self, name: &str, cover: usize) -> El {
+        let [vivid, _, _] = art::palette(cover).vinyl_colors().map(Color::srgb);
+        let ink = vivid.mix(Color::BLACK, 0.42);
+        let radius = match self.style {
+            Style::Liquid => 16.,
+            Style::Material => 24.,
+            Style::Miuix => 18.,
+        };
+        let wash = el()
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .linear_gradient(
+                std::f32::consts::PI,
+                [
+                    (0., vivid.alpha(0.30)),
+                    (0.35, ink.alpha(0.50)),
+                    (1., ink.mix(Color::BLACK, 0.25).alpha(0.94)),
+                ],
+            )
+            .inert();
+        col()
+            .h(88. * self.scale.max(1.))
+            .clip_rounded(radius)
+            .continuous_corners()
+            .role("button")
+            .focusable(true)
+            .label(name)
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .fill(ink)
+            .child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(art::large(cover), SurfaceFit::Fill)
+                    .inert(),
+            )
+            .child(wash)
+            .child(el().grow(1.))
+            .child(
+                self.preference_label(name, 17., 680., Color::WHITE)
+                    .w_full()
+                    .px(12.)
+                    .pb(10.)
+                    .max_lines(1),
+            )
+    }
+
     pub fn artist_suggestion(self, tile: El, name: &str, credit: usize, width: f32) -> El {
         let portrait = art::portrait(credit);
         let wide = width >= 600. * self.scale.max(1.);

@@ -791,12 +791,12 @@ pub(super) fn page(
             true
         });
     if cover.is_some() {
-        let threshold = if playlist {
-            (cx.window_height() - bottom - inset) * 0.25
-        } else {
-            cx.window_height() * 0.4
-        };
-        let scroll = library::watch_banner(scroll, true, width.min(threshold) / l.scale.max(1.));
+        let mut viewport = cx.window_height();
+        if playlist {
+            viewport -= bottom + inset;
+        }
+        let threshold = l.banner_threshold(width, viewport, playlist);
+        let scroll = library::watch_banner(scroll, true, threshold);
         page = l.shade_status_bar(page.child(scroll.child(body.px(20.))), top);
         if !s.pages.album_scrolled && matches!(r, Release(_) | List(_)) {
             page = page.child(motion::button(l, t).pin(
@@ -1065,7 +1065,7 @@ mod tests {
 
     #[test]
     fn album_artist_scopes_tags_pins_and_playback_and_restores_the_browser() {
-        let mut rt = album_runtime(390., 868., 1.);
+        let mut rt = album_runtime(390., 1140., 1.);
         rt.update(|s, tx| {
             s.query = TextEdit::default();
             s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
