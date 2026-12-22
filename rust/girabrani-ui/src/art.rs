@@ -136,20 +136,13 @@ pub(super) fn load_with(
                     let mut covers = CoverCache::default();
                     let inspect = |(i, path): (usize, &std::path::PathBuf)| {
                         let at = n * share + i;
-                        let (track, original) =
-                            prepare_track(at, path, &mut covers).or_else(|error| {
-                                let track = unreadable(at, error).map_err(|e| (at, e))?;
-                                let image = landscape::fallback(&track, at >= TRACKS);
-                                Ok((
-                                    track,
-                                    PreparedCover {
-                                        image,
-                                        local: false,
-                                    },
-                                ))
-                            })?;
-                        install_original(at, original);
-                        Ok(track)
+                        match prepare_track(at, path, &mut covers) {
+                            Ok((track, original)) => {
+                                install_original(at, original);
+                                Ok((track, true))
+                            }
+                            Err(error) => Ok((unreadable(at, error).map_err(|e| (at, e))?, false)),
+                        }
                     };
                     paths
                         .iter()
@@ -168,10 +161,42 @@ pub(super) fn load_with(
             })
             .collect::<Result<Vec<_>, _>>()
     })?;
-    let tracks = read.into_iter().flatten().collect();
+    let (tracks, readable): (Vec<_>, Vec<_>) = read.into_iter().flatten().unzip();
     girabrani_library::start_session(tracks).map_err(|error| (0, error.to_owned()))?;
     index_covers(&girabrani_library::Catalog::album());
+    for at in (0..readable.len()).filter(|&at| !readable[at]) {
+        install_offline(at);
+    }
     Ok(())
+}
+
+/// A song on the same album that has its own cover.
+fn album_mate(index: usize) -> Option<usize> {
+    release_tracks(index)
+        .iter()
+        .copied()
+        .find(|&i| has_local_cover(i))
+}
+
+/// Gives a file that cannot be opened the cover of its album, if another song still has it.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn install_offline(at: usize) {
+    let Some(track) = girabrani_library::local_track(at) else {
+        return;
+    };
+    let image = match album_mate(at) {
+        Some(mate) => Cover {
+            thumb: sleeve(mate).clone(),
+            full: if at < TRACKS {
+                large(mate).clone()
+            } else {
+                Pixels::default()
+            },
+        },
+        None => landscape::fallback(track, at >= TRACKS),
+    };
+    let local = false;
+    install_original(at, PreparedCover { image, local });
 }
 
 pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
@@ -391,8 +416,13 @@ pub(super) fn promote(index: usize) {
             let Some(track) = girabrani_library::local_track(i) else {
                 return;
             };
+            // An offline file keeps showing the cover it shares with its album.
+            let offline = !has_local_cover(i) && track.open().is_err();
+            let mate = offline.then(|| album_mate(i)).flatten();
+            let source = mate.and_then(girabrani_library::local_track);
+            let track = source.unwrap_or(track);
             let mut image = None;
-            if has_local_cover(i) || ORIGINALS[i].thumb.get().is_none() {
+            if mate.is_some() || has_local_cover(i) || ORIGINALS[i].thumb.get().is_none() {
                 if let Ok(file) = track.open() {
                     let _ = girabrani_audio::inspect_file(&track.path, file, |bytes| {
                         if current() {
@@ -406,7 +436,7 @@ pub(super) fn promote(index: usize) {
                 }
             }
             if current() {
-                let local = image.is_some();
+                let local = image.is_some() && mate.is_none();
                 let cover = image.unwrap_or_else(|| landscape::fallback(track, false));
                 if local {
                     ORIGINALS[i].local.get_or_init(|| ());

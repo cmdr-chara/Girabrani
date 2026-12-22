@@ -506,6 +506,12 @@ pub(super) fn layer(
         let tall = (room - height - gap - 32.).min(window[0] - left - right - 56.);
         let beside = tall < 190. && window[0] > width + 260.;
         let side = if beside { room - 48. } else { tall }.clamp(96., 340.);
+        // A cover this small has no room for words, so they sit next to it.
+        let aside = if !beside && side < 170. {
+            (window[0] - left - right - 32. - side).min(230.)
+        } else {
+            0.
+        };
         let (card, spot) = if beside {
             let x = (window[0] - side - gap - width) / 2.;
             (
@@ -514,15 +520,38 @@ pub(super) fn layer(
             )
         } else {
             let y = top + (room - side - gap - height).max(0.) / 2.;
-            let x = (window[0] - side) / 2.;
+            let x = (window[0] - side - aside) / 2.;
             // Line the menu up with the card, unless it is the wider of the two.
             (
                 [x, y],
                 [x.min(window[0] - right - 16. - width), y + side + gap],
             )
         };
+        let caption = (aside == 0.).then(|| {
+            preview
+                .caption(s, open, l, t, Color::WHITE, false)
+                .w(side - 74.)
+                .paint_order(2)
+                .pin(Some(14.), None, None, Some(13.))
+        });
+        if aside > 0. {
+            let panel = preview
+                .caption(s, open, l, t, l.primary, true)
+                .w(aside - 28.)
+                .absolute(side + 14., 0.)
+                .h(side)
+                .justify_center();
+            let panel = el().size(side + aside, side).child(panel);
+            layer = layer.child(
+                enters(el(), reduced, Transition::opacity())
+                    .key("held-caption")
+                    .absolute(card[0], card[1])
+                    .child(dock.menu_surface(panel, 24.))
+                    .inert(),
+            );
+        }
         layer
-            .child(preview.card(s, open, l, t, card, side, reduced))
+            .child(preview.card(s, open, t, [card[0], card[1], side], caption, reduced))
             .child(place(menu, spot, [0., 0.], reduced))
     } else {
         let [x, y, w, h] = open.rect;
@@ -851,6 +880,27 @@ mod tests {
         rt.pointer_up(4., 4.);
         rt.frame(0.016);
         assert!(rt.state.held.open.is_none());
+    }
+
+    #[test]
+    fn a_short_window_puts_the_preview_names_beside_its_cover() {
+        for (height, beside) in [(440., true), (920., false)] {
+            let mut rt = album_runtime(430., height, 1.);
+            rt.update(|s, _| {
+                let preview = preview::Preview::still(s, Target::Album(1));
+                s.held.open = Some(Open {
+                    target: Target::Album(1),
+                    rect: [24., 200., 150., 150.],
+                    at: None,
+                    held: false,
+                    choice: None,
+                    preview,
+                });
+            });
+            rt.frame(0.016);
+            assert!(rt.find("held-story").is_some());
+            assert_eq!(rt.find("held-caption").is_some(), beside, "{height}");
+        }
     }
 
     #[test]

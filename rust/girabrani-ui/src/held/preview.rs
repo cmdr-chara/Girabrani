@@ -243,18 +243,43 @@ fn turn(s: &mut State, forward: bool, tx: &mut Tx) {
 
 impl Preview {
     #[allow(clippy::too_many_arguments)]
-    pub fn card(
+    /// The collection and the song playing. `stacked` gives each detail its own line.
+    pub fn caption(
         &self,
         s: &State,
         open: &Open,
         l: Layout,
         t: &Strings,
-        [x, y]: [f32; 2],
-        side: f32,
+        ink: Color,
+        stacked: bool,
+    ) -> El {
+        let (name, detail) = open.target.names(s, t);
+        let song = &s.catalog.tracks()[self.tracks[self.at]].title;
+        let line = |value: &str, size: f32, weight: f32, alpha: f32| {
+            l.home_label(value, size, weight, ink.alpha(alpha))
+                .truncate()
+        };
+        let caption = col().gap(1.).child(line(&name, 19., 700., 1.)).inert();
+        if stacked {
+            caption
+                .child(line(song, 14., 480., 0.82))
+                .child(line(&detail, 13., 480., 0.64))
+        } else {
+            caption.child(line(&format!("{song} · {detail}"), 13., 480., 0.82))
+        }
+    }
+
+    pub fn card(
+        &self,
+        s: &State,
+        open: &Open,
+        t: &Strings,
+        [x, y, side]: [f32; 3],
+        caption: Option<El>,
         reduced: bool,
     ) -> El {
         let track = self.tracks[self.at];
-        let (name, detail) = open.target.names(s, t);
+        let (name, _) = open.target.names(s, t);
         let song = &s.catalog.tracks()[track].title;
         let cover = match open.target {
             Target::Album(i) => s.release_cover(i),
@@ -313,18 +338,6 @@ impl Preview {
             .gap(gap)
             .paint_order(2)
             .children(bars)
-            .inert();
-        let line = |value: &str, size: f32, weight: f32, alpha: f32| {
-            l.home_label(value, size, weight, Color::WHITE.alpha(alpha))
-                .truncate()
-        };
-        let caption = col()
-            .w(side - 14. - 60.)
-            .gap(1.)
-            .paint_order(2)
-            .pin(Some(14.), None, None, Some(13.))
-            .child(line(&name, 19., 700., 1.))
-            .child(line(&format!("{song} · {detail}"), 13., 480., 0.82))
             .inert();
         let muted = s.held.muted;
         let toggle = el()
@@ -410,7 +423,7 @@ impl Preview {
                     .child(shade)
                     .child(bars)
                     .child(touch)
-                    .child(caption)
+                    .children(caption)
                     .child(toggle),
             )
     }
