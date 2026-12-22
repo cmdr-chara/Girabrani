@@ -1,5 +1,4 @@
 use super::*;
-use crate::held::{Holds, Target};
 
 fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32) -> El {
     let button = |key: &str, shuffle| {
@@ -210,7 +209,8 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
                     .key(format!("stat-{i}"))
                     .label(format!("{rank}, {title}, {artist}, {} {count}", t.played))
                     .child(l.preference_label(&count.to_string(), 17., 580., l.accent))
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx));
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+                    .holds(Some(Target::Track(i)));
                 body = body.child(item).child(l.divider(82.));
             }
             body = if s.pages.clear_history {

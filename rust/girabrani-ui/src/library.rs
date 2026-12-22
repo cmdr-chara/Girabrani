@@ -483,7 +483,8 @@ fn albums(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
             .role("button")
             .focusable(true)
             .label(format!("{ALBUM_TITLE}, {}", t.various_artists))
-            .on_press(|s: &mut State, tx: &mut Tx| Page::Album.open(s, tx)),
+            .on_press(|s: &mut State, tx: &mut Tx| Page::Album.open(s, tx))
+            .holds(Target::of(Page::Album)),
     )
 }
 
@@ -781,7 +782,8 @@ fn artist_albums(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
             l.collection_tile_width(width).min(150. * l.scale.max(1.)),
         )
         .key("artist-album")
-        .on_press(|s: &mut State, tx: &mut Tx| Page::Album.open(s, tx));
+        .on_press(|s: &mut State, tx: &mut Tx| Page::Album.open(s, tx))
+        .holds(Target::of(Page::Album));
     col()
         .w_full()
         .px(10.)
@@ -897,7 +899,8 @@ pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f3
             .grow(1.)
             .on_press(move |s: &mut State| {
                 s.select_track(i, Some(tracks.to_vec()));
-            });
+            })
+            .holds(Some(Target::Track(i)));
         body = body
             .child(
                 row()

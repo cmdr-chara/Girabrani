@@ -969,4 +969,45 @@ mod tests {
             assert!(rt.state.held.open.is_none());
         }
     }
+
+    #[test]
+    fn songs_on_artist_pages_pins_and_playlist_tiles_open_a_menu() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for (place, target) in [Target::Track(1), Target::Track(2), Target::List(0)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut rt = album_runtime(430., 2400., 1.);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.query = Default::default();
+                    s.pages.pins = vec![2];
+                    s.pages.lists = vec![girabrani_library::Playlist {
+                        name: "Sera".into(),
+                        tracks: vec![1, 2],
+                        rule: None,
+                    }];
+                    s.tab = if place == 1 {
+                        crate::Tab::Home
+                    } else {
+                        crate::Tab::Library
+                    };
+                    if place == 0 {
+                        s.collection = Page::Artist(s.catalog.artist(1));
+                    }
+                });
+                rt.frame(0.016);
+                let key = match place {
+                    0 => rt.state.catalog.tracks()[1].key.clone(),
+                    1 => "pinned-2".into(),
+                    _ => "library-list-0".into(),
+                };
+                let (x, y) = rt.find(&key).unwrap();
+                rt.secondary_down(x, y);
+                rt.secondary_up(x, y);
+                rt.frame(0.016);
+                assert_eq!(rt.state.held.open.as_ref().unwrap().target, target);
+            }
+        }
+    }
 }

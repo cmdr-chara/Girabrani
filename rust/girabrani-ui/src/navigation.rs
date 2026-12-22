@@ -361,6 +361,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
                 .key(format!("pinned-{i}"))
                 .label(format!("{title}, {artist}"))
                 .on_press(move |s: &mut State| s.select_track(i, None))
+                .holds(Some(Target::Track(i)))
         })
         .collect::<Vec<_>>();
     if !pins.is_empty() {
