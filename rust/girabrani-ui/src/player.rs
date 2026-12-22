@@ -20,7 +20,7 @@ pub(super) const HEART: Icon = Icon {
     view: 24.,
     body: r#"<path d="M12 20.7C10 19 2 14 2 8.3A5.2 5.2 0 0 1 12 6.4A5.2 5.2 0 0 1 22 8.3C22 14 14 19 12 20.7Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/>"#,
 };
-const HEART_FILLED: Icon = Icon {
+pub(super) const HEART_FILLED: Icon = Icon {
     name: "favorite-filled",
     view: 24.,
     body: r#"<path d="M12 21.3C10 19.6 1.6 14.3 1.6 8.3A5.5 5.5 0 0 1 12 5.8A5.5 5.5 0 0 1 22.4 8.3C22.4 14.3 14 19.6 12 21.3Z" fill="currentColor"/>"#,
@@ -88,6 +88,7 @@ pub(super) struct Player {
     tempo_delta: i8,
     position_ms: u32,
     started: Option<Instant>,
+    spin: std::cell::RefCell<Option<visuals::Spin>>,
     pub preview: Option<u32>,
     pub tapped_lyric: Option<u32>,
 }
@@ -337,7 +338,7 @@ impl Player {
         self.preview = None;
     }
 
-    fn back(&mut self) {
+    pub(crate) fn back(&mut self) {
         self.tapped_lyric = None;
         if self.timer_open {
             self.timer_open = false;
@@ -624,6 +625,10 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
         let layout = Layout {
             center_lyrics: false,
             lyric_style: 0,
+            lyric_font: None,
+            custom_font: false,
+            tint: None,
+            theme: None,
             style: s.style,
             background: Color::BLACK,
             player_glass: false,
@@ -675,7 +680,7 @@ fn cover_gestures(visual: El) -> El {
 
 fn cover(s: &State, strings: &Strings, layout: Layout, side: f32) -> El {
     artwork(s, strings, side)
-        .radius(layout.style.tokens(layout.dark).player.radius)
+        .radius(layout.tokens().player.radius)
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.13))
 }
 
@@ -708,7 +713,7 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
     let stroke = 1.6 + expansion * 1.4;
     let wavelength = 16. + expansion * 16.;
     let amplitude = 2.2 + expansion * 3.2;
-    let ink = if layout.style.tokens(layout.dark).player.immersive {
+    let ink = if layout.tokens().player.immersive {
         layout.primary
     } else {
         layout.accent
@@ -735,7 +740,7 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
 }
 
 fn rail(layout: Layout, width: f32, fraction: f32, player: &Player, expansion: f32) -> El {
-    let tokens = layout.style.tokens(layout.dark).player;
+    let tokens = layout.tokens().player;
     let (w, h) = if player.preview.is_some() {
         (8., 28.)
     } else if tokens.wave {
@@ -856,15 +861,17 @@ fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &D
             .min_h(18. * layout.scale)
     };
     let quality = small(strings.track_quality(s.selected))
-        .key("audio-analysis")
+        .key("audio-format")
         .role("button")
         .label(format!(
             "{} · {}",
-            strings.visual,
+            strings.audio_format,
             strings.track_quality(s.selected)
         ))
         .focusable(true)
-        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Visual, tx));
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            s.show(super::pages::Route::Format(s.selected), tx);
+        });
     let times = row()
         .w_full()
         .center_y()
@@ -995,7 +1002,7 @@ fn details(
         } else if panel_header {
             21.
         } else {
-            layout.style.tokens(layout.dark).player.title
+            layout.tokens().player.title
         };
     let full_size = if s.plain_player() {
         26.
@@ -1168,7 +1175,7 @@ pub(super) fn sheet(
     let relaxed = viewport > 600. && layout.scale <= 1.3;
     let footer = if viewport > 600. { 16. } else { 12. };
     let height = viewport - footer;
-    let tokens = layout.style.tokens(layout.dark);
+    let tokens = layout.tokens();
     let cover_id = s.cover_id(s.selected);
     let view = if s.player.panel == Panel::Cover {
         s.settings.player_view
@@ -1179,15 +1186,6 @@ pub(super) fn sheet(
     let vinyl = view == PlayerView::Vinyl;
     let fullscreen = view == PlayerView::Fullscreen;
     let reduced = cx.is_reduced_motion();
-    if vinyl
-        && s.status == Status::Playing
-        && !reduced
-        && s.player.preview.is_none()
-        && s.pages.current().is_none()
-        && s.player.open
-    {
-        cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(16));
-    }
     let full_bleed = !alternate && s.settings.artwork == super::settings::ArtworkStyle::FullBleed;
     let wide = width >= 720.0;
     let showing_panel = s.player.panel != Panel::Cover;
@@ -1269,7 +1267,12 @@ pub(super) fn sheet(
             294. + (layout.scale - 1.) * 126. + extra
         };
         let room = height - picker - reserved;
-        room.max(164.).min(width * 1.19)
+        let limit = if vinyl {
+            (width - 64.).min(520.)
+        } else {
+            width * 1.19
+        };
+        room.max(164.).min(limit)
     } else if wide && !showing_panel {
         height
     } else {
@@ -1356,7 +1359,7 @@ pub(super) fn sheet(
         let x = if wide {
             0.
         } else {
-            art_x(side) - (width - sleeve) / 2. + width * 0.135 * grow
+            art_x(side) - (width - sleeve) / 2.
         };
         visuals::record(s, strings, sleeve, grow, reduced)
             .offset(x, 0.)
@@ -1561,14 +1564,6 @@ pub(super) fn sheet(
                 .opacity(expanded)
                 .opacity_motion(rune::Spring::NONE)
                 .inert(),
-        );
-    }
-    if vinyl && width >= 344. + (layout.scale - 1.) * 60. {
-        root = root.child(
-            visuals::capsule(s, reduced)
-                .absolute(left + (width - 104.) * 0.5, top + 7.)
-                .opacity(expanded)
-                .opacity_motion(rune::Spring::NONE),
         );
     }
     root = root

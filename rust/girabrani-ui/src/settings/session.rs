@@ -18,7 +18,11 @@ type Session = (
     Vec<u32>,
 );
 
-pub(super) fn catalog_key() -> String {
+pub(crate) fn catalog_key() -> String {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Some(key) = crate::remember::session() {
+        return key;
+    }
     #[cfg(any(target_os = "ios", target_os = "android"))]
     if girabrani_library::local_count() > 0 {
         return "mobile-library-v1".to_owned();
@@ -49,6 +53,7 @@ fn shared(key: &str) -> bool {
             | "collection-pins"
             | "cover-cache"
             | "video-covers-v1"
+            | "page-designs-v1"
             | SESSION
             | "queue-playlist"
             | "lyrics-v1"
@@ -152,10 +157,12 @@ impl Save {
         if s.pages.artwork.saved.iter().any(Option::is_some) {
             data.insert(
                 "cover-cache".into(),
-                s.pages.artwork.saved.0.to_prefs_value().unwrap(),
+                s.pages.artwork.saved.items.to_prefs_value().unwrap(),
             );
         }
         s.pages.motion.save(&mut data);
+        s.pages.designs.save(&mut data);
+        s.pages.fonts.save(&mut data);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         s.save_outputs(&mut data);
         let current = s.player.has_session.then(|| {
@@ -176,7 +183,7 @@ impl Save {
             s.before_shuffle.clone(),
             s.repeat as u8,
             s.recently_played.clone(),
-            s.play_counts.0.clone(),
+            s.play_counts.items.clone(),
         );
         data.insert(SESSION.into(), session.to_prefs_value().unwrap());
         if let Some(name) = &s.player.queue_playlist {
@@ -188,7 +195,7 @@ impl Save {
         );
         data.insert(
             "positions-v1".into(),
-            (&s.resume.0, &s.additions).to_prefs_value().unwrap(),
+            (&s.resume.items, &s.additions).to_prefs_value().unwrap(),
         );
         data.insert(
             TUNING.into(),
@@ -258,7 +265,7 @@ impl State {
             return;
         }
         self.recently_played = recent;
-        self.play_counts.0 = counts;
+        self.play_counts.items = counts;
         self.repeat = match repeat {
             1 => Repeat::All,
             2 => Repeat::One,
@@ -291,7 +298,7 @@ impl State {
             if positions.len() != self.resume.len() {
                 return;
             }
-            self.resume.0 = (0..positions.len())
+            self.resume.items = (0..positions.len())
                 .map(|i| {
                     if duration_ms(i) == 0 || positions[i] < duration_ms(i) {
                         positions[i]

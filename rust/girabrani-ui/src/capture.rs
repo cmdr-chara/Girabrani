@@ -57,6 +57,173 @@ pub fn measure_dock() {
     }
 }
 
+/// Search and motion cost over a large imported library: handlers, view, layout and
+/// scene for each frame. GPU work and presentation are not included.
+pub fn measure_library() {
+    use girabrani_library::LocalTrack;
+    let words = [
+        "Luce", "Harbor", "Cenere", "Night", "Vela", "River", "Estate", "Signal", "Faro", "Glass",
+        "Onda", "Paper", "Sale", "Winter", "Molo", "Static",
+    ];
+    let word = |n: usize| words[n % words.len()];
+    let count = std::env::var("GIRABRANI_TRACKS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(50_000);
+    let tracks = (0..count)
+        .map(|i| {
+            let release = i / 12;
+            let credit = release / 4;
+            let artist = format!("{} {} {credit}", word(credit), word(credit / 16 + 3));
+            let album = format!("{} {} {release}", word(release * 7), word(release / 16));
+            let title = format!("{} {} {i}", word(i * 5 + 1), word(i / 16 + release));
+            LocalTrack {
+                path: format!("/music/{artist}/{album}/{:02} {title}.flac", i % 12 + 1).into(),
+                title,
+                album_artist: Some(artist.clone()),
+                artist,
+                album: Some(album),
+                genre: Some(format!("Genre {}", release % 40)),
+                composer: Some(format!("Composer {} {}", word(credit * 3), credit % 300)),
+                year: Some((1970 + release % 55).to_string()),
+                number: Some((i % 12 + 1) as u32),
+                duration_ms: 180_000 + (i % 90) as u32 * 1000,
+                ..LocalTrack::default()
+            }
+        })
+        .collect();
+    girabrani_library::start_session(tracks).expect("empty session");
+    super::art::preview_covers(count);
+    let catalog = Catalog::album();
+    super::art::index_covers(&catalog);
+    let mut state = State {
+        catalog,
+        tab: Tab::Search,
+        library_ready: true,
+        ..super::initial_state()
+    };
+    state.set_queue((0..count).collect());
+    state.sync_playback(0, girabrani_platform::Status::Paused, 0);
+    let mut rt = rune::Runtime::new(state, view, (430., 932.), rune::Env::default());
+    let dt = 1.0 / 200.0;
+    for _ in 0..4 {
+        rt.frame(dt);
+    }
+    let report = |name: &str, mut samples: Vec<u128>| {
+        samples.sort_unstable();
+        let at = |q: usize| samples[(samples.len() - 1) * q / 100] as f64 / 1e6;
+        println!(
+            "{name:<14} median {:8.3} ms   p95 {:8.3} ms   max {:8.3} ms",
+            at(50),
+            at(95),
+            at(100)
+        );
+    };
+    let time = |rt: &mut rune::Runtime<State>, change: &dyn Fn(&mut State)| {
+        let start = Instant::now();
+        rt.update(|s, _| change(s));
+        rt.frame(dt);
+        let elapsed = start.elapsed().as_nanos();
+        assert!(rt.panic_report().is_none());
+        elapsed
+    };
+    for query in ["luce harbor", "genre 12", "composer vela", "zzz"] {
+        let mut keys = Vec::new();
+        let mut first = Vec::new();
+        for _ in 0..5 {
+            for end in 1..=query.len() {
+                let text = &query[..end];
+                let ns = time(&mut rt, &|s| s.search_query = rune::TextEdit::new(text));
+                if end == 1 {
+                    first.push(ns)
+                } else {
+                    keys.push(ns)
+                }
+            }
+            time(&mut rt, &|s| s.search_query = rune::TextEdit::default());
+        }
+        report(&format!("first {}", &query[..1]), first);
+        report(query, keys);
+    }
+    for (name, tab, query) in [
+        ("sheet search", Tab::Search, "luce"),
+        ("sheet library", Tab::Library, ""),
+        ("sheet home", Tab::Home, ""),
+        ("sheet albums", Tab::Library, "albums"),
+    ] {
+        time(&mut rt, &|s| {
+            s.tab = tab;
+            if query == "albums" {
+                s.collection = super::library::Page::Albums;
+            } else {
+                s.search_query = rune::TextEdit::new(query);
+            }
+        });
+        let mut frames = Vec::new();
+        for round in 0..4 {
+            rt.update(|s, _| {
+                if round % 2 == 0 {
+                    s.player.expand();
+                } else {
+                    s.player.back();
+                }
+            });
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                frames.push(time(&mut rt, &|_| {}));
+            }
+        }
+        report(name, frames);
+    }
+    for (name, tab) in [
+        ("scroll search", Tab::Search),
+        ("scroll albums", Tab::Library),
+    ] {
+        rt.update(|s, _| {
+            s.player.open = false;
+            s.tab = tab;
+            s.search_query = rune::TextEdit::new("luce");
+        });
+        for _ in 0..400 {
+            rt.frame(dt);
+        }
+        let mut frames = Vec::new();
+        for step in 1..=1500 {
+            let start = Instant::now();
+            rt.update(|_, tx| {
+                tx.instant();
+                tx.scroll_to_y_f64("viewport", f64::from(step) * 60.);
+            });
+            rt.frame(dt);
+            frames.push(start.elapsed().as_nanos());
+        }
+        assert!(rt.panic_report().is_none());
+        assert!(
+            rt.scroll_offset_f64("viewport")
+                .is_some_and(|at| at.1 > 80_000.)
+        );
+        report(name, frames);
+    }
+    for (name, look) in [
+        ("play classic", crate::settings::PlayerView::Classic),
+        ("play vinyl", crate::settings::PlayerView::Vinyl),
+    ] {
+        time(&mut rt, &|s| {
+            s.settings.player_view = look;
+            s.sync_playback(0, girabrani_platform::Status::Playing, 0);
+            s.player.expand();
+        });
+        let mut frames = Vec::new();
+        for _ in 0..400 {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            let start = Instant::now();
+            rt.frame(dt);
+            frames.push(start.elapsed().as_nanos());
+        }
+        report(name, frames.split_off(200));
+    }
+}
+
 /// Optional desktop measurement. Keep wall-clock samples separate from virtual time.
 pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
     // Drive the same live offset as the drag handler using the actual window layout.
@@ -165,6 +332,18 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "album-square" | "list-square" | "player-square" => {
             state.settings.artwork = super::settings::ArtworkStyle::Square;
             route.trim_end_matches("-square")
+        }
+        "artist-centered" | "artist-full-centered" | "artist-cover-centered" => {
+            state.settings.artist_page = match route {
+                "artist-full-centered" => super::settings::ArtistPage::Full,
+                "artist-cover-centered" => super::settings::ArtistPage::AlbumCover,
+                _ => super::settings::ArtistPage::Spotlight,
+            };
+            crate::pages::design::center_page(
+                state,
+                super::library::Page::Artist(state.catalog.artist(1)),
+            );
+            "artist"
         }
         "artist-full" => {
             state.settings.artist_page = super::settings::ArtistPage::Full;
@@ -379,6 +558,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "marks" => Route::Marks,
         "track" => Route::Track(1),
         "file" => Route::AudioFile(1),
+        "format" => Route::Format(1),
         "info" => Route::Info(1),
         "processing" => Route::Processing,
         "trackmarks" => Route::TrackMarks(1),
@@ -389,6 +569,34 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "backup" => Route::Backup,
         "custom" => Route::Home,
         "browse" => Route::Browse,
+        "styled-list" | "logo-list" | "design-list" => Route::List(0),
+        "held-list" => Route::Lists,
+        "held-track" | "held-album" | "held-artist" => Route::List(0),
+        "fonts" => Route::Fonts(crate::pages::fonts::Use::App),
+        "theme" => {
+            state.settings.theme = Some([142, 52]);
+            Route::Theme
+        }
+        "theme-clear" => {
+            state.settings.theme = Some([252, 64]);
+            state.settings.glass = Some(0);
+            Route::Theme
+        }
+        "themed-home" | "themed-library" | "themed-settings" => {
+            state.settings.theme = Some([208, 78]);
+            state.tab = if route == "themed-home" {
+                crate::Tab::Home
+            } else {
+                crate::Tab::Library
+            };
+            state.settings.open = route == "themed-settings";
+            return;
+        }
+        "app-font" => {
+            state.pages.fonts.app = Some("Avenir Next".into());
+            state.pages.fonts.apply();
+            return;
+        }
         "library" | "" => return,
         _ => panic!("Unknown GIRABRANI_PAGE: {route}"),
     };
@@ -423,6 +631,16 @@ pub(super) fn preview(state: &mut State, route: &str) {
         state.pages.preview_tags();
     }
     state.prepare_page(page);
+    if matches!(route, "styled-list" | "logo-list") {
+        crate::pages::design::preview(state, route == "logo-list");
+    }
+    if route == "design-list" {
+        state.pages.lists[0].tracks = vec![1, 6, 4, 2];
+        state.prepare_page(Route::Design);
+    }
+    if let Some(target) = route.strip_prefix("held-") {
+        super::held::preview(state, target);
+    }
     if route == "smart-rules" {
         state.prepare_page(Route::ListRule);
     }

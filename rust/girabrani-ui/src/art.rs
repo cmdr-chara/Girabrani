@@ -103,15 +103,100 @@ impl super::State {
 
 mod landscape;
 
+/// Share one small sleeve across a synthetic library.
+#[cfg(feature = "capture")]
+pub(super) fn preview_covers(count: usize) {
+    let image = landscape::fallback(&Default::default(), true).thumb;
+    for i in 0..count {
+        ORIGINALS[i].thumb.get_or_init(|| image.clone());
+        ORIGINALS[i].full.get_or_init(|| image.clone());
+    }
+}
+
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> {
-    let mut tracks = Vec::with_capacity(paths.len());
-    for (i, path) in paths.iter().enumerate() {
-        tracks.push(inspect_track(i, path).map_err(|e| (i, e))?);
-    }
+    load_with(paths, |_, error| Err(error))
+}
+
+/// `unreadable` may supply the details of a file that cannot be opened.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(super) fn load_with(
+    paths: &[std::path::PathBuf],
+    unreadable: impl Fn(usize, String) -> Result<girabrani_library::LocalTrack, String> + Sync,
+) -> Result<(), (usize, String)> {
+    let unreadable = &unreadable;
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = paths.len().div_ceil(workers).max(1);
+    let read = std::thread::scope(|scope| {
+        let shares: Vec<_> = paths
+            .chunks(share)
+            .enumerate()
+            .map(|(n, paths)| {
+                scope.spawn(move || {
+                    let mut covers = CoverCache::default();
+                    let inspect = |(i, path): (usize, &std::path::PathBuf)| {
+                        let at = n * share + i;
+                        match prepare_track(at, path, &mut covers) {
+                            Ok((track, original)) => {
+                                install_original(at, original);
+                                Ok((track, true))
+                            }
+                            Err(error) => Ok((unreadable(at, error).map_err(|e| (at, e))?, false)),
+                        }
+                    };
+                    paths
+                        .iter()
+                        .enumerate()
+                        .map(inspect)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+            })
+            .collect();
+        shares
+            .into_iter()
+            .map(|share| {
+                share
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let (tracks, readable): (Vec<_>, Vec<_>) = read.into_iter().flatten().unzip();
     girabrani_library::start_session(tracks).map_err(|error| (0, error.to_owned()))?;
     index_covers(&girabrani_library::Catalog::album());
+    for at in (0..readable.len()).filter(|&at| !readable[at]) {
+        install_offline(at);
+    }
     Ok(())
+}
+
+/// A song on the same album that has its own cover.
+fn album_mate(index: usize) -> Option<usize> {
+    release_tracks(index)
+        .iter()
+        .copied()
+        .find(|&i| has_local_cover(i))
+}
+
+/// Gives a file that cannot be opened the cover of its album, if another song still has it.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn install_offline(at: usize) {
+    let Some(track) = girabrani_library::local_track(at) else {
+        return;
+    };
+    let image = match album_mate(at) {
+        Some(mate) => Cover {
+            thumb: sleeve(mate).clone(),
+            full: if at < TRACKS {
+                large(mate).clone()
+            } else {
+                Pixels::default()
+            },
+        },
+        None => landscape::fallback(track, at >= TRACKS),
+    };
+    let local = false;
+    install_original(at, PreparedCover { image, local });
 }
 
 pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
@@ -175,9 +260,21 @@ pub(super) struct PreparedCover {
 pub(super) struct CoverCache {
     bytes: Vec<u8>,
     image: Option<Cover>,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    folder: Option<(std::path::PathBuf, Vec<std::path::PathBuf>)>,
 }
 
 impl CoverCache {
+    /// Lists each folder once, so a folder of loose tracks isn't read again for every one.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    fn beside(&mut self, track: &std::path::Path, preview: bool) -> Option<Cover> {
+        let folder = track.parent()?.join(".");
+        if self.folder.as_ref().is_none_or(|(held, _)| *held != folder) {
+            self.folder = Some((folder.clone(), folder_images(&folder)?));
+        }
+        folder_cover_among(track, &self.folder.as_ref()?.1, preview)
+    }
+
     fn decode(&mut self, bytes: &[u8], preview: bool) -> Option<Cover> {
         if self.bytes != bytes || !preview {
             self.bytes.clear();
@@ -221,7 +318,7 @@ pub(super) fn prepare_file(
     // Mobile storage contains only the copied audio. Scanning the same directory
     // for sidecar images once per track makes a large folder quadratic.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    let decoded = decoded.or_else(|| folder_cover(path, preview));
+    let decoded = decoded.or_else(|| covers.beside(path, preview));
     let cover = decoded;
     let local = cover.is_some();
     let image = cover.unwrap_or_else(|| landscape::fallback(&track, preview));
@@ -319,8 +416,13 @@ pub(super) fn promote(index: usize) {
             let Some(track) = girabrani_library::local_track(i) else {
                 return;
             };
+            // An offline file keeps showing the cover it shares with its album.
+            let offline = !has_local_cover(i) && track.open().is_err();
+            let mate = offline.then(|| album_mate(i)).flatten();
+            let source = mate.and_then(girabrani_library::local_track);
+            let track = source.unwrap_or(track);
             let mut image = None;
-            if has_local_cover(i) || ORIGINALS[i].thumb.get().is_none() {
+            if mate.is_some() || has_local_cover(i) || ORIGINALS[i].thumb.get().is_none() {
                 if let Ok(file) = track.open() {
                     let _ = girabrani_audio::inspect_file(&track.path, file, |bytes| {
                         if current() {
@@ -334,7 +436,7 @@ pub(super) fn promote(index: usize) {
                 }
             }
             if current() {
-                let local = image.is_some();
+                let local = image.is_some() && mate.is_none();
                 let cover = image.unwrap_or_else(|| landscape::fallback(track, false));
                 if local {
                     ORIGINALS[i].local.get_or_init(|| ());
@@ -352,11 +454,33 @@ pub(super) fn promote(index: usize) {
 
 #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 fn folder_cover(track: &std::path::Path, preview: bool) -> Option<Cover> {
-    use std::io::Read;
     let folder = track.parent()?.join(".");
+    let images = folder_images(&folder)?;
+    folder_cover_among(track, &images, preview)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+    let entries = std::fs::read_dir(folder).ok()?.flatten();
+    let is_image = |path: &std::path::PathBuf| {
+        path.extension().is_some_and(|found| {
+            ["jpg", "jpeg", "png"]
+                .iter()
+                .any(|ext| found.eq_ignore_ascii_case(ext))
+        })
+    };
+    Some(entries.map(|entry| entry.path()).filter(is_image).collect())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn folder_cover_among(
+    track: &std::path::Path,
+    images: &[std::path::PathBuf],
+    preview: bool,
+) -> Option<Cover> {
+    use std::io::Read;
     let mut candidates = Vec::new();
-    for entry in std::fs::read_dir(folder).ok()?.flatten() {
-        let path = entry.path();
+    for path in images {
         let Some(extension) = path.extension() else {
             continue;
         };

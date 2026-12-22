@@ -1,13 +1,27 @@
 use super::*;
 use crate::{art, library::CHEVRON, player::LIST, settings::ArtworkStyle};
 
-const PIN: Icon = Icon {
+pub(crate) const PIN: Icon = Icon {
     name: "collection-pin",
     view: 24.,
     body: r#"<path fill="currentColor" d="M9 3.5h6q1 0 .6 1l-1 2.5v4l2.6 2.6q.6 .9-.4 .9H7.2q-1 0-.4-.9L9.4 11V7l-1-2.5Q8 3.5 9 3.5Z"/><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 14.5v6"/>"#,
 };
 
-const EDIT: Icon = Icon {
+/// A collection's title as its page shows it: the name, in its chosen font, or a logo.
+pub struct Heading<'a> {
+    pub name: &'a str,
+    pub font: Option<rune::Family>,
+    pub logo: Option<(&'a rune::Pixels, f32)>,
+    pub centered: bool,
+}
+
+impl Heading<'_> {
+    pub fn is_custom(&self) -> bool {
+        self.font.is_some() || self.logo.is_some() || self.centered
+    }
+}
+
+pub(crate) const EDIT: Icon = Icon {
     name: "edit-artwork",
     view: 24.,
     body: r#"<path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z M14 6l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>"#,
@@ -90,7 +104,7 @@ impl Layout {
     pub fn album_tile(self, cover: usize, artist: &str, side: f32) -> El {
         let image = el()
             .size(side, side)
-            .radius(self.style.tokens(self.dark).cover_radius)
+            .radius(self.tokens().cover_radius)
             .pixels(art::large(cover));
         self.shelf_tile(crate::library::ALBUM_TITLE, Some(artist), image, side)
     }
@@ -169,7 +183,7 @@ impl Layout {
                 .child(labels.grow(1.))
                 .child(marker),
         };
-        tile.radius(self.style.tokens(self.dark).group_radius)
+        tile.radius(self.tokens().group_radius)
             .fill(self.surface())
             .press_fill(self.accent.alpha(0.12))
             .focusable(true)
@@ -275,6 +289,21 @@ impl Layout {
         }
     }
 
+    /// Fills the page with the chosen color. Light and dark surfaces follow the ink on it.
+    pub fn tinted(self, color: u32) -> Self {
+        let colors = girabrani_themes::PlayerColors::filled(color);
+        let background = Color::srgb(colors.base);
+        Self {
+            tint: Some(background),
+            background,
+            dark: colors.primary == 0xffffff,
+            primary: Color::srgb(colors.primary),
+            secondary: Color::srgb(colors.secondary),
+            accent: Color::srgb(colors.accent),
+            ..self
+        }
+    }
+
     pub fn album_back(self, t: &Strings) -> El {
         let symbol = if self.style == Style::Liquid {
             &BACK
@@ -318,19 +347,85 @@ impl Layout {
                 .pt(top + 52.);
         }
         let (image, fade, height) = self.banner_frame(width, viewport, top, false);
-        self.album_cover(id, title, image.child(video))
+        let cover = self
+            .album_cover(id, title, image.child(video))
             .size(width, height)
-            .child(fade)
+            .child(fade);
+        self.lift_heading(cover, width, height)
+    }
+
+    /// Lets the heading below start on the faded end of the artwork.
+    fn lift_heading(self, banner: El, width: f32, height: f32) -> El {
+        let lift = if self.style == Style::Liquid { 44. } else { 0. };
+        el().size(width, height - lift)
+            .child(banner.absolute(0., 0.))
+    }
+
+    /// How far a page scrolls before its artwork has passed under the header.
+    pub fn banner_threshold(self, width: f32, viewport: f32, playlist: bool) -> f32 {
+        let ratio = self.banner_ratio(viewport, playlist);
+        self.banner_limit(width, viewport, playlist)
+            .min(viewport * ratio)
+            / self.scale.max(1.)
+            - 24.
+    }
+
+    fn banner_limit(self, width: f32, viewport: f32, playlist: bool) -> f32 {
+        if self.tall_artwork(viewport, playlist) {
+            width * 1.2
+        } else {
+            width
+        }
+    }
+
+    /// Short windows keep the smaller artwork so Play stays above the mini player.
+    /// A playlist's viewport already leaves out the bottom bars.
+    fn tall_artwork(self, viewport: f32, playlist: bool) -> bool {
+        let min = if playlist { 620. } else { 780. };
+        self.style == Style::Liquid && viewport >= min * self.scale.max(1.)
+    }
+
+    fn banner_ratio(self, viewport: f32, playlist: bool) -> f32 {
+        match (self.style, playlist) {
+            (_, false) if self.tall_artwork(viewport, false) => 0.55,
+            (_, true) if self.tall_artwork(viewport, true) => 0.44,
+            (_, true) => 0.25,
+            (Style::Liquid, _) => 0.445,
+            (Style::Material, _) => 0.405,
+            (Style::Miuix, _) => 0.365,
+        }
+    }
+
+    /// The title of a collection page, set in `font` unless the page has its own.
+    pub fn masthead(self, title: &Heading, font: TextStyle) -> El {
+        let align = if title.centered {
+            rune::Align::Center
+        } else {
+            rune::Align::Start
+        };
+        if let Some((logo, height)) = title.logo {
+            return el()
+                .w_full()
+                .h(height)
+                .role("img")
+                .label(title.name)
+                .pixels_fit(logo, rune::SurfaceFit::Fit)
+                .surface_anchor(align, rune::Align::Center);
+        }
+        let font = title.font.map_or(font, |family| font.family(family));
+        Self::panel_text(title.name, font, self.primary)
+            .wrap_anywhere()
+            .w_full()
+            .align(align)
     }
 
     pub fn artist_banner(
         mut self,
         credit: usize,
-        name: &str,
+        name: &Heading,
         [width, viewport]: [f32; 2],
         top: f32,
         video: El,
-        centered: bool,
     ) -> El {
         self.background = self.artist_background(credit);
         let (image, fade, height) = self.banner_frame(width, viewport, top, false);
@@ -347,15 +442,7 @@ impl Layout {
                     .child(video)
                     .child(fade),
             )
-            .child(
-                self.preference_label(name, 34., 700., self.primary)
-                    .w_full()
-                    .align(if centered {
-                        rune::Align::Center
-                    } else {
-                        rune::Align::Start
-                    }),
-            )
+            .child(self.masthead(name, TextStyle::new(34. * self.scale, 700.)))
     }
 
     pub fn group_banner(
@@ -375,29 +462,32 @@ impl Layout {
             return el().w_full().pt(top + 52.).center().child(
                 self.release_image(
                     el().size(side, side)
-                        .clip_rounded(self.style.tokens(self.dark).player.radius)
+                        .clip_rounded(self.tokens().player.radius)
                         .child(video)
-                        .radius(self.style.tokens(self.dark).player.radius),
+                        .radius(self.tokens().player.radius),
                     cover,
                     release,
                 ),
             );
         }
-        let (image, fade, _) = self.banner_frame(width, viewport, top, playlist);
-        self.release_image(image, cover, release)
+        let (image, fade, height) = self.banner_frame(width, viewport, top, playlist);
+        let banner = self
+            .release_image(image, cover, release)
             .child(video)
-            .child(fade)
+            .child(fade);
+        self.lift_heading(banner, width, height)
     }
 
     fn banner_frame(self, width: f32, viewport: f32, top: f32, playlist: bool) -> (El, El, f32) {
         let scale = self.scale.max(1.);
-        let (ratio, corners) = match self.style {
-            Style::Liquid => (0.40, [0.; 4]),
-            Style::Material => (0.36, [0., 0., 64., 24.]),
-            Style::Miuix => (0.32, [0., 0., 22., 22.]),
+        let corners = match self.style {
+            Style::Liquid => [0.; 4],
+            Style::Material => [0., 0., 64., 24.],
+            Style::Miuix => [0., 0., 22., 22.],
         };
-        let ratio = if playlist { 0.25 } else { ratio + 0.045 };
-        let height = (width.min(viewport * ratio) / scale).max(top + 64.);
+        let ratio = self.banner_ratio(viewport, playlist);
+        let limit = self.banner_limit(width, viewport, playlist);
+        let height = (limit.min(viewport * ratio) / scale).max(top + 64.);
         let image = el()
             .size(width, height)
             .corners(corners)
@@ -449,9 +539,9 @@ impl Layout {
     fn square_album_cover(self, id: usize, title: &str, side: f32, video: El) -> El {
         let image = el()
             .size(side, side)
-            .clip_rounded(self.style.tokens(self.dark).player.radius)
+            .clip_rounded(self.tokens().player.radius)
             .child(video)
-            .radius(self.style.tokens(self.dark).player.radius)
+            .radius(self.tokens().player.radius)
             .shadow(6., 16., Color::BLACK.alpha(0.16));
         let edit = el()
             .size(34., 34.)
@@ -511,12 +601,12 @@ impl Layout {
     pub fn album_heading(
         self,
         kind: &str,
-        title: &str,
+        title: &Heading,
         subtitle: Option<&str>,
         meta: &str,
         pin: El,
-        centered: bool,
     ) -> El {
+        let centered = title.centered;
         let heading = |value: &str, size, weight, tint| {
             self.preference_label(value, size, weight, tint)
                 .w_full()
@@ -533,7 +623,10 @@ impl Layout {
         let mut header = col()
             .w_full()
             .child(row().w_full().center_y().child(kind).child(pin))
-            .child(heading(title, 29., 730., self.primary).pt(2.));
+            .child(
+                self.masthead(title, TextStyle::new(29. * self.scale, 730.))
+                    .pt(2.),
+            );
         if let Some(name) = subtitle {
             header = header.child(heading(name, 17., 510., self.primary).py(6.));
         }
@@ -626,7 +719,7 @@ impl Layout {
         background: Color,
         video: El,
     ) -> El {
-        let tokens = self.style.tokens(self.dark);
+        let tokens = self.tokens();
         match style {
             ArtworkStyle::FullBleed => {
                 let height = (width * 0.59).min(320.);
@@ -660,6 +753,9 @@ impl Layout {
     }
 
     pub fn artist_background(self, credit: usize) -> Color {
+        if let Some(tint) = self.tint {
+            return tint;
+        }
         if self.style != Style::Liquid {
             return self.media_background();
         }
@@ -767,19 +863,16 @@ impl Layout {
         subtitle: &str,
         actions: El,
         sort: El,
-        (video, centered): (El, bool),
+        (video, title): (El, &Heading),
     ) -> El {
         let cover = self
             .square_album_cover(id, t.covers, 192., video)
-            .child(crate::pages::motion::button(self, t).pin(None, Some(4.), Some(4.), None));
-        let title = self
-            .home_label(crate::library::ALBUM_TITLE, 31., 700., self.primary)
-            .w_full()
-            .align(if centered {
-                rune::Align::Center
-            } else {
-                rune::Align::Start
-            });
+            .child(crate::pages::design::button(self, t).pin(None, Some(4.), Some(4.), None));
+        let centered = title.centered;
+        let title = self.masthead(
+            title,
+            self.home_font(TextStyle::new(31. * self.scale, 700.)),
+        );
         let details = col()
             .grow(1.)
             .min_w(0.)
@@ -787,6 +880,7 @@ impl Layout {
             .child(title)
             .child(self.home_label(subtitle, 15., 510., self.secondary))
             .child(el().pt(12.).child(actions));
+        let details = if centered { details.center() } else { details };
         row()
             .w_full()
             .center_y()
@@ -801,11 +895,10 @@ impl Layout {
     pub fn spotlight(
         self,
         credit: usize,
-        name: &str,
+        name: &Heading,
         actions: El,
         width: f32,
         video: El,
-        centered: bool,
     ) -> El {
         let portrait = art::portrait(credit);
         let compact = width < (350. * self.scale).max(350.);
@@ -818,12 +911,11 @@ impl Layout {
         };
         let photo = el().size(side, side);
         let title = |size, weight| {
-            self.home_label(name, size, weight, self.primary)
-                .align(if centered {
-                    rune::Align::Center
-                } else {
-                    rune::Align::Start
-                })
+            self.masthead(
+                name,
+                self.home_font(TextStyle::new(size * self.scale, weight)),
+            )
+            .key("artist-title")
         };
         let feature = match self.style {
             _ if compact => col()
@@ -842,13 +934,26 @@ impl Layout {
                 let bg = self.artist_background(credit);
                 let height = (width * 0.41).clamp(230., 300.);
                 let span = (width * 0.70).min(height * 1.7);
-                let fade = el().w_full().h_full().linear_gradient(
-                    std::f32::consts::FRAC_PI_2,
-                    [(0., bg), (0.18, bg.alpha(0.88)), (0.55, bg.alpha(0.))],
-                );
+                let fade = el().w_full().h_full();
+                let fade = if name.centered {
+                    fade.linear_gradient(
+                        std::f32::consts::FRAC_PI_2,
+                        [(0., bg), (0.3, bg.alpha(0.)), (0.7, bg.alpha(0.)), (1., bg)],
+                    )
+                } else {
+                    fade.linear_gradient(
+                        std::f32::consts::FRAC_PI_2,
+                        [(0., bg), (0.18, bg.alpha(0.88)), (0.55, bg.alpha(0.))],
+                    )
+                };
+                let left = if name.centered {
+                    (width - span) / 2.
+                } else {
+                    width - span - 10.
+                };
                 let portrait = el()
                     .size(span, height)
-                    .absolute(width - span - 10., 0.)
+                    .absolute(left, 0.)
                     .pixels_fit(portrait, rune::SurfaceFit::Fill)
                     .child(video)
                     .child(fade)
@@ -862,6 +967,19 @@ impl Layout {
                             .size(span, height * 0.45)
                             .gradient(bg.alpha(0.), bg),
                     );
+                if name.centered {
+                    return header.child(
+                        col()
+                            .w_full()
+                            .pt(height * 0.7)
+                            .px(18.)
+                            .gap(16.)
+                            .center()
+                            .child(portrait)
+                            .child(title(42., 730.))
+                            .child(actions),
+                    );
+                }
                 col()
                     .w_full()
                     .min_h(height)
@@ -891,7 +1009,18 @@ impl Layout {
                             .absolute(0., height * 0.48)
                             .gradient(bg.alpha(0.), bg),
                     );
-                col().w_full().pt(height - 16.).child(image).child(
+                let feature = col().w_full().pt(height - 16.).child(image);
+                if name.centered {
+                    return header.child(
+                        feature
+                            .px(10.)
+                            .gap(12.)
+                            .center()
+                            .child(title(34., 750.))
+                            .child(actions),
+                    );
+                }
+                feature.child(
                     row()
                         .w_full()
                         .px(10.)
@@ -914,12 +1043,25 @@ impl Layout {
                 } else {
                     photo.clip_rounded(side / 2.)
                 };
+                let photo = photo.pixels(portrait).child(video);
+                if name.centered {
+                    return header.child(
+                        col()
+                            .w_full()
+                            .px(8.)
+                            .gap(14.)
+                            .center()
+                            .child(photo)
+                            .child(title(32., 610.))
+                            .child(actions),
+                    );
+                }
                 row()
                     .w_full()
                     .px(8.)
                     .center_y()
                     .gap(18.)
-                    .child(photo.pixels(portrait).child(video))
+                    .child(photo)
                     .child(
                         col()
                             .min_w(0.)

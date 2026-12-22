@@ -1,4 +1,5 @@
 use super::{Layout, State, art, strings::Strings, track_row};
+use crate::held::{Holds, Target};
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, Spring, Tx, col, el, icon, row};
 
@@ -96,24 +97,28 @@ fn collection_shortcuts(
                     .take(4)
                     .map(|id| s.cover_id(id))
                     .collect();
-                layout
-                    .shortcut(&list.name, &covers)
-                    .key(format!("shortcut-list-{i}"))
+                let tile = if layout.style == Style::Liquid {
+                    let count = super::library::song_count(tracks.len(), strings);
+                    layout.tall_card(&list.name, &count, covers.first().copied(), width)
+                } else {
+                    layout.shortcut(&list.name, &covers)
+                };
+                tile.key(format!("shortcut-list-{i}"))
                     .label(format!("{}, {}", strings.playlist, list.name))
                     .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                    .holds(Some(Target::List(i)))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let lists = if layout.style == Style::Liquid {
+            layout.shelf(row().key("home-lists").children(tiles))
+        } else {
+            layout.shortcuts(tiles, width)
+        };
         let link = layout
             .section_link(strings.playlists)
             .key("home-playlists")
             .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx));
-        top = top.child(
-            col()
-                .w_full()
-                .gap(8.)
-                .child(link)
-                .child(layout.shortcuts(tiles, width)),
-        );
+        top = top.child(col().w_full().gap(8.).child(link).child(lists));
     }
     if s.settings.hide_discover || ids.is_empty() {
         return top;
@@ -132,7 +137,8 @@ fn collection_shortcuts(
                 .artist_shortcut(name, s.catalog.artist_index(i), width)
                 .key(format!("shortcut-artist-{i}"))
                 .label(format!("{}, {name}", strings.artist))
-                .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx)),
+                .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx))
+                .holds(Some(Target::Artist(artist))),
         );
     }
     top.child(layout.home_shelf(strings.artists, artists))
@@ -160,6 +166,7 @@ fn featured_song(s: &State, l: Layout, t: &Strings, width: f32, i: usize, contex
                 s.select_track(i, None);
             }
         })
+        .holds(Some(Target::Track(i)))
 }
 
 fn listening_shelves(
@@ -193,6 +200,7 @@ fn listening_shelves(
         )
         .key(format!("{prefix}-{i}"))
         .on_press(move |s: &mut State| s.select_track(i, None))
+        .holds(Some(Target::Track(i)))
     };
     let title = if history {
         t.keep_listening
@@ -247,7 +255,8 @@ fn listening_shelves(
             let card = l
                 .home_cover(s.release_cover(i), side, key.title, artist)
                 .key(format!("new-album-{i}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx))
+                .holds(Some(Target::Album(i)));
             albums = albums.child(card);
         }
         let shelf = l.home_shelf(t.new_albums, albums).key("albums-shelf");
@@ -301,7 +310,8 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         .role("button")
         .focusable(true)
         .label(format!("{}, {artist_name}", strings.artist))
-        .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| Page::Artist(artist).open(s, tx))
+        .holds(Some(Target::Artist(artist)));
     let album = super::library::album_key(current).title;
     let album_link = layout
         .recommendation(
@@ -315,7 +325,8 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         .role("button")
         .focusable(true)
         .label(format!("{}, {album}", strings.album))
-        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(current, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(current, tx))
+        .holds(Some(Target::Album(current)));
     top = top.child(
         col()
             .key("home-highlights")
@@ -350,6 +361,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
                 .key(format!("pinned-{i}"))
                 .label(format!("{title}, {artist}"))
                 .on_press(move |s: &mut State| s.select_track(i, None))
+                .holds(Some(Target::Track(i)))
         })
         .collect::<Vec<_>>();
     if !pins.is_empty() {
@@ -481,8 +493,30 @@ pub(super) fn artists(s: &State, layout: Layout, strings: &Strings, width: f32) 
             layout.song_suggestion(button, title, artist, art::sleeve(s.cover_id(i)))
         })
         .collect();
-    rows.child(layout.artist_shelf(credits, width))
-        .child(heading(super::library::Page::Albums, "search-albums"))
+    rows = rows.child(layout.artist_shelf(credits, width));
+    let genres = s.top_genres();
+    if !genres.is_empty() {
+        use super::pages::Route;
+        let tiles = genres
+            .iter()
+            .filter_map(|&i| {
+                let name = girabrani_library::local_track(i)?.genre.as_deref()?;
+                Some(
+                    layout
+                        .genre_tile(name, s.cover_id(i))
+                        .key(format!("genre-{i}"))
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Group(4, i), tx)),
+                )
+            })
+            .collect();
+        let link = layout
+            .section_link(strings.genres)
+            .key("search-genres")
+            .px(6.)
+            .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Facets(4), tx));
+        rows = rows.child(link).child(layout.genre_tiles(tiles, width));
+    }
+    rows.child(heading(super::library::Page::Albums, "search-albums"))
         .child(
             el().w_full()
                 .px(6.)
@@ -570,6 +604,8 @@ pub(super) struct DockLayout {
     pub tab_height: f32,
     pub width: f32,
     pub blur: f32,
+    /// 0 is the clearest glass, 0.5 the style's own and 1 solid.
+    pub glass: f32,
     pub motion: Spring,
 }
 
@@ -602,8 +638,31 @@ impl DockLayout {
             .scroll_margin(reserved)
     }
 
+    /// A floating menu's surface: the dock's, dense enough to read over any page.
+    pub fn menu_surface(self, base: El, radius: f32) -> El {
+        Self {
+            stacked: true,
+            ..self
+        }
+        .surface(base, radius)
+    }
+
+    fn density(self, opacity: f32) -> f32 {
+        // Text on stacked surfaces sits right over the page, so they never get clearer.
+        let glass = if self.stacked {
+            self.glass.max(0.5)
+        } else {
+            self.glass
+        };
+        if glass < 0.5 {
+            opacity * (0.4 + 1.2 * glass)
+        } else {
+            opacity + (1. - opacity) * (2. * glass - 1.)
+        }
+    }
+
     fn glass_surface(self, base: El, radius: f32) -> El {
-        let dock = self.layout.style.tokens(self.layout.dark).dock;
+        let dock = self.layout.tokens().dock;
         let tint = Color::srgb(dock.surface);
         // Large type can put a full shelf heading directly behind the track title.
         let opacity = match (self.stacked, self.layout.dark) {
@@ -630,7 +689,7 @@ impl DockLayout {
                 .w_full()
                 .h_full()
                 .radius(radius)
-                .fill(tint.alpha(opacity))
+                .fill(tint.alpha(self.density(opacity)))
                 .paint_order(-1)
                 .inert(),
         )
@@ -642,7 +701,7 @@ impl DockLayout {
         width: f32,
         settings: &super::settings::Settings,
     ) -> Self {
-        let tokens = layout.style.tokens(layout.dark);
+        let tokens = layout.tokens();
         let dock = tokens.dock;
         let stacked = width < 206.0 + 135.0 * layout.scale;
         let caption = 40.0 * layout.scale;
@@ -664,6 +723,7 @@ impl DockLayout {
             mini_height,
             width,
             blur,
+            glass: f32::from(settings.glass()) / 100.,
             tab_height: 64.0 + 16.0 * (layout.scale - 1.0),
             motion: if settings.reduce_dock_motion || cx.is_reduced_motion() {
                 Spring::NONE
@@ -687,13 +747,13 @@ impl DockLayout {
         if self.liquid_glass() {
             return self.glass_surface(base, radius);
         }
-        let theme = self.layout.style.tokens(self.layout.dark);
+        let theme = self.layout.tokens();
         let dock = theme.dock;
         let surface = Color::srgb(dock.surface);
         let mut panel = base.radius(radius);
         if self.blur > 0.0 {
             panel = panel
-                .fill(surface.alpha(dock.opacity))
+                .fill(surface.alpha(self.density(dock.opacity)))
                 .backdrop_blur(rune::BackdropBlur::new(self.blur).saturate(dock.saturation));
         } else {
             panel = panel.fill(surface);
@@ -920,7 +980,7 @@ impl DockLayout {
                 .offset_motion(self.motion),
         };
         let indicator = if drag.is_some() && self.blur > 0.0 {
-            let surface = Color::srgb(layout.style.tokens(layout.dark).dock.surface);
+            let surface = Color::srgb(layout.tokens().dock.surface);
             lens.gradient(surface.alpha(0.9), surface.alpha(0.58))
                 .border_gradient(1.0, Color::WHITE.alpha(0.85), layout.primary.alpha(0.18))
                 .shadow(3.0, 8.0, Color::BLACK.alpha(0.15))

@@ -147,7 +147,7 @@ fn group_key<'a>(
     (key, folder)
 }
 
-pub(super) fn browser(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -> El {
+pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width: f32) -> El {
     let mut body = col().w_full().gap(10.);
     let all = s.library_ids();
     match r {
@@ -209,7 +209,8 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                     .key(format!("stat-{i}"))
                     .label(format!("{rank}, {title}, {artist}, {} {count}", t.played))
                     .child(l.preference_label(&count.to_string(), 17., 580., l.accent))
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx));
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+                    .holds(Some(Target::Track(i)));
                 body = body.child(item).child(l.divider(82.));
             }
             body = if s.pages.clear_history {
@@ -381,11 +382,10 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             };
             let heading = l.album_heading(
                 r.title(t),
-                name,
+                &design::heading(s, r, name),
                 subtitle,
                 &library::collection_meta(&ids, t),
                 row().child(tags).child(pin),
-                motion::centered(s),
             );
             body = body
                 .child(heading)
@@ -711,6 +711,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                 } else {
                     tile.role("button")
                         .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                        .holds(Some(Target::List(i)))
                 };
                 items.push(item);
             }
@@ -734,11 +735,10 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             }
             let heading = l.album_heading(
                 t.playlist,
-                &list.name,
+                &design::heading(s, r, &list.name),
                 None,
                 &library::collection_meta(&ids, t),
                 actions.child(l.collection_edit(edit)),
-                motion::centered(s),
             );
             body = body.child(heading.key("playlist-heading"));
             if ids.is_empty() {
@@ -760,6 +760,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                     move |s: &mut State, tx: &mut Tx| {
                         s.pages.lists.remove(i);
                         s.pages.motion.remove_list(i, s.pages.lists.len());
+                        s.pages.designs.remove_list(i, s.pages.lists.len());
                         s.leave(tx);
                         s.leave(tx);
                         s.save_settings();
@@ -799,12 +800,21 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
         );
     }
     if now_playing {
-        let switch = format!("{} · {}", t.switch, l.style.tokens(l.dark).name);
+        let switch = format!("{} · {}", t.switch, l.tokens().name);
         items.push(
             entry("player-style", &switch, l).on_press(|s: &mut State, tx: &mut Tx| {
                 s.change_style(s.style.next());
                 s.leave(tx);
             }),
+        );
+        let view = t.player_views[s.settings.player_view as usize];
+        items.push(
+            entry("player-view", &format!("{} · {view}", t.player_view), l).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.leave(tx);
+                    s.settings.choose_player_view(tx);
+                },
+            ),
         );
     }
     items.extend([

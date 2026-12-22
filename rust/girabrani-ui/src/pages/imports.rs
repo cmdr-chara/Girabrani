@@ -946,7 +946,7 @@ fn transfer(job: &Job, l: Layout, t: &Strings) -> El {
         .gap(10.)
         .px(16.)
         .py(16.)
-        .radius(l.style.tokens(l.dark).group_radius)
+        .radius(l.tokens().group_radius)
         .fill(l.surface())
         .child(l.preference_label(&title, 17., 640., l.primary));
     if state.total > 0 && !state.closed {
@@ -1010,7 +1010,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
             .py(12.)
             .gap(14.)
             .center_y()
-            .radius(l.style.tokens(l.dark).group_radius)
+            .radius(l.tokens().group_radius)
             .press_scale(0.98)
             .press_scale_snap_reduced_motion(true)
             .child(rune::icon(icon, 23.).color(l.accent))
@@ -1050,7 +1050,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings) -> El {
     body
 }
 
-pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(super) fn page(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
     let mut body = col()
         .w_full()
         .gap(12.)

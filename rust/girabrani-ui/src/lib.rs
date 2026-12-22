@@ -2,14 +2,18 @@
 #![forbid(unsafe_code)]
 
 mod art;
+mod boot;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod remember;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "capture")]
-pub use capture::measure_dock;
+pub use capture::{measure_dock, measure_library};
 mod controls;
 mod desktop;
+mod held;
 mod lens;
 mod library;
 mod look;
@@ -31,36 +35,49 @@ use rune::{App, AppSpec, Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, 
 
 /// Per-track UI data shares the stable ID space of the active catalog.
 #[derive(Clone)]
-struct PerTrack<T>(Vec<T>);
+struct PerTrack<T> {
+    items: Vec<T>,
+    revision: u64,
+}
+
+impl<T> PerTrack<T> {
+    /// Changes on every mutable borrow, so results derived from the items can be reused.
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+}
 
 #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
 impl<T: Default> PerTrack<T> {
     fn grow(&mut self) {
-        self.0
+        self.revision = girabrani_library::next_revision();
+        self.items
             .resize_with(girabrani_library::track_count(), T::default);
     }
 }
 
 impl<T: Default> Default for PerTrack<T> {
     fn default() -> Self {
-        Self(
-            (0..girabrani_library::track_count())
+        Self {
+            items: (0..girabrani_library::track_count())
                 .map(|_| T::default())
                 .collect(),
-        )
+            revision: girabrani_library::next_revision(),
+        }
     }
 }
 
 impl<T> std::ops::Deref for PerTrack<T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
-        &self.0
+        &self.items
     }
 }
 
 impl<T> std::ops::DerefMut for PerTrack<T> {
     fn deref_mut(&mut self) -> &mut [T] {
-        &mut self.0
+        self.revision = girabrani_library::next_revision();
+        &mut self.items
     }
 }
 
@@ -71,6 +88,7 @@ struct State {
     #[cfg(feature = "capture")]
     baseline: bool,
     pages: pages::Pages,
+    held: held::Held,
     queue: Vec<usize>,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
@@ -78,9 +96,11 @@ struct State {
     repeat: girabrani_core::Repeat,
     catalog: Catalog,
     library_ready: bool,
+    opened_files: bool,
     query: rune::TextEdit,
     search_query: rune::TextEdit,
     search_filter: search::Filter,
+    search_cache: search::Cache,
     tab: Tab,
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
@@ -117,10 +137,22 @@ struct State {
     play_counts: crate::PerTrack<u32>,
 }
 
+/// The app's own fonts, behind any the listener chooses.
+const SANS: &str = "Inter";
+const MONO: &str = "ui-monospace";
+
 #[derive(Clone, Copy)]
 struct Layout {
     center_lyrics: bool,
     lyric_style: usize,
+    /// The chosen lyrics font, for the app or for the playing release.
+    lyric_font: Option<rune::Family>,
+    /// The chosen app font sits in the sans slot and replaces each style's own family.
+    custom_font: bool,
+    /// The color chosen for this page, in place of its artwork's palette.
+    tint: Option<Color>,
+    /// The app's own color, in place of the style's.
+    theme: Option<girabrani_themes::Seed>,
     style: Style,
     background: Color,
     player_glass: bool,
@@ -164,7 +196,7 @@ fn cover(id: u32, radius: f32) -> El {
 }
 
 fn artwork(s: &State, index: usize, layout: Layout) -> El {
-    let radius = layout.style.tokens(layout.dark).cover_radius;
+    let radius = layout.tokens().cover_radius;
     if s.benchmark {
         cover(s.catalog.tracks()[index].id, radius)
     } else {
@@ -203,6 +235,11 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
             .min_h(layout.height)
             .py(6.)
             .press_fill(layout.primary.alpha(0.08))
+    };
+    let item = if s.benchmark {
+        item
+    } else {
+        held::holds(item, held::Target::Track(index))
     };
     item.w_full()
         .gap(14.0)
@@ -256,7 +293,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
-    let tokens = s.style.tokens(dark);
+    let tokens = s.style.themed(dark, s.settings.theme);
     let italian = match s.settings.language {
         1 => true,
         2 => false,
@@ -279,6 +316,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let layout = Layout {
         center_lyrics: s.settings.center_lyrics,
         lyric_style: s.settings.lyric_style,
+        lyric_font: pages::design::lyric_font(s),
+        custom_font: s.pages.fonts.app.is_some(),
+        tint: None,
+        theme: s.settings.theme,
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
@@ -319,7 +360,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let home_layout = layout.home_palette();
     let in_library = !s.benchmark && s.tab == Tab::Library;
     let available = cx.window_width() - left - right;
-    let desktop = !s.benchmark && !s.settings.open && available >= 1080. * scale.max(1.);
+    let desktop = !s.benchmark && available >= 1080. * scale.max(1.);
     let album_artist = in_library && matches!(s.collection, library::Page::AlbumArtist(_));
     let album = in_library && (s.collection == library::Page::Album || album_artist);
     // Keep a desktop album filter editable if the window narrows with a query.
@@ -354,7 +395,15 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         layout
     };
-    let background = if landing && !s.settings.open {
+    let artist = in_library && matches!(s.collection, library::Page::Artist(_));
+    // Settings cover the page but keep the sidebar and queue in view.
+    let tint = (!s.settings.open && (artist || mobile_album || album))
+        .then(|| pages::design::page_tint(s))
+        .flatten();
+    let page_layout = tint.map_or(page_layout, |color| page_layout.tinted(color));
+    let background = if tint.is_some() {
+        page_layout.background
+    } else if landing && !s.settings.open {
         home_layout.home_background()
     } else if let Some(credit) = spotlight {
         page_layout.artist_background(credit)
@@ -365,6 +414,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         Color::srgb(tokens.background)
     };
+    // Controls above the page need ink that reads on its chosen color.
+    let toolbar = if tint.is_some() { page_layout } else { layout };
     let margin = if desktop {
         (available * 0.22).min(310. * scale.max(1.))
     } else {
@@ -385,7 +436,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if count == 0 {
         return page
             .center()
-            .child(label(strings.loading, 18.0 * scale, 500.0, layout.primary));
+            .child(label(strings.loading, 18.0 * scale, 500.0, toolbar.primary));
     };
     let nested = in_library && s.collection != library::Page::Overview;
     let compact_toolbar = album || spotlight.is_some();
@@ -398,15 +449,15 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         home_layout.home_page_title(name)
     } else {
         text(name)
-            .font(layout.page_font(nested))
-            .color(layout.primary)
+            .font(toolbar.page_font(nested))
+            .color(toolbar.primary)
             .wrap_anywhere()
     };
     let width = cx.window_width() - left - right - 2.0 * margin;
     let switch = if desktop && !nested {
         el().inert()
     } else if !s.benchmark && !nested {
-        layout.settings_button(
+        toolbar.settings_button(
             el().key("settings")
                 .role("button")
                 .focusable(true)
@@ -422,14 +473,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .role("button")
             .label(format!("{}, {}", strings.switch, tokens.name))
             .focusable(true)
-            .fill(layout.accent.alpha(0.10))
+            .fill(toolbar.accent.alpha(0.10))
             .on_press(|s: &mut State| s.change_style(s.style.next()));
         if s.benchmark && width >= 370.0 * scale {
             switch
                 .px(14.0)
-                .child(label(tokens.name, 14.0 * scale, 600.0, layout.accent))
+                .child(label(tokens.name, 14.0 * scale, 600.0, toolbar.accent))
         } else {
-            layout.action(switch, &player::THEME)
+            toolbar.action(switch, &player::THEME)
         }
     };
     let stacked = width < 100.0 + 135.0 * scale || (nested && width < 420.0 * scale);
@@ -447,7 +498,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .growth(GrowthSpec::default())
             .virtual_rows(
                 count,
-                layout.height,
+                toolbar.height,
                 |s: &State, i| s.catalog.tracks()[i].key.as_str().into(),
                 move |s: &State, i| track_row(s, i, layout),
             )
@@ -500,14 +551,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             &total.to_string(),
             14.0 * scale,
             500.0,
-            layout.secondary,
+            toolbar.secondary,
         ));
     }
     let heading = if nested {
         row()
             .center_y()
             .gap(10.0)
-            .child(layout.back_button(strings).on_press(library::Page::back))
+            .child(toolbar.back_button(strings).on_press(library::Page::back))
             .child(heading.grow(1.0))
     } else {
         heading
@@ -524,11 +575,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         (
             page_layout.artist_banner(
                 credit,
-                name,
+                &pages::design::page_heading(s, name),
                 [width, cx.window_height()],
                 top,
                 video(),
-                pages::motion::centered(s),
             ),
             None,
         )
@@ -546,9 +596,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         )
     } else if mobile_library && nested {
         (
-            layout.preferences_header(
+            toolbar.preferences_header(
                 name,
-                layout.back_button(strings).on_press(library::Page::back),
+                toolbar.back_button(strings).on_press(library::Page::back),
                 true,
             ),
             None,
@@ -584,14 +634,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             .px(16.)
             .pb(8.)
             .center_y()
-            .child(layout.back_button(strings).on_press(library::Page::back))
+            .child(toolbar.back_button(strings).on_press(library::Page::back))
             .child(el().grow(1.))
             .child(switch);
         (actions, None)
     } else if compact_toolbar {
         (el().h(0.), Some(switch))
     } else if !s.benchmark && !nested && (searching || !stacked) {
-        layout.media_heading(heading, switch, name, searching)
+        toolbar.media_heading(heading, switch, name, searching)
     } else {
         (
             header
@@ -612,10 +662,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     {
         let mut tools = row().center_y().gap(6.0).w_full().px(16.0).pb(12.0);
         if compact_toolbar && !split_tools {
-            tools = tools.child(layout.back_button(strings).on_press(library::Page::back));
+            tools = tools.child(toolbar.back_button(strings).on_press(library::Page::back));
         }
         {
-            let field = rune::text_input(query, layout.search_font())
+            let field = rune::text_input(query, toolbar.search_font())
                 .key("search")
                 .label(if searching {
                     strings.search_short
@@ -623,14 +673,14 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                     strings.search
                 })
                 .single_line()
-                .color(layout.primary)
+                .color(toolbar.primary)
                 .placeholder(
                     if compact_toolbar || width < 160.0 + 216.0 * scale {
                         strings.search_short
                     } else {
                         strings.search
                     },
-                    layout.secondary,
+                    toolbar.secondary,
                 )
                 .on_edit(move |s: &mut State| {
                     if searching {
@@ -647,7 +697,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 tx.blur();
                 tx.scroll_to_instant("viewport", 0., 0.);
             });
-            let mut field = layout.search_field(field).grow(1.0).min_w(0.0);
+            let mut field = toolbar.search_field(field).grow(1.0).min_w(0.0);
             if searching && !query.text.is_empty() {
                 let clear = el()
                     .key("clear-search")
@@ -660,7 +710,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                         tx.scroll_to_instant("viewport", 0., 0.);
                         tx.focus("search", false);
                     });
-                field = layout.clearable_search(field, clear);
+                field = toolbar.clearable_search(field, clear);
             }
             tools = tools.child(field);
         }
@@ -770,7 +820,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         reserved + if idle_home { -24. } else { 8. }
     };
     if mobile_album && !mobile_artist {
-        let threshold = width.min(cx.window_height() * 0.4) / scale.max(1.);
+        let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
         viewport = library::watch_banner(viewport, false, threshold);
     }
     // Swap the header and rows as one surface. Only the matched sleeve should
@@ -790,6 +840,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .child(page.child(viewport.child(list)));
+    if let Some(driver) = s.player.frame_driver(progress) {
+        root = root.child(driver);
+    }
     if mobile_album {
         // Keep system icons readable as both the cover and tracks scroll behind them.
         root = page_layout.shade_status_bar(root, top);
@@ -820,7 +873,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 None,
             ));
         } else if !s.album_scrolled || mobile_artist {
-            root = root.child(pages::motion::button(page_layout, strings).pin(
+            root = root.child(pages::design::button(page_layout, strings).pin(
                 None,
                 Some(top + 4.),
                 Some(right + margin + 8.),
@@ -828,27 +881,32 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             ));
         }
     }
-    if desktop {
-        root = root
-            .child(desktop::sidebar(s, page_layout, strings).w(margin).pin(
-                Some(left),
-                Some(top),
-                None,
-                Some(bottom),
-            ))
-            .child(
-                desktop::panel(
-                    s,
-                    page_layout,
-                    strings,
-                    margin,
-                    cx.window_height() - top - bottom,
-                    s.lyric_effects(cx),
-                    progress > 0. || s.player.open,
-                )
-                .w(margin)
-                .pin(None, Some(top), Some(right), Some(bottom)),
-            );
+    let frame = |root: El| {
+        if !desktop {
+            return root;
+        }
+        root.child(desktop::sidebar(s, page_layout, strings).w(margin).pin(
+            Some(left),
+            Some(top),
+            None,
+            Some(bottom),
+        ))
+        .child(
+            desktop::panel(
+                s,
+                page_layout,
+                strings,
+                margin,
+                cx.window_height() - top - bottom,
+                s.lyric_effects(cx),
+                progress > 0. || s.player.open,
+            )
+            .w(margin)
+            .pin(None, Some(top), Some(right), Some(bottom)),
+        )
+    };
+    if !s.settings.open {
+        root = frame(root);
     }
     if let Some(route) = browser {
         let panel = pages::page(
@@ -863,7 +921,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .child(bar);
         root = root.child(panel);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, reserved).child(bar);
+        let prefs = settings::page(s, cx, layout, strings, width, margin, reserved).child(bar);
+        let prefs = frame(prefs);
         root = root.child(prefs);
     } else {
         root = root.child(bar);
@@ -894,7 +953,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
-    settings::with_picker(root, s, cx, layout, strings, width)
+    let root = settings::with_picker(root, s, cx, layout, strings, width);
+    held::layer(root, s, cx, layout, strings)
 }
 
 fn album_scene(s: &mut State, style: Style) {
@@ -938,7 +998,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = look::metal::Motion::poll(s, now, tx);
+    let redraw = held::poll(s, now, tx) | look::metal::Motion::poll(s, now, tx);
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     let redraw = s.pages.import.poll(tx) || redraw;
     redraw
@@ -1041,107 +1101,37 @@ pub fn start() {
     #[cfg(feature = "capture")]
     let app = capture::instrument(app, started);
     let handle = app.handle();
+    if boot::plain_launch() {
+        boot::start(handle.clone(), true, false);
+    }
     app.on_ready(move |_| {
         let worker = handle.clone();
-        handle.update(move |state, _| {
+        handle.update(move |state, tx| {
             state.handle = Some(worker.clone());
             #[cfg(all(feature = "capture", target_os = "ios"))]
             if std::env::var_os("GIRABRANI_PAGE").is_some() {
                 album_scene(state, Style::Liquid);
             }
-            let needs_catalog = state.catalog.tracks().is_empty();
-            let benchmark = state.benchmark;
+            if state.library_ready {
+                boot::opened(state, tx);
+                return;
+            }
+            let pending = boot::pending().unwrap_or_else(|| {
+                boot::start(
+                    worker.clone(),
+                    state.catalog.tracks().is_empty(),
+                    state.benchmark,
+                );
+                boot::pending().expect("just started")
+            });
             std::thread::spawn(move || {
-                let store = (needs_catalog && !benchmark).then(|| {
-                    std::panic::catch_unwind(|| rune::prefs::Prefs::open("dev.cmdrchara.girabrani"))
-                });
-                #[cfg(any(target_os = "ios", target_os = "android"))]
-                let restored = match &store {
-                    Some(Ok(prefs)) => {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            pages::imports::restore(prefs)
-                        }))
-                        .ok()
-                        .and_then(Result::ok)
-                    }
-                    Some(Err(_)) => None,
-                    None => Some(Vec::new()),
-                };
-                let local = girabrani_library::local_track(0).is_some();
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                let new_window = local && girabrani_platform::music::launched_window();
-                let prefs = store.map(|store| {
-                    store.and_then(|store| {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            settings::load(worker.clone(), store)
-                        }))
-                    })
-                });
-                let catalog = needs_catalog.then(|| {
-                    #[cfg(feature = "capture")]
-                    if benchmark {
-                        return Catalog::fixture(50_000);
-                    }
-                    let catalog = Catalog::album();
-                    #[cfg(any(target_os = "ios", target_os = "android"))]
-                    if local {
-                        art::index_covers(&catalog);
-                        art::start_previews(worker.clone());
-                    }
-                    catalog
-                });
-                let output = (!benchmark).then(|| {
-                    let sink = worker.clone();
-                    Output::new(std::sync::Arc::new(move |index, status, position_ms| {
-                        let source = girabrani_library::local_track(index);
-                        sink.update(move |s, _| {
-                            if index < s.catalog.tracks().len()
-                                && source.is_some()
-                                    == girabrani_library::local_track(index).is_some()
-                            {
-                                s.sync_playback(index, status, position_ms);
-                            }
-                        });
-                    }))
-                });
-                #[cfg(any(target_os = "ios", target_os = "android"))]
-                let recovery = worker.clone();
-                worker.update(move |s, tx| {
-                    tx.instant();
-                    #[cfg(any(target_os = "ios", target_os = "android"))]
-                    if local && needs_catalog {
-                        *s = State {
-                            handle: s.handle.take(),
-                            ..initial_state()
-                        };
-                    } else if restored.is_none() {
-                        s.pages.import = pages::imports::Progress::Failed;
-                    }
-                    if let Some(catalog) = catalog {
-                        s.catalog = catalog;
-                    }
-                    s.output = output;
-                    s.library_ready = true;
-                    match prefs {
-                        Some(Ok(prefs)) => prefs.apply(s),
-                        Some(Err(_)) => s.settings.failed = true,
-                        None => {}
-                    }
-                    if local && !s.player.has_session {
-                        let ids = 0..girabrani_library::local_count();
-                        s.set_queue(ids.collect());
-                        s.sync_playback(0, Status::Paused, 0);
-                    }
-                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                    if new_window {
-                        s.show(pages::Route::LocalTracks, tx);
-                        girabrani_platform::music::ready();
-                    }
-                    #[cfg(any(target_os = "ios", target_os = "android"))]
-                    if let Some(missing) = restored.filter(|ids| !ids.is_empty()) {
-                        std::thread::spawn(move || pages::imports::recover(recovery, missing));
-                    }
-                });
+                if let Ok(boot) = pending.recv() {
+                    worker.update(move |s, tx| {
+                        tx.instant();
+                        boot.apply(s);
+                        boot::opened(s, tx);
+                    });
+                }
             });
         });
     })
@@ -1161,12 +1151,17 @@ fn initial_state() -> State {
         ..State::default()
     };
     state.populate_tags(0);
+    if let Some(boot) = boot::early() {
+        boot.apply(&mut state);
+    }
     state
 }
 
 impl State {
     fn populate_tags(&mut self, start: usize) {
-        for i in start..girabrani_library::local_count() {
+        // A library read at launch can arrive after these slots were sized.
+        let slots = self.pages.years.len().min(self.pages.composers.len());
+        for i in start..girabrani_library::local_count().min(slots) {
             if let Some(track) = girabrani_library::local_track(i) {
                 self.pages.years[i] = track.year.clone().unwrap_or_default();
                 self.pages.composers[i] = track.composer.clone().unwrap_or_default();
@@ -1692,7 +1687,11 @@ mod tests {
             assert!(rt.state.player.elapsed() > girabrani_library::duration_ms(1) / 2);
             swipe(&mut rt, key, 2., -110.);
             assert!(rt.find("lyrics-list").is_some(), "{style:?}");
-            tap(&mut rt, "audio-analysis");
+            tap(&mut rt, "audio-format");
+            assert_eq!(rt.state.pages.current(), Some(pages::Route::Format(1)));
+            assert!(rt.find("format-tier").is_some());
+            tap(&mut rt, "copy-format");
+            tap(&mut rt, "page-Visual");
             assert_eq!(rt.state.pages.current(), Some(pages::Route::Visual));
             swipe(&mut rt, "analysis-seek", -80., 0.);
             assert!(rt.state.player.elapsed() < girabrani_library::duration_ms(1) / 2);
@@ -1972,14 +1971,135 @@ mod tests {
     }
 
     #[test]
+    fn a_settling_player_asks_for_every_display_frame() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.005);
+        rt.update(|s, _| s.player.expand());
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let before = rt.stats.commits;
+            rt.frame(0.005);
+            assert!(rt.animating());
+            assert!(rt.stats.commits > before, "the sheet skipped a frame");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        for _ in 0..120 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.frame(0.010);
+        }
+        assert!(rt.state.player.frame_driver(1.).is_none());
+        assert!(!rt.animating(), "the player keeps drawing after it settles");
+    }
+
+    #[test]
+    fn a_playing_record_turns_without_rebuilding() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, _| {
+            s.settings.player_view = settings::PlayerView::Vinyl;
+            s.sync_playback(0, Status::Playing, 0);
+            s.player.open = true;
+        });
+        for _ in 0..4 {
+            rt.frame(0.005);
+        }
+        let before = rt.stats.commits;
+        for _ in 0..20 {
+            rt.frame(0.005);
+            assert!(rt.animating());
+        }
+        assert!(rt.stats.commits - before <= 2);
+        rt.update(|s, _| s.sync_playback(0, Status::Paused, 1000));
+        for _ in 0..200 {
+            rt.frame(0.016);
+        }
+        assert!(!rt.animating(), "a paused record keeps drawing");
+    }
+
+    #[test]
+    fn vinyl_fits_the_player_and_settles_when_paused() {
+        for (width, height) in [(360., 640.), (430., 840.), (700., 900.), (1280., 820.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.set_system_reduced_motion(false);
+            rt.update(|s, _| {
+                s.settings.player_view = settings::PlayerView::Vinyl;
+                s.sync_playback(1, Status::Playing, 2000);
+                s.player.expand();
+            });
+            for _ in 0..240 {
+                rt.frame(0.016);
+            }
+            let elements = rt.elements();
+            let [x, _, w, _] = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("vinyl"))
+                .unwrap()
+                .rect;
+            assert!(x >= 0. && x + w * 1.05 <= width, "{width}: {x} + {w}");
+            for (selected, status) in [(2, Status::Playing), (2, Status::Paused)] {
+                rt.update(move |s, _| s.sync_playback(selected, status, 0));
+                for _ in 0..240 {
+                    rt.frame(0.016);
+                }
+                assert!(rt.panic_report().is_none());
+            }
+            assert!(!rt.animating(), "a paused record keeps drawing");
+        }
+    }
+
+    #[test]
+    fn desktop_settings_keep_the_sidebar() {
+        let mut rt = album_runtime(1280., 820., 1.);
+        tap(&mut rt, "settings");
+        assert!(rt.find("preferences").is_some() && rt.find("desktop-queue").is_some());
+        tap(&mut rt, "desktop-artists");
+        assert!(!rt.state.settings.open);
+        assert!(rt.state.collection == library::Page::Artists);
+        tap(&mut rt, "settings");
+        tap(&mut rt, "tab-home");
+        assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);
+        for key in ["open-music", "desktop-lists"] {
+            tap(&mut rt, "settings");
+            tap(&mut rt, key);
+            assert!(!rt.state.settings.open && rt.state.pages.current().is_some());
+            rt.update(|s, tx| s.leave(tx));
+            assert!(rt.state.pages.current().is_none() && !rt.state.settings.open);
+        }
+    }
+
+    #[test]
+    fn search_results_follow_ratings_and_metadata_edits() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            assert!(s.matching_tracks("nadir").is_empty());
+            s.pages.composers[2] = "Nadir".into();
+            assert_eq!(s.matching_tracks("NADIR "), [2]);
+            s.pages.years[3] = "1907".into();
+            assert_eq!(s.matching_tracks("1907"), [3]);
+
+            s.settings.filter = Default::default();
+            s.order = girabrani_library::Sort::Rating;
+            for rating in s.ratings.iter_mut() {
+                *rating = 0;
+            }
+            s.ratings[4] = 5;
+            let best = s.matching_tracks("");
+            assert!(best[0] == 4 || best[best.len() - 1] == 4);
+            s.settings.reverse_sort ^= true;
+            assert_ne!(s.matching_tracks("")[0], best[0]);
+        });
+    }
+
+    #[test]
     fn long_song_list_keeps_playback_and_scroll_responsive() {
         let mut rt = album_runtime(390., 844., 1.);
         rt.update(|s, _| {
             s.catalog = Catalog::fixture(1000);
-            s.ratings.0.resize(1000, 0);
-            s.favorites.0.resize(1000, false);
-            s.pages.covers.0.resize(1000, None);
-            s.pages.artwork.saved.0.resize(1000, None);
+            s.ratings.items.resize(1000, 0);
+            s.favorites.items.resize(1000, false);
+            s.pages.covers.items.resize(1000, None);
+            s.pages.artwork.saved.items.resize(1000, None);
             s.query = Default::default();
             s.tab = Tab::Library;
             s.collection = library::Page::Songs;

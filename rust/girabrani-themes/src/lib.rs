@@ -73,6 +73,31 @@ impl Style {
         }
     }
 
+    /// This style in the listener's own color. Its accent reads on every surface.
+    pub fn themed(self, dark: bool, theme: Option<Seed>) -> Tokens {
+        let mut tokens = self.tokens(dark);
+        let Some([hue, saturation]) = theme else {
+            return tokens;
+        };
+        let (background, surface) = if dark { (7, 14) } else { (96, 98) };
+        tokens.background = hsl(hue, saturation / 2, background);
+        tokens.dock.surface = hsl(hue, saturation * 2 / 5, surface);
+        let steps = if dark { 60..=100 } else { 0..=46 };
+        let reads = |&color: &u32| {
+            [tokens.background, tokens.dock.surface]
+                .iter()
+                .all(|&under| contrast(color, under) >= 4.5)
+        };
+        let accents = steps.map(|light| hsl(hue, saturation, light));
+        tokens.accent = if dark {
+            accents.into_iter().find(reads)
+        } else {
+            accents.rev().find(reads)
+        }
+        .unwrap_or(tokens.accent);
+        tokens
+    }
+
     pub fn tokens(self, dark: bool) -> Tokens {
         match self {
             Self::Liquid => Tokens {
@@ -432,6 +457,72 @@ pub struct PlayerColors {
     pub accent: u32,
 }
 
+fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// Hue in degrees, saturation and lightness in percent.
+/// Hue in degrees and saturation in percent.
+pub type Seed = [u16; 2];
+
+pub fn seed(rgb: u32) -> Seed {
+    let [r, g, b] = [16, 8, 0].map(|shift| ((rgb >> shift) & 255) as f32 / 255.);
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let spread = high - low;
+    if spread == 0. {
+        return [0, 0];
+    }
+    let hue = if high == r {
+        ((g - b) / spread).rem_euclid(6.)
+    } else if high == g {
+        (b - r) / spread + 2.
+    } else {
+        (r - g) / spread + 4.
+    };
+    let saturation = spread / (1. - (high + low - 1.).abs());
+    [
+        (hue * 60.).round() as u16,
+        (saturation * 100.).round().min(100.) as u16,
+    ]
+}
+
+pub fn hsl(hue: u16, saturation: u16, lightness: u16) -> u32 {
+    let light = f32::from(lightness.min(100)) / 100.;
+    let spread = f32::from(saturation.min(100)) / 100. * light.min(1. - light);
+    let channel = |shift: f32| {
+        let k = (shift + f32::from(hue) / 30.) % 12.;
+        ((light - spread * (k - 3.).min(9. - k).clamp(-1., 1.)) * 255.).round() as u32
+    };
+    channel(0.) << 16 | channel(8.) << 8 | channel(4.)
+}
+
+impl PlayerColors {
+    /// A page filled with exactly the chosen color. The ink is whichever of black and white
+    /// reads better on it, so every choice stays legible.
+    pub fn filled(base: u32) -> Self {
+        const LIGHT: u32 = 0xffffff;
+        const DARK: u32 = 0x000000;
+        let primary = if contrast(LIGHT, base) >= contrast(DARK, base) {
+            LIGHT
+        } else {
+            DARK
+        };
+        let secondary = [0.24, 0.16, 0.08]
+            .into_iter()
+            .map(|fade| mix(primary, base, fade))
+            .find(|&ink| contrast(ink, base) >= 4.5)
+            .unwrap_or(primary);
+        Self {
+            top: base,
+            base,
+            primary,
+            secondary,
+            accent: primary,
+        }
+    }
+}
+
 fn luminance(rgb: u32) -> f32 {
     let linear = |shift: u32| {
         let value = ((rgb >> shift) & 255) as f32 / 255.;
@@ -521,6 +612,46 @@ impl Style {
             primary,
             secondary: mix(primary, base, 0.20),
             accent,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_keeps_its_accent_and_text_readable() {
+        assert_eq!(seed(hsl(208, 80, 50)), [208, 80]);
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for hue in (0..=360).step_by(6) {
+                for saturation in (0..=100).step_by(10) {
+                    for (dark, ink) in [(true, 0xc1bccb), (false, 0x615d6c)] {
+                        let tokens = style.themed(dark, Some([hue, saturation]));
+                        for under in [tokens.background, tokens.dock.surface] {
+                            assert!(contrast(tokens.accent, under) >= 4.5, "{hue} {saturation}");
+                            assert!(contrast(ink, under) >= 4.5, "{hue} {saturation}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_chosen_page_color_keeps_its_text_readable() {
+        assert_eq!(hsl(0, 100, 50), 0xff0000);
+        assert_eq!(hsl(120, 100, 50), 0x00ff00);
+        assert_eq!(hsl(240, 0, 100), 0xffffff);
+        for hue in (0..=360).step_by(6) {
+            for saturation in [0, 50, 100] {
+                for lightness in (0..=100).step_by(4) {
+                    let colors = PlayerColors::filled(hsl(hue, saturation, lightness));
+                    for ink in [colors.primary, colors.secondary, colors.accent] {
+                        assert!(contrast(ink, colors.base) >= 4.5, "{hue} {lightness}");
+                    }
+                }
+            }
         }
     }
 }

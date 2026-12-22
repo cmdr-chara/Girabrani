@@ -4,6 +4,7 @@ use girabrani_themes::Style;
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row};
 
 mod collection;
+pub(super) use collection::{EDIT, Heading, PIN};
 mod desktop;
 mod home;
 pub(super) use home::SHUFFLE;
@@ -32,15 +33,31 @@ impl Layout {
         text
     }
 
+    pub fn tokens(self) -> girabrani_themes::Tokens {
+        self.style.themed(self.dark, self.theme)
+    }
+
     pub fn surface(self) -> Color {
-        match self.style {
-            Style::Material => Color::srgb(if self.dark { 0x192940 } else { 0xffffff }),
-            _ => Color::srgb(self.style.tokens(self.dark).dock.surface),
-        }
+        self.tone(match self.style {
+            Style::Material if self.theme.is_none() => {
+                Color::srgb(if self.dark { 0x192940 } else { 0xffffff })
+            }
+            _ => Color::srgb(self.tokens().dock.surface),
+        })
     }
 
     pub fn container(self) -> Color {
-        Color::srgb(if self.dark { 0x30456e } else { 0xdbe3ff })
+        self.tone(if self.theme.is_some() {
+            let tokens = self.tokens();
+            Color::srgb(tokens.dock.surface).mix(Color::srgb(tokens.accent), 0.2)
+        } else {
+            Color::srgb(if self.dark { 0x30456e } else { 0xdbe3ff })
+        })
+    }
+
+    /// On a page with its own color, surfaces are a shade of it.
+    fn tone(self, surface: Color) -> Color {
+        self.tint.map_or(surface, |tint| tint.mix(surface, 0.3))
     }
 
     pub fn page_font(self, nested: bool) -> TextStyle {
@@ -200,7 +217,7 @@ impl Layout {
                     .fill(ink.alpha(0.16))
                     .child(icon(symbol, 23.).color(ink));
                 let fill = Color::srgb(girabrani_themes::mix(
-                    self.style.tokens(self.dark).background,
+                    self.tokens().background,
                     color,
                     if self.dark { 0.18 } else { 0.22 },
                 ));
@@ -278,6 +295,7 @@ impl Layout {
             .px(8.)
             .pb(14.)
             .scroll_x()
+            .scroll_edge_fade(20.)
             .scroll_mouse_drag(true);
         Some((strip, side))
     }

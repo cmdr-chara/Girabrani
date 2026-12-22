@@ -30,6 +30,7 @@ pub(super) type Snapshot = BTreeMap<String, Value>;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod outputs;
 mod session;
+pub(super) use session::catalog_key;
 mod storage;
 pub(crate) use storage::Backup;
 
@@ -70,6 +71,8 @@ const ARTIST_PAGES: [ArtistPage; 3] = [
 ];
 const BLUR_SCALES: [f32; 4] = [0., 0.5, 1., 1.5];
 const DEFAULT_BLUR: usize = 2;
+pub(super) const GLASS: std::ops::RangeInclusive<u16> = 0..=100;
+const DEFAULT_GLASS: u16 = 50;
 
 #[derive(Default)]
 pub(super) struct Settings {
@@ -89,6 +92,8 @@ pub(super) struct Settings {
     pub artist_page: ArtistPage,
     pub album_list: bool,
     blur: Option<usize>,
+    pub theme: Option<girabrani_themes::Seed>,
+    pub glass: Option<u16>,
     pub opaque: bool,
     pub reduce_dock_motion: bool,
     pub hide_player_rating: bool,
@@ -147,12 +152,22 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn choose_player_view(&mut self, tx: &mut Tx) {
+        self.picker = Some(Picker::PlayerView);
+        let current = format!("player-view-{}", self.player_view as usize);
+        tx.scroll_into_view_in("player-previews", current);
+    }
+
     pub(super) fn choose_order(&mut self) {
         self.picker = Some(Picker::Order);
     }
 
     pub(super) fn previews_metal(&self) -> bool {
         self.open && matches!(self.picker, Some(Picker::Finish))
+    }
+
+    pub fn glass(&self) -> u16 {
+        self.glass.unwrap_or(DEFAULT_GLASS)
     }
 
     pub fn blur_scale(&self) -> f32 {
@@ -268,6 +283,8 @@ pub(super) struct Loaded {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     system_device: Option<String>,
     artwork: crate::pages::covers::Picker,
+    designs: crate::pages::design::Designs,
+    fonts: crate::pages::fonts::Fonts,
     data: Snapshot,
     baseline: mpsc::Sender<session::Save>,
     writer: Writer,
@@ -279,6 +296,8 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let key = session::catalog_key();
     let (data, lyrics) = session::load(&prefs, &key);
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
+    let designs = crate::pages::design::Designs::load(artwork.directory(), &data);
+    let fonts = crate::pages::fonts::Fonts::load(artwork.directory(), &data);
     let failed = !prefs.is_persistent();
     let (baseline, initial) = mpsc::channel::<session::Save>();
     let (wake, rx) = mpsc::channel();
@@ -309,6 +328,8 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         system_device: girabrani_platform::Output::default_device(),
         artwork,
+        designs,
+        fonts,
         data,
         lyrics,
         baseline,
@@ -326,6 +347,12 @@ impl Loaded {
         s.restore(&self.data);
         s.pages.artwork = self.artwork;
         s.pages.motion.load(&self.data);
+        s.pages.designs = self.designs;
+        for id in s.pages.motion.take_centered() {
+            s.pages.designs.center(id);
+        }
+        s.pages.fonts = self.fonts;
+        s.pages.fonts.apply();
         #[cfg(target_os = "android")]
         s.publish_artwork();
         s.lyrics = self.lyrics;
@@ -380,6 +407,13 @@ impl State {
             ("album_list".into(), self.settings.album_list as usize),
             ("blur".into(), self.settings.blur.unwrap_or(DEFAULT_BLUR)),
             ("opaque".into(), self.settings.opaque as usize),
+            (
+                "theme".into(),
+                self.settings.theme.map_or(0, |[hue, saturation]| {
+                    1 + usize::from(hue) * 101 + usize::from(saturation)
+                }),
+            ),
+            ("glass".into(), self.settings.glass().into()),
             (
                 "reduce_dock_motion".into(),
                 self.settings.reduce_dock_motion as usize,
@@ -551,6 +585,15 @@ impl State {
             .and_then(usize::from_prefs_value)
             .filter(|&i| i < BLUR_SCALES.len());
         self.settings.opaque = get("opaque") == 1;
+        self.settings.theme = get("theme")
+            .checked_sub(1)
+            .map(|packed| [packed / 101, packed % 101].map(|part| part as u16))
+            .filter(|&[hue, _]| hue <= 360);
+        self.settings.glass = data
+            .get("glass")
+            .and_then(usize::from_prefs_value)
+            .and_then(|glass| u16::try_from(glass).ok())
+            .filter(|glass| GLASS.contains(glass));
         self.settings.reduce_dock_motion = get("reduce_dock_motion") == 1;
         self.settings.hide_player_rating = get("hide_player_rating") == 1;
         self.settings.lyric_size = get("lyric_size").min(4);
@@ -666,8 +709,12 @@ impl State {
                     p.artist_page = ArtistPage::default();
                     p.blur = None;
                     p.opaque = false;
+                    p.theme = None;
+                    p.glass = None;
                     p.reduce_dock_motion = false;
                     p.reduce_motion = false;
+                    self.pages.fonts.app = None;
+                    self.pages.fonts.apply();
                 }
                 Pane::Library => {
                     self.order = Sort::default();
@@ -706,6 +753,7 @@ impl State {
                     p.line_only = false;
                     p.lyric_size = 0;
                     p.lyric_style = 0;
+                    self.pages.fonts.lyrics = None;
                     p.private_session = false;
                     p.hide_player_rating = false;
                     p.resume_track = false;
@@ -736,6 +784,9 @@ impl State {
             ..Settings::default()
         };
         self.order = Sort::default();
+        self.pages.fonts.app = None;
+        self.pages.fonts.lyrics = None;
+        self.pages.fonts.apply();
         self.change_style(Style::default());
     }
 }
@@ -804,7 +855,7 @@ pub(super) fn button(key: &str, title: &str, layout: Layout, align: rune::Align)
         .role("button")
         .focusable(true)
         .label(title)
-        .radius(layout.style.tokens(layout.dark).group_radius)
+        .radius(layout.tokens().group_radius)
         .press_fill(layout.accent.alpha(0.14))
         .child(
             caption(title, 16.0, layout, layout.primary)
@@ -989,7 +1040,10 @@ impl Picker {
         layout
             .preference(self.title(t), self.value(self.current(s), t), field, width)
             .key(self.key())
-            .on_press(move |s: &mut State| s.settings.picker = Some(self))
+            .on_press(move |s: &mut State, tx: &mut Tx| match self {
+                Self::PlayerView => s.settings.choose_player_view(tx),
+                _ => s.settings.picker = Some(self),
+            })
     }
     fn options(self, s: &State, layout: Layout, t: &Strings) -> impl Iterator<Item = (String, El)> {
         let (prefix, count) = match self {
@@ -1041,7 +1095,16 @@ impl Picker {
                 Self::Artist => Some(layout.artist_preview(s, ARTIST_PAGES[i])),
                 _ => None,
             };
-            let option = if matches!(self, Self::LyricStyle) {
+            let option = if matches!(self, Self::PlayerView)
+                && matches!(s.settings.picker, Some(Self::PlayerView))
+            {
+                let preview = layout.player_preview(
+                    s.cover_id(s.selected),
+                    PLAYER_VIEWS[i],
+                    s.settings.artwork,
+                );
+                layout.player_choice(&key, &title, preview, i == selected)
+            } else if matches!(self, Self::LyricStyle) {
                 layout.lettering_option(&key, &title, i, i == selected)
             } else if let Some(preview) = preview {
                 layout.visual_choice(&key, &title, preview, i == selected)
@@ -1150,9 +1213,22 @@ pub(super) fn with_picker(
                 .pb(8.),
         );
     }
-    for (_, item) in picker.options(s, layout, t) {
-        options = options.child(item);
-    }
+    let items = picker.options(s, layout, t).map(|(_, item)| item);
+    options = if matches!(picker, Picker::PlayerView) {
+        options.child(
+            row()
+                .key("player-previews")
+                .w_full()
+                .gap(6.)
+                .pb(8.)
+                .scroll_x()
+                .scroll_edge_fade(20.)
+                .scroll_mouse_drag(true)
+                .children(items),
+        )
+    } else {
+        options.children(items)
+    };
     if matches!(picker, Picker::Order) {
         options = options.child(reverse_sort(s, t, layout));
     }
@@ -1206,12 +1282,12 @@ pub(super) fn page(
     layout: Layout,
     t: &Strings,
     width: f32,
+    margin: f32,
     reserved: f32,
 ) -> El {
     let [top, _, bottom, left] = cx.safe_area();
     let pane = s.settings.pane;
     let title = pane.map_or(t.settings, |p| p.title(t));
-    let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
     let mut body = col()
         .key("preferences-list")
         .w_full()
@@ -1244,11 +1320,7 @@ pub(super) fn page(
     let mut found = false;
     let mut links = Vec::new();
     for (group, key, summary) in [
-        (
-            Pane::Appearance,
-            "appearance",
-            layout.style.tokens(layout.dark).name,
-        ),
+        (Pane::Appearance, "appearance", layout.tokens().name),
         (Pane::Library, "library", t.order[s.order as usize]),
         (Pane::Sound, "sound", t.track_quality(s.selected)),
         (Pane::Player, "player", t.lyrics),
@@ -1302,7 +1374,8 @@ pub(super) fn page(
                     Artwork(None),
                 ],
                 Pane::Sound => &[Processing, Eq, AutoEq, Output, Cast],
-                Pane::Player => &[Visual],
+                Pane::Player => &[Visual, Fonts(super::pages::fonts::Use::Lyrics)],
+                Pane::Appearance => &[Theme, Fonts(super::pages::fonts::Use::App)],
                 _ => &[],
             }
         };
@@ -1336,6 +1409,14 @@ pub(super) fn page(
                     .child(layout.preference_group(
                         vec![
                             Picker::Size.field(s, layout, t, width),
+                            super::pages::fonts::field(
+                                s,
+                                super::pages::fonts::Use::App,
+                                layout,
+                                t,
+                                width,
+                            ),
+                            super::pages::theme::field(s, layout, t, width),
                             Picker::Blur.field(s, layout, t, width),
                             Picker::Language.field(s, layout, t, width),
                         ],
@@ -1843,7 +1924,7 @@ pub(super) fn page(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .fill(Color::srgb(layout.style.tokens(layout.dark).background))
+        .fill(Color::srgb(layout.tokens().background))
         .pt(top + 6.0)
         .pb(bottom + reserved + 8.)
         .pl(left + margin)
@@ -2009,8 +2090,12 @@ mod tests {
             assert!(restored.settings.artwork == ArtworkStyle::Square);
             assert!(restored.settings.artist_page == ArtistPage::AlbumCover);
             assert_eq!(restored.settings.blur_scale(), 0.5);
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 330.));
+            rt.frame(0.016);
             tap(&mut rt, "opaque");
             assert!(rt.state.settings.opaque);
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 256.));
+            rt.frame(0.016);
             tap(&mut rt, "text-size");
             tap(&mut rt, "size-3");
             assert_eq!(rt.state.settings.size, 3);
@@ -2148,7 +2233,7 @@ mod tests {
     #[test]
     fn nested_search_and_player_preferences_survive_return_and_section_reset() {
         for style in STYLES {
-            let mut rt = album_runtime(430., 1080., 1.);
+            let mut rt = album_runtime(430., 1160., 1.);
             rt.update(move |s, tx| {
                 s.style = style;
                 show_overview(s, tx);
@@ -2162,6 +2247,8 @@ mod tests {
             rt.update(|s, _| s.settings.query = TextEdit::default());
             rt.frame(0.016);
             tap(&mut rt, "pane-appearance");
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 200.));
+            rt.frame(0.016);
             tap(&mut rt, "dock-motion");
             tap(&mut rt, "settings-back");
             tap(&mut rt, "pane-player");

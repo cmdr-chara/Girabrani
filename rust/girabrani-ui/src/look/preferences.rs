@@ -3,7 +3,7 @@ use crate::{
     State, art,
     library::{ALBUM, ARTIST, CHEVRON},
     player::THEME,
-    settings::{ArtistPage, ArtworkStyle},
+    settings::{ArtistPage, ArtworkStyle, PlayerView},
 };
 use rune::{Align, text};
 
@@ -138,7 +138,7 @@ impl Layout {
     pub fn preference_group(self, items: Vec<El>, inset: f32) -> El {
         let mut group = col()
             .w_full()
-            .radius(self.style.tokens(self.dark).group_radius)
+            .radius(self.tokens().group_radius)
             .fill(self.surface());
         for (i, item) in items.into_iter().enumerate() {
             if self.style == Style::Liquid && i > 0 {
@@ -342,7 +342,7 @@ impl Layout {
     }
 
     pub fn style_preview(self, style: Style, id: usize) -> El {
-        let tokens = style.tokens(self.dark);
+        let tokens = style.themed(self.dark, self.theme);
         let accent = Color::srgb(tokens.accent);
         let cover = el().pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill);
         let hero = match style {
@@ -394,7 +394,7 @@ impl Layout {
     }
 
     pub fn visual_choice(self, key: &str, title: &str, preview: El, selected: bool) -> El {
-        let radius = self.style.tokens(self.dark).group_radius;
+        let radius = self.tokens().group_radius;
         let mut item = row()
             .key(key)
             .w_full()
@@ -438,10 +438,131 @@ impl Layout {
                 ),
             ArtworkStyle::Square => frame.child(
                 el().size(48., 48.)
-                    .radius(self.style.tokens(self.dark).player.radius * 0.3)
+                    .radius(self.tokens().player.radius * 0.3)
                     .pixels(art::sleeve(id)),
             ),
         }
+    }
+
+    /// A small player showing `id`, for choosing how the real one looks.
+    pub fn player_preview(self, id: usize, view: PlayerView, artwork: ArtworkStyle) -> El {
+        const W: f32 = 94.;
+        const H: f32 = 172.;
+        let colors = self.style.player_colors(art::palette(id), self.dark);
+        let (top, base) = (Color::srgb(colors.top), Color::srgb(colors.base));
+        let bar = |w: f32, h: f32, tint| el().size(w, h).radius(h / 2.).fill(tint);
+        let cover = |w: f32, h: f32| {
+            el().size(w, h)
+                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+        };
+        let frame = el()
+            .size(W, H)
+            .radius(18.)
+            .clip_rounded(18.)
+            .gradient(top, base);
+        let frame = match view {
+            PlayerView::Fullscreen => frame.child(cover(W, H).absolute(0., 0.)).child(
+                el().size(W, 96.)
+                    .absolute(0., H - 96.)
+                    .gradient(base.alpha(0.), base),
+            ),
+            PlayerView::Classic if artwork == ArtworkStyle::FullBleed => {
+                frame.child(cover(W, 100.).absolute(0., 0.)).child(
+                    el().size(W, 44.)
+                        .absolute(0., 57.)
+                        .gradient(base.alpha(0.), base),
+                )
+            }
+            PlayerView::Classic => {
+                let radius = self.tokens().player.radius * 0.4;
+                frame.child(cover(74., 74.).radius(radius).absolute(10., 18.))
+            }
+            PlayerView::Vinyl => {
+                let mut disc = el()
+                    .size(80., 80.)
+                    .radius(40.)
+                    .fill(Color::srgb(0x0d0d0f))
+                    .absolute(7., 16.);
+                for inset in [5., 10., 15.] {
+                    let side = 80. - inset * 2.;
+                    disc = disc.child(
+                        el().size(side, side)
+                            .radius(side / 2.)
+                            .border(1., Color::WHITE.alpha(0.09))
+                            .absolute(inset, inset),
+                    );
+                }
+                frame
+                    .child(disc.child(cover(34., 34.).radius(17.).absolute(23., 23.)))
+                    .child(
+                        bar(2.5, 42., Color::srgb(0xd9d9de))
+                            .rotate(24_f32.to_radians())
+                            .absolute(75., 12.),
+                    )
+            }
+        };
+        let dot = |side: f32| bar(side, side, self.primary);
+        frame.child(
+            col()
+                .size(W, 60.)
+                .absolute(0., H - 66.)
+                .px(10.)
+                .gap(5.)
+                .child(bar(50., 6., self.primary))
+                .child(bar(33., 4., self.primary.alpha(0.55)))
+                .child(
+                    el().size(W - 20., 3.)
+                        .mt(4.)
+                        .radius(2.)
+                        .fill(self.primary.alpha(0.25))
+                        .child(bar(28., 3., self.primary)),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .center()
+                        .gap(12.)
+                        .child(dot(7.))
+                        .child(dot(13.))
+                        .child(dot(7.)),
+                ),
+        )
+    }
+
+    pub fn player_choice(self, key: &str, title: &str, preview: El, selected: bool) -> El {
+        let ring = if selected {
+            self.accent
+        } else {
+            self.secondary.alpha(0.18)
+        };
+        col()
+            .key(key)
+            .w(106.)
+            .gap(8.)
+            .py(4.)
+            .role("radio")
+            .checked(selected)
+            .label(title)
+            .focusable(true)
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .child(
+                el().padding(4.)
+                    .radius(22.)
+                    .self_center()
+                    .border(2., ring)
+                    .child(preview),
+            )
+            .child(
+                self.preference_label(
+                    title,
+                    14.,
+                    560.,
+                    if selected { self.accent } else { self.primary },
+                )
+                .w_full()
+                .align(rune::Align::Center),
+            )
     }
 
     pub fn artist_preview(self, s: &State, page: ArtistPage) -> El {
@@ -543,7 +664,7 @@ impl Layout {
             .key("choice-panel")
             .w((width - 32.).min(560.))
             .max_h(max_height)
-            .radius(self.style.tokens(self.dark).group_radius)
+            .radius(self.tokens().group_radius)
             .fill(self.surface())
             .padding(10.)
             .child(options);

@@ -440,8 +440,13 @@ pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool) -> El {
                 .label(title)
                 .focusable(true)
         };
-        item.key(key)
-            .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
+        item.key(key).on_press(move |s: &mut State, tx: &mut Tx| {
+            if sidebar {
+                crate::desktop::show(s, route, tx);
+            } else {
+                s.show(route, tx);
+            }
+        })
     };
     let mut links = vec![];
     if girabrani_library::local_track(0).is_some() {
@@ -461,7 +466,19 @@ pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool) -> El {
     if sidebar {
         links.into_iter().fold(col().w_full(), El::child)
     } else {
-        el().w_full().px(6.).mb(12.).child(l.library_links(links))
+        let group = if l.style == crate::Style::Liquid {
+            links.into_iter().fold(
+                col()
+                    .w_full()
+                    .radius(16.)
+                    .clip_rounded(16.)
+                    .fill(l.home_surface()),
+                El::child,
+            )
+        } else {
+            l.library_links(links)
+        };
+        el().w_full().px(6.).mb(12.).child(group)
     }
 }
 

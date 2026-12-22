@@ -6,6 +6,7 @@ use super::{
     player, settings,
     strings::Strings,
 };
+use crate::held::{Holds, Target};
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
 
 fn scroll_area() -> El {
@@ -17,6 +18,13 @@ fn scroll_area() -> El {
             stick_bottom: false,
         })
         .scroll_edge_fade(12.)
+}
+
+pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
+    if s.settings.open {
+        s.settings.close();
+    }
+    s.show(route, tx);
 }
 
 pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
@@ -31,7 +39,9 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
         ),
         (Tab::Library, "tab-library", t.library, &navigation::LIBRARY),
     ] {
-        let active = s.tab == tab && (tab != Tab::Library || s.collection == Page::Overview);
+        let active = !s.settings.open
+            && s.tab == tab
+            && (tab != Tab::Library || s.collection == Page::Overview);
         links = links.child(l.desktop_link(title, symbol, active).key(key).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 if tab == Tab::Library && s.tab == tab && s.collection != Page::Overview {
@@ -52,7 +62,8 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
         (Page::Songs, "desktop-songs", &library::NOTE),
         (Page::Favorites, "desktop-favorites", &player::HEART),
     ] {
-        let active = s.tab == Tab::Library
+        let active = !s.settings.open
+            && s.tab == Tab::Library
             && (s.collection == page
                 || matches!(
                     (s.collection, page),
@@ -62,6 +73,9 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
             l.desktop_link(page.title(t), symbol, active)
                 .key(key)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if s.settings.open {
+                        s.settings.close();
+                    }
                     if s.tab == Tab::Library && s.collection == page {
                         tx.scroll_to_instant("viewport", 0., 0.);
                     } else {
@@ -78,7 +92,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
         links = links.child(l.divider(0.).my(12.)).child(
             l.desktop_link(t.playlists, &player::LIST, false)
                 .key("desktop-lists")
-                .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx)),
+                .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Lists, tx)),
         );
         for (i, list) in s.pages.lists.iter().enumerate() {
             let covers: Vec<_> = s
@@ -101,7 +115,8 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
                     .label(list.name.clone())
                     .hover_fill(l.primary.alpha(0.07))
                     .press_fill(l.accent.alpha(0.14))
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                    .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx))
+                    .holds(Some(Target::List(i)))
                     .child(l.playlist_art(&covers, 32., 6.))
                     .child(
                         l.home_label(&list.name, 14., 480., l.primary)
@@ -125,7 +140,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
             .child(brand)
             .child(links)
             .child(
-                l.desktop_link(t.settings, &navigation::SETTINGS, false)
+                l.desktop_link(t.settings, &navigation::SETTINGS, s.settings.open)
                     .key("settings")
                     .on_press(settings::show_overview),
             ),

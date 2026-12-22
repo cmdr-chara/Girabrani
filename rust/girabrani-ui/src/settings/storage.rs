@@ -36,6 +36,8 @@ fn backup_data(save: session::Save) -> Snapshot {
     data.remove("output-rates-v1");
     data.remove("cover-cache");
     data.remove("video-covers-v1");
+    data.remove("page-designs-v1");
+    data.remove("fonts-v1");
     data.insert("media-v1".into(), media_ids());
     data
 }
@@ -44,11 +46,13 @@ impl State {
     pub(crate) fn apply_backup(&mut self, backup: Backup) {
         self.pages.artwork.clear(None);
         self.pages.motion = Default::default();
+        // Playlists are replaced, so their positions no longer name the same ones.
+        self.pages.designs.forget_lists();
         self.restore(&backup.data);
         #[cfg(target_os = "android")]
         self.publish_artwork();
         if let Some(lyrics) = backup.lyrics {
-            for (current, restored) in self.lyrics.iter_mut().zip(lyrics.0) {
+            for (current, restored) in self.lyrics.iter_mut().zip(lyrics.items) {
                 current.restore_import(restored);
             }
             self.player.has_session = false;

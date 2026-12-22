@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    art, label, library, player,
-    search::{CollectionArt, Image},
+    State, art, label, library, player,
+    search::{CollectionArt, Image, Matches},
 };
 use rune::{Align, SurfaceFit};
 
@@ -16,6 +16,38 @@ pub(super) fn columns(items: Vec<El>, two: bool) -> El {
         grid = grid.child(line);
     }
     grid
+}
+
+/// Short groups stay whole. The scroll view mounts only the nearby rows of long ones.
+fn mounted(
+    s: &State,
+    key: &'static str,
+    items: Matches,
+    per_row: usize,
+    height: f32,
+    line: impl Fn(usize, Vec<El>) -> El + 'static,
+) -> El {
+    let count = items.len().div_ceil(per_row);
+    let list = col().key(key).w_full();
+    let version = items.version();
+    let items = std::rc::Rc::new(items);
+    let source = items.clone();
+    let build = move |s: &State, i: usize| {
+        let range = i * per_row..((i + 1) * per_row).min(source.len());
+        line(i, range.filter_map(|at| source.row(s, at)).collect())
+    };
+    if count <= 24 {
+        return list.children((0..count).map(|i| build(s, i)));
+    }
+    list.growth(rune::GrowthSpec::default())
+        .virtual_rows_version(version)
+        .virtual_rows(
+            count,
+            height,
+            move |_: &State, i| items.key(i * per_row).into(),
+            build,
+        )
+        .virtual_overscan(0.5, 0.25)
 }
 
 impl Layout {
@@ -45,10 +77,13 @@ impl Layout {
     }
 
     pub fn media_background(self) -> Color {
+        if let Some(tint) = self.tint {
+            return tint;
+        }
         Color::srgb(match (self.style, self.dark) {
-            (Style::Liquid, false) => 0xffffff,
-            (Style::Liquid, true) => 0x000000,
-            _ => self.style.tokens(self.dark).background,
+            (Style::Liquid, false) if self.theme.is_none() => 0xffffff,
+            (Style::Liquid, true) if self.theme.is_none() => 0x000000,
+            _ => self.tokens().background,
         })
     }
 
@@ -339,27 +374,49 @@ impl Layout {
         line
     }
 
-    pub fn search_matches(self, featured: Vec<El>, details: Vec<El>, width: f32) -> El {
+    pub fn search_matches(self, s: &State, featured: Matches, details: Matches, width: f32) -> El {
+        let two = self.style == Style::Material && width >= 380. * self.scale;
         let mut group = col().w_full().px(6.).gap(12.);
-        for item in featured {
-            group = group.child(item);
+        if featured.len() > 0 {
+            let height = if self.style == Style::Material {
+                112.
+            } else {
+                104.
+            };
+            group = group.child(mounted(
+                s,
+                "found-collections",
+                featured,
+                1,
+                height,
+                |i, row| {
+                    col()
+                        .w_full()
+                        .pt(if i > 0 { 12. } else { 0. })
+                        .children(row)
+                },
+            ));
         }
-        if details.is_empty() {
+        if details.len() == 0 {
             return group;
         }
-        group.child(match self.style {
-            Style::Material => columns(details, width >= 380. * self.scale),
-            Style::Miuix => self.preference_group(details, 0.),
-            Style::Liquid => {
-                let mut rows = col().w_full();
-                for (i, item) in details.into_iter().enumerate() {
-                    if i > 0 {
-                        rows = rows.child(self.divider(62.));
-                    }
-                    rows = rows.child(item);
-                }
-                rows
-            }
+        let per_row = if two { 2 } else { 1 };
+        let rows = mounted(
+            s,
+            "found-details",
+            details,
+            per_row,
+            64.,
+            move |i, items| match self.style {
+                Style::Material => columns(items, two).pt(if i > 0 { 10. } else { 0. }),
+                Style::Liquid if i > 0 => col().w_full().child(self.divider(62.)).children(items),
+                _ => col().w_full().children(items),
+            },
+        );
+        group.child(if self.style == Style::Miuix {
+            self.preference_group(vec![rows], 0.)
+        } else {
+            rows
         })
     }
 
@@ -373,11 +430,73 @@ impl Layout {
             .gap(12.)
             .px(6.)
             .scroll_x()
+            .scroll_edge_fade(20.)
             .scroll_mouse_drag(true);
         for artist in artists {
             strip = strip.child(artist);
         }
         strip
+    }
+
+    pub fn genre_tiles(self, tiles: Vec<El>, width: f32) -> El {
+        if width >= 600. * self.scale.max(1.) {
+            let mut line = row().w_full().gap(10.).px(6.);
+            for tile in tiles {
+                line = line.child(tile.flex_basis(0.).grow(1.).min_w(0.));
+            }
+            return line;
+        }
+        columns(tiles, width >= 300. * self.scale).px(6.)
+    }
+
+    /// The cover printed in one of its own colors, with the genre over it.
+    pub fn genre_tile(self, name: &str, cover: usize) -> El {
+        let [vivid, _, _] = art::palette(cover).vinyl_colors().map(Color::srgb);
+        let ink = vivid.mix(Color::BLACK, 0.42);
+        let radius = match self.style {
+            Style::Liquid => 16.,
+            Style::Material => 24.,
+            Style::Miuix => 18.,
+        };
+        let wash = el()
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .linear_gradient(
+                std::f32::consts::PI,
+                [
+                    (0., vivid.alpha(0.30)),
+                    (0.35, ink.alpha(0.50)),
+                    (1., ink.mix(Color::BLACK, 0.25).alpha(0.94)),
+                ],
+            )
+            .inert();
+        col()
+            .h(88. * self.scale.max(1.))
+            .clip_rounded(radius)
+            .continuous_corners()
+            .role("button")
+            .focusable(true)
+            .label(name)
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .fill(ink)
+            .child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(art::large(cover), SurfaceFit::Fill)
+                    .inert(),
+            )
+            .child(wash)
+            .child(el().grow(1.))
+            .child(
+                self.preference_label(name, 17., 680., Color::WHITE)
+                    .w_full()
+                    .px(12.)
+                    .pb(10.)
+                    .max_lines(1),
+            )
     }
 
     pub fn artist_suggestion(self, tile: El, name: &str, credit: usize, width: f32) -> El {

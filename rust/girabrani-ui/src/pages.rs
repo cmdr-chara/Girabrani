@@ -2,11 +2,16 @@
 use super::{
     Layout, State, art, library, navigation::section, player, settings::entry, strings::Strings,
 };
+use crate::held::{Holds, Target};
 use girabrani_library::{Playlist, Rule, duration_ms};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
 mod collections;
+pub(super) mod design;
+pub(super) mod fonts;
+mod format;
 pub(super) mod motion;
+pub(crate) mod theme;
 pub(super) const FOLDER: rune::Icon = rune::Icon {
     name: "song-music-folder",
     view: 24.,
@@ -22,6 +27,9 @@ pub(super) mod tools;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Route {
+    Design,
+    Fonts(fonts::Use),
+    Theme,
     Motion,
     ArtistInfo(&'static str),
     Browse,
@@ -54,6 +62,7 @@ pub(super) enum Route {
     Online(Option<usize>),
     Info(usize),
     AudioFile(usize),
+    Format(usize),
     Processing,
     Home,
     Library,
@@ -74,6 +83,9 @@ pub(super) enum Route {
 #[derive(Default)]
 pub(super) struct Pages {
     pub(super) motion: motion::Covers,
+    pub(super) designs: design::Designs,
+    pub(super) fonts: fonts::Fonts,
+    format: format::Details,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub(crate) import: imports::Progress,
     tools_open: bool,
@@ -151,6 +163,8 @@ impl Pages {
     }
     pub fn clear(&mut self) {
         self.motion.cancel();
+        self.designs.cancel();
+        self.fonts.cancel();
         self.stack.clear();
         self.backup = None;
     }
@@ -207,6 +221,8 @@ impl State {
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
             Route::Artwork(_) => self.prepare_cover_grid(),
+            Route::Fonts(_) => self.prepare_fonts(),
+            Route::Format(i) => self.prepare_format(i),
             Route::Online(index) => self.prepare_artwork(index),
             #[cfg(any(test, feature = "capture"))]
             Route::Visual if self.handle.is_none() && (cfg!(test) || rune::is_headless()) => {
@@ -251,8 +267,11 @@ impl State {
     }
 
     pub(super) fn leave(&mut self, tx: &mut Tx) {
-        if self.pages.current() == Some(Route::Motion) {
-            self.pages.motion.cancel();
+        match self.pages.current() {
+            Some(Route::Motion) => self.pages.motion.cancel(),
+            Some(Route::Design) => self.pages.designs.cancel(),
+            Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
+            _ => {}
         }
         self.pages.stack.pop();
         self.pages.playlist_transfer = playlists::Transfer::Idle;
@@ -285,7 +304,9 @@ impl Route {
     }
 
     pub(super) fn palette(self, s: &State, l: Layout) -> Layout {
-        if let Some(id) = self.cover(s) {
+        if let Some(color) = design::tint(s, self) {
+            l.tinted(color)
+        } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
         } else if self.shows_dock() {
             Layout {
@@ -319,6 +340,9 @@ impl Route {
 
     pub(super) fn title(self, t: &Strings) -> &'static str {
         match self {
+            Self::Design => t.customize,
+            Self::Fonts(target) => target.title(t),
+            Self::Theme => t.app_color,
             Self::Motion => t.motion_cover,
             Self::ArtistInfo(_) => t.artist_info,
             Self::Browse => t.browse,
@@ -357,6 +381,7 @@ impl Route {
             Self::Online(_) => t.online,
             Self::Info(_) => t.info,
             Self::AudioFile(_) => t.audio_file,
+            Self::Format(_) => t.audio_format,
             Self::Processing => t.processing,
             Self::Home => t.custom,
             Self::Library => t.library_data,
@@ -529,7 +554,12 @@ fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let mut body = col().w_full().gap(8.).child(heading);
     if !s.pages.lists.is_empty() {
         let side = l.shelf_side(width);
-        let mut shelf = row().w_full().gap(12.).scroll_x().scroll_mouse_drag(true);
+        let mut shelf = row()
+            .w_full()
+            .gap(12.)
+            .scroll_x()
+            .scroll_edge_fade(20.)
+            .scroll_mouse_drag(true);
         for (i, list) in s.pages.lists.iter().enumerate().take(12) {
             let ids = s.playlist_ids(list);
             let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
@@ -537,11 +567,12 @@ fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .shelf_tile(
                     &list.name,
                     Some(&library::song_count(ids.len(), t)),
-                    l.playlist_art(&covers, side, l.style.tokens(l.dark).cover_radius),
+                    l.playlist_art(&covers, side, l.tokens().cover_radius),
                     side,
                 )
                 .key(format!("library-list-{i}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx));
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                .holds(Some(Target::List(i)));
             shelf = shelf.child(tile);
         }
         body = body.child(shelf);
@@ -580,7 +611,7 @@ pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .label(label)
             .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
     };
-    let ratings = s.library_ids().filter(|&i| s.ratings[i] > 0).count();
+    let totals = s.library_totals();
     let mut body = col()
         .w_full()
         .px(6.)
@@ -628,13 +659,13 @@ pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     }
     let saved = l.library_links(vec![
         link(Route::Marks, &BOOKMARK, Some(s.pages.marked.len())),
-        link(Route::Ratings, &player::SAVED, Some(ratings)),
+        link(Route::Ratings, &player::SAVED, Some(totals.rated)),
     ]);
     let tools = l.library_links(vec![
         link(
             Route::Browse,
             &super::navigation::LIBRARY,
-            Some(s.library_ids().count()),
+            Some(totals.songs),
         ),
         link(Route::Duplicates, &super::navigation::SEARCH, None),
         link(Route::Tags(None), &super::settings::TUNE, None),
@@ -675,7 +706,7 @@ pub(super) fn page(
     r: Route,
     cx: &rune::Cx<State>,
     l: Layout,
-    t: &Strings,
+    t: &'static Strings,
     width: f32,
     dock: Option<(super::navigation::DockLayout, f32)>,
 ) -> El {
@@ -684,6 +715,9 @@ pub(super) fn page(
     let margin = ((cx.window_width() - 760.) / 2.).max(0.);
     let cover = r.cover(s);
     let body = match r {
+        Design => design::editor(s, l, t, width),
+        Fonts(target) => fonts::page(s, target, l, t),
+        Theme => theme::page(s, cx, l, t, width),
         Motion => motion::editor(s, l, t, cx),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -705,6 +739,7 @@ pub(super) fn page(
             collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
         }
         Track(i) => collections::track(s, i, l, t, width),
+        Format(i) => format::page(s, i, l, t),
         SelectTracks => collections::track_selection(s, l, t),
         Tags(index) => collections::tags(s, index, l, t),
         ReviewTags => collections::review_tags(s, l, t),
@@ -776,7 +811,7 @@ pub(super) fn page(
         .fill(if r.shows_dock() {
             l.background
         } else {
-            rune::Color::srgb(l.style.tokens(l.dark).background)
+            rune::Color::srgb(l.tokens().background)
         })
         .modal_tx(false, State::leave)
         .on_back_gesture(|s: &mut State, event, tx| {
@@ -786,15 +821,15 @@ pub(super) fn page(
             true
         });
     if cover.is_some() {
-        let threshold = if playlist {
-            (cx.window_height() - bottom - inset) * 0.25
-        } else {
-            cx.window_height() * 0.4
-        };
-        let scroll = library::watch_banner(scroll, true, width.min(threshold) / l.scale.max(1.));
+        let mut viewport = cx.window_height();
+        if playlist {
+            viewport -= bottom + inset;
+        }
+        let threshold = l.banner_threshold(width, viewport, playlist);
+        let scroll = library::watch_banner(scroll, true, threshold);
         page = l.shade_status_bar(page.child(scroll.child(body.px(20.))), top);
         if !s.pages.album_scrolled && matches!(r, Release(_) | List(_)) {
-            page = page.child(motion::button(l, t).pin(
+            page = page.child(design::button(l, t).pin(
                 None,
                 Some(top + 4.),
                 Some(right + margin + 8.),
@@ -1060,7 +1095,7 @@ mod tests {
 
     #[test]
     fn album_artist_scopes_tags_pins_and_playback_and_restores_the_browser() {
-        let mut rt = album_runtime(390., 868., 1.);
+        let mut rt = album_runtime(390., 1140., 1.);
         rt.update(|s, tx| {
             s.query = TextEdit::default();
             s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
@@ -1369,5 +1404,33 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.state.player.open && rt.state.pages.current().is_none());
         assert_eq!(rt.state.selected, 3);
+    }
+
+    #[test]
+    fn the_player_menu_changes_the_player_view() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(430., 900., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.settings.player_view = crate::settings::PlayerView::Fullscreen;
+                s.sync_playback(1, Status::Paused, 4250);
+                s.player.expand();
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "player-actions");
+            tap(&mut rt, "player-view");
+            for _ in 0..60 {
+                rt.frame(0.016);
+            }
+            let (x, _) = rt.find("player-view-2").unwrap();
+            assert!(x < 400., "the current view is on screen");
+            tap(&mut rt, "player-view-1");
+            assert!(rt.state.settings.player_view == crate::settings::PlayerView::Vinyl);
+            assert!(rt.state.player.open && rt.state.pages.current().is_none());
+        }
     }
 }

@@ -1,5 +1,5 @@
 use super::{Player, State};
-use rune::{Cx, Drag, Phase, Spring, Tx};
+use rune::{Cx, Drag, El, Phase, Spring, Tween, Tx, el};
 use std::{
     cell::Cell,
     time::{Duration, Instant},
@@ -26,8 +26,12 @@ pub(super) enum Motion {
         clock: Cell<Option<(Instant, f32)>>,
         from: f32,
         velocity: f32,
+        frames: Tween<f32>,
     },
 }
+
+/// The spring is at rest well before this.
+const FRAMES: Duration = Duration::from_secs(2);
 
 impl Player {
     fn position(&self) -> f32 {
@@ -39,6 +43,7 @@ impl Player {
                 clock,
                 from,
                 velocity,
+                ..
             } => {
                 // A slow first layout must not consume half the spring before
                 // the next frame. Keep normal refresh intervals in real time.
@@ -69,9 +74,26 @@ impl Player {
         }
         let progress = self.position();
         if matches!(self.motion, Motion::Settling { .. }) && progress != target {
-            cx.wake_at_wall_time(cx.wall_time() + Duration::from_millis(8));
+            // Due already: rebuild on every frame the display draws, at any refresh rate.
+            cx.wake_at_wall_time(cx.wall_time());
         }
         progress
+    }
+
+    /// Keeps the display drawing while the sheet settles. A wake alone runs at 60 Hz where
+    /// no display link paces the window.
+    pub(crate) fn frame_driver(&self, progress: f32) -> Option<El> {
+        let target = if self.open { 1.0 } else { 0.0 };
+        match &self.motion {
+            Motion::Settling { frames, .. } if progress != target => Some(
+                el().key("sheet-frames")
+                    .absolute(0., 0.)
+                    .size(1., 1.)
+                    .inert()
+                    .live_opacity(frames),
+            ),
+            _ => None,
+        }
     }
 
     pub(super) fn settle(&mut self, open: bool, velocity: f32) {
@@ -83,6 +105,7 @@ impl Player {
             clock: Cell::new(Some((Instant::now(), 0.))),
             from,
             velocity: velocity.clamp(-omega * from, omega * (1. - from)),
+            frames: Tween::linear(0., 1., FRAMES),
         };
         self.open = open;
     }
