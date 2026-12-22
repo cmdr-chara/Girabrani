@@ -62,11 +62,15 @@ dependency notices and use the app identifier `dev.cmdrchara.girabrani`.
 
 ```sh
 cd rust
-cargo run --locked -p girabrani-ui
+cargo run --locked --release -p girabrani-ui
 ```
 
-To open an audio file directly, run `cargo run --locked -p girabrani-ui -- --open "track.flac"`.
+To open an audio file directly, run `cargo run --locked --release -p girabrani-ui -- --open "track.flac"`.
 Run `cargo test --locked --workspace` from the same directory to check all seven crates.
+
+To measure Settings scrolling, pane changes and search at a simulated 200 Hz, run
+`cargo run --locked --release -p girabrani-ui --features capture -- --bench-settings`.
+The timings cover input and UI work before GPU rendering. Each frame has a 5 ms budget at 200 Hz.
 
 </details>
 
