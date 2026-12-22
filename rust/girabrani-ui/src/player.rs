@@ -7,7 +7,7 @@ use rune::{BackGestureEvent, Color, Cx, El, Icon, Phase, ScrollSpec, col, el, ic
 use std::time::{Duration, Instant, SystemTime};
 
 mod actions;
-pub(super) use actions::utilities;
+pub(super) use actions::{playback_modes, utilities};
 pub(super) mod motion;
 mod visuals;
 pub(super) use visuals::{blank_record, preview_record};
@@ -366,6 +366,12 @@ pub(super) fn favorite(key: &str, name: &str, saved: bool, layout: Layout) -> El
         layout,
         if saved { &HEART_FILLED } else { &HEART },
     )
+}
+
+pub(super) fn current_favorite(key: &str, s: &State, layout: Layout, t: &Strings) -> El {
+    let saved = s.favorites[s.selected];
+    let label = if saved { t.unfavorite } else { t.favorite };
+    favorite(key, label, saved, layout).on_press(|s: &mut State| s.toggle_favorite(s.selected))
 }
 
 fn mark(key: &str, name: &str, saved: bool, layout: Layout, symbol: &'static Icon) -> El {
@@ -983,20 +989,9 @@ fn details(
     show_preview: bool,
 ) -> (El, El) {
     let selected = s.selected;
-    let saved = s.favorites[selected];
     let alternate = s.player.panel == Panel::Cover && s.settings.player_view != PlayerView::Classic;
     let fullscreen = alternate && s.settings.player_view == PlayerView::Fullscreen;
-    let toggle = favorite(
-        "favorite",
-        if saved {
-            strings.unfavorite
-        } else {
-            strings.favorite
-        },
-        saved,
-        layout,
-    )
-    .on_press(|s: &mut State| s.toggle_favorite(s.selected));
+    let toggle = current_favorite("favorite", s, layout, strings);
     let full_size =
         if panel_header && s.player.panel == Panel::Lyrics && width < 180. * layout.scale {
             18.
@@ -1166,6 +1161,7 @@ pub(super) fn sheet(
     cx: &mut Cx<State>,
     dock: DockLayout,
     strings: &'static Strings,
+    leading: f32,
     travel: f32,
     progress: f32,
 ) -> El {
@@ -1176,7 +1172,8 @@ pub(super) fn sheet(
     let relaxed = viewport > 600. && layout.scale <= 1.3;
     let footer = if viewport > 600. { 16. } else { 12. };
     let height = viewport - footer;
-    let tokens = layout.tokens();
+    let mut tokens = layout.tokens();
+    tokens.dock = dock.mini_theme();
     let cover_id = s.cover_id(s.selected);
     let view = if s.player.panel == Panel::Cover {
         s.settings.player_view
@@ -1309,7 +1306,9 @@ pub(super) fn sheet(
     let expanded = motion::reveal(progress, 0.20, 0.58);
     let compact = 1. - lift;
     let radius = tokens.dock.mini_radius.min(dock.mini_height / 2.) * remaining;
-    let margin = (width - dock.width) / 2. + DockLayout::INSET;
+    // The navigation rail and queue are different widths on desktop.
+    let margin = leading + DockLayout::INSET;
+    let mini_width = dock.width - 2. * DockLayout::INSET;
     let inset = margin + tokens.dock.art_inset + if dock.stacked { 8. } else { 0. };
     // Interpolate between the two actual left edges. Recentring a changing
     // width here would swing the cover to the right before it fills the sheet.
@@ -1463,7 +1462,7 @@ pub(super) fn sheet(
     let panel_height = cx.window_height() - offset - bottom_gap * compact;
     let mut background = el()
         .absolute((margin + left) * compact, 0.)
-        .w(cx.window_width() - (2. * margin + left + right) * compact)
+        .w(cx.window_width() - (cx.window_width() - mini_width) * compact)
         .h(panel_height)
         .corners([radius, radius, radius * compact, radius * compact])
         .gradient(if immersive { bg } else { tint }, bg)
@@ -1624,7 +1623,7 @@ pub(super) fn sheet(
                 panel_header,
             )
             .key("lifted-transport")
-            .w(width - 2. * margin)
+            .w(mini_width)
             .absolute(left + margin, 0.)
             .opacity(mini)
             .opacity_motion(rune::Spring::NONE)

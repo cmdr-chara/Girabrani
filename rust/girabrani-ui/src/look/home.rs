@@ -344,8 +344,22 @@ impl Layout {
             )
     }
 
-    /// The song to go back to. Each style lays it out its own way: a tall sleeve that
-    /// melts into its caption, a cookie beside big type, or a framed widget.
+    /// Keep a hint of the next sleeve visible when the row overflows.
+    pub fn listening_size(self, room: f32, count: usize) -> [f32; 2] {
+        let scale = self.scale.clamp(1., 1.4);
+        let width = if room < 520. * scale {
+            (room * 0.56).max(190. * scale).min(260. * scale)
+        } else {
+            ((room - 36.) / 3.2).clamp(222. * scale, 302. * scale)
+        };
+        let fit = (room + 12.) / count as f32 - 12.;
+        let w = width.max(fit).min(room);
+        // At large type sizes the heading and mini player also take more height.
+        [w, (w * 1.26 / scale.sqrt()).clamp(226., 328.)]
+    }
+
+    /// Liquid Glass uses a shared heading above full-bleed covers.
+    /// The other themes include the heading inside the first card.
     pub fn featured_track(
         self,
         [name, artist, context]: [&str; 3],
@@ -380,34 +394,57 @@ impl Layout {
         };
         match self.style {
             Style::Liquid => {
-                let base_color = Color::srgb(tone.base);
-                base.clip_rounded(28.)
-                    .fill(base_color)
-                    .child(art.absolute(0., 0.).size(width, height * 0.82).mask_linear(
-                        std::f32::consts::PI,
-                        [(0., 1.), (0.58, 1.), (0.8, 0.5), (1., 0.)],
-                    ))
+                let shade = Color::srgb(0x08080d).mix(Color::srgb(tone.base), 0.24);
+                let caption = col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(2.)
                     .child(
-                        el().grow(1.)
-                            .min_h(height * if self.scale > 1.35 { 0.74 } else { 0.52 }),
+                        self.home_label(name, if compact { 18. } else { 23. }, 720., Color::WHITE)
+                            .max_lines(2),
                     )
+                    .child(
+                        self.home_label(artist, 14., 480., Color::WHITE.alpha(0.84))
+                            .truncate(),
+                    );
+                let inset = if compact { 13. } else { 17. };
+                let fade = (height - 60. * self.scale) / height;
+                base.h(height)
+                    .clip_rounded(18.)
+                    .continuous_corners()
+                    .fill(shade)
+                    .child(art.absolute(0., 0.).w_full().h_full())
+                    .child(
+                        el().absolute(0., 0.)
+                            .w_full()
+                            .h_full()
+                            .inert()
+                            .linear_gradient(
+                                std::f32::consts::PI,
+                                [
+                                    (0., shade.alpha(0.)),
+                                    (fade * 0.45, shade.alpha(0.)),
+                                    (fade * 0.82, shade.alpha(0.44)),
+                                    (fade, shade.alpha(0.79)),
+                                    (1., shade.alpha(0.96)),
+                                ],
+                            )
+                            .radius(18.)
+                            .border(1., Color::WHITE.alpha(0.14)),
+                    )
+                    .child(el().grow(1.))
                     .child(
                         row()
                             .w_full()
-                            .px(20.)
-                            .pb(20.)
-                            .gap(14.)
+                            .px(inset)
+                            .pb(inset)
+                            .gap(8.)
                             .center_y()
-                            .child(
-                                col()
-                                    .grow(1.)
-                                    .min_w(0.)
-                                    .gap(2.)
-                                    .child(self.home_label(context, 14., 560., quiet))
-                                    .child(label(27., 740., ink))
-                                    .child(self.home_label(artist, 16., 440., quiet).truncate()),
-                            )
-                            .child(play(50., 25., ink, base_color)),
+                            .child(caption)
+                            .children((width > 160. * self.scale).then(|| {
+                                play(36., 18., Color::WHITE.alpha(0.21), Color::WHITE)
+                                    .border(1., Color::WHITE.alpha(0.24))
+                            })),
                     )
             }
             Style::Material => {
@@ -488,47 +525,6 @@ impl Layout {
                     )
             }
         }
-    }
-
-    /// A smaller sleeve beside the featured one, in the same Liquid Glass carousel.
-    pub fn listening_card(self, id: usize, [w, h]: [f32; 2], title: &str, credit: &str) -> El {
-        let tone = self.style.player_colors(art::palette(id), self.dark);
-        let base = Color::srgb(tone.base);
-        col()
-            .size(w, h)
-            .clip_rounded(28.)
-            .fill(base)
-            .role("button")
-            .focusable(true)
-            .label(format!("{title}, {credit}"))
-            .press_scale(0.97)
-            .press_scale_snap_reduced_motion(true)
-            .child(
-                el().absolute(0., 0.)
-                    .size(w, h * 0.82)
-                    .pixels_fit(art::large(id), rune::SurfaceFit::Fill)
-                    .mask_linear(
-                        std::f32::consts::PI,
-                        [(0., 1.), (0.58, 1.), (0.8, 0.5), (1., 0.)],
-                    )
-                    .inert(),
-            )
-            .child(el().grow(1.))
-            .child(
-                col()
-                    .w_full()
-                    .px(16.)
-                    .pb(18.)
-                    .gap(2.)
-                    .child(
-                        self.home_label(title, 18., 690., Color::srgb(tone.primary))
-                            .max_lines(2),
-                    )
-                    .child(
-                        self.home_label(credit, 14., 440., Color::srgb(tone.secondary))
-                            .truncate(),
-                    ),
-            )
     }
 
     /// Pixel carousels open with a wide item and crop the ones that follow.

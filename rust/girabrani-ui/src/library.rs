@@ -269,9 +269,8 @@ pub(super) fn song_count(count: usize, t: &Strings) -> String {
 pub(super) fn track_summary(ids: &[usize], strings: &Strings) -> String {
     let seconds = ids.iter().map(|&i| u64::from(duration_ms(i))).sum::<u64>() / 1000;
     format!(
-        "{} · {}  ·  {}",
-        strings.tracks,
-        ids.len(),
+        "{} · {}",
+        song_count(ids.len(), strings),
         player::time(seconds as u32)
     )
 }
@@ -1532,6 +1531,14 @@ pub(super) fn content(
                 .child(actions),
         );
     }
+    let layout = if desktop {
+        Layout {
+            height: (layout.height - 8.).max(60.),
+            ..layout
+        }
+    } else {
+        layout
+    };
     let songs = track_rows(
         s,
         layout.song_group(),
@@ -1584,6 +1591,11 @@ pub(super) fn content(
                 line.child(col().key("track-actions").child(heart).child(more))
             } else {
                 line.child(heart).child(more)
+            };
+            let line = if desktop {
+                line.radius(12.).hover_fill(layout.primary.alpha(0.06))
+            } else {
+                line
             };
             layout.append_song(songs, position, line.key(format!("result-{index}")))
         },

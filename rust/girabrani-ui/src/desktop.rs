@@ -28,15 +28,24 @@ pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
 }
 
 pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
+    let searching = !s.settings.open && s.tab == Tab::Search;
+    let shortcut = l
+        .desktop_link(t.search_short, &navigation::SEARCH, searching)
+        .key("tab-search")
+        .radius(20.)
+        .fill(l.primary.alpha(0.065))
+        .border(
+            1.,
+            if searching {
+                l.accent
+            } else {
+                l.primary.alpha(0.09)
+            },
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx));
     let mut links = scroll_area().key("desktop-navigation");
     for (tab, key, title, symbol) in [
         (Tab::Home, "tab-home", t.home, &navigation::HOME),
-        (
-            Tab::Search,
-            "tab-search",
-            t.search_short,
-            &navigation::SEARCH,
-        ),
         (Tab::Library, "tab-library", t.library, &navigation::LIBRARY),
     ] {
         let active = !s.settings.open
@@ -59,7 +68,12 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
             },
         ));
     }
-    links = links.child(l.divider(0.).my(12.));
+    links = links.child(
+        l.home_label(t.browse, 12.5, 650., l.secondary)
+            .px(11.)
+            .pt(20.)
+            .pb(6.),
+    );
     for (page, key, symbol) in [
         (Page::Artists, "desktop-artists", &library::ARTIST),
         (Page::Albums, "desktop-albums", &library::ALBUM),
@@ -93,11 +107,27 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
         links = links.child(pages::music::link(l, t, true));
     }
     if !s.settings.hide_lists {
-        links = links.child(l.divider(0.).my(12.)).child(
-            l.desktop_link(t.playlists, &player::LIST, false)
-                .key("desktop-lists")
-                .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Lists, tx)),
-        );
+        let lists = l
+            .desktop_link(t.playlists, &player::LIST, false)
+            .grow(1.)
+            .min_w(0.)
+            .key("desktop-lists")
+            .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Lists, tx));
+        let add = el()
+            .size(38., 38.)
+            .key("desktop-new-list")
+            .radius(19.)
+            .center()
+            .role("button")
+            .focusable(true)
+            .label(t.new_list)
+            .hover_fill(l.primary.alpha(0.08))
+            .press_fill(l.accent.alpha(0.16))
+            .child(icon(&pages::ADD, 19.).color(l.secondary))
+            .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Editor(None), tx));
+        links = links
+            .child(l.divider(10.).mt(14.).mb(8.))
+            .child(row().w_full().center_y().child(lists).child(add));
         for (i, list) in s.pages.lists.iter().enumerate() {
             let covers: Vec<_> = s
                 .playlist_ids(list)
@@ -110,7 +140,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
                     .w_full()
                     .min_h(48.)
                     .px(10.)
-                    .gap(12.)
+                    .gap(10.)
                     .center_y()
                     .radius(12.)
                     .key(format!("desktop-list-{i}"))
@@ -124,37 +154,58 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
                     .child(l.playlist_art(&covers, 32., 6.))
                     .child(
                         l.home_label(&list.name, 14., 480., l.primary)
+                            .truncate()
                             .grow(1.)
                             .min_w(0.),
                     ),
             );
         }
     }
+    let record = el()
+        .size(29., 29.)
+        .radius(15.)
+        .fill(l.accent)
+        .center()
+        .child(
+            el().size(21., 21.)
+                .radius(11.)
+                .border(1., l.background.alpha(0.46))
+                .center()
+                .child(
+                    el().size(10., 10.)
+                        .radius(5.)
+                        .fill(l.background)
+                        .center()
+                        .child(el().size(4., 4.).radius(2.).fill(l.accent)),
+                ),
+        );
     let brand = row()
         .center_y()
-        .px(12.)
-        .gap(10.)
-        .min_h(48.)
-        .child(icon(&library::NOTE, 25.).color(l.accent))
-        .child(l.home_label("Girabrani", 21., 720., l.primary));
+        .px(9.)
+        .gap(9.)
+        .min_h(40.)
+        .child(record)
+        .child(l.home_label("Girabrani", 20., 750., l.primary));
     l.desktop_panel(
         col()
             .key("desktop-sidebar")
             .gap(12.)
             .child(brand)
+            .child(shortcut)
             .child(links)
             .child(
                 l.desktop_link(t.settings, &navigation::SETTINGS, s.settings.open)
                     .key("settings")
                     .on_press(settings::show_overview),
             ),
+        s.cover_id(s.selected),
     )
 }
 
 pub(super) fn panel(
     s: &State,
     l: Layout,
-    t: &Strings,
+    t: &'static Strings,
     width: f32,
     height: f32,
     effects: bool,
@@ -172,22 +223,22 @@ pub(super) fn panel(
             .min_w(0.)
             .h(44.)
             .center()
-            .radius(18.)
-            .fill(l.accent.alpha(if selected { 0.18 } else { 0. }))
+            .radius(12.)
+            .fill(l.primary.alpha(if selected { 0.12 } else { 0. }))
             .hover_fill(l.accent.alpha(0.12))
             .on_press(move |s: &mut State| s.desktop_lyrics = lyrics)
             .child(l.home_label(
                 title,
                 15.,
                 630.,
-                if selected { l.accent } else { l.secondary },
+                if selected { l.primary } else { l.secondary },
             ))
     };
     let tabs = row()
         .w_full()
         .gap(4.)
         .padding(4.)
-        .radius(22.)
+        .radius(16.)
         .fill(l.primary.alpha(0.055))
         .child(tab("desktop-show-queue", t.queue, false))
         .child(tab("desktop-show-lyrics", t.lyrics, true));
@@ -212,18 +263,19 @@ pub(super) fn panel(
     } else {
         queue(s, l, t)
     };
-    l.desktop_panel(panel.child(body))
+    l.desktop_panel(panel.child(body), s.cover_id(s.selected))
 }
 
-fn queue(s: &State, l: Layout, t: &Strings) -> El {
+fn queue(s: &State, l: Layout, t: &'static Strings) -> El {
     let queue = s.displayed_queue();
-    let heading = row()
+    let summary = row()
         .w_full()
         .center_y()
         .pl(8.)
         .child(
-            l.home_label(&library::song_count(queue.len(), t), 15., 550., l.secondary)
-                .grow(1.),
+            l.home_label(&library::track_summary(&queue, t), 13., 530., l.secondary)
+                .grow(1.)
+                .min_w(0.),
         )
         .child(
             el().min_h(48.)
@@ -240,83 +292,131 @@ fn queue(s: &State, l: Layout, t: &Strings) -> El {
                 .child(l.home_label(t.manage, 14., 580., l.accent)),
         );
     let offset = s.desktop_queue_offset;
-    let mut list = scroll_area()
+    let list = scroll_area()
         .key("desktop-queue-list")
-        .gap(4.)
         .on_mount_any(move |tx| tx.scroll_to_y_f64("desktop-queue-list", offset))
         .on_scroll_offset_state(|s: &mut State, pos, tx| {
             s.desktop_queue_offset = pos.offset[1].into();
             tx.live_only();
         });
-    let mut upcoming = false;
-    for i in queue {
-        let selected = s.selected == i;
-        if selected || upcoming {
-            let title = if selected { t.now_playing } else { t.upcoming };
-            list = list.child(
-                l.home_label(title, 13., 570., l.secondary)
-                    .key(if selected {
-                        "desktop-current"
-                    } else {
-                        "desktop-upcoming"
-                    })
+    let current = queue.iter().position(|&i| i == s.selected);
+    let list = library::track_rows(
+        s,
+        list,
+        queue.into(),
+        (l.height - 7.).max(61.),
+        move |group, s, position, ids| {
+            let i = ids[position];
+            let heading = if s.selected == i {
+                Some(("desktop-current", t.now_playing, None))
+            } else if position == 0 && current.is_some() {
+                Some(("desktop-earlier", t.earlier, current))
+            } else if current.map_or(0, |at| at + 1) == position {
+                Some(("desktop-upcoming", t.upcoming, Some(ids.len() - position)))
+            } else {
+                None
+            };
+            let section = if let Some((key, title, size)) = heading {
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .key(key)
                     .px(8.)
-                    .pt(12.)
-                    .pb(4.),
-            );
-        }
-        upcoming = selected;
-        let name = &s.catalog.tracks()[i].title;
-        let artist = s.playback_credit(i);
-        let side = if selected { 48. } else { 38. };
-        let info = col()
-            .grow(1.)
-            .min_w(0.)
-            .gap(3.)
-            .child(l.home_label(name, 14., 600., if selected { l.accent } else { l.primary }))
-            .child(l.home_label(artist, 12.5, 440., l.secondary));
-        let button = row()
-            .grow(1.)
-            .min_w(0.)
-            .min_h(52.)
-            .center_y()
-            .pl(8.)
-            .py(7.)
-            .gap(10.)
-            .role("button")
-            .focusable(true)
-            .label(format!("{name}, {artist}"))
-            .key(format!("desktop-track-{i}"))
-            .on_press(move |s: &mut State| {
-                if selected {
-                    s.player.expand()
-                } else {
-                    s.request(i, !s.settings.pause_on_select)
-                }
-            })
-            .child(
-                el().size(side, side)
-                    .radius(7.)
-                    .pixels(art::sleeve(s.cover_id(i))),
+                    .pt(if position == 0 { 8. } else { 18. })
+                    .pb(8.)
+                    .child(l.home_label(title, 18., 700., l.primary).grow(1.).min_w(0.))
+                    .children(size.map(|n| l.home_label(&n.to_string(), 13., 560., l.secondary)))
+            } else {
+                l.divider(60.)
+            };
+            group.child(
+                col()
+                    .w_full()
+                    .gap(2.)
+                    .pb(2.)
+                    .key(format!("desktop-entry-{i}"))
+                    .child(section)
+                    .child(queue_track(s, l, t, i)),
             )
-            .child(info);
-        let item = row()
-            .w_full()
-            .key(format!("desktop-item-{i}"))
-            .center_y()
-            .hover_fill(l.accent.alpha(0.11))
-            .press_fill(l.accent.alpha(0.17))
-            .child(button)
-            .child(pages::more(i, l, t).key(format!("desktop-more-{i}")));
-        list = list.child(l.queue_row(item, selected));
-    }
+        },
+    );
     col()
         .key("desktop-queue")
         .min_h(0.)
         .grow(1.)
         .w_full()
-        .child(heading)
         .child(list)
+        .child(l.divider(8.))
+        .child(summary)
+}
+
+fn queue_track(s: &State, l: Layout, t: &Strings, i: usize) -> El {
+    let selected = s.selected == i;
+    let name = &s.catalog.tracks()[i].title;
+    let artist = s.playback_credit(i);
+    let side = if selected { 54. } else { 42. };
+    let info = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(3.)
+        .child(
+            l.home_label(
+                name,
+                if selected { 16. } else { 14. },
+                620.,
+                if selected { l.accent } else { l.primary },
+            )
+            .truncate(),
+        )
+        .child(l.home_label(artist, 13., 440., l.secondary).truncate());
+    let button = row()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(52.)
+        .center_y()
+        .pl(8.)
+        .py(if selected { 10. } else { 7. })
+        .gap(10.)
+        .role("button")
+        .focusable(true)
+        .label(format!("{name}, {artist}"))
+        .key(format!("desktop-track-{i}"))
+        .on_press(move |s: &mut State| {
+            if selected {
+                s.player.expand()
+            } else {
+                s.request(i, !s.settings.pause_on_select)
+            }
+        })
+        .child(
+            el().size(side, side)
+                .radius(7.)
+                .pixels(art::sleeve(s.cover_id(i))),
+        )
+        .child(info)
+        .child(
+            l.home_label(
+                &player::time(girabrani_library::duration_ms(i) / 1000),
+                12.,
+                500.,
+                l.secondary,
+            )
+            .key(format!("desktop-duration-{i}")),
+        );
+    let item = row()
+        .w_full()
+        .key(format!("desktop-item-{i}"))
+        .center_y()
+        .hover_fill(l.accent.alpha(0.11))
+        .press_fill(l.accent.alpha(0.17))
+        .child(button)
+        .child(
+            pages::more(i, l, t)
+                .size(38., 42.)
+                .key(format!("desktop-more-{i}")),
+        );
+    l.queue_row(item, selected)
 }
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
@@ -324,6 +424,105 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use std::sync::Arc;
+
+    #[test]
+    fn long_desktop_queue_scrolls_independently_of_the_library() {
+        let mut rt = album_runtime(1280., 820., 1.);
+        rt.update(|s, _| {
+            s.catalog = girabrani_library::Catalog::fixture(1000);
+            s.ratings.items.resize(1000, 0);
+            s.favorites.items.resize(1000, false);
+            s.pages.covers.items.resize(1000, None);
+            s.pages.artwork.saved.items.resize(1000, None);
+            s.query = Default::default();
+            s.tab = Tab::Library;
+            s.collection = Page::Songs;
+            s.settings.current_first = false;
+        });
+        rt.frame(0.016);
+        assert!(rt.find("desktop-track-1").is_some());
+        assert!(rt.find("desktop-track-999").is_none());
+        let first = rt.find("result-0").unwrap();
+        for _ in 0..15 {
+            rt.wheel(1140., 400., -120.);
+            rt.frame(0.016);
+        }
+        assert!(rt.panic_report().is_none());
+        assert!(rt.scroll_offset_f64("desktop-queue-list").unwrap().1 > 500.);
+        assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 0.);
+        assert!(rt.find("desktop-track-1").is_none());
+        assert_eq!(rt.find("result-0"), Some(first));
+    }
+
+    #[test]
+    fn desktop_dock_seeks_without_expanding_or_changing_song() {
+        let mut rt = album_runtime(1080., 720., 1.);
+        rt.update(|s, _| {
+            s.output = Some(crate::Output::new(Arc::new(|_, _, _| {})));
+            s.sync_playback(1, girabrani_platform::Status::Paused, 0);
+            s.queue = (0..8).collect();
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "mini-seek");
+        let half = girabrani_library::duration_ms(1) / 2;
+        assert!(rt.state.player.elapsed().abs_diff(half) < 10);
+        let (x, y) = rt.find("mini-seek").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 62., y);
+        rt.pointer_up(x + 62., y);
+        rt.frame(0.016);
+        assert_eq!(rt.state.selected, 1);
+        assert!(rt.state.player.elapsed() > half);
+        assert!(!rt.state.player.open);
+        assert!(rt.state.player.preview.is_none());
+        let saved = rt.state.favorites[1];
+        tap(&mut rt, "mini-favorite");
+        assert_ne!(saved, rt.state.favorites[1]);
+        let repeat = rt.state.repeat;
+        tap(&mut rt, "mini-repeat");
+        assert!(rt.state.repeat != repeat);
+        tap(&mut rt, "mini-shuffle");
+        assert!(rt.state.before_shuffle.is_some());
+        tap(&mut rt, "mini-shuffle");
+        assert_eq!(rt.state.queue, (0..8).collect::<Vec<_>>());
+        tap(&mut rt, "expand");
+        assert!(rt.state.player.open);
+    }
+
+    #[test]
+    fn desktop_listening_arrows_and_playlist_shortcut() {
+        let mut rt = album_runtime(1180., 730., 1.);
+        rt.update(|s, _| {
+            s.tab = Tab::Home;
+            s.query = Default::default();
+            s.settings.current_first = false;
+        });
+        rt.frame(0.016);
+        assert!(rt.find("desktop-earlier").is_some());
+        assert!(rt.find("desktop-duration-1").is_some());
+        tap(&mut rt, "listening-forward");
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        assert!(rt.scroll_offset_f64("home-listening").unwrap().0 > 100.);
+        tap(&mut rt, "listening-back");
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        assert!(rt.scroll_offset_f64("home-listening").unwrap().0 < 1.);
+        rt.update(|s, _| {
+            s.settings.current_first = true;
+            s.settings.hide_discover = true;
+            s.recently_played = vec![1];
+        });
+        rt.frame(0.016);
+        assert!(rt.find("desktop-earlier").is_none());
+        assert!(rt.find("listening-forward").is_none());
+        assert!(rt.find("recent-1").is_some());
+        assert!(rt.find("explore-shelf").is_none());
+        tap(&mut rt, "desktop-new-list");
+        assert_eq!(rt.state.pages.current(), Some(Route::Editor(None)));
+    }
 
     #[test]
     fn desktop_queue_follows_collection_and_survives_resize() {

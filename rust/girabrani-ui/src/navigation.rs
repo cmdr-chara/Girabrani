@@ -250,6 +250,45 @@ fn top_has_feature(s: &State, ids: &[usize]) -> bool {
         || !s.settings.hide_recent && s.recently_played.iter().any(|&i| s.visible_in_library(i))
 }
 
+fn listening_arrows(l: Layout, t: &Strings, stride: f32) -> El {
+    let arrow = |key: &str, label: &str, direction: f32| {
+        let rotation = if direction < 0. {
+            std::f32::consts::PI
+        } else {
+            0.
+        };
+        el().key(key)
+            .size(34., 34.)
+            .radius(17.)
+            .center()
+            .role("button")
+            .focusable(true)
+            .label(label)
+            .fill(l.primary.alpha(0.08))
+            .hover_fill(l.primary.alpha(0.16))
+            .press_fill(l.accent.alpha(0.2))
+            .child(
+                icon(&super::library::CHEVRON, 17.)
+                    .color(l.primary)
+                    .rotate(rotation),
+            )
+            .on_press(move |_: &mut State, tx: &mut Tx| {
+                tx.read_scroll_offset("home-listening", move |_: &mut State, pos, tx| {
+                    if let Some(pos) = pos {
+                        tx.scroll_to_x(
+                            "home-listening",
+                            (pos.offset[0] + direction * stride).max(0.),
+                        );
+                    }
+                });
+            })
+    };
+    row()
+        .gap(6.)
+        .child(arrow("listening-back", t.previous, -1.))
+        .child(arrow("listening-forward", t.next, 1.))
+}
+
 fn listening_shelves(
     s: &State,
     l: Layout,
@@ -270,7 +309,21 @@ fn listening_shelves(
     }
     let history = !recent.is_empty();
     if !history && !s.settings.hide_discover {
-        recent.extend(ids.first().copied());
+        // Fill the opening row with distinct sleeves, leaving the other tracks for Explore.
+        let count = if l.style == Style::Liquid {
+            4
+        } else if l.wide_home(width) {
+            5
+        } else {
+            1
+        };
+        let mut covers = std::collections::HashSet::new();
+        recent.extend(
+            ids.iter()
+                .copied()
+                .filter(|&i| covers.insert(s.cover_id(i)))
+                .take(count),
+        );
     }
     let song = |i: usize, side: f32, prefix: &str| {
         l.home_cover(
@@ -293,61 +346,58 @@ fn listening_shelves(
         let room = width - 32.;
         let featured =
             |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
-        if l.wide_home(width) {
+        if l.style == Style::Liquid {
+            let [w, h] = l.listening_size(room, recent.len());
+            let cards =
+                row()
+                    .key("home-listening")
+                    .children(recent.iter().map(|&i| {
+                        featured_song(s, l, t, [w, h], i, title).key(format!("{prefix}-{i}"))
+                    }));
+            let overflow = (w + 12.) * recent.len() as f32 > room + 12.5;
+            let heading = row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(l.home_title(title).grow(1.).min_w(0.))
+                .children(
+                    (overflow && l.wide_home(width)).then(|| listening_arrows(l, t, w + 12.)),
+                );
+            top = top.child(
+                col()
+                    .w_full()
+                    .key("listening-shelf")
+                    .gap(10.)
+                    .child(heading)
+                    .child(l.shelf(cards)),
+            );
+        } else if l.wide_home(width) {
             // Wider windows get a taller card, so the artwork is not cut to a strip.
-            let least = if l.style == Style::Liquid { 316. } else { 344. };
-            let height = (room * 0.36).clamp(least, 460.);
+            let height = (room * 0.36).clamp(344., 460.);
             let side = (room * 0.38).clamp(220., 340.);
-            let picks: Vec<_> = if rest.is_empty() {
-                ids.iter()
-                    .copied()
-                    .filter(|&i| i != first)
-                    .take(4)
-                    .collect()
-            } else {
-                rest.to_vec()
-            };
             let mut line = row().w_full().gap(24.).child(featured([
-                if picks.is_empty() {
+                if rest.is_empty() {
                     room
                 } else {
                     room - side - 24.
                 },
                 height,
             ]));
-            if !picks.is_empty() {
-                let rows = picks
+            if !rest.is_empty() {
+                let rows = rest
                     .iter()
                     .map(|&i| {
                         let title = &s.catalog.tracks()[i].title;
                         l.quick_pick(s.cover_id(i), title, s.playback_credit(i))
-                            .key(format!(
-                                "{}-{i}",
-                                if rest.is_empty() { "pick" } else { prefix }
-                            ))
+                            .key(format!("{prefix}-{i}"))
                             .on_press(move |s: &mut State| s.select_track(i, None))
                             .holds(Some(Target::Track(i)))
                     })
                     .collect();
-                let heading = if rest.is_empty() { t.explore } else { t.recent };
+                let heading = if history { t.recent } else { t.tracks };
                 line = line.child(l.quick_picks(heading, rows).w(side).key("listening-shelf"));
             }
             top = top.child(line);
-        } else if l.style == Style::Liquid {
-            // The songs that follow share the carousel instead of a second shelf.
-            let w = if rest.is_empty() { room } else { room * 0.8 };
-            let h = (w * 1.16).clamp(260. * l.scale.min(1.3), 400.);
-            let mut cards = row().key("home-listening").child(featured([w, h]));
-            for &i in rest {
-                let title = &s.catalog.tracks()[i].title;
-                cards = cards.child(
-                    l.listening_card(s.cover_id(i), [w * 0.62, h], title, s.playback_credit(i))
-                        .key(format!("{prefix}-{i}"))
-                        .on_press(move |s: &mut State| s.select_track(i, None))
-                        .holds(Some(Target::Track(i))),
-                );
-            }
-            top = top.child(cards.w_full().gap(12.).scroll_x().scroll_mouse_drag(true));
         } else {
             top = top.child(match l.style {
                 Style::Miuix if room >= 300. * l.scale => {
@@ -460,12 +510,17 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
             &age,
         )
         .key(format!("anniversary-{i}"));
+        let heading = if layout.style == Style::Liquid {
+            format!("{} · {age}", strings.on_this_day)
+        } else {
+            strings.on_this_day.to_owned()
+        };
         top = top.child(
             col()
                 .key("anniversary-section")
                 .w_full()
                 .gap(12.)
-                .child(layout.home_title(strings.on_this_day))
+                .child(layout.home_title(&heading))
                 .child(track),
         );
     }
@@ -790,6 +845,17 @@ pub(super) fn software_renderer(cx: &rune::Cx<State>) -> bool {
 impl DockLayout {
     pub const INSET: f32 = 16.0;
 
+    /// The bar and the expanding sheet must use the same sleeve geometry.
+    pub fn mini_theme(self) -> girabrani_themes::Dock {
+        let mut theme = self.layout.tokens().dock;
+        if self.tab_height == 0. {
+            theme.mini_radius = 20.;
+            theme.art_inset = 10.;
+            theme.art_corners = [10.; 4];
+        }
+        theme
+    }
+
     pub fn liquid_glass(self) -> bool {
         self.layout.style == Style::Liquid && self.blur > 0. && !self.layout.metal
     }
@@ -832,11 +898,16 @@ impl DockLayout {
         if self.glass == 1. {
             return base.radius(radius).fill(tint);
         }
-        // Below the midpoint scatter less light. Above it blend toward the
-        // chosen surface color, keeping the normal glass clear at the midpoint.
+        // Darken bright art under the desktop timeline while respecting glass density.
         let blur_scale = self.blur / tokens.blur * self.density(1.);
         let panel = super::lens::surface(base, self.layout.dark, radius, self.stacked, blur_scale);
-        let opacity = self.density(if self.layout.theme.is_some() { 0.2 } else { 0. });
+        let opacity = self.density(if self.tab_height == 0. {
+            0.42
+        } else if self.layout.theme.is_some() {
+            0.2
+        } else {
+            0.
+        });
         if opacity == 0. {
             return panel;
         }
