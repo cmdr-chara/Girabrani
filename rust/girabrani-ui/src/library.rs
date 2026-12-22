@@ -548,6 +548,49 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
     Some(grid.px(6.).pb(20.))
 }
 
+/// The first visit after skipping import still has the regular tabs and settings.
+pub(super) fn empty_library(l: Layout, t: &Strings, width: f32, height: f32) -> El {
+    let compact = height < 490. * l.scale.max(1.);
+    let side = (height * 0.23).clamp(72., 176.).min(width * 0.48);
+    let record = player::blank_record(side)
+        .center()
+        .child(l.blank_label(side * 0.35, None).radius(side * 0.175))
+        .inert();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let route = crate::pages::Route::OpenMusic;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let route = crate::pages::Route::ImportMusic;
+    let add = l
+        .welcome_action(t.open_music, crate::look::welcome::Tone::Accent)
+        .key("empty-add-music")
+        .role("button")
+        .label(t.open_music)
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2., 4., l.primary)
+        .cursor(rune::Cursor::Pointer)
+        .w((240. * l.scale).min(width - 48.))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx));
+    col()
+        .key("empty-library")
+        .w_full()
+        .min_h(if compact {
+            (height - 180.).max(0.)
+        } else {
+            height * 0.68
+        })
+        .py(if compact { 8. } else { 20. })
+        .center()
+        .gap(if compact { 12. } else { 24. })
+        .children((height >= 380. * l.scale.max(1.)).then_some(record))
+        .child(
+            l.home_title(t.empty_library)
+                .w_full()
+                .align(rune::Align::Center),
+        )
+        .child(add)
+}
+
 pub(super) fn filtered_library(l: Layout, t: &Strings) -> El {
     l.empty_state(&super::settings::TUNE, t.empty, t.filtered_out)
         .child(
@@ -1212,7 +1255,7 @@ pub(super) fn content(
                     let add = super::pages::music::link(layout, strings, false);
                     rows = rows.child(layout.add_music(add));
                 }
-                if !desktop && s.library_ids().next().is_none() {
+                if !desktop && !s.catalog.tracks().is_empty() && s.library_ids().next().is_none() {
                     rows = rows.child(filtered_library(layout, strings));
                 }
                 // Liquid on desktop has a scrolling strip for the entire library.
@@ -1224,7 +1267,7 @@ pub(super) fn content(
                 }
                 rows = rows
                     .child(super::pages::shortcuts(s, layout, strings, width).key("library-tools"));
-                if !desktop {
+                if !desktop || s.catalog.tracks().is_empty() {
                     return rows;
                 }
                 let matches = desktop_tracks.insert(s.matching_rows(query));

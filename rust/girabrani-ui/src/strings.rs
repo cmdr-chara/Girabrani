@@ -4,6 +4,8 @@ pub struct Strings {
     pub browse_covers: &'static str,
     pub get_started: &'static str,
     pub skip: &'static str,
+    pub skip_music: &'static str,
+    pub empty_library: &'static str,
     pub continue_setup: &'static str,
     pub setup_step: &'static str,
     pub style_descriptions: [&'static str; 3],
@@ -410,6 +412,8 @@ pub const IT: Strings = Strings {
     browse_covers: "Sfoglia le copertine",
     get_started: "Inizia",
     skip: "Salta",
+    skip_music: "Salta per ora",
+    empty_library: "La tua libreria è vuota",
     continue_setup: "Continua",
     setup_step: "Passaggio %1$d di 3",
     style_descriptions: [
@@ -859,6 +863,8 @@ pub const EN: Strings = Strings {
     browse_covers: "Browse the album covers",
     get_started: "Get started",
     skip: "Skip",
+    skip_music: "Skip for now",
+    empty_library: "Your library is empty",
     continue_setup: "Continue",
     setup_step: "Step %1$d of 3",
     style_descriptions: [

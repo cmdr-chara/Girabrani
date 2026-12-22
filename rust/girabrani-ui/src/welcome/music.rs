@@ -156,8 +156,7 @@ impl Preview {
 pub(crate) fn screen(s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Option<El>) -> El {
     let f = Frame::new(cx, l);
     let [top, right, bottom, left] = crate::safe_area(cx);
-    let header = if bar.is_some() { HEADER } else { 0. };
-    let height = (f.height - header).max(0.);
+    let height = (f.height - HEADER).max(0.);
     let span = (f.width * 0.755)
         .max(780. * l.scale.max(1.))
         .min(f.width - 48.)
@@ -211,7 +210,7 @@ pub(crate) fn screen(s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
             .w_full()
             .min_h(height)
             .center()
-            .pt(36.)
+            .pt(if bar.is_some() { 36. } else { 12. })
             .pb(32.)
             .gap(38.)
             .child(deck)
@@ -238,7 +237,7 @@ pub(crate) fn screen(s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
         .key("welcome")
         .w_full()
         .h_full()
-        .pt(if bar.is_some() { 0. } else { top })
+        .pt(if bar.is_some() { 0. } else { top + HEADER })
         .pl(left)
         .pr(right)
         .pb(bottom)
@@ -282,6 +281,8 @@ mod tests {
         rt.set_system_reduced_motion(reduced);
         rt.update(|s, _| {
             s.catalog = Catalog::default();
+            s.query = Default::default();
+            s.selected = 0;
             s.library_ready = true;
         });
         rt.frame(0.016);
@@ -302,6 +303,120 @@ mod tests {
         });
         rt.frame(0.016);
         assert!(rt.panic_report().is_none());
+    }
+
+    #[test]
+    fn skip_by_touch_opens_home_and_remembers_the_choice_without_music() {
+        for (w, h) in [(1280., 820.), (390., 844.)] {
+            let mut rt = empty(w, h, true);
+            rt.update(|s, _| s.welcome = Some(crate::welcome::Step::Music));
+            rt.frame(0.016);
+            tap(&mut rt, "turntable-preview");
+            let (x, y) = rt.find("welcome-skip").unwrap();
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            rt.touch(1, TouchPhase::Ended, x, y, 0.1);
+            rt.frame(0.016);
+            assert!(rt.panic_report().is_none());
+            assert!(rt.state.welcome.is_none() && rt.state.music_deferred);
+            assert!(!rt.state.turntable.engaged());
+            assert!(rt.state.tab == crate::Tab::Home);
+            assert!(rt.state.catalog.tracks().is_empty() && rt.state.queue.is_empty());
+            assert!(!rt.state.player.has_session);
+            assert!(rt.find("empty-add-music").is_some());
+            assert!(rt.find("mini-drag").is_none() && rt.find("desktop-queue").is_none());
+            let mut saved = rt.state.snapshot();
+            // Fixture builds put the demo album into library-v1 even on an empty
+            // catalog. Restore just the preferences into another empty library.
+            saved.remove("library-v1");
+            let mut next = empty(w, h, true);
+            next.update(move |s, _| s.restore(&saved));
+            next.frame(0.016);
+            assert!(next.state.tab == crate::Tab::Home);
+            assert!(next.state.music_deferred && next.state.catalog.tracks().is_empty());
+            assert!(next.find("welcome-skip").is_none());
+            tap(&mut next, "empty-add-music");
+            assert!(next.find("welcome-skip").is_none());
+            tap(&mut next, "pick-folder");
+            next.resolve_file_dialog(None).unwrap();
+            next.frame(0.016);
+            tap(&mut next, "page-back");
+            assert!(next.find("empty-add-music").is_some());
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "capture")]
+    fn music_cannot_be_skipped_while_files_are_being_copied() {
+        let mut rt = empty(390., 844., true);
+        rt.update(|s, _| {
+            s.welcome = Some(crate::welcome::Step::Music);
+            s.prepare_page(pages::Route::ImportMusic);
+            pages::imports::preview(&mut s.pages.import);
+        });
+        rt.frame(0.016);
+        assert!(rt.panic_report().is_none());
+        assert!(rt.find("welcome-back").is_some());
+        assert!(rt.find("welcome-skip").is_none());
+    }
+
+    #[test]
+    fn keyboard_can_skip_the_standalone_chooser_even_after_cancelling_a_dialog() {
+        for cancelled in [false, true] {
+            let mut rt = empty(1280., 820., true);
+            if cancelled {
+                tap(&mut rt, "pick-folder");
+                rt.resolve_file_dialog(None).unwrap();
+                rt.frame(0.016);
+            }
+            for _ in 0..7 {
+                key(&mut rt, Key::Tab);
+                if focus(&rt).as_deref() == Some("welcome-skip") {
+                    break;
+                }
+            }
+            assert_eq!(focus(&rt).as_deref(), Some("welcome-skip"));
+            key(&mut rt, Key::Enter);
+            assert!(rt.state.pages.current().is_none());
+            assert_eq!(focus(&rt).as_deref(), Some("empty-add-music"));
+            key(&mut rt, Key::Enter);
+            assert_eq!(rt.state.pages.current(), Some(pages::Route::OpenMusic));
+        }
+    }
+
+    #[test]
+    fn library_and_settings_are_available_without_a_selected_track() {
+        for (w, h) in [(1280., 820.), (390., 844.)] {
+            let mut rt = empty(w, h, true);
+            rt.update(|s, _| {
+                // Production has no per-track slots until the first import.
+                s.pages.covers.items.clear();
+                s.pages.artwork.saved.items.clear();
+            });
+            tap(&mut rt, "welcome-skip");
+            tap(&mut rt, "tab-library");
+            assert!(rt.find("library-categories").is_some());
+            assert!(rt.find("open-music").is_some());
+            assert!(rt.find("review-filters").is_none());
+            tap(&mut rt, "tab-search");
+            assert!(rt.find("search").is_some());
+            tap(&mut rt, "tab-home");
+            tap(&mut rt, "settings");
+            assert!(rt.find("preferences").is_some());
+            for route in [
+                pages::Route::Theme,
+                pages::Route::Visual,
+                pages::Route::Queue,
+                pages::Route::Lists,
+                pages::Route::Library,
+            ] {
+                rt.update(move |s, tx| s.show(route, tx));
+                rt.frame(0.016);
+                assert!(rt.panic_report().is_none(), "{route:?}");
+                assert!(rt.find("theme-from-song").is_none());
+                rt.update(State::leave);
+                rt.frame(0.016);
+            }
+        }
     }
 
     #[test]

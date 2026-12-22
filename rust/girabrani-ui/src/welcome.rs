@@ -310,10 +310,60 @@ fn intro(s: &State, l: Layout, t: &Strings, f: Frame) -> El {
         )
 }
 
+fn defer_music(s: &mut State, tx: &mut Tx) {
+    let keyboard = tx.focus_visible();
+    if s.pages.current().is_some() {
+        s.leave(tx);
+    }
+    s.music_deferred = true;
+    s.tab = crate::Tab::Home;
+    finish(s, tx);
+    if keyboard {
+        tx.focus("empty-add-music", true);
+    }
+}
+
+fn skip_button(l: Layout, title: &str) -> El {
+    row()
+        .key("welcome-skip")
+        .focusable(true)
+        .press_on_return()
+        .focus_ring(2., 2., l.accent)
+        .role("button")
+        .label(title)
+        .min_w(48.)
+        .min_h(48.)
+        .center()
+        .px(10.)
+        .radius(24.)
+        .cursor(rune::Cursor::Pointer)
+        .hover_fill(l.primary.alpha(0.07))
+        .press_fill(l.primary.alpha(0.12))
+        .child(l.preference_label(title, 15., 620., l.primary))
+}
+
+fn defer_button(l: Layout, title: &str) -> El {
+    skip_button(l, title)
+        .px(16.)
+        .fill(l.primary.alpha(0.06))
+        .border(1., l.primary.alpha(0.14))
+        .hover_fill(l.primary.alpha(0.12))
+        .press_fill(l.primary.alpha(0.18))
+        .on_press(defer_music)
+}
+
+pub(super) fn skip_music(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> Option<El> {
+    if s.music_deferred || !s.catalog.tracks().is_empty() || importing(s) {
+        return None;
+    }
+    let [top, right, ..] = crate::safe_area(cx);
+    let margin = if Frame::new(cx, l).wide { 48. } else { 16. };
+    Some(defer_button(l, t.skip_music).pin(None, Some(top + 8.), Some(right + margin), None))
+}
+
 fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> El {
     let intro = step == Step::Intro;
     let replay = s.pages.current() == Some(Route::About);
-    let action = if replay { t.done } else { t.skip };
     // On phones the header sits over artwork that can be any color.
     let over = !f.wide && step == Step::Style;
     let ink = if intro || over {
@@ -346,21 +396,14 @@ fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> 
                 .child(progress(step, l, t))
         }));
     if step != Step::Music {
-        line = line.child(
-            row()
-                .key("welcome-skip")
-                .focusable(true)
-                .role("button")
-                .label(action)
-                .min_w(48.)
-                .min_h(48.)
-                .center()
-                .px(10.)
-                .radius(24.)
-                .press_fill(ink.alpha(0.12))
-                .on_press(finish)
-                .child(l.preference_label(action, 15., 620., ink)),
-        );
+        line = line.child(skip_button(l, if replay { t.done } else { t.skip }).on_press(finish));
+    } else if !replay && !importing(s) {
+        let title = if f.width >= 380. * l.scale {
+            t.skip_music
+        } else {
+            t.skip
+        };
+        line = line.child(defer_button(l, title));
     }
     col().w_full().pt(top + 8.).child(line)
 }
@@ -868,7 +911,7 @@ pub(super) fn ready(
 
 fn importing(_s: &State) -> bool {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-    if _s.welcome == Some(Step::Music) {
+    if matches!(_s.welcome, None | Some(Step::Music)) {
         return _s.pages.import.busy();
     }
     false
@@ -920,7 +963,7 @@ fn stage_room(f: Frame, l: Layout) -> f32 {
 }
 
 pub(super) fn empty(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
-    scene(Step::Music, s, cx, l, t, None)
+    scene(Step::Music, s, cx, l, t, None).children(skip_music(s, cx, l, t))
 }
 
 fn heading(title: &str, hint: &str, l: Layout) -> El {
