@@ -19,6 +19,13 @@ fn scroll_area() -> El {
         .scroll_edge_fade(12.)
 }
 
+pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
+    if s.settings.open {
+        s.settings.close();
+    }
+    s.show(route, tx);
+}
+
 pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
     let mut links = scroll_area().key("desktop-navigation");
     for (tab, key, title, symbol) in [
@@ -84,7 +91,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
         links = links.child(l.divider(0.).my(12.)).child(
             l.desktop_link(t.playlists, &player::LIST, false)
                 .key("desktop-lists")
-                .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx)),
+                .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Lists, tx)),
         );
         for (i, list) in s.pages.lists.iter().enumerate() {
             let covers: Vec<_> = s
@@ -107,7 +114,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
                     .label(list.name.clone())
                     .hover_fill(l.primary.alpha(0.07))
                     .press_fill(l.accent.alpha(0.14))
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+                    .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx))
                     .child(l.playlist_art(&covers, 32., 6.))
                     .child(
                         l.home_label(&list.name, 14., 480., l.primary)
