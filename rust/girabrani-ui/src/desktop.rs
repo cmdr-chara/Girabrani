@@ -198,7 +198,6 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
                     .key("settings")
                     .on_press(settings::show_overview),
             ),
-        s.cover_id(s.selected),
     )
 }
 
@@ -263,7 +262,7 @@ pub(super) fn panel(
     } else {
         queue(s, l, t)
     };
-    l.desktop_panel(panel.child(body), s.cover_id(s.selected))
+    l.desktop_panel(panel.child(body))
 }
 
 fn queue(s: &State, l: Layout, t: &'static Strings) -> El {

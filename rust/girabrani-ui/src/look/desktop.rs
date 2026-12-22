@@ -1,25 +1,19 @@
 use super::*;
 
 impl Layout {
-    pub fn desktop_panel(self, panel: El, cover: usize) -> El {
-        // The app around a page keeps its own surface, whatever the page's color.
-        let plain = Self { tint: None, ..self };
-        let background = match self.style {
-            Style::Liquid if self.theme.is_none() => {
-                Color::srgb(if self.dark { 0x121216 } else { 0xf3f3f7 })
-            }
-            Style::Miuix => plain.home_surface(),
-            _ => plain.surface(),
-        };
+    pub fn desktop_panel(self, panel: El) -> El {
         let panel = panel.px(12.).py(16.);
         if self.style != Style::Liquid || self.theme.is_some() {
-            return panel.fill(background);
+            let plain = Self { tint: None, ..self };
+            return panel.fill(match self.style {
+                Style::Miuix => plain.home_surface(),
+                _ => plain.surface(),
+            });
         }
-        let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
-        panel.gradient(
-            background.mix(tint, if self.dark { 0.033 } else { 0.05 }),
-            background,
-        )
+        // The page background spans the whole window. Let its color show
+        // through both panels, with a quieter tint near the bottom.
+        let background = Color::srgb(if self.dark { 0x121216 } else { 0xf3f3f7 });
+        panel.gradient(background.alpha(0.56), background.alpha(0.82))
     }
 
     pub fn home_wash(self, page: El, cover: usize) -> El {
