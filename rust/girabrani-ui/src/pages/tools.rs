@@ -867,6 +867,9 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             ],
             16.,
         ),
+        Library if s.catalog.tracks().is_empty() => body
+            .child(note(t.empty_library, l))
+            .child(routes(l, t, &[Backup])),
         Library if girabrani_library::local_count() > 0 => body
             .child(section(
                 &library::song_count(girabrani_library::local_count(), t),
@@ -892,6 +895,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
         Queue => queue(s, l, t, width),
         Backup => backup(s, l, t),
         Eq => equalizer(s, l, t),
+        Visual if s.catalog.tracks().is_empty() => body.child(note(t.empty_library, l)),
         Visual => waveform(s, l, t, width),
         AutoEq => autoeq(s, l, t),
         Profile(i) => {
@@ -955,7 +959,9 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             let body = body
                 .child(section(t.audio_format, l))
                 .child(note(
-                    if s.status == girabrani_platform::Status::Failed {
+                    if s.catalog.tracks().is_empty() {
+                        t.empty_library
+                    } else if s.status == girabrani_platform::Status::Failed {
                         t.failed
                     } else {
                         t.track_quality(s.selected)

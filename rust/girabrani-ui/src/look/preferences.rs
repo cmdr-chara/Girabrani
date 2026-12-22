@@ -329,7 +329,7 @@ impl Layout {
     }
 
     /// The three looks, each drawn in its own shapes and colors. Tapping one applies it.
-    pub fn look_choice(self, style: Style, id: usize, side: f32) -> El {
+    pub fn look_choice(self, style: Style, cover: art::PreviewCover, side: f32) -> El {
         let selected = self.style == style;
         let tokens = style.tokens(self.dark);
         let accent = Color::srgb(tokens.accent);
@@ -338,7 +338,7 @@ impl Layout {
         let k = side / 100.;
         let art = |w: f32, h: f32| {
             el().size(w * k, h * k)
-                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+                .pixels_fit(cover.sleeve(), rune::SurfaceFit::Fill)
         };
         let bar =
             |w: f32, h: f32, tint: Color| el().size(w * k, h * k).radius(h * k * 0.5).fill(tint);
@@ -491,10 +491,10 @@ impl Layout {
         }
     }
 
-    pub fn style_preview(self, style: Style, id: usize) -> El {
+    pub fn style_preview(self, style: Style, cover: art::PreviewCover) -> El {
         let tokens = style.themed(self.dark, self.theme);
         let accent = Color::srgb(tokens.accent);
-        let cover = el().pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill);
+        let cover = el().pixels_fit(cover.sleeve(), rune::SurfaceFit::Fill);
         let hero = match style {
             Style::Liquid => cover.size(54., 36.).radius(6.),
             Style::Material => row()
@@ -569,8 +569,8 @@ impl Layout {
             .child(self.radio(selected))
     }
 
-    pub fn artwork_preview(self, id: usize, style: ArtworkStyle) -> El {
-        let bg = Color::srgb(self.style.player_colors(art::palette(id), self.dark).base);
+    pub fn artwork_preview(self, cover: art::PreviewCover, style: ArtworkStyle) -> El {
+        let bg = Color::srgb(self.style.player_colors(cover.palette(), self.dark).base);
         let frame = el()
             .size(66., 72.)
             .center()
@@ -579,7 +579,7 @@ impl Layout {
             .clip_rounded(12.);
         match style {
             ArtworkStyle::FullBleed => frame
-                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+                .pixels_fit(cover.sleeve(), rune::SurfaceFit::Fill)
                 .child(
                     el().w_full()
                         .h(34.)
@@ -589,21 +589,26 @@ impl Layout {
             ArtworkStyle::Square => frame.child(
                 el().size(48., 48.)
                     .radius(self.tokens().player.radius * 0.3)
-                    .pixels(art::sleeve(id)),
+                    .pixels(cover.sleeve()),
             ),
         }
     }
 
-    /// A small player showing `id`, for choosing how the real one looks.
-    pub fn player_preview(self, id: usize, view: PlayerView, artwork: ArtworkStyle) -> El {
+    /// A small player for choosing how the real one looks.
+    pub fn player_preview(
+        self,
+        image: art::PreviewCover,
+        view: PlayerView,
+        artwork: ArtworkStyle,
+    ) -> El {
         const W: f32 = 94.;
         const H: f32 = 172.;
-        let colors = self.style.player_colors(art::palette(id), self.dark);
+        let colors = self.style.player_colors(image.palette(), self.dark);
         let (top, base) = (Color::srgb(colors.top), Color::srgb(colors.base));
         let bar = |w: f32, h: f32, tint| el().size(w, h).radius(h / 2.).fill(tint);
         let cover = |w: f32, h: f32| {
             el().size(w, h)
-                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+                .pixels_fit(image.sleeve(), rune::SurfaceFit::Fill)
         };
         let frame = el()
             .size(W, H)
@@ -717,13 +722,23 @@ impl Layout {
 
     pub fn artist_preview(self, s: &State, page: ArtistPage) -> El {
         match page {
-            ArtistPage::Spotlight => el().size(66., 72.).center().child(
-                el().size(60., 60.)
-                    .radius(30.)
-                    .pixels(art::portrait(s.catalog.artist_index(s.selected))),
-            ),
-            ArtistPage::Full => self.artwork_preview(s.album_cover(), ArtworkStyle::FullBleed),
-            ArtistPage::AlbumCover => self.artwork_preview(s.album_cover(), ArtworkStyle::Square),
+            ArtistPage::Spotlight => {
+                el().size(66., 72.)
+                    .center()
+                    .child(el().size(60., 60.).radius(30.).pixels(
+                        if s.catalog.tracks().is_empty() {
+                            art::welcome_cover(1)
+                        } else {
+                            art::portrait(s.catalog.artist_index(s.selected))
+                        },
+                    ))
+            }
+            ArtistPage::Full => {
+                self.artwork_preview(art::PreviewCover::album(s), ArtworkStyle::FullBleed)
+            }
+            ArtistPage::AlbumCover => {
+                self.artwork_preview(art::PreviewCover::album(s), ArtworkStyle::Square)
+            }
         }
     }
 

@@ -27,17 +27,21 @@ pub(crate) fn field(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 
 fn preview(s: &State, cx: &rune::Cx<State>, l: Layout, width: f32) -> El {
     let dock = DockLayout::new(cx, l, width, &s.settings);
-    let id = s.cover_id(s.selected);
-    let track = &s.catalog.tracks()[s.selected];
+    let cover = art::PreviewCover::current(s);
+    let title = s
+        .catalog
+        .tracks()
+        .get(s.selected)
+        .map_or("Girabrani", |track| track.title.as_str());
     let bar = row()
         .w_full()
         .h(60.)
         .px(10.)
         .gap(12.)
         .center_y()
-        .child(el().size(42., 42.).radius(10.).pixels(art::sleeve(id)))
+        .child(el().size(42., 42.).radius(10.).pixels(cover.sleeve()))
         .child(
-            l.preference_label(&track.title, 16., 600., l.primary)
+            l.preference_label(title, 16., 600., l.primary)
                 .min_w(0.)
                 .grow(1.),
         )
@@ -46,7 +50,7 @@ fn preview(s: &State, cx: &rune::Cx<State>, l: Layout, width: f32) -> El {
         .w_full()
         .h(190.)
         .clip_rounded(22.)
-        .pixels_fit(art::large(id), rune::SurfaceFit::Fill)
+        .pixels_fit(cover.large(), rune::SurfaceFit::Fill)
         .justify_end()
         .padding(14.)
         .child(dock.surface(bar, 30.))
@@ -119,8 +123,9 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
             100,
             &strengths,
             move |s, saturation| s.settings.theme = Some([hue, saturation]),
-        ))
-        .child(l.preference_group(
+        ));
+    if !s.catalog.tracks().is_empty() {
+        body = body.child(l.preference_group(
             vec![
                 entry("theme-from-song", t.theme_from_song, l).on_press(|s: &mut State| {
                     let color = art::palette(s.cover_id(s.selected)).vinyl_colors()[0];
@@ -130,6 +135,7 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
             ],
             16.,
         ));
+    }
     let dock = DockLayout::new(cx, l, width, &s.settings);
     if dock.blur > 0. {
         let ends = [l.background, l.surface()].map(|color| color.mix(l.accent, 0.35));

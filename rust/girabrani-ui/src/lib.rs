@@ -96,6 +96,7 @@ struct State {
     repeat: girabrani_core::Repeat,
     catalog: Catalog,
     library_ready: bool,
+    music_deferred: bool,
     opened_files: bool,
     query: rune::TextEdit,
     search_query: rune::TextEdit,
@@ -364,7 +365,8 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
     if let pages::imports::Progress::Ready(summary) = s.pages.import {
         return welcome::ready(s, cx, layout, strings, summary);
     }
-    if s.catalog.tracks().is_empty() {
+    let empty = s.catalog.tracks().is_empty();
+    if empty && !s.music_deferred {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if s.pages.current() == Some(pages::Route::OpenMusic) {
             return pages::page(
@@ -455,9 +457,10 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
     };
     // Keep the queue beside Settings when the center can fit both the index
     // and the detail pane. In a narrower window lend Settings that column.
-    let show_queue =
-        desktop && (!preferences || available - margin - queue_width >= 760. * scale.max(1.));
-    let trailing = if preferences && !show_queue {
+    let show_queue = desktop
+        && !empty
+        && (!preferences || available - margin - queue_width >= 760. * scale.max(1.));
+    let trailing = if desktop && !show_queue {
         24.
     } else {
         queue_width
@@ -470,7 +473,7 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         .pl(left + margin)
         .pr(right + trailing)
         .fill(background);
-    if !s.settings.open {
+    if !s.settings.open && !empty {
         if desktop && album && !mobile_album {
             page = page_layout.album_wash(page, s.album_cover());
         } else if landing {
@@ -478,11 +481,6 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         }
     }
     let count = s.catalog.tracks().len();
-    if count == 0 {
-        return page
-            .center()
-            .child(label(strings.loading, 18.0 * scale, 500.0, toolbar.primary));
-    };
     let nested = in_library && s.collection != library::Page::Overview;
     let compact_toolbar = album || spotlight.is_some();
     let name = if in_library {
@@ -557,6 +555,13 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         } else {
             list.virtual_overscan(0.5, 0.25)
         }
+    } else if empty && (!overview || !query.text.trim().is_empty() || s.favorites_only) {
+        library::empty_library(
+            page_layout,
+            strings,
+            width,
+            cx.window_height() - top - bottom,
+        )
     } else if s.tab == Tab::Home {
         navigation::home(s, home_layout, strings, width)
     } else if searching && query.text.trim().is_empty() {
@@ -660,7 +665,7 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
             actions = actions.child(home_layout.action(shuffle, &look::SHUFFLE));
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        if home {
+        if home && !empty {
             let open = el()
                 .key("open-music")
                 .role("button")
@@ -805,7 +810,9 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         dock.mini_height = theme.art_size.max(35. * scale + 18.) + 2. * theme.art_inset;
     }
     let idle_home = home && !desktop && !s.player.has_session && !s.player.open;
-    if idle_home {
+    if empty {
+        dock.mini_height = 0.;
+    } else if idle_home {
         dock.mini_height = 0.;
         // Fade into the glass, but let the last action scroll clear of the dock.
         viewport = viewport.scroll_edge_fade(52.);
@@ -836,12 +843,12 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         s.metal_motion
             .update(cx, dock.motion != rune::Spring::NONE && settled);
     }
-    let bar = dock.draw(s, strings, travel, progress).pin(
-        Some(left + margin),
-        None,
-        None,
-        Some(bottom + clearance),
-    );
+    let bar = if empty && desktop {
+        el().inert()
+    } else {
+        dock.draw(s, strings, travel, progress)
+    }
+    .pin(Some(left + margin), None, None, Some(bottom + clearance));
     // Let the lens sample the scrolling page. Keep the same end position so
     // the final row can still scroll fully above the floating controls.
     // With two rows of transport controls, keep enlarged track labels

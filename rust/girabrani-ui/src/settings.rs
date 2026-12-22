@@ -1,5 +1,5 @@
 use super::look::PALETTE;
-use super::{Layout, State, look::Field, navigation, strings::Strings};
+use super::{Layout, State, art::PreviewCover, look::Field, navigation, strings::Strings};
 use girabrani_library::Sort;
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, ScrollSpec, TextEdit, Tx, col, el, prefs::Prefs, row};
@@ -386,6 +386,7 @@ impl Loaded {
 impl State {
     pub(super) fn snapshot(&self) -> Snapshot {
         let mut data = BTreeMap::<String, usize>::from([
+            ("music_deferred".into(), self.music_deferred as usize),
             ("hide_saved".into(), self.settings.hide_saved as usize),
             ("hide_discover".into(), self.settings.hide_discover as usize),
             ("hide_frequent".into(), self.settings.hide_frequent as usize),
@@ -515,6 +516,10 @@ impl State {
 
     pub(super) fn restore(&mut self, data: &Snapshot) {
         let get = |key: &str| data.get(key).and_then(usize::from_prefs_value).unwrap_or(0);
+        self.music_deferred = get("music_deferred") == 1;
+        if self.music_deferred && self.catalog.tracks().is_empty() {
+            self.tab = crate::Tab::Home;
+        }
         let (preamp, balance, width, reverb, locked) = data
             .get("effects-v1")
             .and_then(<(i8, i8, u8, u8, bool)>::from_prefs_value)
@@ -1092,10 +1097,10 @@ impl Picker {
             };
             let key = format!("{prefix}-{i}");
             let preview = match self {
-                Self::Style => Some(layout.style_preview(STYLES[i], s.cover_id(s.selected))),
+                Self::Style => Some(layout.style_preview(STYLES[i], PreviewCover::current(s))),
                 Self::Finish => Some(layout.finish_preview(i == 1)),
                 Self::Artwork => {
-                    Some(layout.artwork_preview(s.cover_id(s.selected), ARTWORK_STYLES[i]))
+                    Some(layout.artwork_preview(PreviewCover::current(s), ARTWORK_STYLES[i]))
                 }
                 Self::Artist => Some(layout.artist_preview(s, ARTIST_PAGES[i])),
                 _ => None,
@@ -1104,7 +1109,7 @@ impl Picker {
                 && matches!(s.settings.picker, Some(Self::PlayerView))
             {
                 let preview = layout.player_preview(
-                    s.cover_id(s.selected),
+                    PreviewCover::current(s),
                     PLAYER_VIEWS[i],
                     s.settings.artwork,
                 );
@@ -1291,7 +1296,7 @@ enum Part {
 
 fn looks(s: &State, l: Layout, width: f32) -> El {
     let side = ((width - 36. - 24. - 28.) / 3.).clamp(64., 132.);
-    let cover = s.cover_id(s.selected);
+    let cover = PreviewCover::current(s);
     let choices = STYLES
         .into_iter()
         .enumerate()
@@ -1358,7 +1363,15 @@ fn sections(
     for (group, key, summary) in [
         (Pane::Appearance, "appearance", layout.tokens().name),
         (Pane::Library, "library", t.order[s.order as usize]),
-        (Pane::Sound, "sound", t.track_quality(s.selected)),
+        (
+            Pane::Sound,
+            "sound",
+            if s.catalog.tracks().is_empty() {
+                t.audio_format
+            } else {
+                t.track_quality(s.selected)
+            },
+        ),
         (Pane::Player, "player", t.lyrics),
         (
             Pane::Queue,

@@ -225,7 +225,11 @@ impl State {
             Route::Format(i) => self.prepare_format(i),
             Route::Online(index) => self.prepare_artwork(index),
             #[cfg(any(test, feature = "capture"))]
-            Route::Visual if self.handle.is_none() && (cfg!(test) || rune::is_headless()) => {
+            Route::Visual
+                if !self.catalog.tracks().is_empty()
+                    && self.handle.is_none()
+                    && (cfg!(test) || rune::is_headless()) =>
+            {
                 self.pages.envelopes[self.selected] = girabrani_audio::analyze(self.selected)
                     .ok()
                     .map(|data| tools::Envelope::Ready(Box::new(data)));
@@ -725,6 +729,7 @@ pub(super) fn page(
             .absolute(0., 0.)
             .key("secondary-page")
             .modal_tx(false, State::leave)
+            .children(super::welcome::skip_music(s, cx, l, t))
             .child(back.absolute(left + 16., top + 8.));
     }
     let margin = ((cx.window_width() - 760.) / 2.).max(0.);

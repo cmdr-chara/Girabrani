@@ -613,6 +613,37 @@ pub(super) fn welcome_palette(index: usize) -> Artwork {
     *COLORS[index].get_or_init(|| extract(welcome_cover(index)))
 }
 
+/// Settings can preview a cover before the listener has imported any tracks.
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewCover(Option<usize>);
+
+impl PreviewCover {
+    pub fn current(s: &crate::State) -> Self {
+        Self(
+            s.catalog
+                .tracks()
+                .get(s.selected)
+                .map(|_| s.cover_id(s.selected)),
+        )
+    }
+
+    pub fn album(s: &crate::State) -> Self {
+        Self((!s.catalog.tracks().is_empty()).then(|| s.album_cover()))
+    }
+
+    pub fn sleeve(self) -> &'static Pixels {
+        self.0.map_or_else(|| welcome_cover(1), sleeve)
+    }
+
+    pub fn large(self) -> &'static Pixels {
+        self.0.map_or_else(|| welcome_cover(1), large)
+    }
+
+    pub fn palette(self) -> Artwork {
+        self.0.map_or_else(|| welcome_palette(1), palette)
+    }
+}
+
 pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../docs/images/vinyl.png");
 
 // Downsample once for the 22pt caption so its fine grooves stay legible.
