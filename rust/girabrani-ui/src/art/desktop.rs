@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 const GRID: u32 = 384;
 const PLAYER: u32 = 640;
 // 48 tiles and three player images take at most 32 MiB of RGBA data.
+// Replaying the welcome tour temporarily adds at most seven 640px covers.
 const LIMIT: usize = 48;
 
 #[derive(Clone, Default)]
 struct Targets {
     player: [Option<usize>; 3],
+    carousel: [Option<usize>; 7],
     tiles: VecDeque<usize>,
 }
 
@@ -31,7 +33,7 @@ impl Targets {
     }
 
     fn side(&self, i: usize) -> Option<u32> {
-        if self.player.contains(&Some(i)) {
+        if self.player.contains(&Some(i)) || self.carousel.contains(&Some(i)) {
             Some(PLAYER)
         } else {
             self.tiles.contains(&i).then_some(GRID)
@@ -67,6 +69,7 @@ fn update(edit: impl FnOnce(&mut Targets) -> bool) {
                 for i in wanted
                     .player
                     .into_iter()
+                    .chain(wanted.carousel)
                     .flatten()
                     .chain(wanted.tiles.iter().copied())
                 {
@@ -100,13 +103,30 @@ pub(super) fn request_tile(i: usize) {
     }
 }
 
-pub(super) fn request_player(mut ids: [Option<usize>; 3]) {
+fn local_images<const N: usize>(mut ids: [Option<usize>; N]) -> [Option<usize>; N] {
     for id in &mut ids {
         *id = id.filter(|&i| i >= TRACKS && local_track(i).is_some());
     }
+    ids
+}
+
+pub(super) fn request_player(ids: [Option<usize>; 3]) {
+    let ids = local_images(ids);
     update(|targets| {
         let changed = targets.player != ids;
         targets.player = ids;
+        changed
+    });
+}
+
+pub(crate) fn request_carousel(ids: [Option<usize>; 7]) {
+    if girabrani_library::local_count() <= TRACKS {
+        return;
+    }
+    let ids = local_images(ids);
+    update(|targets| {
+        let changed = targets.carousel != ids;
+        targets.carousel = ids;
         changed
     });
 }
@@ -150,6 +170,24 @@ fn load(i: usize, side: u32) -> Option<(u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carousel_shares_player_images_and_releases_only_its_own_covers() {
+        let mut wanted = Targets {
+            player: [Some(71), Some(18), Some(97)],
+            carousel: [45, 44, 46, 43, 47, 42, 48].map(Some),
+            ..Default::default()
+        };
+        wanted.touch(44);
+        for i in 42..=48 {
+            assert_eq!(wanted.side(i), Some(PLAYER));
+        }
+        wanted.carousel = [None; 7];
+        assert_eq!(wanted.side(45), None);
+        assert_eq!(wanted.side(44), Some(GRID));
+        assert_eq!(wanted.side(71), Some(PLAYER));
+    }
+
     #[test]
     fn revisiting_a_tile_keeps_it_sharp_without_evicting_the_player() {
         let mut wanted = Targets {

@@ -55,6 +55,15 @@ const PLAYER_VIEWS: [PlayerView; 3] = [
     PlayerView::Fullscreen,
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum VideoMode {
+    #[default]
+    Synced,
+    Independent,
+}
+
+pub(super) const VIDEO_MODES: [VideoMode; 2] = [VideoMode::Synced, VideoMode::Independent];
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ArtistPage {
     #[default]
@@ -90,6 +99,7 @@ pub(super) struct Settings {
     pub player_view: PlayerView,
     pub hide_controls_panel: bool,
     pub hide_video: bool,
+    pub video_mode: VideoMode,
     pub video_blur: usize,
     pub artist_page: ArtistPage,
     pub album_list: bool,
@@ -413,6 +423,7 @@ impl State {
             ("artwork_style".into(), self.settings.artwork as usize),
             ("player_view".into(), self.settings.player_view as usize),
             ("hide_video".into(), self.settings.hide_video as usize),
+            ("video_mode".into(), self.settings.video_mode as usize),
             ("video_blur".into(), self.settings.video_blur),
             (
                 "hide_controls_panel".into(),
@@ -587,6 +598,10 @@ impl State {
             !data.contains_key("detached_search") || get("detached_search") == 1;
         self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
         self.settings.hide_video = get("hide_video") == 1;
+        self.settings.video_mode = VIDEO_MODES
+            .get(get("video_mode"))
+            .copied()
+            .unwrap_or_default();
         self.settings.video_blur = get("video_blur").min(BLUR_SCALES.len() - 1);
         self.settings.player_view = PLAYER_VIEWS
             .get(get("player_view"))
@@ -771,6 +786,7 @@ impl State {
                     p.player_view = PlayerView::default();
                     p.hide_controls_panel = false;
                     p.hide_video = false;
+                    p.video_mode = VideoMode::default();
                     p.video_blur = 0;
                     p.offset_ms = 0;
                     p.line_only = false;
@@ -933,6 +949,7 @@ enum Picker {
     Artist,
     Blur,
     VideoBlur,
+    VideoMode,
     Size,
 }
 
@@ -968,6 +985,7 @@ impl Picker {
             Self::Artist => t.artist_page,
             Self::Blur => t.blur,
             Self::VideoBlur => t.video_blur,
+            Self::VideoMode => t.video_mode,
             Self::Size => t.text_size,
         }
     }
@@ -991,6 +1009,7 @@ impl Picker {
             Self::Artist => "choose-artist-page",
             Self::Blur => "choose-blur",
             Self::VideoBlur => "choose-video-blur",
+            Self::VideoMode => "choose-video-mode",
             Self::Size => "text-size",
         }
     }
@@ -1014,6 +1033,7 @@ impl Picker {
             Self::LyricStyle => t.lettering[index],
             Self::Artist => t.artist_styles[index],
             Self::Blur | Self::VideoBlur => t.blur_levels[index],
+            Self::VideoMode => t.video_modes[index],
             Self::Size if index == 0 => t.mode[0],
             Self::Size => SIZES[index].0,
         }
@@ -1042,6 +1062,7 @@ impl Picker {
             Self::Artist => s.settings.artist_page as usize,
             Self::Blur => s.settings.blur.unwrap_or(DEFAULT_BLUR),
             Self::VideoBlur => s.settings.video_blur,
+            Self::VideoMode => s.settings.video_mode as usize,
         }
     }
     fn field(self, s: &State, layout: Layout, t: &Strings, width: f32) -> El {
@@ -1057,6 +1078,7 @@ impl Picker {
             Self::Size
             | Self::Blur
             | Self::VideoBlur
+            | Self::VideoMode
             | Self::Action
             | Self::Start
             | Self::ShuffleMode
@@ -1099,6 +1121,7 @@ impl Picker {
             Self::Artist => ("artist-page", ARTIST_PAGES.len()),
             Self::Blur => ("blur", BLUR_SCALES.len()),
             Self::VideoBlur => ("video-blur", BLUR_SCALES.len()),
+            Self::VideoMode => ("video-mode", VIDEO_MODES.len()),
             Self::Size => ("size", SIZES.len()),
         };
         let selected = self.current(s);
@@ -1162,6 +1185,7 @@ impl Picker {
                     Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
                     Self::Blur => s.settings.blur = Some(i),
                     Self::VideoBlur => s.settings.video_blur = i,
+                    Self::VideoMode => s.set_video_mode(VIDEO_MODES[i]),
                     Self::Size => s.settings.size = i,
                 }
                 s.settings.picker = None;
@@ -1720,6 +1744,7 @@ fn sections(
                             |p| p.hide_video ^= true,
                         ),
                     );
+                    add(t.video_mode, Picker::VideoMode.field(s, layout, t, width));
                     add(t.video_blur, Picker::VideoBlur.field(s, layout, t, width));
                 }
                 add(
@@ -2506,6 +2531,9 @@ mod tests {
         });
         rt.frame(0.016);
         tap(&mut rt, "pane-player");
+        assert_eq!(rt.state.settings.video_mode, VideoMode::Synced);
+        tap(&mut rt, "choose-video-mode");
+        tap(&mut rt, "video-mode-1");
         tap(&mut rt, "choose-video-blur");
         tap(&mut rt, "video-blur-3");
         tap(&mut rt, "background-video");
@@ -2513,6 +2541,7 @@ mod tests {
         restored.restore(&rt.state.snapshot());
         assert_eq!(restored.settings.blur, Some(1));
         assert_eq!(restored.settings.video_blur, 3);
+        assert_eq!(restored.settings.video_mode, VideoMode::Independent);
         assert!(restored.settings.hide_video);
     }
 
