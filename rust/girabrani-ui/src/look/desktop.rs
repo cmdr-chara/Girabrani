@@ -1,15 +1,35 @@
 use super::*;
 
 impl Layout {
-    pub fn desktop_panel(self, panel: El) -> El {
+    pub fn desktop_panel(self, panel: El, cover: usize) -> El {
         // The app around a page keeps its own surface, whatever the page's color.
         let plain = Self { tint: None, ..self };
         let background = match self.style {
-            Style::Liquid => Color::srgb(if self.dark { 0x101013 } else { 0xf4f4f7 }),
-            Style::Material => plain.surface(),
+            Style::Liquid if self.theme.is_none() => {
+                Color::srgb(if self.dark { 0x121216 } else { 0xf3f3f7 })
+            }
             Style::Miuix => plain.home_surface(),
+            _ => plain.surface(),
         };
-        panel.fill(background).px(12.).py(16.)
+        let panel = panel.px(12.).py(16.);
+        if self.style != Style::Liquid || self.theme.is_some() {
+            return panel.fill(background);
+        }
+        let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
+        panel.gradient(
+            background.mix(tint, if self.dark { 0.033 } else { 0.05 }),
+            background,
+        )
+    }
+
+    pub fn home_wash(self, page: El, cover: usize) -> El {
+        if self.style != Style::Liquid || self.theme.is_some() {
+            return page;
+        }
+        let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
+        let bg = self.home_background();
+        let top = bg.mix(tint, if self.dark { 0.085 } else { 0.12 });
+        page.linear_gradient(std::f32::consts::PI, [(0., top), (0.62, bg), (1., bg)])
     }
 
     pub fn album_palette(mut self, id: usize) -> Self {
@@ -33,13 +53,22 @@ impl Layout {
         if let Some(tint) = self.tint {
             return page.fill(tint);
         }
-        let colors = Style::Liquid.player_colors(crate::art::palette(id), true);
+        let palette = crate::art::palette(id);
+        let colors = Style::Liquid.player_colors(palette, true);
         let bg = self.media_background();
+        if self.style == Style::Liquid {
+            let tint = Color::srgb(colors.top).mix(Color::srgb(palette.vinyl_colors()[0]), 0.18);
+            let top = bg.mix(tint, if self.dark { 0.74 } else { 0.19 });
+            return page.linear_gradient(
+                std::f32::consts::PI,
+                [(0., top), (0.46, bg.mix(top, 0.36)), (0.92, bg), (1., bg)],
+            );
+        }
         let tint = if self.dark { colors.top } else { colors.accent };
-        let strength = match self.style {
-            Style::Liquid => 0.8,
-            Style::Material => 0.48,
-            Style::Miuix => 0.28,
+        let strength = if self.style == Style::Material {
+            0.48
+        } else {
+            0.28
         };
         let top = bg.mix(Color::srgb(tint), strength);
         page.gradient(top, bg.mix(top, 0.58))
@@ -48,29 +77,38 @@ impl Layout {
     pub fn desktop_link(self, title: &str, symbol: &'static Icon, active: bool) -> El {
         let tint = if active { self.accent } else { self.primary };
         let (radius, weight) = match self.style {
-            Style::Liquid => (13., 560.),
+            Style::Liquid => (10., 510.),
             Style::Material => (24., 530.),
             Style::Miuix => (12., 430.),
         };
         let button = row()
             .w_full()
-            .min_h(48.)
+            .min_h(42.)
             .center_y()
-            .px(14.)
-            .gap(13.)
+            .px(11.)
+            .gap(11.)
             .role("button")
             .label(title)
             .focusable(true)
+            .a11y_selected(active)
             .radius(radius)
             .hover_fill(self.primary.alpha(0.085))
             .press_fill(self.accent.alpha(0.19));
         let button = if active {
-            button.fill(self.accent.alpha(0.14))
+            button.fill(self.accent.alpha(0.15))
         } else {
             button
         };
         button
-            .child(icon(symbol, 20.).color(tint))
-            .child(self.home_label(title, 15., weight, tint).grow(1.).min_w(0.))
+            .child(icon(symbol, 19.).color(if active {
+                tint
+            } else {
+                self.primary.alpha(0.82)
+            }))
+            .child(
+                self.home_label(title, 14.5, if active { 660. } else { weight }, tint)
+                    .grow(1.)
+                    .min_w(0.),
+            )
     }
 }

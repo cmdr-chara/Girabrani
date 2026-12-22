@@ -432,18 +432,24 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     };
     // Controls above the page need ink that reads on its chosen color.
     let toolbar = if tint.is_some() { page_layout } else { layout };
-    let margin = if desktop {
-        (available * 0.22).min(310. * scale.max(1.))
+    let (margin, queue_width) = if desktop {
+        let unit = scale.max(1.);
+        (
+            (available * 0.17).clamp(196. * unit, 254. * unit),
+            (available * 0.225).clamp(264. * unit, 338. * unit),
+        )
     } else {
-        ((cx.window_width() - 760.0) / 2.0).max(0.0)
+        let gutter = ((cx.window_width() - 760.0) / 2.0).max(0.0);
+        (gutter, gutter)
     };
     // Keep the queue beside Settings when the center can fit both the index
     // and the detail pane. In a narrower window lend Settings that column.
-    let show_queue = desktop && (!preferences || available - 2. * margin >= 700. * scale.max(1.));
+    let show_queue =
+        desktop && (!preferences || available - margin - queue_width >= 760. * scale.max(1.));
     let trailing = if preferences && !show_queue {
         24.
     } else {
-        margin
+        queue_width
     };
     let mut page = col()
         .w_full()
@@ -455,6 +461,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         .fill(background);
     if desktop && album && !mobile_album {
         page = page_layout.album_wash(page, s.album_cover());
+    } else if landing && !s.settings.open {
+        page = home_layout.home_wash(page, s.cover_id(s.selected));
     }
     let count = s.catalog.tracks().len();
     if count == 0 {
@@ -780,6 +788,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let mut dock = navigation::DockLayout::new(cx, dock_layout, width, &s.settings);
     if desktop {
         dock.tab_height = 0.;
+        let theme = dock.mini_theme();
+        dock.mini_height = theme.art_size.max(35. * scale + 18.) + 2. * theme.art_inset;
     }
     let idle_home = home && !desktop && !s.player.has_session && !s.player.open;
     if idle_home {
@@ -920,12 +930,12 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
                 s,
                 dock_layout,
                 strings,
-                margin,
+                queue_width,
                 cx.window_height() - top - bottom,
                 s.lyric_effects(cx),
                 progress > 0. || s.player.open,
             )
-            .w(margin)
+            .w(queue_width)
             .pin(None, Some(top), Some(right), Some(bottom)),
         );
     }
@@ -959,7 +969,9 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(bar);
     }
     let root = if s.player.open || progress > 0.0 {
-        root.child(player::sheet(s, cx, dock, strings, travel, progress))
+        root.child(player::sheet(
+            s, cx, dock, strings, margin, travel, progress,
+        ))
     } else if nested && browser.is_none() && !s.settings.open {
         root.on_escape(library::Page::back)
             .on_back_gesture(|s: &mut State, event, tx| {

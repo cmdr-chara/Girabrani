@@ -874,9 +874,7 @@ impl Layout {
         sort: El,
         (video, title): (El, &Heading),
     ) -> El {
-        let cover = self
-            .square_album_cover(id, t.covers, 192., video)
-            .child(crate::pages::design::button(self, t).pin(None, Some(4.), Some(4.), None));
+        let cover = self.square_album_cover(id, t.covers, 192., video);
         let centered = title.centered;
         let title = self.masthead(
             title,
@@ -886,6 +884,7 @@ impl Layout {
             .grow(1.)
             .min_w(0.)
             .gap(8.)
+            .child(self.home_label(t.album, 14., 620., self.accent))
             .child(title)
             .child(self.home_label(subtitle, 15., 510., self.secondary))
             .child(el().pt(12.).child(actions));
@@ -898,7 +897,14 @@ impl Layout {
             .pb(12.)
             .child(cover.w(192.))
             .child(details)
-            .child(sort)
+            .child(
+                col()
+                    .min_h(192.)
+                    .items_end()
+                    .justify_between()
+                    .child(crate::pages::design::button(self, t))
+                    .child(sort),
+            )
     }
 
     pub fn spotlight(

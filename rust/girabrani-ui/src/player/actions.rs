@@ -251,7 +251,7 @@ pub(super) fn stacked_transport(layout: Layout, width: f32) -> bool {
     width < 312. || layout.scale > 1.3
 }
 
-pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(crate) fn playback_modes(s: &State, l: Layout, t: &Strings, prefix: &str) -> (El, El) {
     let mode = |key: &str, name: &str, symbol: &'static Icon, active| {
         let action = button(key, name)
             .size(48., 48.)
@@ -262,7 +262,7 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     };
     let shuffled = s.before_shuffle.is_some();
     let shuffle = mode(
-        "player-shuffle",
+        &format!("{prefix}-shuffle"),
         if shuffled { t.restore_order } else { t.shuffle },
         &look::SHUFFLE,
         shuffled,
@@ -273,15 +273,24 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         Repeat::All => (t.repeat_all, &REPEAT, Repeat::One),
         Repeat::One => (t.repeat_one, &REPEAT_ONE, Repeat::Off),
     };
-    let repeat = mode("player-repeat", name, symbol, s.repeat != Repeat::Off).on_press(
-        move |s: &mut State| {
-            s.repeat = next;
-            if let Some(output) = &s.output {
-                output.set_repeat(next);
-            }
-            s.save_settings();
-        },
-    );
+    let repeat = mode(
+        &format!("{prefix}-repeat"),
+        name,
+        symbol,
+        s.repeat != Repeat::Off,
+    )
+    .on_press(move |s: &mut State| {
+        s.repeat = next;
+        if let Some(output) = &s.output {
+            output.set_repeat(next);
+        }
+        s.save_settings();
+    });
+    (shuffle, repeat)
+}
+
+pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let (shuffle, repeat) = playback_modes(s, l, t, "player");
     let controls = |span| controls::buttons(s, l, t, controls::Transport::Player(span));
     if stacked_transport(l, width) {
         return col()

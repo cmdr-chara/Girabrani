@@ -1,5 +1,5 @@
 use super::navigation::DockLayout;
-use super::{Layout, State, strings::Strings};
+use super::{Layout, State, player, strings::Strings};
 use girabrani_core::Step;
 use girabrani_platform::{Status, queue_target};
 use girabrani_themes::MiniPlay;
@@ -500,10 +500,10 @@ pub(super) enum Transport {
 
 impl DockLayout {
     pub(super) fn wave_width(self) -> f32 {
-        let theme = self.layout.tokens().dock;
+        let theme = self.mini_theme();
         let actions = match self.transport() {
             _ if self.stacked => 16., // Extra padding around the stacked title.
-            Transport::Desktop => 3. * 48. + 6.,
+            Transport::Desktop => 6. * 48. + 6.,
             _ => 2. * 48. + 6.,
         };
         let width = self.width
@@ -606,6 +606,27 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 layout.primary
             })
+        } else if transport == Transport::Desktop && tokens.dock.play == MiniPlay::Plain {
+            if primary {
+                el().size(42., 42.)
+                    .radius(21.)
+                    .center()
+                    .fill(layout.primary)
+                    .child(
+                        icon(if playing { &PLAYER_PAUSE } else { &PLAYER_PLAY }, 25.)
+                            .color(layout.background),
+                    )
+            } else {
+                icon(
+                    if step == Some(Step::Previous) {
+                        &SKIP_BACK
+                    } else {
+                        &SKIP_FORWARD
+                    },
+                    23.,
+                )
+                .color(layout.primary)
+            }
         } else if transport == Transport::Compact && tokens.dock.play == MiniPlay::Plain {
             let symbol = if !primary {
                 &SKIP_FORWARD
@@ -620,6 +641,9 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         } else {
             icon(symbol, 24.0).color(layout.primary)
         };
+        if transport == Transport::Desktop {
+            control = control.hover_fill(layout.primary.alpha(0.09));
+        }
         control
             .center()
             .role("button")
@@ -651,14 +675,26 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             Some(Step::Previous),
         ));
     }
-    actions
+    let actions = actions
         .child(button(
             "play",
             if playing { strings.pause } else { strings.play },
             if playing { &PAUSE } else { &PLAY },
             None,
         ))
-        .child(button("next", strings.next, &NEXT, Some(Step::Next)))
+        .child(button("next", strings.next, &NEXT, Some(Step::Next)));
+    if transport != Transport::Desktop {
+        return actions;
+    }
+    let (shuffle, repeat) = player::playback_modes(s, layout, strings, "mini");
+    let favorite = player::current_favorite("mini-favorite", s, layout, strings);
+    let hover = layout.primary.alpha(0.09);
+    row()
+        .center_y()
+        .child(favorite.hover_fill(hover))
+        .child(shuffle.hover_fill(hover))
+        .child(actions)
+        .child(repeat.hover_fill(hover))
 }
 
 fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
@@ -688,7 +724,52 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
             )
             .truncate(),
         );
-    meta.child(super::player::progress_wave(
+    if dock.transport() == Transport::Desktop {
+        let total = girabrani_library::duration_ms(s.selected);
+        let value = s
+            .player
+            .preview
+            .unwrap_or_else(|| s.player.elapsed())
+            .min(total);
+        let fraction = value as f32 / total.max(1) as f32;
+        let stamp = format!(
+            "{} / {}",
+            player::time(value / 1000),
+            player::time(total / 1000)
+        );
+        let labels = row()
+            .w_full()
+            .gap(8.)
+            .center_y()
+            .child(meta)
+            .child(Layout::player_text(
+                &stamp,
+                12. * layout.scale,
+                490.,
+                layout.secondary,
+            ));
+        let seek = player::seek_slider(strings, value, total)
+            .key("mini-seek")
+            .claims_drag_axis(true)
+            .h(18.)
+            .center()
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .inert()
+                    .child(el().grow(fraction).h(4.).radius(2.).fill(layout.accent))
+                    .child(el().size(10., 10.).radius(5.).fill(layout.primary))
+                    .child(
+                        el().grow(1. - fraction)
+                            .h(4.)
+                            .radius(2.)
+                            .fill(layout.primary.alpha(0.2)),
+                    ),
+            );
+        return col().grow(1.).min_w(0.).child(labels).child(seek);
+    }
+    meta.child(player::progress_wave(
         layout,
         dock.wave_width(),
         progress(s),
@@ -706,7 +787,7 @@ pub(super) fn lifted_transport(
     panel_header: bool,
 ) -> El {
     let layout = dock.layout;
-    let theme = layout.tokens().dock;
+    let theme = dock.mini_theme();
     let info = if panel_header {
         el().grow(1.).min_h(40. * layout.scale)
     } else {
@@ -740,7 +821,7 @@ pub(super) fn lifted_transport(
 
 pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: bool) -> El {
     let layout = dock.layout;
-    let theme = layout.tokens().dock;
+    let theme = dock.mini_theme();
     let track = &s.catalog.tracks()[s.selected];
     let caption = caption(s, strings);
     // Use the same cached image for the dock and sheet so first lift doesn't
