@@ -12,6 +12,8 @@ pub struct Strings {
     pub audio_files: &'static str,
     pub music_source: &'static str,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub preview_record: [&'static str; 2],
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub music_source_hint: &'static str,
     pub playlist_file: &'static str,
     pub choose_style: &'static str,
@@ -428,6 +430,11 @@ pub const IT: Strings = Strings {
     ],
     audio_files: "File audio",
     music_source: "Aggiungi musica",
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    preview_record: [
+        "Fai girare il disco in anteprima",
+        "Ferma il disco in anteprima",
+    ],
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     music_source_hint: "I file restano dove sono, sul tuo computer.",
     playlist_file: "Playlist M3U",
@@ -872,6 +879,8 @@ pub const EN: Strings = Strings {
     ],
     audio_files: "Audio files",
     music_source: "Add music",
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    preview_record: ["Spin the preview record", "Stop the preview record"],
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     music_source_hint: "Your files stay where they are on this computer.",
     playlist_file: "M3U playlist",

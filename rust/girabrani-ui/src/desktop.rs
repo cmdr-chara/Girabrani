@@ -7,7 +7,92 @@ use super::{
     strings::Strings,
 };
 use crate::held::{Holds, Target};
-use rune::{El, ScrollSpec, Tx, col, el, icon, row};
+use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, icon, row};
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.).own_frame(true);
+
+pub(super) fn bar_height(cx: &Cx<State>) -> f32 {
+    if cx.is_full_screen() {
+        0.
+    } else {
+        cx.chrome_insets().height
+    }
+}
+
+fn brand(side: f32, size: f32, ink: Color) -> El {
+    row()
+        .center_y()
+        .gap(9.)
+        .child(el().size(side, side).pixels(art::brand_icon()))
+        .child(crate::label("Girabrani", size, 710., ink))
+}
+
+/// Rune owns the resize edges and caption buttons. Only the band is draggable.
+pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
+    let height = bar_height(cx);
+    if height <= 0. {
+        return body;
+    }
+    let inset = cx.chrome_insets();
+    let intro = s.welcome == Some(crate::welcome::Step::Intro);
+    let ink = if intro { Color::WHITE } else { l.primary };
+    let surface = if intro {
+        Color::srgb(0x08080d)
+    } else {
+        l.background
+    };
+    let mut bar = row()
+        .key("window-titlebar")
+        .absolute(0., 0.)
+        .w_full()
+        .h(height)
+        .window_drag()
+        .center_y()
+        .child(
+            row()
+                .pl(inset.leading + 14.)
+                .child(brand(22., 14., ink))
+                .inert(),
+        );
+    bar = if l.glass {
+        bar.fill(surface.alpha(if l.dark || intro { 0.55 } else { 0.78 }))
+            .backdrop_blur(rune::BackdropBlur::new(18.))
+    } else {
+        bar.fill(surface)
+    };
+    // Reserve the same space on both sides so long credits truncate in place.
+    let margin = (inset.leading + 160.).max(inset.trailing + 16.);
+    let room = cx.window_width() - 2. * margin;
+    if room >= 220.
+        && s.player.has_session
+        && let Some(track) = s.catalog.tracks().get(s.selected)
+    {
+        let credit = s.playback_credit(s.selected);
+        bar = bar.child(
+            row()
+                .key("window-track")
+                .absolute(margin, 0.)
+                .size(room, height)
+                .center()
+                .gap(8.)
+                .inert()
+                .child(icon(&library::NOTE, 15.).color(l.accent))
+                .child(crate::label(&track.title, 13., 630., ink).min_w(0.))
+                .children(
+                    (!credit.is_empty())
+                        .then(|| crate::label(credit, 13., 480., ink.alpha(0.72)).min_w(0.)),
+                ),
+        );
+    }
+    let divider = el()
+        .absolute(0., height - 1.)
+        .w_full()
+        .h(1.)
+        .fill(ink.alpha(0.07))
+        .inert();
+    el().w_full().h_full().child(body).child(bar.child(divider))
+}
 
 fn scroll_area() -> El {
     col()
@@ -27,7 +112,7 @@ pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
     s.show(route, tx);
 }
 
-pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
+pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El {
     let searching = !s.settings.open && s.tab == Tab::Search;
     let shortcut = l
         .desktop_link(t.search_short, &navigation::SEARCH, searching)
@@ -161,36 +246,11 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
             );
         }
     }
-    let record = el()
-        .size(29., 29.)
-        .radius(15.)
-        .fill(l.accent)
-        .center()
-        .child(
-            el().size(21., 21.)
-                .radius(11.)
-                .border(1., l.background.alpha(0.46))
-                .center()
-                .child(
-                    el().size(10., 10.)
-                        .radius(5.)
-                        .fill(l.background)
-                        .center()
-                        .child(el().size(4., 4.).radius(2.).fill(l.accent)),
-                ),
-        );
-    let brand = row()
-        .center_y()
-        .px(9.)
-        .gap(9.)
-        .min_h(40.)
-        .child(record)
-        .child(l.home_label("Girabrani", 20., 750., l.primary));
     l.desktop_panel(
         col()
             .key("desktop-sidebar")
             .gap(12.)
-            .child(brand)
+            .children(show_brand.then(|| brand(29., 20., l.primary).px(9.).min_h(40.)))
             .child(shortcut)
             .child(links)
             .child(

@@ -36,6 +36,10 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn is_pristine(&self) -> bool {
+        self.files.is_empty() && !self.busy && !self.empty && self.error.is_none()
+    }
+
     fn replace(&mut self, files: Vec<PathBuf>) {
         let count = files.len();
         let folder = files
@@ -151,30 +155,41 @@ impl State {
 
 pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool) -> El {
     let p = &s.pages.music;
-    let tiled = width >= 264. * l.scale;
+    let unit = (width / 492.).clamp(0.73, 1.1) * l.scale;
+    let tiled = width >= 390. * unit;
     let compact = width < 300. * l.scale;
     let [files, folder, ..] = t.music_picker;
     let show_picker = |s: &mut State, tx: &mut Tx| {
+        s.turntable = Default::default();
         if s.welcome.is_some() {
             crate::welcome::finish(s, tx);
         }
         if s.pages.current() != Some(Route::OpenMusic) {
             s.show(Route::OpenMusic, tx);
+            // The same chooser is now in a modal. Keep its original keyboard target.
+            if let Some(source) = tx.focused().map(str::to_owned) {
+                tx.focus(source, tx.focus_visible());
+            }
         }
     };
     let choose = |key: &str, name: &'static str, short, symbol| {
         let main = key == "pick-folder";
         let link = if !setup {
             l.library_link(symbol, if compact { short } else { name }, None)
-        } else if main {
-            l.welcome_source(name, t.music_picker[3], symbol, true, false)
         } else {
-            l.welcome_source(if tiled { short } else { name }, "", symbol, false, tiled)
+            l.desktop_source(
+                if main { name } else { short },
+                main.then_some(t.music_picker[3]),
+                symbol,
+                unit,
+                tiled,
+            )
         };
         link.key(key)
             .role("button")
             .label(name)
             .focusable(true)
+            .press_on_return()
             .disabled(p.busy)
     };
     let playlist = t.open_playlist;
@@ -237,9 +252,9 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
     let files = if tiled { row() } else { col() };
     col()
         .w_full()
-        .gap(10.)
+        .gap(24. * unit)
         .child(folder)
-        .child(files.w_full().gap(10.).child(music).child(playlist))
+        .child(files.w_full().gap(18. * unit).child(music).child(playlist))
 }
 
 pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {

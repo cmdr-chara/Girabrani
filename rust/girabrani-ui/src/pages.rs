@@ -268,6 +268,8 @@ impl State {
 
     pub(super) fn leave(&mut self, tx: &mut Tx) {
         match self.pages.current() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Some(Route::OpenMusic) => self.turntable = Default::default(),
             Some(Route::Motion) => self.pages.motion.cancel(),
             Some(Route::Design) => self.pages.designs.cancel(),
             Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
@@ -711,7 +713,20 @@ pub(super) fn page(
     dock: Option<(super::navigation::DockLayout, f32)>,
 ) -> El {
     use Route::*;
-    let [top, right, bottom, left] = cx.safe_area();
+    let [top, right, bottom, left] = crate::safe_area(cx);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if r == OpenMusic && s.pages.music.is_pristine() {
+        let back = l
+            .back_button(t)
+            .key("page-back")
+            .press_on_return()
+            .on_press(State::leave);
+        return super::welcome::music::screen(s, cx, l, t, None)
+            .absolute(0., 0.)
+            .key("secondary-page")
+            .modal_tx(false, State::leave)
+            .child(back.absolute(left + 16., top + 8.));
+    }
     let margin = ((cx.window_width() - 760.) / 2.).max(0.);
     let cover = r.cover(s);
     let body = match r {
