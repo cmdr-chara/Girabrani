@@ -316,34 +316,45 @@ fn import_logo(s: &mut State, tx: &mut Tx) {
     });
 }
 
-fn slider(
+fn edit_tint(s: &mut State, change: impl FnOnce(&mut Tint)) {
+    edit(s, |d| change(d.tint.get_or_insert(SWATCHES[5])));
+}
+
+pub(super) fn slider(
     key: &str,
     name: &'static str,
     value: u16,
     limit: u16,
     colors: &[u32],
-    set: fn(&mut Tint, u16),
+    set: impl Fn(&mut State, u16) + Copy + 'static,
 ) -> El {
-    let change = move |s: &mut State, value: u16| {
-        edit(s, |d| {
-            let tint = d.tint.get_or_insert(SWATCHES[5]);
-            set(tint, value.min(limit));
-        });
-    };
     let last = (colors.len() - 1).max(1) as f32;
+    let at = f32::from(value) / f32::from(limit);
+    let thumb = rune::Color::srgb(colors[(at * last).round() as usize % colors.len()]);
+    let stops = colors
+        .iter()
+        .enumerate()
+        .map(|(i, &color)| (i as f32 / last, rune::Color::srgb(color)))
+        .collect();
+    slider_between(key, name, value, limit, stops, thumb, set)
+}
+
+pub(super) fn slider_between(
+    key: &str,
+    name: &'static str,
+    value: u16,
+    limit: u16,
+    stops: Vec<(f32, rune::Color)>,
+    color: rune::Color,
+    set: impl Fn(&mut State, u16) + Copy + 'static,
+) -> El {
+    let change = move |s: &mut State, value: u16| set(s, value.min(limit));
     let track = el()
         .absolute(0., 12.)
         .w_full()
         .h(24.)
         .radius(12.)
-        .linear_gradient(
-            std::f32::consts::FRAC_PI_2,
-            colors
-                .iter()
-                .enumerate()
-                .map(|(i, &color)| (i as f32 / last, rune::Color::srgb(color)))
-                .collect::<Vec<_>>(),
-        );
+        .linear_gradient(std::f32::consts::FRAC_PI_2, stops);
     let at = f32::from(value) / f32::from(limit);
     let thumb = row()
         .absolute(0., 8.)
@@ -356,9 +367,7 @@ fn slider(
                 .fill(rune::Color::WHITE)
                 .shadow(2., 6., rune::Color::BLACK.alpha(0.28))
                 .center()
-                .child(el().size(24., 24.).radius(12.).fill(rune::Color::srgb(
-                    colors[(at * last).round() as usize % colors.len()],
-                ))),
+                .child(el().size(24., 24.).radius(12.).fill(color)),
         )
         .child(el().w(0.).grow(1. - at));
     el().key(key)
@@ -443,10 +452,12 @@ fn colors(l: Layout, t: &Strings, tint: Option<Tint>) -> El {
         .gap(6.)
         .child(l.preference_section(t.page_color))
         .child(swatches)
-        .child(slider("tint-hue", t.hue, h, 360, &hues, |tint, hue| {
-            tint[0] = hue;
-            // A gray has no hue to move until it gains some color.
-            tint[1] = tint[1].max(40);
+        .child(slider("tint-hue", t.hue, h, 360, &hues, |s, hue| {
+            edit_tint(s, |tint| {
+                tint[0] = hue;
+                // A gray has no hue to move until it gains some color.
+                tint[1] = tint[1].max(40);
+            });
         }))
         .child(slider(
             "tint-light",
@@ -454,7 +465,7 @@ fn colors(l: Layout, t: &Strings, tint: Option<Tint>) -> El {
             light,
             100,
             &shades,
-            |tint, light| tint[2] = light,
+            |s, light| edit_tint(s, |tint| tint[2] = light),
         ))
 }
 

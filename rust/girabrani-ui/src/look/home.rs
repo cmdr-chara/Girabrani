@@ -39,7 +39,7 @@ impl Layout {
     }
 
     pub fn home_palette(mut self) -> Self {
-        if self.style == Style::Miuix && self.dark {
+        if self.style == Style::Miuix && self.dark && self.theme.is_none() {
             self.accent = Color::srgb(0xb69aff);
             self.primary = Color::srgb(0xededed);
             self.secondary = Color::srgb(0xa2a2a6);
@@ -48,7 +48,7 @@ impl Layout {
     }
 
     pub fn home_background(self) -> Color {
-        if self.style == Style::Miuix && self.dark {
+        if self.style == Style::Miuix && self.dark && self.theme.is_none() {
             Color::srgb(0x101010)
         } else {
             self.media_background()
@@ -58,7 +58,7 @@ impl Layout {
     pub fn home_surface(self) -> Color {
         match self.style {
             Style::Liquid => self.primary.alpha(if self.dark { 0.12 } else { 0.065 }),
-            Style::Miuix if self.dark => Color::srgb(0x212124),
+            Style::Miuix if self.dark && self.theme.is_none() => Color::srgb(0x212124),
             _ => self.surface(),
         }
     }
@@ -272,7 +272,7 @@ impl Layout {
     }
 
     pub fn home_cover(self, id: usize, side: f32, title: &str, credit: &str) -> El {
-        let radius = self.style.tokens(self.dark).cover_radius.min(side * 0.14);
+        let radius = self.tokens().cover_radius.min(side * 0.14);
         let art = el()
             .size(side, side)
             .radius(radius)

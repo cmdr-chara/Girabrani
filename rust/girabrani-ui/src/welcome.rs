@@ -51,7 +51,7 @@ fn primary(key: &str, title: &str, l: Layout) -> El {
         .px(14.)
         .py(12.)
         .center()
-        .radius(l.style.tokens(l.dark).dock_radius)
+        .radius(l.tokens().dock_radius)
         .fill(l.accent)
         .press_scale(0.98)
         .press_scale_snap_reduced_motion(true)
@@ -382,7 +382,7 @@ fn album_preview(id: usize, l: Layout, width: f32, height: f32) -> El {
             el().size(side, side)
                 .absolute(width * 0.5 - side * 0.74, side * 0.05)
                 .pixels(art::large(id))
-                .radius(l.style.tokens(l.dark).cover_radius)
+                .radius(l.tokens().cover_radius)
                 .shadow(8., 18., Color::BLACK.alpha(0.23))
                 .rotate(-0.09),
         )

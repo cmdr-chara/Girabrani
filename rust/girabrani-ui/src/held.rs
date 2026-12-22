@@ -614,7 +614,7 @@ fn lifted(s: &State, open: &Open, l: Layout, t: &Strings, reduced: bool) -> El {
         let radius = if artist && l.style != Style::Material {
             side / 2.
         } else {
-            l.style.tokens(l.dark).cover_radius.min(side * 0.16)
+            l.tokens().cover_radius.min(side * 0.16)
         };
         let image = el().size(side, side).radius(radius);
         match open.target.cover(s) {

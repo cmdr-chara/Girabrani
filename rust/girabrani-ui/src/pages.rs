@@ -11,6 +11,7 @@ pub(super) mod design;
 pub(super) mod fonts;
 mod format;
 pub(super) mod motion;
+pub(crate) mod theme;
 pub(super) const FOLDER: rune::Icon = rune::Icon {
     name: "song-music-folder",
     view: 24.,
@@ -28,6 +29,7 @@ pub(super) mod tools;
 pub(super) enum Route {
     Design,
     Fonts(fonts::Use),
+    Theme,
     Motion,
     ArtistInfo(&'static str),
     Browse,
@@ -340,6 +342,7 @@ impl Route {
         match self {
             Self::Design => t.customize,
             Self::Fonts(target) => target.title(t),
+            Self::Theme => t.app_color,
             Self::Motion => t.motion_cover,
             Self::ArtistInfo(_) => t.artist_info,
             Self::Browse => t.browse,
@@ -564,7 +567,7 @@ fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .shelf_tile(
                     &list.name,
                     Some(&library::song_count(ids.len(), t)),
-                    l.playlist_art(&covers, side, l.style.tokens(l.dark).cover_radius),
+                    l.playlist_art(&covers, side, l.tokens().cover_radius),
                     side,
                 )
                 .key(format!("library-list-{i}"))
@@ -714,6 +717,7 @@ pub(super) fn page(
     let body = match r {
         Design => design::editor(s, l, t, width),
         Fonts(target) => fonts::page(s, target, l, t),
+        Theme => theme::page(s, cx, l, t, width),
         Motion => motion::editor(s, l, t, cx),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -807,7 +811,7 @@ pub(super) fn page(
         .fill(if r.shows_dock() {
             l.background
         } else {
-            rune::Color::srgb(l.style.tokens(l.dark).background)
+            rune::Color::srgb(l.tokens().background)
         })
         .modal_tx(false, State::leave)
         .on_back_gesture(|s: &mut State, event, tx| {

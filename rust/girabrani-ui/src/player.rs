@@ -628,6 +628,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             lyric_font: None,
             custom_font: false,
             tint: None,
+            theme: None,
             style: s.style,
             background: Color::BLACK,
             player_glass: false,
@@ -679,7 +680,7 @@ fn cover_gestures(visual: El) -> El {
 
 fn cover(s: &State, strings: &Strings, layout: Layout, side: f32) -> El {
     artwork(s, strings, side)
-        .radius(layout.style.tokens(layout.dark).player.radius)
+        .radius(layout.tokens().player.radius)
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.13))
 }
 
@@ -712,7 +713,7 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
     let stroke = 1.6 + expansion * 1.4;
     let wavelength = 16. + expansion * 16.;
     let amplitude = 2.2 + expansion * 3.2;
-    let ink = if layout.style.tokens(layout.dark).player.immersive {
+    let ink = if layout.tokens().player.immersive {
         layout.primary
     } else {
         layout.accent
@@ -739,7 +740,7 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
 }
 
 fn rail(layout: Layout, width: f32, fraction: f32, player: &Player, expansion: f32) -> El {
-    let tokens = layout.style.tokens(layout.dark).player;
+    let tokens = layout.tokens().player;
     let (w, h) = if player.preview.is_some() {
         (8., 28.)
     } else if tokens.wave {
@@ -1001,7 +1002,7 @@ fn details(
         } else if panel_header {
             21.
         } else {
-            layout.style.tokens(layout.dark).player.title
+            layout.tokens().player.title
         };
     let full_size = if s.plain_player() {
         26.
@@ -1174,7 +1175,7 @@ pub(super) fn sheet(
     let relaxed = viewport > 600. && layout.scale <= 1.3;
     let footer = if viewport > 600. { 16. } else { 12. };
     let height = viewport - footer;
-    let tokens = layout.style.tokens(layout.dark);
+    let tokens = layout.tokens();
     let cover_id = s.cover_id(s.selected);
     let view = if s.player.panel == Panel::Cover {
         s.settings.player_view

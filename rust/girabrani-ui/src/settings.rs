@@ -71,6 +71,8 @@ const ARTIST_PAGES: [ArtistPage; 3] = [
 ];
 const BLUR_SCALES: [f32; 4] = [0., 0.5, 1., 1.5];
 const DEFAULT_BLUR: usize = 2;
+pub(super) const GLASS: std::ops::RangeInclusive<u16> = 0..=100;
+const DEFAULT_GLASS: u16 = 50;
 
 #[derive(Default)]
 pub(super) struct Settings {
@@ -90,6 +92,8 @@ pub(super) struct Settings {
     pub artist_page: ArtistPage,
     pub album_list: bool,
     blur: Option<usize>,
+    pub theme: Option<girabrani_themes::Seed>,
+    pub glass: Option<u16>,
     pub opaque: bool,
     pub reduce_dock_motion: bool,
     pub hide_player_rating: bool,
@@ -160,6 +164,10 @@ impl Settings {
 
     pub(super) fn previews_metal(&self) -> bool {
         self.open && matches!(self.picker, Some(Picker::Finish))
+    }
+
+    pub fn glass(&self) -> u16 {
+        self.glass.unwrap_or(DEFAULT_GLASS)
     }
 
     pub fn blur_scale(&self) -> f32 {
@@ -400,6 +408,13 @@ impl State {
             ("blur".into(), self.settings.blur.unwrap_or(DEFAULT_BLUR)),
             ("opaque".into(), self.settings.opaque as usize),
             (
+                "theme".into(),
+                self.settings.theme.map_or(0, |[hue, saturation]| {
+                    1 + usize::from(hue) * 101 + usize::from(saturation)
+                }),
+            ),
+            ("glass".into(), self.settings.glass().into()),
+            (
                 "reduce_dock_motion".into(),
                 self.settings.reduce_dock_motion as usize,
             ),
@@ -570,6 +585,15 @@ impl State {
             .and_then(usize::from_prefs_value)
             .filter(|&i| i < BLUR_SCALES.len());
         self.settings.opaque = get("opaque") == 1;
+        self.settings.theme = get("theme")
+            .checked_sub(1)
+            .map(|packed| [packed / 101, packed % 101].map(|part| part as u16))
+            .filter(|&[hue, _]| hue <= 360);
+        self.settings.glass = data
+            .get("glass")
+            .and_then(usize::from_prefs_value)
+            .and_then(|glass| u16::try_from(glass).ok())
+            .filter(|glass| GLASS.contains(glass));
         self.settings.reduce_dock_motion = get("reduce_dock_motion") == 1;
         self.settings.hide_player_rating = get("hide_player_rating") == 1;
         self.settings.lyric_size = get("lyric_size").min(4);
@@ -685,6 +709,8 @@ impl State {
                     p.artist_page = ArtistPage::default();
                     p.blur = None;
                     p.opaque = false;
+                    p.theme = None;
+                    p.glass = None;
                     p.reduce_dock_motion = false;
                     p.reduce_motion = false;
                     self.pages.fonts.app = None;
@@ -829,7 +855,7 @@ pub(super) fn button(key: &str, title: &str, layout: Layout, align: rune::Align)
         .role("button")
         .focusable(true)
         .label(title)
-        .radius(layout.style.tokens(layout.dark).group_radius)
+        .radius(layout.tokens().group_radius)
         .press_fill(layout.accent.alpha(0.14))
         .child(
             caption(title, 16.0, layout, layout.primary)
@@ -1294,11 +1320,7 @@ pub(super) fn page(
     let mut found = false;
     let mut links = Vec::new();
     for (group, key, summary) in [
-        (
-            Pane::Appearance,
-            "appearance",
-            layout.style.tokens(layout.dark).name,
-        ),
+        (Pane::Appearance, "appearance", layout.tokens().name),
         (Pane::Library, "library", t.order[s.order as usize]),
         (Pane::Sound, "sound", t.track_quality(s.selected)),
         (Pane::Player, "player", t.lyrics),
@@ -1353,7 +1375,7 @@ pub(super) fn page(
                 ],
                 Pane::Sound => &[Processing, Eq, AutoEq, Output, Cast],
                 Pane::Player => &[Visual, Fonts(super::pages::fonts::Use::Lyrics)],
-                Pane::Appearance => &[Fonts(super::pages::fonts::Use::App)],
+                Pane::Appearance => &[Theme, Fonts(super::pages::fonts::Use::App)],
                 _ => &[],
             }
         };
@@ -1394,6 +1416,7 @@ pub(super) fn page(
                                 t,
                                 width,
                             ),
+                            super::pages::theme::field(s, layout, t, width),
                             Picker::Blur.field(s, layout, t, width),
                             Picker::Language.field(s, layout, t, width),
                         ],
@@ -1901,7 +1924,7 @@ pub(super) fn page(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .fill(Color::srgb(layout.style.tokens(layout.dark).background))
+        .fill(Color::srgb(layout.tokens().background))
         .pt(top + 6.0)
         .pb(bottom + reserved + 8.)
         .pl(left + margin)
@@ -2067,10 +2090,12 @@ mod tests {
             assert!(restored.settings.artwork == ArtworkStyle::Square);
             assert!(restored.settings.artist_page == ArtistPage::AlbumCover);
             assert_eq!(restored.settings.blur_scale(), 0.5);
-            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 256.));
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 330.));
             rt.frame(0.016);
             tap(&mut rt, "opaque");
             assert!(rt.state.settings.opaque);
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 256.));
+            rt.frame(0.016);
             tap(&mut rt, "text-size");
             tap(&mut rt, "size-3");
             assert_eq!(rt.state.settings.size, 3);
@@ -2222,6 +2247,8 @@ mod tests {
             rt.update(|s, _| s.settings.query = TextEdit::default());
             rt.frame(0.016);
             tap(&mut rt, "pane-appearance");
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 200.));
+            rt.frame(0.016);
             tap(&mut rt, "dock-motion");
             tap(&mut rt, "settings-back");
             tap(&mut rt, "pane-player");

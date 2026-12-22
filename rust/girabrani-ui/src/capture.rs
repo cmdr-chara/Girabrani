@@ -573,6 +573,25 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "held-list" => Route::Lists,
         "held-track" | "held-album" | "held-artist" => Route::List(0),
         "fonts" => Route::Fonts(crate::pages::fonts::Use::App),
+        "theme" => {
+            state.settings.theme = Some([142, 52]);
+            Route::Theme
+        }
+        "theme-clear" => {
+            state.settings.theme = Some([252, 64]);
+            state.settings.glass = Some(0);
+            Route::Theme
+        }
+        "themed-home" | "themed-library" | "themed-settings" => {
+            state.settings.theme = Some([208, 78]);
+            state.tab = if route == "themed-home" {
+                crate::Tab::Home
+            } else {
+                crate::Tab::Library
+            };
+            state.settings.open = route == "themed-settings";
+            return;
+        }
         "app-font" => {
             state.pages.fonts.app = Some("Avenir Next".into());
             state.pages.fonts.apply();
