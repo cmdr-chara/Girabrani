@@ -541,7 +541,7 @@ pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) ->
             );
         }
         if !links.is_empty() {
-            body = body.child(l.destination_group(links));
+            body = body.child(l.settings_destinations(links));
             found = true;
         }
     }

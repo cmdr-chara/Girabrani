@@ -1462,7 +1462,7 @@ fn sections(
                             .key(format!("appearance-{:?}", layout.style)),
                     )
                     .child(layout.preference_section(t.display))
-                    .child(layout.preference_group(
+                    .child(layout.settings_group(
                         vec![
                             Picker::Size.field(s, layout, t, width),
                             super::pages::fonts::field(
@@ -1487,13 +1487,13 @@ fn sections(
                         )
                         .child(
                             layout
-                                .preference_group(vec![search_in_bar(s, t, layout)], 16.)
+                                .settings_group(vec![search_in_bar(s, t, layout)], 16.)
                                 .key("navigation-options"),
                         );
                 }
                 body = body
                     .child(layout.preference_section(t.accessibility))
-                    .child(layout.preference_group(
+                    .child(layout.settings_group(
                         vec![
                             transparency(s, t, layout),
                             toggle(
@@ -1927,7 +1927,7 @@ fn sections(
         }
         body = body.child(
             layout
-                .preference_group(options, 16.)
+                .settings_group(options, 16.)
                 .key(format!("options-{key}")),
         );
     }
@@ -2300,6 +2300,47 @@ mod tests {
                 style.offers_detached_search()
             );
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn material_selection_moves_within_the_card_without_shifting_rows() {
+        let mut rt = album_runtime(1280., 820., 1.);
+        rt.update(|s, tx| {
+            s.style = Style::Material;
+            show_overview(s, tx);
+        });
+        rt.frame(0.016);
+        let keys = [
+            "pane-appearance",
+            "pane-library",
+            "pane-sound",
+            "pane-queue",
+        ];
+        let mut initial = None;
+        for key in keys {
+            tap(&mut rt, key);
+            rt.frame(0.25);
+            let elements = rt.elements();
+            let rows = keys.map(|name| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(name))
+                    .unwrap()
+            });
+            let rects = rows.map(|row| row.rect);
+            assert_eq!(rects, *initial.get_or_insert(rects));
+            let gap = |a: usize, b: usize| rects[b][1] - rects[a][1] - rects[a][3];
+            assert!(gap(0, 1) > gap(1, 2));
+            for row in rows {
+                assert_eq!(
+                    row.fill.a > 0.5,
+                    row.key.as_deref() == Some(key),
+                    "{key}: {:?} has fill {:?}",
+                    row.key,
+                    row.fill
+                );
+            }
         }
     }
 
