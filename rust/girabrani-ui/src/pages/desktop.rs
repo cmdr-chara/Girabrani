@@ -1,8 +1,113 @@
-//! Album and local file views share the desktop transport, rail and queue.
-use super::{Layout, Route, State, Strings, art, design, library, more, motion, player};
+//! Desktop collections and tools opened over the active page.
+use super::{
+    Layout, Route, State, Strings, art, collections, design, library, more, motion, player, tools,
+};
 use crate::held::{Holds, Target};
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row};
 use std::sync::Arc;
+
+pub(crate) fn desktop_tool(
+    s: &State,
+    route: Route,
+    cx: &Cx<State>,
+    l: Layout,
+    t: &'static Strings,
+) -> El {
+    let [top, right, bottom, left] = crate::safe_area(cx);
+    let height = (cx.window_height() - top - bottom - 48.).max(180.);
+    let width = (cx.window_width() - left - right - 64.).min(1180. * l.scale.max(1.));
+    let track = match route {
+        Route::Track(i) => Some(i),
+        Route::Eq => s.player.has_session.then_some(s.selected),
+        _ => unreachable!(),
+    };
+    let l = match track {
+        Some(i) if l.theme.is_none() => l.album_palette(s.cover_id(i)),
+        _ => l,
+    };
+    let content = match route {
+        Route::Track(i) => collections::track(s, i, l, t, width - 56.),
+        Route::Eq => tools::desktop_equalizer(s, l, t, height),
+        _ => unreachable!(),
+    };
+    let header = row()
+        .w_full()
+        .center_y()
+        .gap(12.)
+        .px(18.)
+        .py(14.)
+        .child(
+            l.back_button(t)
+                .key("page-back")
+                .press_on_return()
+                .on_press(State::leave),
+        )
+        .child(
+            l.home_label(route.title(t), 24., 690., l.primary)
+                .grow(1.)
+                .min_w(0.),
+        );
+    let body = col()
+        .key("page-body")
+        .w_full()
+        .min_h(0.)
+        .max_h((height - 76.).max(100.))
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(10.)
+        .px(28.)
+        .pb(28.)
+        .child(content);
+    let surface = l.background.mix(l.surface(), 0.22);
+    let mut panel = col()
+        .key("desktop-tool")
+        .w(width)
+        .radius(l.tokens().group_radius + 10.)
+        .gradient(
+            surface.mix(l.accent, if l.dark { 0.065 } else { 0.04 }),
+            surface,
+        )
+        .border(1., l.primary.alpha(0.11))
+        .shadow(12., 36., Color::BLACK.alpha(0.3))
+        .child(header)
+        .child(body)
+        .modal_tx(true, State::leave)
+        .on_back_gesture(|s: &mut State, event, tx| {
+            if event == rune::BackGestureEvent::Committed {
+                s.leave(tx);
+            }
+            true
+        });
+    if s.player.open && s.pages.stack.len() == 1 {
+        panel = panel.focus_return(if route == Route::Eq {
+            "player-eq"
+        } else {
+            "player-actions"
+        });
+    }
+    let transition = if cx.is_reduced_motion() {
+        rune::Transition::none()
+    } else {
+        rune::Transition::opacity()
+    };
+    col()
+        .key("secondary-page")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .pt(top)
+        .pb(bottom)
+        .center()
+        .fill(Color::BLACK.alpha(0.52))
+        .child(panel)
+        .mount_whole()
+        .transition(transition)
+        .transition_motion(
+            rune::Curve::tween(0.16, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.11, rune::Easing::EASE_IN),
+        )
+}
 
 pub(crate) fn desktop_collection(
     s: &State,

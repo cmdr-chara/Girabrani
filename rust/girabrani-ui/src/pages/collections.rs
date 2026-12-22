@@ -774,12 +774,33 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
 }
 
 pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> El {
-    let mut body = col().w_full().gap(10.).child(l.track_header(
-        s.cover_id(i),
-        &s.catalog.tracks()[i].title,
-        s.playback_credit(i),
-        width,
-    ));
+    let wide = width >= 900. * l.scale.max(1.);
+    let title = &s.catalog.tracks()[i].title;
+    let credit = s.playback_credit(i);
+    let mut body = col().w_full().gap(10.);
+    if wide {
+        let side = (width * 0.245).clamp(220., 282.);
+        body = body
+            .key("action-summary")
+            .w(side.max(228. * l.scale))
+            .child(
+                el().size(side, side)
+                    .clip_rounded(l.tokens().player.radius.max(12.))
+                    .pixels(art::tile(s.cover_id(i)))
+                    .self_center(),
+            )
+            .child(
+                l.preference_label(title, 23., 680., l.primary)
+                    .pt(6.)
+                    .align(rune::Align::Center),
+            )
+            .child(
+                l.preference_label(credit, 16., 500., l.secondary)
+                    .align(rune::Align::Center),
+            );
+    } else {
+        body = body.child(l.track_header(s.cover_id(i), title, credit, width));
+    }
     let pinned = s.pages.pins.contains(&i);
     let favorite = if s.favorites[i] {
         t.unfavorite
@@ -793,11 +814,15 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
     }
     body = body.child(player::rating_picker(s, i, l, t, false));
     let mut items = Vec::new();
-    if !now_playing || player_tools {
-        items.push(
-            entry("track-favorite", favorite, l)
-                .on_press(move |s: &mut State| s.toggle_favorite(i)),
-        );
+    let mut collection = Vec::new();
+    if wide || !now_playing || player_tools {
+        let save = entry("track-favorite", favorite, l)
+            .on_press(move |s: &mut State| s.toggle_favorite(i));
+        if wide {
+            collection.push(save);
+        } else {
+            items.push(save);
+        }
     }
     if now_playing {
         let switch = format!("{} · {}", t.switch, l.tokens().name);
@@ -817,7 +842,7 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
             ),
         );
     }
-    items.extend([
+    collection.extend([
         Route::Online(Some(i)).link("online", l, t),
         Route::Add(i).link("add-to-list", l, t),
         entry("pin", if pinned { t.unpin } else { t.pin }, l).on_press(move |s: &mut State| {
@@ -825,6 +850,9 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
             s.save_settings();
         }),
     ]);
+    if !wide {
+        items.append(&mut collection);
+    }
     if i == s.selected {
         let pos = s.player.elapsed().min(duration_ms(i));
         let loop_label = match s.player.segment {
@@ -872,11 +900,12 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
     }
     let count = s.pages.marked.iter().filter(|(id, _)| *id == i).count();
     items.push(Route::TrackMarks(i).named("track-marks", &format!("{} · {count}", t.marks), l));
-    let mut links = vec![
+    let metadata = [
         Route::Info(i),
         Route::Tags(Some(i)),
         Route::Artwork(Some(i)),
     ];
+    let mut links = Vec::new();
     if !player_tools {
         links.push(Route::Eq);
     }
@@ -884,6 +913,42 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
     if !player_tools {
         links.push(Route::Output);
     }
+    if wide {
+        let column = |heading: &str, actions: Vec<El>, links: &[Route]| {
+            let group = |rows: Vec<El>| {
+                l.settings_group(
+                    rows.into_iter()
+                        .map(|r| {
+                            r.press_on_return()
+                                .hover_fill(l.primary.alpha(0.06))
+                                .min_h(50.)
+                        })
+                        .collect(),
+                    16.,
+                )
+            };
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .w(0.)
+                .gap(12.)
+                .child(l.home_label(heading, 17., 620., l.primary))
+                .child(group(actions))
+                .child(group(
+                    links
+                        .iter()
+                        .map(|&r| r.link(&format!("page-{r:?}"), l, t))
+                        .collect(),
+                ))
+        };
+        return row()
+            .w_full()
+            .gap(24.)
+            .child(body)
+            .child(column(t.library, collection, &metadata))
+            .child(column(t.player, items, &links));
+    }
+    links.splice(..0, metadata);
     body.child(l.preference_group(items, 16.))
         .child(routes(l, t, &links))
 }

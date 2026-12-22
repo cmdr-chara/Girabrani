@@ -200,37 +200,14 @@ fn equalizer(s: &State, l: Layout, t: &Strings) -> El {
                 .child(el().h(height).w_full().radius(6.).fill(l.accent)),
         );
     }
-    let mut body = col().w_full().gap(8.).child(graph);
-    let mut presets = Vec::new();
-    for (key, name, gains) in [
-        ("flat", t.flat, [0; 10]),
-        ("bass", t.bass, [6, 5, 4, 2, 1, 0, 0, 0, 0, 0]),
-        ("voice", t.voice, [-3, -2, 0, 1, 2, 3, 4, 2, 0, -2]),
-        ("treble", t.treble, [0, 0, 0, 0, 0, 1, 2, 4, 5, 6]),
-    ] {
-        let active = s.settings.gains == gains;
-        presets.push(
-            entry(key, name, l)
-                .role("radio")
-                .checked(active)
-                .child(l.radio(active))
-                .on_press(move |s: &mut State| {
-                    s.settings.gains = gains;
-                    s.save_settings();
-                }),
-        );
-    }
-    body = body
-        .child(l.preference_group(presets, 16.))
+    let body = col()
+        .w_full()
+        .gap(8.)
+        .child(graph)
+        .child(l.preference_group(eq_presets(s, l, t), 16.))
         .child(Route::AutoEq.link("eq-catalog", l, t))
         .child(section(t.bands, l))
-        .child(toggle(
-            "lock-bands",
-            t.eq_lock,
-            s.settings.eq_locked,
-            l,
-            |p| p.eq_locked ^= true,
-        ));
+        .child(band_lock(s, l, t));
     let mut bands = Vec::new();
     for (i, hz) in girabrani_platform::BANDS.into_iter().enumerate() {
         let value = format!("{hz} Hz · {:+} dB", s.settings.gains[i]);
@@ -252,6 +229,183 @@ fn equalizer(s: &State, l: Layout, t: &Strings) -> El {
         ));
     }
     body.child(l.preference_group(bands, 0.))
+}
+
+fn eq_presets(s: &State, l: Layout, t: &Strings) -> Vec<El> {
+    let mut presets = Vec::new();
+    for (key, name, gains) in [
+        ("flat", t.flat, [0; 10]),
+        ("bass", t.bass, [6, 5, 4, 2, 1, 0, 0, 0, 0, 0]),
+        ("voice", t.voice, [-3, -2, 0, 1, 2, 3, 4, 2, 0, -2]),
+        ("treble", t.treble, [0, 0, 0, 0, 0, 1, 2, 4, 5, 6]),
+    ] {
+        let active = s.settings.gains == gains;
+        presets.push(
+            entry(key, name, l)
+                .role("radio")
+                .checked(active)
+                .press_on_return()
+                .hover_fill(l.primary.alpha(0.055))
+                .child(l.radio(active))
+                .on_press(move |s: &mut State| {
+                    s.settings.gains = gains;
+                    s.save_settings();
+                }),
+        );
+    }
+    presets
+}
+
+fn band_lock(s: &State, l: Layout, t: &Strings) -> El {
+    toggle("lock-bands", t.eq_lock, s.settings.eq_locked, l, |p| {
+        p.eq_locked ^= true
+    })
+    .press_on_return()
+}
+
+pub(super) fn desktop_equalizer(s: &State, l: Layout, t: &Strings, height: f32) -> El {
+    let heading = |text| l.home_label(text, 17., 620., l.primary);
+    let presets = col()
+        .w(242. * l.scale.max(1.))
+        .gap(12.)
+        .child(row().h(48.).center_y().child(heading(t.eq_presets)))
+        .child(l.settings_group(eq_presets(s, l, t), 16.))
+        .child(
+            Route::AutoEq
+                .link("eq-catalog", l, t)
+                .press_on_return()
+                .fill(l.surface())
+                .hover_fill(l.accent.alpha(0.14)),
+        );
+    let header = row()
+        .w_full()
+        .center_y()
+        .child(heading(t.bands).grow(1.))
+        .child(
+            band_lock(s, l, t)
+                .w(222. * l.scale.max(1.))
+                .min_h(48.)
+                .py(4.),
+        );
+    let travel = (height - 288.).clamp(160., 252.);
+    let mut graph = row()
+        .w_full()
+        .center_y()
+        .px(14.)
+        .py(18.)
+        .radius(l.tokens().group_radius)
+        .fill(l.surface());
+    for (i, hz) in girabrani_platform::BANDS.into_iter().enumerate() {
+        graph = graph.child(band_slider(s, l, i, hz, travel));
+    }
+    let bands = col().min_w(0.).grow(1.).gap(12.).child(header).child(graph);
+    row().w_full().gap(28.).child(presets).child(bands)
+}
+
+fn band_slider(s: &State, l: Layout, i: usize, hz: u32, travel: f32) -> El {
+    let gain = s.settings.gains[i];
+    let locked = s.settings.eq_locked;
+    let frequency = if hz < 1000 {
+        format!("{hz} Hz")
+    } else {
+        format!("{} kHz", hz / 1000)
+    };
+    let value = if gain == 0 {
+        "0 dB".to_owned()
+    } else {
+        format!("{gain:+} dB")
+    };
+    let ink = if locked { l.secondary } else { l.accent };
+    let middle = travel / 2.;
+    let y = middle - f32::from(gain) * travel / 24.;
+    let thumb = el()
+        .size(28., 16.)
+        .absolute(0., y)
+        .radius(8.)
+        .shadow(1., 4., rune::Color::BLACK.alpha(0.22))
+        .fill(ink)
+        .center()
+        .child(el().size(14., 2.).radius(1.).fill(l.surface()));
+    let rail = el()
+        .size(28., travel + 16.)
+        .child(
+            el().absolute(11., 8.)
+                .size(6., travel)
+                .radius(3.)
+                .fill(l.primary.alpha(0.12)),
+        )
+        .child(
+            el().absolute(11., 8. + y.min(middle))
+                .size(6., (y - middle).abs())
+                .radius(3.)
+                .fill(ink),
+        )
+        .child(thumb);
+    let mut slot = el()
+        .key(format!("eq-band-{i}"))
+        .w_full()
+        .h(travel + 16.)
+        .center()
+        .role("slider")
+        .label(&frequency)
+        .a11y_value(&value)
+        .range_value(f64::from(gain), -12., 12.)
+        .range_step(1.)
+        .radius(12.)
+        .disabled(locked)
+        .focusable(!locked)
+        .focus_ring(2., -2., ink)
+        .focus_ring_radius(12.);
+    if !locked {
+        let commit = move |s: &mut State, next: i32| {
+            s.settings.gains[i] = next.clamp(-12, 12) as i8;
+            s.save_settings();
+        };
+        slot = slot
+            .hover_fill(ink.alpha(0.075))
+            .on_step(move |s: &mut State, step, _| {
+                commit(s, i32::from(s.settings.gains[i]).saturating_add(step))
+            })
+            .on_set_value(move |s: &mut State, next, _| commit(s, next.round() as i32))
+            .touch_drag_axis(false)
+            .on_drag(move |s: &mut State, drag, tx| {
+                tx.instant();
+                if drag.phase == rune::Phase::Down {
+                    drag.data = f32::from(s.settings.gains[i]);
+                }
+                let at = ((drag.y - 8.) / travel).clamp(0., 1.);
+                let next = if drag.cancelled() {
+                    drag.data
+                } else {
+                    (12. - at * 24.).round()
+                } as i8;
+                if drag.phase == rune::Phase::Up {
+                    commit(s, i32::from(next));
+                } else if next != s.settings.gains[i] {
+                    // Preview immediately, write preferences only on release.
+                    s.settings.gains[i] = next;
+                    s.apply_audio_settings();
+                }
+            });
+    }
+    let mut control = slot;
+    for mark in 0..=4 {
+        control = control.child(
+            el().absolute(0., 8. + travel * mark as f32 / 4.)
+                .w_full()
+                .h(1.)
+                .fill(l.primary.alpha(if mark == 2 { 0.16 } else { 0.055 })),
+        );
+    }
+    col()
+        .w(0.)
+        .grow(1.)
+        .min_w(0.)
+        .gap(12.)
+        .center()
+        .child(l.home_label(&value, 14., 640., if gain == 0 { l.primary } else { ink }))
+        .child(control.child(rail))
+        .child(l.home_label(&frequency, 13., 550., l.secondary))
 }
 
 pub(super) enum Envelope {

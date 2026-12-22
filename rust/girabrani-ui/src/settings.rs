@@ -679,7 +679,7 @@ impl State {
         }
     }
 
-    fn apply_audio_settings(&mut self) {
+    pub(super) fn apply_audio_settings(&mut self) {
         if self.settings.wave_seek {
             self.prepare_waveform();
         }

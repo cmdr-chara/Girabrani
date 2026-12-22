@@ -360,7 +360,7 @@ fn page(
     cx: &mut Cx<State>,
     layout: Layout,
     strings: &'static strings::Strings,
-    player_bar: &mut Option<Layout>,
+    player_bar: &mut Option<player::SheetHeader>,
 ) -> El {
     let [top, right, bottom, left] = safe_area(cx);
     let scale = layout.scale;
@@ -395,7 +395,7 @@ fn page(
     let home_layout = layout.home_palette();
     let in_library = !s.benchmark && s.tab == Tab::Library;
     let available = cx.window_width() - left - right;
-    let desktop = !s.benchmark && available >= 1080. * scale.max(1.);
+    let desktop = desktop::wide(s, cx);
     let preferences = desktop && s.settings.open;
     let album_artist = in_library && matches!(s.collection, library::Page::AlbumArtist(_));
     let album = in_library && (s.collection == library::Page::Album || album_artist);
@@ -803,6 +803,7 @@ fn page(
         route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
     });
     let desktop_collection = desktop && browser.is_some();
+    let tool = desktop::tool(s, cx);
     let dock_layout = if let Some(route) = browser {
         let palette = route.palette(s, layout);
         if desktop
@@ -1018,10 +1019,9 @@ fn page(
         root = root.child(bar);
     }
     let root = if s.player.open || progress > 0.0 {
-        let (sheet, colors) = player::sheet(s, cx, dock, strings, margin, travel, progress);
-        // The player supplies the contrast colours only once it covers the top edge.
-        if progress == 1. && (s.pages.current().is_none() || browser.is_some()) {
-            *player_bar = Some(colors);
+        let (sheet, header) = player::sheet(s, cx, dock, strings, margin, travel, progress);
+        if s.pages.current().is_none() || browser.is_some() || tool.is_some() {
+            *player_bar = Some(header);
         }
         root.child(sheet)
     } else if desktop_collection {
@@ -1037,7 +1037,9 @@ fn page(
     } else {
         root
     };
-    let root = if let Some(route) = s.pages.current().filter(|_| browser.is_none()) {
+    let root = if let Some(route) = tool {
+        root.child(pages::desktop_tool(s, route, cx, layout, strings))
+    } else if let Some(route) = s.pages.current().filter(|_| browser.is_none()) {
         root.child(pages::page(
             s,
             route,

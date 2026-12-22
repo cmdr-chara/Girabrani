@@ -433,7 +433,11 @@ fn header(
     let show_score = s.player.panel == Panel::Cover
         && s.settings.player_view != PlayerView::Fullscreen
         && !s.settings.hide_player_rating;
-    let collapse = layout.collapse_face(collapse, &DOWN, hero || show_score);
+    let collapse = layout.collapse_face(
+        collapse,
+        &DOWN,
+        hero || show_score || cx.window_width() >= 720.,
+    );
     let mut header = video::header(
         row().w_full().px(16.).child(collapse),
         s,
@@ -442,13 +446,22 @@ fn header(
         cx,
     );
     if show_score {
-        header = header.child(rating(s, layout, strings, hero));
+        header = header.child(
+            rating(s, layout, strings, hero)
+                .mount_whole()
+                .transition(rune::Transition::none()),
+        );
     }
     if s.player.panel == Panel::Cover && s.settings.player_view == PlayerView::Vinyl {
         header = header.child(visuals::route_button(s, layout, strings));
     }
     if s.player.panel == Panel::Lyrics && !s.lines().is_empty() {
-        header = header.child(super::lyrics::actions(s, layout, strings).key("lyric-actions"));
+        header = header.child(
+            super::lyrics::actions(s, layout, strings)
+                .key("lyric-actions")
+                .mount_whole()
+                .transition(rune::Transition::none()),
+        );
     }
     header
 }
@@ -1186,6 +1199,13 @@ fn details(
     )
 }
 
+/// The title bar follows the same frame as the moving sheet, including reversals.
+pub(super) struct SheetHeader {
+    pub top: f32,
+    pub primary: Color,
+    pub accent: Color,
+}
+
 pub(super) fn sheet(
     s: &State,
     cx: &mut Cx<State>,
@@ -1194,7 +1214,7 @@ pub(super) fn sheet(
     leading: f32,
     travel: f32,
     progress: f32,
-) -> (El, Layout) {
+) -> (El, SheetHeader) {
     let layout = dock.layout;
     let [top, right, bottom, left] = crate::safe_area(cx);
     let width = cx.window_width() - left - right;
@@ -1333,6 +1353,11 @@ pub(super) fn sheet(
     // The sheet and mini-player track the same distance, including on reversal.
     let remaining = 1.0 - progress;
     let offset = travel * remaining;
+    let sheet_header = SheetHeader {
+        top: offset,
+        primary: layout.primary,
+        accent: layout.accent,
+    };
     let lift = motion::lift(progress);
     let surface = motion::reveal(progress, 0., 0.055);
     let expanded = motion::reveal(progress, 0.20, 0.58);
@@ -1432,6 +1457,13 @@ pub(super) fn sheet(
         media(s, layout, strings, pane, panel_height, s.lyric_effects(cx))
     };
     // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
+    let visual = if wide && !vinyl && !reduced && progress == 1. {
+        visual
+            .matched("listening-cover")
+            .matched_motion(rune::Curve::tween(0.22, rune::Easing::EASE_IN_OUT))
+    } else {
+        visual
+    };
     let visual = if !panel_header && progress >= 0.99 {
         cover_gestures(visual)
     } else {
@@ -1513,12 +1545,14 @@ pub(super) fn sheet(
     // Cover and side panel place the transport in different columns. Don't
     // retain a second copy of the controls as the lyrics slide into place.
     let body = if wide {
+        let mut enter = rune::Transition::opacity();
+        enter.insertion.opacity = 0.65;
         body.key(if split_panel {
             "listening-layout"
         } else {
             "cover-layout"
         })
-        .transition(rune::Transition::opacity())
+        .transition(enter)
         .transition_motion(
             rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
             rune::Anim::INSTANT,
@@ -1591,7 +1625,7 @@ pub(super) fn sheet(
         root = root.motion(rune::Spring::NONE);
     }
     if s.player.video.watching(s.selected) && s.player.open {
-        return (video::cinema(root, strings), layout);
+        return (video::cinema(root, strings), sheet_header);
     }
     if fullscreen && !wide {
         let size = reveal(width);
@@ -1729,7 +1763,7 @@ pub(super) fn sheet(
         );
     }
     if !s.player.open {
-        return (root.inert(), layout);
+        return (root.inert(), sheet_header);
     }
     if s.player.video.editing {
         root = root.child(video::editor(s, cx, dock.layout, strings));
@@ -1743,5 +1777,5 @@ pub(super) fn sheet(
             }
             true
         });
-    (root, layout)
+    (root, sheet_header)
 }

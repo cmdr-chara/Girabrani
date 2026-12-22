@@ -199,7 +199,8 @@ fn enabled(s: &State, cx: &Cx<State>) -> bool {
         && !s.settings.hide_video
         && !s.settings.reduce_motion
         && !cx.is_reduced_motion()
-        && !s.pages.covers_player()
+        // A floating desktop tool leaves the picture visible around its edges.
+        && (!s.pages.covers_player() || crate::desktop::tool(s, cx).is_some())
         && s.player.panel == Panel::Cover
 }
 
@@ -774,6 +775,32 @@ mod tests {
             s.set_video_mode(VideoMode::Independent);
             assert_eq!(player.rate(), 1.);
         });
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn desktop_audio_tools_keep_the_same_background_video() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.sync_playback(1, Status::Paused, 8_500);
+            s.player.open = true;
+            preview(s, Path::new("tests/fixtures/blank.mp4"));
+        });
+        rt.frame(0.016);
+        rt.frame(0.5);
+        for key in ["player-eq", "player-actions"] {
+            tap(&mut rt, key);
+            rt.frame(0.25);
+            assert!(rt.find("desktop-tool").is_some());
+            assert!(rt.presented("video-frame").is_some());
+            assert!(rt.state.player.video.active.as_ref().unwrap().ready);
+            tap(&mut rt, "page-back");
+            rt.frame(0.25);
+            assert!(rt.state.player.open && rt.state.pages.current().is_none());
+            assert_eq!(rt.state.player.elapsed(), 8500);
+        }
     }
 
     #[test]
