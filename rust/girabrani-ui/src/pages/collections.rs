@@ -800,7 +800,7 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
         );
     }
     if now_playing {
-        let switch = format!("{} · {}", t.switch, l.style.tokens(l.dark).name);
+        let switch = format!("{} · {}", t.switch, l.tokens().name);
         items.push(
             entry("player-style", &switch, l).on_press(|s: &mut State, tx: &mut Tx| {
                 s.change_style(s.style.next());

@@ -455,7 +455,7 @@ fn progress(s: &State) -> f32 {
 
 fn mini_play(s: &State, layout: Layout, symbol: &'static Icon) -> El {
     use std::f32::consts::{FRAC_PI_2, TAU};
-    let tokens = layout.style.tokens(layout.dark);
+    let tokens = layout.tokens();
     match tokens.dock.play {
         MiniPlay::Plain => icon(symbol, 25.0).color(layout.primary),
         MiniPlay::Rounded => el()
@@ -500,7 +500,7 @@ pub(super) enum Transport {
 
 impl DockLayout {
     pub(super) fn wave_width(self) -> f32 {
-        let theme = self.layout.style.tokens(self.layout.dark).dock;
+        let theme = self.layout.tokens().dock;
         let actions = match self.transport() {
             _ if self.stacked => 16., // Extra padding around the stacked title.
             Transport::Desktop => 3. * 48. + 6.,
@@ -526,7 +526,7 @@ impl DockLayout {
 pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: Transport) -> El {
     let expanded = !matches!(transport, Transport::Compact | Transport::Desktop);
     let plain = matches!(transport, Transport::Fullscreen(_));
-    let tokens = layout.style.tokens(layout.dark);
+    let tokens = layout.tokens();
     let playing = s.status.active();
     let full = &tokens.player;
     let (side, play_width, gap) = match transport {
@@ -706,7 +706,7 @@ pub(super) fn lifted_transport(
     panel_header: bool,
 ) -> El {
     let layout = dock.layout;
-    let theme = layout.style.tokens(layout.dark).dock;
+    let theme = layout.tokens().dock;
     let info = if panel_header {
         el().grow(1.).min_h(40. * layout.scale)
     } else {
@@ -740,7 +740,7 @@ pub(super) fn lifted_transport(
 
 pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: bool) -> El {
     let layout = dock.layout;
-    let theme = layout.style.tokens(layout.dark).dock;
+    let theme = layout.tokens().dock;
     let track = &s.catalog.tracks()[s.selected];
     let caption = caption(s, strings);
     // Use the same cached image for the dock and sheet so first lift doesn't

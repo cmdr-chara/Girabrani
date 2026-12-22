@@ -213,7 +213,7 @@ fn release_tiles(
             } else {
                 let image = el()
                     .size(side, side)
-                    .radius(l.style.tokens(l.dark).cover_radius)
+                    .radius(l.tokens().cover_radius)
                     .pixels(art::large(cover));
                 l.shelf_tile(key.title, Some(credit), image, side)
             };

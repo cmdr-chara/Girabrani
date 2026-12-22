@@ -138,7 +138,7 @@ impl Layout {
     pub fn preference_group(self, items: Vec<El>, inset: f32) -> El {
         let mut group = col()
             .w_full()
-            .radius(self.style.tokens(self.dark).group_radius)
+            .radius(self.tokens().group_radius)
             .fill(self.surface());
         for (i, item) in items.into_iter().enumerate() {
             if self.style == Style::Liquid && i > 0 {
@@ -342,7 +342,7 @@ impl Layout {
     }
 
     pub fn style_preview(self, style: Style, id: usize) -> El {
-        let tokens = style.tokens(self.dark);
+        let tokens = style.themed(self.dark, self.theme);
         let accent = Color::srgb(tokens.accent);
         let cover = el().pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill);
         let hero = match style {
@@ -394,7 +394,7 @@ impl Layout {
     }
 
     pub fn visual_choice(self, key: &str, title: &str, preview: El, selected: bool) -> El {
-        let radius = self.style.tokens(self.dark).group_radius;
+        let radius = self.tokens().group_radius;
         let mut item = row()
             .key(key)
             .w_full()
@@ -438,7 +438,7 @@ impl Layout {
                 ),
             ArtworkStyle::Square => frame.child(
                 el().size(48., 48.)
-                    .radius(self.style.tokens(self.dark).player.radius * 0.3)
+                    .radius(self.tokens().player.radius * 0.3)
                     .pixels(art::sleeve(id)),
             ),
         }
@@ -474,7 +474,7 @@ impl Layout {
                 )
             }
             PlayerView::Classic => {
-                let radius = self.style.tokens(self.dark).player.radius * 0.4;
+                let radius = self.tokens().player.radius * 0.4;
                 frame.child(cover(74., 74.).radius(radius).absolute(10., 18.))
             }
             PlayerView::Vinyl => {
@@ -664,7 +664,7 @@ impl Layout {
             .key("choice-panel")
             .w((width - 32.).min(560.))
             .max_h(max_height)
-            .radius(self.style.tokens(self.dark).group_radius)
+            .radius(self.tokens().group_radius)
             .fill(self.surface())
             .padding(10.)
             .child(options);

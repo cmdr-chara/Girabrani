@@ -400,7 +400,7 @@ impl Layout {
                 .checked(selected)
                 .label(title)
                 .focusable(true)
-                .radius(self.style.tokens(self.dark).group_radius)
+                .radius(self.tokens().group_radius)
                 .press_fill(self.accent.alpha(0.14))
                 .child(label.wrap_anywhere().min_w(0.).grow(1.))
                 .child(self.radio(selected));
@@ -573,7 +573,7 @@ impl Layout {
     }
 
     pub fn panel_info(self, art: El, title: El, artist: El, favorite: El, lift: f32) -> El {
-        let dock = self.style.tokens(self.dark).dock;
+        let dock = self.tokens().dock;
         let side = if self.scale > 1.2 { 48. } else { 64. };
         let side = dock.art_size + (side - dock.art_size) * lift;
         let art = art

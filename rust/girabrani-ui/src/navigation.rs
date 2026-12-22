@@ -604,6 +604,8 @@ pub(super) struct DockLayout {
     pub tab_height: f32,
     pub width: f32,
     pub blur: f32,
+    /// 0 is the clearest glass, 0.5 the style's own and 1 solid.
+    pub glass: f32,
     pub motion: Spring,
 }
 
@@ -645,8 +647,22 @@ impl DockLayout {
         .surface(base, radius)
     }
 
+    fn density(self, opacity: f32) -> f32 {
+        // Text on stacked surfaces sits right over the page, so they never get clearer.
+        let glass = if self.stacked {
+            self.glass.max(0.5)
+        } else {
+            self.glass
+        };
+        if glass < 0.5 {
+            opacity * (0.4 + 1.2 * glass)
+        } else {
+            opacity + (1. - opacity) * (2. * glass - 1.)
+        }
+    }
+
     fn glass_surface(self, base: El, radius: f32) -> El {
-        let dock = self.layout.style.tokens(self.layout.dark).dock;
+        let dock = self.layout.tokens().dock;
         let tint = Color::srgb(dock.surface);
         // Large type can put a full shelf heading directly behind the track title.
         let opacity = match (self.stacked, self.layout.dark) {
@@ -673,7 +689,7 @@ impl DockLayout {
                 .w_full()
                 .h_full()
                 .radius(radius)
-                .fill(tint.alpha(opacity))
+                .fill(tint.alpha(self.density(opacity)))
                 .paint_order(-1)
                 .inert(),
         )
@@ -685,7 +701,7 @@ impl DockLayout {
         width: f32,
         settings: &super::settings::Settings,
     ) -> Self {
-        let tokens = layout.style.tokens(layout.dark);
+        let tokens = layout.tokens();
         let dock = tokens.dock;
         let stacked = width < 206.0 + 135.0 * layout.scale;
         let caption = 40.0 * layout.scale;
@@ -707,6 +723,7 @@ impl DockLayout {
             mini_height,
             width,
             blur,
+            glass: f32::from(settings.glass()) / 100.,
             tab_height: 64.0 + 16.0 * (layout.scale - 1.0),
             motion: if settings.reduce_dock_motion || cx.is_reduced_motion() {
                 Spring::NONE
@@ -730,13 +747,13 @@ impl DockLayout {
         if self.liquid_glass() {
             return self.glass_surface(base, radius);
         }
-        let theme = self.layout.style.tokens(self.layout.dark);
+        let theme = self.layout.tokens();
         let dock = theme.dock;
         let surface = Color::srgb(dock.surface);
         let mut panel = base.radius(radius);
         if self.blur > 0.0 {
             panel = panel
-                .fill(surface.alpha(dock.opacity))
+                .fill(surface.alpha(self.density(dock.opacity)))
                 .backdrop_blur(rune::BackdropBlur::new(self.blur).saturate(dock.saturation));
         } else {
             panel = panel.fill(surface);
@@ -963,7 +980,7 @@ impl DockLayout {
                 .offset_motion(self.motion),
         };
         let indicator = if drag.is_some() && self.blur > 0.0 {
-            let surface = Color::srgb(layout.style.tokens(layout.dark).dock.surface);
+            let surface = Color::srgb(layout.tokens().dock.surface);
             lens.gradient(surface.alpha(0.9), surface.alpha(0.58))
                 .border_gradient(1.0, Color::WHITE.alpha(0.85), layout.primary.alpha(0.18))
                 .shadow(3.0, 8.0, Color::BLACK.alpha(0.15))

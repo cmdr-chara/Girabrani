@@ -151,6 +151,8 @@ struct Layout {
     custom_font: bool,
     /// The color chosen for this page, in place of its artwork's palette.
     tint: Option<Color>,
+    /// The app's own color, in place of the style's.
+    theme: Option<girabrani_themes::Seed>,
     style: Style,
     background: Color,
     player_glass: bool,
@@ -194,7 +196,7 @@ fn cover(id: u32, radius: f32) -> El {
 }
 
 fn artwork(s: &State, index: usize, layout: Layout) -> El {
-    let radius = layout.style.tokens(layout.dark).cover_radius;
+    let radius = layout.tokens().cover_radius;
     if s.benchmark {
         cover(s.catalog.tracks()[index].id, radius)
     } else {
@@ -291,7 +293,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
-    let tokens = s.style.tokens(dark);
+    let tokens = s.style.themed(dark, s.settings.theme);
     let italian = match s.settings.language {
         1 => true,
         2 => false,
@@ -317,6 +319,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         lyric_font: pages::design::lyric_font(s),
         custom_font: s.pages.fonts.app.is_some(),
         tint: None,
+        theme: s.settings.theme,
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,

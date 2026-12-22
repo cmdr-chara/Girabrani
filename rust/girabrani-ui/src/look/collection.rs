@@ -104,7 +104,7 @@ impl Layout {
     pub fn album_tile(self, cover: usize, artist: &str, side: f32) -> El {
         let image = el()
             .size(side, side)
-            .radius(self.style.tokens(self.dark).cover_radius)
+            .radius(self.tokens().cover_radius)
             .pixels(art::large(cover));
         self.shelf_tile(crate::library::ALBUM_TITLE, Some(artist), image, side)
     }
@@ -183,7 +183,7 @@ impl Layout {
                 .child(labels.grow(1.))
                 .child(marker),
         };
-        tile.radius(self.style.tokens(self.dark).group_radius)
+        tile.radius(self.tokens().group_radius)
             .fill(self.surface())
             .press_fill(self.accent.alpha(0.12))
             .focusable(true)
@@ -462,9 +462,9 @@ impl Layout {
             return el().w_full().pt(top + 52.).center().child(
                 self.release_image(
                     el().size(side, side)
-                        .clip_rounded(self.style.tokens(self.dark).player.radius)
+                        .clip_rounded(self.tokens().player.radius)
                         .child(video)
-                        .radius(self.style.tokens(self.dark).player.radius),
+                        .radius(self.tokens().player.radius),
                     cover,
                     release,
                 ),
@@ -539,9 +539,9 @@ impl Layout {
     fn square_album_cover(self, id: usize, title: &str, side: f32, video: El) -> El {
         let image = el()
             .size(side, side)
-            .clip_rounded(self.style.tokens(self.dark).player.radius)
+            .clip_rounded(self.tokens().player.radius)
             .child(video)
-            .radius(self.style.tokens(self.dark).player.radius)
+            .radius(self.tokens().player.radius)
             .shadow(6., 16., Color::BLACK.alpha(0.16));
         let edit = el()
             .size(34., 34.)
@@ -719,7 +719,7 @@ impl Layout {
         background: Color,
         video: El,
     ) -> El {
-        let tokens = self.style.tokens(self.dark);
+        let tokens = self.tokens();
         match style {
             ArtworkStyle::FullBleed => {
                 let height = (width * 0.59).min(320.);

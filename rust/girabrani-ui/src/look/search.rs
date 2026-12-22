@@ -81,9 +81,9 @@ impl Layout {
             return tint;
         }
         Color::srgb(match (self.style, self.dark) {
-            (Style::Liquid, false) => 0xffffff,
-            (Style::Liquid, true) => 0x000000,
-            _ => self.style.tokens(self.dark).background,
+            (Style::Liquid, false) if self.theme.is_none() => 0xffffff,
+            (Style::Liquid, true) if self.theme.is_none() => 0x000000,
+            _ => self.tokens().background,
         })
     }
 
