@@ -627,6 +627,8 @@ fn lifted(s: &State, open: &Open, l: Layout, t: &Strings, reduced: bool) -> El {
     }
     let (name, detail) = open.target.names(s, t);
     let side = (h - 16.).clamp(24., 64.);
+    // Pinned tiles show the whole title and no detail.
+    let short = w < 260.;
     item.child(
         row()
             .w_full()
@@ -638,14 +640,14 @@ fn lifted(s: &State, open: &Open, l: Layout, t: &Strings, reduced: bool) -> El {
             .fill(l.surface())
             .shadow(10., 28., Color::BLACK.alpha(0.3))
             .child(image(side))
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(2.)
-                    .child(l.home_label(&name, 16., 600., l.primary).truncate())
-                    .child(l.home_label(&detail, 13., 450., l.secondary).truncate()),
-            ),
+            .child(col().grow(1.).min_w(0.).gap(2.).children(if short {
+                vec![l.home_label(&name, 15., 600., l.primary).max_lines(2)]
+            } else {
+                vec![
+                    l.home_label(&name, 16., 600., l.primary).truncate(),
+                    l.home_label(&detail, 13., 450., l.secondary).truncate(),
+                ]
+            })),
     )
 }
 

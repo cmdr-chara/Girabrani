@@ -558,6 +558,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "marks" => Route::Marks,
         "track" => Route::Track(1),
         "file" => Route::AudioFile(1),
+        "format" => Route::Format(1),
         "info" => Route::Info(1),
         "processing" => Route::Processing,
         "trackmarks" => Route::TrackMarks(1),

@@ -860,15 +860,17 @@ fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &D
             .min_h(18. * layout.scale)
     };
     let quality = small(strings.track_quality(s.selected))
-        .key("audio-analysis")
+        .key("audio-format")
         .role("button")
         .label(format!(
             "{} · {}",
-            strings.visual,
+            strings.audio_format,
             strings.track_quality(s.selected)
         ))
         .focusable(true)
-        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Visual, tx));
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            s.show(super::pages::Route::Format(s.selected), tx);
+        });
     let times = row()
         .w_full()
         .center_y()
