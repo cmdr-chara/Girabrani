@@ -260,7 +260,7 @@ fn wheel_size(f: Frame, l: Layout) -> [f32; 3] {
 
 fn intro(s: &State, l: Layout, t: &Strings, f: Frame) -> El {
     let title = if f.wide {
-        (f.width * 0.066).clamp(56., 96.)
+        (f.width * 0.066).clamp(56., f.text_width() / 5.2)
     } else {
         (f.column() * 0.165).min((f.column() - 48.) / 5.2)
     };
@@ -268,7 +268,7 @@ fn intro(s: &State, l: Layout, t: &Strings, f: Frame) -> El {
         .w_full()
         .gap(12.)
         .child(rise(
-            design::headline(t.welcome_heading, title, Color::WHITE),
+            design::headline(t.welcome_heading, title, Color::WHITE).key("welcome-heading"),
             0,
         ))
         .child(rise(
@@ -308,6 +308,32 @@ fn intro(s: &State, l: Layout, t: &Strings, f: Frame) -> El {
                 .child(el().h(22.))
                 .child(start),
         )
+}
+
+#[test]
+fn welcome_title_stays_on_two_lines_at_desktop_widths() {
+    let mut rt = crate::tests::album_runtime(1920., 1080., 1.);
+    for language in [1, 2] {
+        rt.update(move |s, _| {
+            s.settings.language = language;
+            s.welcome = Some(Step::Intro);
+        });
+        for width in [1920., 1440., 1280., 860.] {
+            rt.set_viewport((width, 1080.), 1.);
+            rt.frame(0.016);
+            let [_, _, column, height] = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("welcome-heading"))
+                .unwrap()
+                .rect;
+            let size = (width * 0.066).clamp(56., column / 5.2);
+            assert!(
+                (1.8 * size..=2.2 * size).contains(&height),
+                "language {language}, {width}px wide, height {height}, size {size}"
+            );
+        }
+    }
 }
 
 fn defer_music(s: &mut State, tx: &mut Tx) {
@@ -396,7 +422,7 @@ fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> 
                 .child(progress(step, l, t))
         }));
     if step != Step::Music {
-        line = line.child(skip_button(l, if replay { t.done } else { t.skip }).on_press(finish));
+        line = line.child(skip_button(l, if replay { t.close } else { t.skip }).on_press(finish));
     } else if !replay && !importing(s) {
         let title = if f.width >= 380. * l.scale {
             t.skip_music
@@ -638,14 +664,25 @@ impl Deck {
 }
 
 /// An empty turntable while there is no music. Its ring and label count the files.
-fn waiting(s: &State, l: Layout, f: Frame, room: f32) -> El {
+fn waiting(s: &State, l: Layout, _t: &Strings, f: Frame, room: f32) -> El {
     let deck = Deck::new(f, room);
     let side = deck.side;
     if !s.catalog.tracks().is_empty() {
         let id = s.cover_id(track(s));
-        let record = player::preview_record(id, side, false);
         let sleeve = sleeve(id, side * SLEEVE, l);
-        return deck.draw(l, Some(sleeve), record, NEEDLE_REST, false, false);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return s
+            .turntable
+            .album(&deck, l, _t, id, sleeve, s.welcome_still.get());
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return deck.draw(
+            l,
+            Some(sleeve),
+            player::preview_record(id, side, 0., None),
+            NEEDLE_REST,
+            false,
+            false,
+        );
     }
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     let count = s.pages.import.copied();
@@ -745,7 +782,11 @@ fn turntable(
             .enter_delay(delay)
     };
     let cover = entrance(sleeve(id, side * SLEEVE, l), 0.22).key("needle-sleeve");
-    let record = entrance(player::preview_record(id, side, playing), 0.05).key("welcome-record");
+    let record = entrance(
+        player::preview_record(id, side, 0., playing.then_some(1.8)),
+        0.05,
+    )
+    .key("welcome-record");
     let [x, y] = deck.pivot();
     let base = deck.base();
     deck.draw(l, Some(cover), record, angle, held, !playing && !held)
@@ -942,7 +983,7 @@ fn source(s: &State, l: Layout, t: &Strings, picker: El) -> El {
         return picker;
     }
     col().w_full().child(picker).child(
-        settings::button("welcome-continue", t.done, l, Align::Center)
+        settings::button("welcome-continue", t.close, l, Align::Center)
             .disabled(importing(s))
             .on_press(finish),
     )
@@ -1009,7 +1050,7 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -
                 .child(preview(s, l, t, f, room).absolute(0., 0.))
                 .child(preview_controls(s, t, width, room + 48.))
         } else {
-            waiting(s, l, f, room * 0.92)
+            waiting(s, l, t, f, room * 0.92)
         };
         let words = col()
             .child(words)
@@ -1030,7 +1071,7 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -
         col()
             .w_full()
             .child(el().h(STAGE_TOP - HEADER))
-            .child(waiting(s, l, f, stage_room(f, l)))
+            .child(waiting(s, l, t, f, stage_room(f, l)))
             .child(el().h(20.))
     };
     col()
@@ -1047,8 +1088,25 @@ pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings
     let top = crate::safe_area(cx)[0];
     let f = Frame::new(cx, l);
     let bar = header(s, step, l, t, top, f).w(f.width).self_center();
-    scene(step, s, cx, l, t, Some(bar))
-        .on_escape(back)
+    let page = scene(step, s, cx, l, t, Some(bar));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let page = if !s.catalog.tracks().is_empty() {
+        // Request the front first, then both directions in order of distance.
+        // The player may have a completely different queue, including shuffle.
+        let reach = match step {
+            Step::Intro => 3,
+            Step::Style => 2,
+            Step::Music => 0,
+        };
+        art::request_carousel(
+            [0_isize, -1, 1, -2, 2, -3, 3]
+                .map(|slot| (slot.abs() <= reach).then(|| s.cover_id(adjacent(s, slot)))),
+        );
+        page.on_unmount(|_: &mut State, _| art::request_carousel([None; 7]))
+    } else {
+        page
+    };
+    page.on_escape(back)
         .on_back_gesture(|s: &mut State, event, tx| {
             if event == rune::BackGestureEvent::Committed {
                 back(s, tx);

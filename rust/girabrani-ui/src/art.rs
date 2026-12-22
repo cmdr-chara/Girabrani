@@ -103,6 +103,8 @@ impl super::State {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) use desktop::request_carousel;
 mod landscape;
 
 /// Share one small sleeve across a synthetic library.

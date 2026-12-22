@@ -209,16 +209,18 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
 }
 
 /// The onboarding turntable has its own needle. Spin the label when it drops.
-pub(crate) fn preview_record(id: usize, side: f32, playing: bool) -> El {
+pub(crate) fn preview_record(id: usize, side: f32, phase: f32, turn: Option<f64>) -> El {
     let colors = art::palette(id).vinyl_colors();
     let label = el().size(side * 0.35, side * 0.35).pixels(art::large(id));
-    let label = if playing {
-        label.looping(rune::LoopSpec::rotation(1.8))
+    let label = if let Some(duration) = turn {
+        label
+            .key("preview-spin")
+            .looping(rune::LoopSpec::rotation(duration))
     } else {
         label
     };
     el().size(side, side)
-        .child(disc(colors, side, 1., 0., 0., None, label))
+        .child(disc(colors, side, 1., phase, 0., None, label))
 }
 
 /// Black vinyl, before it has any artwork to take its color from.

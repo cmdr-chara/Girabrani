@@ -1,5 +1,5 @@
 //! Desktop source chooser. The deck is a silent preview with no audio session.
-use super::{Frame, HEADER, NEEDLE_REST};
+use super::{Deck, Frame, HEADER, NEEDLE_REST};
 use crate::{Layout, State, pages, player, strings::Strings};
 use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row};
 
@@ -18,12 +18,29 @@ enum Needle {
 pub(crate) struct Preview {
     needle: Needle,
     drag: Option<f32>,
+    disc_drag: Option<f32>,
     phase: f32,
 }
 
 impl Preview {
     fn engaged(&self) -> bool {
         !matches!(self.needle, Needle::Parked)
+    }
+
+    fn spinning(&self, reduced: bool) -> bool {
+        matches!(self.needle, Needle::Down(_)) && self.disc_drag.is_none() && !reduced
+    }
+
+    fn phase_at(&self, now: f64, reduced: bool) -> f32 {
+        if let Needle::Down(since) = self.needle
+            && !reduced
+        {
+            let turns = (now - since).max(0.) / TURN;
+            (self.phase + turns.fract() as f32 * std::f32::consts::TAU)
+                .rem_euclid(std::f32::consts::TAU)
+        } else {
+            self.phase
+        }
     }
 
     pub(crate) fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -56,15 +73,49 @@ impl Preview {
             Needle::Lowering(contact)
         } else {
             // Stop on the current revolution instead of jumping to the logo's upright pose.
-            if let Needle::Down(since) = self.needle
-                && !reduced
-            {
-                let turns = (now - since).max(0.) / TURN;
-                self.phase = (self.phase + turns.fract() as f32 * std::f32::consts::TAU)
-                    .rem_euclid(std::f32::consts::TAU);
-            }
+            self.phase = self.phase_at(now, reduced);
             Needle::Parked
         };
+    }
+
+    pub(super) fn album(
+        &self,
+        deck: &Deck,
+        l: Layout,
+        t: &Strings,
+        id: usize,
+        sleeve: El,
+        reduced: bool,
+    ) -> El {
+        let record = player::preview_record(
+            id,
+            deck.side,
+            self.disc_drag.unwrap_or(self.phase),
+            self.spinning(reduced).then_some(TURN),
+        );
+        let travel = 0.31 - NEEDLE_REST;
+        let angle = NEEDLE_REST + travel * self.position(reduced);
+        deck.draw(
+            l,
+            Some(sleeve),
+            record,
+            angle,
+            self.drag.is_some() || reduced,
+            false,
+        )
+        .child(
+            self.controls(l, t, deck.side, deck.arm() * travel, reduced)
+                .absolute(deck.left, deck.side * 0.03),
+        )
+    }
+
+    fn position(&self, reduced: bool) -> f32 {
+        let resting = if self.engaged() { 1. } else { 0. };
+        if reduced {
+            resting
+        } else {
+            self.drag.unwrap_or(resting)
+        }
     }
 
     fn deck(&self, l: Layout, t: &Strings, side: f32, reduced: bool) -> El {
@@ -73,13 +124,7 @@ impl Preview {
         let length = side * 0.66;
         let travel = length * (landed - parked);
         let held = self.drag.is_some();
-        let start = if self.engaged() { 1. } else { 0. };
-        let position = if reduced {
-            start
-        } else {
-            self.drag.unwrap_or(start)
-        };
-        let angle = parked + (landed - parked) * position;
+        let angle = parked + (landed - parked) * self.position(reduced);
         let (x, y) = (side * 1.052, side * 0.10);
         let mount = side * 0.205;
         let sticker = side * 0.346;
@@ -88,9 +133,9 @@ impl Preview {
             .radius(sticker * 0.5)
             .mount_whole()
             .transition(rune::Transition::none())
-            .rotate(self.phase)
+            .rotate(self.disc_drag.unwrap_or(self.phase))
             .rotate_motion(rune::Spring::NONE);
-        let label = if matches!(self.needle, Needle::Down(_)) && !reduced {
+        let label = if self.spinning(reduced) {
             el().size(sticker, sticker)
                 .key("preview-spin")
                 .mount_whole()
@@ -110,6 +155,19 @@ impl Preview {
             .key("needle-arm")
             .absolute(x - length * 0.1, y - length * 0.17)
             .inert();
+        self.controls(l, t, side, travel, reduced)
+            .child(platter)
+            .child(
+                l.tonearm_base(mount)
+                    .key("needle-pivot")
+                    .absolute(x - mount * 0.5, y - mount * 0.5)
+                    .inert(),
+            )
+            .child(arm)
+    }
+
+    fn controls(&self, l: Layout, t: &Strings, side: f32, travel: f32, reduced: bool) -> El {
+        let start = if self.engaged() { 1. } else { 0. };
         el().key("turntable-preview")
             .size(side * 1.16, side)
             .role("button")
@@ -119,14 +177,6 @@ impl Preview {
             .cursor(rune::Cursor::Pointer)
             .focus_ring(2., 6., l.accent)
             .focus_ring_radius(24.)
-            .child(platter)
-            .child(
-                l.tonearm_base(mount)
-                    .key("needle-pivot")
-                    .absolute(x - mount * 0.5, y - mount * 0.5)
-                    .inert(),
-            )
-            .child(arm)
             .touch_drag_axis(true)
             .drag_threshold(6.)
             .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -134,6 +184,31 @@ impl Preview {
             })
             .on_drag(move |s: &mut State, drag, tx| {
                 let preview = &mut s.turntable;
+                // Keep the grab on its original part even when the pointer
+                // crosses the grooves under the tonearm.
+                let arm_edge = if preview.engaged() { 0.79 } else { 0.98 };
+                if drag.start_x < side * arm_edge {
+                    let center = side * 0.5;
+                    let angle = |x: f32, y: f32| (y - center).atan2(x - center);
+                    if drag.phase == rune::Phase::Down {
+                        drag.data = preview.phase_at(tx.clock(), reduced)
+                            - angle(drag.start_x, drag.start_y);
+                    }
+                    let phase =
+                        (drag.data + angle(drag.x, drag.y)).rem_euclid(std::f32::consts::TAU);
+                    if drag.phase == rune::Phase::Up {
+                        preview.disc_drag = None;
+                        if !drag.cancelled() {
+                            preview.phase = phase;
+                            if let Needle::Down(since) = &mut preview.needle {
+                                *since = tx.clock();
+                            }
+                        }
+                    } else {
+                        preview.disc_drag = Some(phase);
+                    }
+                    return;
+                }
                 let next = (start - drag.dx / travel).clamp(0., 1.);
                 if drag.phase == rune::Phase::Up {
                     let commit = !drag.cancelled() && drag.dx.abs() > drag.dy.abs();
@@ -529,6 +604,57 @@ mod tests {
                 assert!(rt.find("preview-spin").is_none());
             }
         }
+    }
+
+    #[test]
+    fn replay_lets_you_turn_the_album_and_drop_the_arm_without_seeking() {
+        let mut rt = album_runtime(1440., 900., 1.);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            s.prepare_page(pages::Route::About);
+            s.welcome = Some(super::super::Step::Music);
+        });
+        rt.frame(0.016);
+        rt.frame(0.5);
+        let (cx, cy) = rt.find("welcome-platter").unwrap();
+        let (ax, ay) = rt.find("needle-arm").unwrap();
+        let radius = (ax - cx) * 0.6;
+        // A quarter turn under the finger leaves the parked arm where it was.
+        rt.pointer_down(cx, cy - radius);
+        rt.pointer_move(cx + radius, cy);
+        rt.frame(0.016);
+        assert!(rt.state.turntable.disc_drag.is_some());
+        rt.pointer_up(cx + radius, cy);
+        rt.frame(0.016);
+        assert!((rt.state.turntable.phase - std::f32::consts::FRAC_PI_2).abs() < 0.02);
+        assert!(!rt.state.turntable.engaged());
+        let to = ax - radius * 0.65;
+        rt.touch(1, TouchPhase::Started, ax, ay, 0.);
+        rt.touch(1, TouchPhase::Moved, to, ay, 0.1);
+        rt.frame(0.016);
+        assert!(rt.state.turntable.drag.is_some());
+        rt.touch(1, TouchPhase::Ended, to, ay, 0.2);
+        rt.frame(0.016);
+        rt.update(|s, tx| {
+            let Needle::Lowering(when) = s.turntable.needle else {
+                panic!("arm did not lower")
+            };
+            assert!(s.turntable.poll(when, tx));
+        });
+        rt.frame(0.016);
+        assert!(rt.find("preview-spin").is_some());
+        tap(&mut rt, "welcome-platter");
+        assert!(!rt.state.turntable.engaged());
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.016);
+        tap(&mut rt, "needle-arm");
+        assert!(rt.state.turntable.engaged());
+        assert!(rt.find("preview-spin").is_none());
+        tap(&mut rt, "welcome-continue");
+        assert!(!rt.state.turntable.engaged());
+        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
     }
 
     #[test]

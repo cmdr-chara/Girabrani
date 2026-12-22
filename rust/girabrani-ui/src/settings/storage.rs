@@ -301,6 +301,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "player_view",
         "hide_controls_panel",
         "hide_video",
+        "video_mode",
         "video_blur",
         "min_rating",
         "min_seconds",

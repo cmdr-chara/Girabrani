@@ -31,8 +31,11 @@ fn brand(side: f32, size: f32, ink: Color) -> El {
 /// Rune owns the resize edges and caption buttons. Only the band is draggable.
 pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
     let height = bar_height(cx);
-    if height <= 0. {
-        return body;
+    // Keep the player under the same parent while the OS changes window
+    // chrome. Reparenting unmounts the video and cancels its fullscreen request.
+    let frame = el().w_full().h_full().child(body);
+    if height <= 0. || s.player.video.watching(s.selected) {
+        return frame;
     }
     let inset = cx.chrome_insets();
     let intro = s.welcome == Some(crate::welcome::Step::Intro);
@@ -42,8 +45,23 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
     } else {
         l.background
     };
+    // Keep the title centered in the window, clear of the OS caption buttons.
+    let margin = (inset.leading + 144.).max(inset.trailing + 16.);
+    let room = cx.window_width() - 2. * margin;
+    let track = s
+        .catalog
+        .tracks()
+        .get(s.selected)
+        .filter(|_| s.player.has_session && room >= 160.);
+    let accent = if track.is_some() && l.theme.is_none() {
+        l.album_palette(s.cover_id(s.selected)).accent
+    } else {
+        l.accent
+    };
     let mut bar = row()
         .key("window-titlebar")
+        .mount_whole()
+        .transition(rune::Transition::none())
         .absolute(0., 0.)
         .w_full()
         .h(height)
@@ -51,24 +69,30 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
         .center_y()
         .child(
             row()
-                .pl(inset.leading + 14.)
-                .child(brand(22., 14., ink))
+                .pl(inset.leading + 16.)
+                .child(brand(23., 14., ink))
                 .inert(),
         );
-    bar = if l.glass {
-        bar.fill(surface.alpha(if l.dark || intro { 0.55 } else { 0.78 }))
-            .backdrop_blur(rune::BackdropBlur::new(18.))
+    let opacity = if l.glass {
+        bar = bar.backdrop_blur(rune::BackdropBlur::new(18.));
+        if l.dark || intro { 0.72 } else { 0.88 }
     } else {
-        bar.fill(surface)
+        1.
     };
-    // Reserve the same space on both sides so long credits truncate in place.
-    let margin = (inset.leading + 160.).max(inset.trailing + 16.);
-    let room = cx.window_width() - 2. * margin;
-    if room >= 220.
-        && s.player.has_session
-        && let Some(track) = s.catalog.tracks().get(s.selected)
-    {
+    let base = surface.alpha(opacity);
+    if let Some(track) = track {
+        let tint = surface
+            .mix(accent, if l.dark { 0.14 } else { 0.10 })
+            .alpha(opacity);
+        bar = bar.linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [(0.05, base), (0.50, tint), (0.95, base)],
+        );
         let credit = s.playback_credit(s.selected);
+        let duration = girabrani_library::duration_ms(s.selected);
+        let clock = room >= 460. && duration > 0;
+        let show_credit = room >= 300. && !credit.is_empty();
+        let text_room = room.min(700.) - if clock { 162. } else { 42. };
         bar = bar.child(
             row()
                 .key(format!("window-track-{}", s.selected))
@@ -77,20 +101,54 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
                 .absolute(margin, 0.)
                 .size(room, height)
                 .center()
-                .gap(8.)
+                .gap(9.)
                 .inert()
-                .child(icon(&library::NOTE, 15.).color(l.accent))
                 .child(
-                    crate::label(&track.title, 13., 630., ink)
-                        .min_w(0.)
+                    el().key("window-cover")
+                        .size(26., 26.)
+                        .clip_rounded(6.)
+                        .pixels(art::sleeve(s.cover_id(s.selected))),
+                )
+                .child(
+                    crate::label(&track.title, 14., 650., ink)
+                        .key("window-title")
+                        .max_w(if show_credit {
+                            text_room * 0.62
+                        } else {
+                            text_room
+                        })
                         .truncate(),
                 )
-                .children((!credit.is_empty()).then(|| {
-                    crate::label(credit, 13., 480., ink.alpha(0.72))
-                        .min_w(0.)
+                .children(show_credit.then(|| el().size(3., 3.).radius(1.5).fill(ink.alpha(0.45))))
+                .children(show_credit.then(|| {
+                    crate::label(credit, 13., 500., ink.alpha(0.76))
+                        .key("window-credit")
+                        .max_w(text_room * 0.38 - 12.)
                         .truncate()
+                }))
+                .children(clock.then(|| {
+                    let elapsed = s.player.elapsed().min(duration);
+                    let fraction = elapsed as f32 / duration as f32;
+                    row()
+                        .key("window-progress")
+                        .center_y()
+                        .pl(5.)
+                        .gap(9.)
+                        .child(
+                            el().size(58., 3.)
+                                .radius(1.5)
+                                .fill(ink.alpha(0.17))
+                                .child(el().w(58. * fraction).h(3.).radius(1.5).fill(accent)),
+                        )
+                        .child(
+                            crate::label(&player::time(elapsed / 1000), 12., 590., ink.alpha(0.82))
+                                .w(42.)
+                                .truncate(),
+                        )
                 })),
         );
+    } else {
+        bar = bar.fill(base);
     }
     let divider = el()
         .absolute(0., height - 1.)
@@ -98,7 +156,7 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
         .h(1.)
         .fill(ink.alpha(0.07))
         .inert();
-    el().w_full().h_full().child(body).child(bar.child(divider))
+    frame.child(bar.child(divider))
 }
 
 fn scroll_area() -> El {
@@ -490,6 +548,27 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use std::sync::Arc;
+
+    #[test]
+    fn titlebar_keeps_the_track_centered_and_makes_room_for_caption_buttons() {
+        let mut rt = album_runtime(1380., 800., 1.);
+        rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+        rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
+        for width in [1380., 660., 540., 410.] {
+            rt.set_viewport((width, 800.), 1.);
+            rt.frame(0.016);
+            assert_eq!(rt.find("window-titlebar"), Some((width / 2., 20.)));
+            assert_eq!(rt.find("window-progress").is_some(), width >= 1000.);
+            assert_eq!(rt.find("window-credit").is_some(), width >= 660.);
+            if width >= 540. {
+                assert_eq!(rt.find("window-track-1"), Some((width / 2., 20.)));
+                assert!(rt.find("window-cover").unwrap().0 > 140.);
+                assert!(rt.find("window-title").unwrap().0 < width - 140.);
+            } else {
+                assert!(rt.find("window-track-1").is_none());
+            }
+        }
+    }
 
     #[test]
     fn long_desktop_queue_scrolls_independently_of_the_library() {

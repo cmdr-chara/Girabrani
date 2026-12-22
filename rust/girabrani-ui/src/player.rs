@@ -154,6 +154,7 @@ impl State {
         self.player.position_ms = position;
         self.player.started = (self.status == Status::Playing).then(Instant::now);
         self.player.tempo_delta = delta;
+        self.sync_video();
         if let Some(output) = &self.output {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             output.set_tempo((100 + i16::from(delta)) as u32);
@@ -251,9 +252,9 @@ impl State {
         art::promote(index);
         self.prepare_waveform();
         self.status = status;
-        self.player.video.sync(index, status, position_ms);
         self.player.position_ms = position_ms;
         self.player.started = (status == Status::Playing).then(Instant::now);
+        self.sync_video();
         self.player.last_saved = self.player.started;
         // Persist the last confirmed position even if the output disappeared.
         if status != Status::Buffering {
@@ -1235,6 +1236,7 @@ pub(super) fn sheet(
         ..layout
     };
     let movie = video::layer(s, cx);
+    let video_controls = movie.is_some();
     if alternate || movie.is_some() {
         layout.dark = true;
         layout.primary = Color::WHITE;
@@ -1508,6 +1510,22 @@ pub(super) fn sheet(
     } else {
         body
     };
+    // Cover and side panel place the transport in different columns. Don't
+    // retain a second copy of the controls as the lyrics slide into place.
+    let body = if wide {
+        body.key(if split_panel {
+            "listening-layout"
+        } else {
+            "cover-layout"
+        })
+        .transition(rune::Transition::opacity())
+        .transition_motion(
+            rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
+            rune::Anim::INSTANT,
+        )
+    } else {
+        body
+    };
     let bottom_gap = cx.window_height() - travel - dock.mini_height;
     let panel_height = cx.window_height() - offset - bottom_gap * compact;
     let mut background = el()
@@ -1557,6 +1575,11 @@ pub(super) fn sheet(
                 .opacity(surface)
                 .opacity_motion(rune::Spring::NONE),
         );
+    if video_controls {
+        // Windows can resize a frame after the controls reappear. Follow
+        // that viewport immediately, keeping the explicit fades and zoom.
+        root = root.motion(rune::Spring::NONE);
+    }
     if s.player.video.watching(s.selected) && s.player.open {
         return video::cinema(root, strings);
     }
@@ -1621,15 +1644,23 @@ pub(super) fn sheet(
                 .inert(),
         );
     }
+    let controls = |element, header| {
+        if video_controls {
+            video::foreground(element, header)
+        } else {
+            element
+        }
+    };
     root = root
         .children(moving_art)
-        .child(
+        .child(controls(
             header(s, strings, layout, travel, immersive || alternate, cx)
                 .key("player-header")
                 .opacity(expanded)
                 .opacity_motion(rune::Spring::NONE),
-        )
-        .child(
+            true,
+        ))
+        .child(controls(
             col()
                 .key("player-body")
                 .offset(0., body_y)
@@ -1641,7 +1672,8 @@ pub(super) fn sheet(
                     stick_bottom: false,
                 })
                 .child(body),
-        );
+            false,
+        ));
     let mini = 1. - motion::reveal(progress, handoff * 0.60, handoff);
     if mini > 0. && dock.mini_height > 0. {
         let edge = if showing_panel {

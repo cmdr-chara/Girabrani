@@ -3,7 +3,7 @@
 use super::{
     Color, Cx, El, Icon, Layout, Panel, ScrollSpec, State, Status, Strings, col, el, icon, row,
 };
-use crate::settings::{self, Snapshot};
+use crate::settings::{self, Snapshot, VIDEO_MODES, VideoMode};
 use rune::{
     PlayerState, SurfaceFit, Tx,
     prefs::{FromPrefsValue, ToPrefsValue},
@@ -107,23 +107,6 @@ impl Video {
         }
     }
 
-    pub(super) fn sync(&self, index: usize, status: Status, ms: u32) {
-        let Some(active) = &self.active else { return };
-        let player = &active.player;
-        if active.track != index || !active.ready {
-            return;
-        }
-        let target = offset(ms, player.duration());
-        if (target - player.time()).abs() > 0.18 {
-            player.seek(target);
-        }
-        if status == Status::Playing {
-            player.play();
-        } else {
-            player.pause();
-        }
-    }
-
     pub(super) fn track_changed(&mut self) {
         self.editing = false;
         self.failed = false;
@@ -137,6 +120,49 @@ impl Video {
                 .active
                 .as_ref()
                 .is_some_and(|a| a.track == index && a.ready)
+    }
+}
+
+impl State {
+    pub(crate) fn set_video_mode(&mut self, mode: VideoMode) {
+        self.settings.video_mode = mode;
+        self.sync_video();
+    }
+
+    pub(super) fn sync_video(&self) {
+        let Some(active) = &self.player.video.active else {
+            return;
+        };
+        if active.track != self.selected || !active.ready {
+            return;
+        }
+        let player = &active.player;
+        let synced = self.settings.video_mode == VideoMode::Synced;
+        let rate = if synced {
+            1. + f32::from(self.player.tempo_delta) / 100.
+        } else {
+            1.
+        };
+        if player.rate() != rate {
+            player.set_rate(rate);
+        }
+        if synced {
+            let target = offset(self.player.elapsed(), player.duration());
+            if (target - player.time()).abs() > 0.18 {
+                player.seek(target);
+            }
+        } else if self.status == Status::Buffering {
+            // Seeking the song briefly reports Buffering. Leave this clock alone.
+            return;
+        }
+        let playing = self.status == Status::Playing;
+        if playing != player.is_playing() {
+            if playing {
+                player.play()
+            } else {
+                player.pause()
+            }
+        }
     }
 }
 
@@ -161,9 +187,7 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         _ if !active.ready => {
             active.ready = true;
-            s.player
-                .video
-                .sync(s.selected, s.status, s.player.elapsed());
+            s.sync_video();
             true
         }
         _ => false,
@@ -232,22 +256,71 @@ pub(super) fn layer(s: &State, cx: &Cx<State>) -> Option<El> {
         && active.revision == revision
         && !matches!(active.player.state(), PlayerState::Failed(_))
     {
-        if video.watching(track) {
-            node = node
-                .fill(Color::BLACK)
-                .child(plane().video(&active.player, SurfaceFit::Fit));
+        let watching = video.watching(track);
+        let blur = if !watching && cx.blur_allowed() {
+            BLUR[s.settings.video_blur]
         } else {
-            let blur = if cx.blur_allowed() {
-                BLUR[s.settings.video_blur]
-            } else {
-                0.
-            };
-            node = node
-                .child(plane().video(&active.player, SurfaceFit::Fill).blur(blur))
-                .child(plane().fill(Color::BLACK.alpha(if active.ready { 0.50 } else { 0. })));
-        }
+            0.
+        };
+        // Keep the frame centred. Ease the wallpaper crop back to the
+        // complete picture without starting a second video surface.
+        let (fit, zoom) = framing(
+            active.player.natural_size(),
+            cx.window_width(),
+            cx.window_height(),
+            watching,
+        );
+        let reveal = rune::Curve::tween(0.28, rune::Easing::EASE_OUT);
+        node = node
+            .fill(Color::BLACK)
+            .clip_rounded(0.)
+            .child(
+                plane()
+                    .video(&active.player, fit)
+                    .scale(zoom)
+                    .scale_motion(reveal)
+                    .blur(blur),
+            )
+            .child(
+                plane()
+                    .fill(Color::BLACK)
+                    .opacity(if active.ready && !watching { 0.50 } else { 0. })
+                    .opacity_motion(reveal),
+            );
     }
     Some(node)
+}
+
+fn framing(size: Option<(u32, u32)>, w: f32, h: f32, watching: bool) -> (SurfaceFit, f32) {
+    if watching {
+        return (SurfaceFit::Fit, 1.);
+    }
+    if let Some((x, y)) = size
+        && x > 0
+        && y > 0
+        && w > 0.
+        && h > 0.
+    {
+        let ratio = (x as f32 * h) / (y as f32 * w);
+        let zoom = ratio.max(ratio.recip());
+        // Let the renderer crop at source for extreme aspect ratios.
+        if zoom <= 2. {
+            return (SurfaceFit::Fit, zoom);
+        }
+    }
+    (SurfaceFit::Fill, 1.)
+}
+
+pub(super) fn foreground(element: El, header: bool) -> El {
+    let motion = if header {
+        rune::Transition::offset(0., -12.).combined(rune::Transition::opacity())
+    } else {
+        rune::Transition::scale(0.965).combined(rune::Transition::offset(0., 18.))
+    };
+    element.transition(motion).transition_motion(
+        rune::Curve::tween(0.23, rune::Easing::EASE_OUT),
+        rune::Curve::tween(0.15, rune::Easing::EASE_IN),
+    )
 }
 
 pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<State>) -> El {
@@ -259,32 +332,40 @@ pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<Sta
     if !linked && girabrani_library::local_track(s.selected).is_none() {
         return bar;
     }
-    let button = |key: &str, name: &str, symbol: &'static Icon, selected: bool| {
-        el().key(key)
-            .size(48., 48.)
-            .center()
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(name)
-            .press_scale(0.94)
-            .press_scale_snap_reduced_motion(true)
-            .child(
-                el().size(36., 36.)
-                    .radius(18.)
-                    .center()
-                    .fill(if selected {
-                        l.accent
-                    } else {
-                        l.primary.alpha(0.10)
-                    })
-                    .child(icon(symbol, 20.).color(if selected {
-                        l.background
-                    } else {
-                        l.primary
-                    })),
-            )
-    };
+    let button =
+        |key: &str, name: &str, symbol: &'static Icon, selected: bool, text: Option<&str>| {
+            let ink = if selected { l.background } else { l.primary };
+            let face = row()
+                .h(36.)
+                .radius(18.)
+                .center()
+                .fill(if selected {
+                    l.accent
+                } else {
+                    l.primary.alpha(0.10)
+                })
+                .child(icon(symbol, 20.).color(ink));
+            let face = if let Some(text) = text {
+                face.px(14.)
+                    .gap(8.)
+                    .child(crate::label(text, 14. * l.scale, 600., ink))
+            } else {
+                face.w(36.)
+            };
+            el().key(key)
+                .h(48.)
+                .px(6.)
+                .center()
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(name)
+                .hover_fill(l.primary.alpha(0.08))
+                .radius(24.)
+                .press_scale(0.94)
+                .press_scale_snap_reduced_motion(true)
+                .child(face)
+        };
     if enabled(s, cx)
         && linked
         && video
@@ -295,19 +376,26 @@ pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<Sta
     {
         let fullscreen = cx.is_full_screen();
         bar = bar.child(
-            button("watch-video", t.watch_video, &EXPAND, false).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    s.player.video.cinema = Some(!fullscreen);
-                    if !fullscreen {
-                        tx.set_full_screen(true);
-                    }
-                    tx.focus("show-player", false);
-                },
-            ),
+            button(
+                "watch-video",
+                t.watch_video,
+                &EXPAND,
+                false,
+                (l.scale <= 1.5 && cx.window_width() >= 540. + 200. * l.scale)
+                    .then_some(t.full_screen),
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.animated();
+                s.player.video.cinema = Some(!fullscreen);
+                if !fullscreen {
+                    tx.set_full_screen(true);
+                }
+                tx.focus("show-player", false);
+            }),
         );
     }
     bar.child(
-        button("player-video", t.background_video, &VIDEO, linked)
+        button("player-video", t.background_video, &VIDEO, linked, None)
             .on_press(|s: &mut State| s.player.video.editing = true),
     )
 }
@@ -346,6 +434,7 @@ pub(crate) fn preview(s: &mut State, path: &Path) {
 
 pub(super) fn cinema(root: El, t: &Strings) -> El {
     let close = |s: &mut State, tx: &mut Tx| {
+        tx.animated();
         s.player.video.leave(tx);
         tx.focus("watch-video", true);
     };
@@ -422,6 +511,76 @@ fn choose(s: &mut State, tx: &mut Tx, title: &'static str) {
     });
 }
 
+fn choices(
+    l: Layout,
+    width: f32,
+    key: &str,
+    labels: &[&str],
+    selected: usize,
+    select: fn(&mut State, usize),
+) -> El {
+    let columns = if labels.len() == 4 && width >= 390. * l.scale {
+        4
+    } else if width >= 238. * l.scale {
+        2
+    } else {
+        1
+    };
+    let radius = l.tokens().group_radius.min(16.);
+    let mut group = col()
+        .w_full()
+        .gap(4.)
+        .radius(radius)
+        .padding(4.)
+        .fill(l.primary.alpha(0.06));
+    for (r, chunk) in labels.chunks(columns).enumerate() {
+        let mut line = row().w_full().gap(4.);
+        for (c, label) in chunk.iter().enumerate() {
+            let i = r * columns + c;
+            let checked = i == selected;
+            line = line.child(
+                el().key(format!("{key}-{i}"))
+                    .w(0.)
+                    .min_w(0.)
+                    .grow(1.)
+                    .min_h(44.)
+                    .px(4.)
+                    .py(6.)
+                    .center()
+                    .radius(radius - 4.)
+                    .role("radio")
+                    .label(*label)
+                    .checked(checked)
+                    .focusable(true)
+                    .press_on_return()
+                    .fill(l.accent.alpha(if checked { 0.19 } else { 0. }))
+                    .hover_fill(l.accent.alpha(0.12))
+                    .press_fill(l.accent.alpha(0.24))
+                    .child(
+                        l.preference_label(
+                            label,
+                            14.,
+                            610.,
+                            if checked {
+                                l.accent.mix(l.primary, 0.30)
+                            } else {
+                                l.primary
+                            },
+                        )
+                        .w_full()
+                        .align(rune::Align::Center),
+                    )
+                    .on_press(move |s: &mut State| {
+                        select(s, i);
+                        s.save_settings();
+                    }),
+            );
+        }
+        group = group.child(line);
+    }
+    group
+}
+
 pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
     let video = &s.player.video;
     let close = |s: &mut State| s.player.video.editing = false;
@@ -434,6 +593,7 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
     };
     let [top, right, bottom, left] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 40.).max(96.);
+    let width = (cx.window_width() - left - right).min(492.);
     let mut options = col()
         .w_full()
         .gap(6.)
@@ -493,21 +653,25 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
                 )
                 .press_on_return(),
             )
-            .child(caption(t.video_blur));
-        for (i, label) in t.blur_levels.iter().enumerate() {
-            let selected = s.settings.video_blur == i;
-            options = options.child(
-                settings::entry(&format!("backdrop-blur-{i}"), label, l)
-                    .press_on_return()
-                    .role("radio")
-                    .checked(selected)
-                    .child(l.radio(selected))
-                    .on_press(move |s: &mut State| {
-                        s.settings.video_blur = i;
-                        s.save_settings();
-                    }),
-            );
-        }
+            .child(caption(t.video_mode))
+            .child(choices(
+                l,
+                width - 52.,
+                "backdrop-mode",
+                &t.video_modes,
+                s.settings.video_mode as usize,
+                |s, i| s.set_video_mode(VIDEO_MODES[i]),
+            ))
+            .child(caption(t.video_mode_hints[s.settings.video_mode as usize]))
+            .child(caption(t.video_blur).pt(10.))
+            .child(choices(
+                l,
+                width - 52.,
+                "backdrop-blur",
+                &t.blur_levels,
+                s.settings.video_blur,
+                |s, i| s.settings.video_blur = i,
+            ));
         options = options.child(
             settings::entry("unlink-video", t.unlink_video, l)
                 .press_on_return()
@@ -522,7 +686,7 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
     }
     l.choice_dialog(
         options,
-        (cx.window_width() - left - right).min(460.),
+        width,
         height,
         cx.is_reduced_motion() || s.settings.reduce_motion,
     )
@@ -539,6 +703,19 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use rune::{Key, KeyEvent, Mods, TouchPhase};
+
+    #[test]
+    fn cinema_uncrops_the_background_without_stretching_the_picture() {
+        let size = Some((1920, 1080));
+        assert_eq!(
+            framing(size, 1440., 1080., false),
+            (SurfaceFit::Fit, 4. / 3.)
+        );
+        assert_eq!(framing(size, 1920., 1080., false), (SurfaceFit::Fit, 1.));
+        assert_eq!(framing(size, 1440., 1080., true), (SurfaceFit::Fit, 1.));
+        assert_eq!(framing(size, 390., 844., false), (SurfaceFit::Fill, 1.));
+        assert_eq!(framing(None, 0., 0., true), (SurfaceFit::Fit, 1.));
+    }
 
     #[test]
     fn video_offsets_wrap_the_clip_without_changing_the_song_clock() {
@@ -561,6 +738,86 @@ mod tests {
         restored.load(&data);
         assert_eq!(restored.links, video.links);
         assert!(restored.active.is_none());
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn independent_video_keeps_its_clock_while_seeking_and_still_pauses() {
+        let mut rt = album_runtime(1080., 720., 1.);
+        rt.update(|s, _| {
+            s.sync_playback(1, Status::Paused, 8_500);
+            preview(s, Path::new("example.mp4"));
+            s.set_video_mode(VideoMode::Independent);
+            let player = s.player.video.active.as_ref().unwrap().player.clone();
+            s.sync_playback(1, Status::Playing, 8_500);
+            assert!(player.is_playing());
+            s.sync_playback(1, Status::Buffering, 14_000);
+            assert!(player.is_playing());
+            s.sync_playback(1, Status::Playing, 14_000);
+            s.sync_playback(1, Status::Paused, 14_100);
+            assert!(!player.is_playing());
+            assert_eq!(player.time(), 8.5);
+            s.settings.tempo_delta = 10;
+            s.update_tempo();
+            assert_eq!(player.rate(), 1.);
+            s.set_video_mode(VideoMode::Synced);
+            assert_eq!(player.time(), 14.1);
+            assert_eq!(player.rate(), 1.1);
+            s.set_video_mode(VideoMode::Independent);
+            assert_eq!(player.rate(), 1.);
+        });
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn fullscreen_survives_the_native_titlebar_and_viewport_change() {
+        let mut rt = album_runtime(1360., 860., 1.);
+        rt.headless_chrome(rune::Chrome::DEFAULT, Some(crate::desktop::TITLEBAR), false);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.sync_playback(1, Status::Paused, 8_500);
+            s.player.open = true;
+            preview(s, Path::new("example.mp4"));
+        });
+        rt.frame(0.016);
+        rt.frame(0.5);
+        assert!(rt.find("window-titlebar").is_some());
+        tap(&mut rt, "watch-video");
+        assert!(rt.take_full_screen_request().is_some());
+        assert!(rt.find("show-player").is_some());
+        // The native host confirms the request on the next resize event.
+        rt.set_full_screen(true);
+        rt.set_viewport((1920., 1080.), 1.);
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("window-titlebar").is_none());
+        // A system resize must not cut off the exit of the player controls.
+        let (_, opacity) = rt.presented("player-body").expect("still fading out");
+        assert!(opacity > 0. && opacity < 1., "body opacity {opacity}");
+        rt.frame(0.25);
+        assert!(rt.presented("player-body").is_none());
+        assert!(rt.take_full_screen_request().is_none());
+        assert!(
+            rt.state.player.video.watching(1),
+            "the decoder disappeared when the titlebar went away"
+        );
+        assert!(rt.find("player-art").is_none());
+        tap(&mut rt, "show-player");
+        assert!(rt.take_full_screen_request().is_some());
+        rt.set_full_screen(false);
+        rt.set_viewport((1360., 860.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("window-titlebar").is_some());
+        let (x, y) = rt.find("watch-video").unwrap();
+        assert!(x < 1360. && y >= 40., "button at ({x}, {y}) after resize");
+        let ([_, _, width, _], _) = rt.presented("player-body").unwrap();
+        assert!(width <= 1360., "body still {width}px wide after resize");
+        tap(&mut rt, "watch-video");
+        assert!(rt.take_full_screen_request().is_some());
+        assert!(rt.state.player.video.watching(1));
+        assert_eq!(rt.state.player.elapsed(), 8500);
     }
 
     #[test]
@@ -615,6 +872,18 @@ mod tests {
         assert!(rt.find("player-art").is_some());
         tap(&mut rt, "player-video");
         rt.frame(0.3);
+        tap(&mut rt, "backdrop-mode-1");
+        assert_eq!(rt.state.settings.video_mode, VideoMode::Independent);
+        rt.update(|s, _| s.sync_playback(1, Status::Paused, 13_500));
+        assert_eq!(
+            rt.state.player.video.active.as_ref().unwrap().player.time(),
+            8.5
+        );
+        tap(&mut rt, "backdrop-mode-0");
+        assert_eq!(
+            rt.state.player.video.active.as_ref().unwrap().player.time(),
+            13.5
+        );
         tap(&mut rt, "backdrop-blur-3");
         assert_eq!(rt.state.settings.video_blur, 3);
         tap(&mut rt, "backdrop-blur-0");
@@ -626,6 +895,6 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("watch-video").is_none());
         assert!(rt.state.player.video.active.is_none());
-        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 13_500));
     }
 }
