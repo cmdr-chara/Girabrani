@@ -28,6 +28,9 @@ impl Layout {
     }
 
     pub fn album_wash(self, page: El, id: usize) -> El {
+        if let Some(tint) = self.tint {
+            return page.fill(tint);
+        }
         let colors = Style::Liquid.player_colors(crate::art::palette(id), true);
         let bg = self.media_background();
         let tint = if self.dark { colors.top } else { colors.accent };

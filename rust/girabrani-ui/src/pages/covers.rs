@@ -44,7 +44,7 @@ pub(crate) struct Picker {
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-fn read(input: impl Read) -> Option<Vec<u8>> {
+pub(super) fn read(input: impl Read) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     input.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
@@ -83,6 +83,10 @@ impl Picker {
             }
         }
         picker
+    }
+
+    pub(crate) fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
     }
 
     pub(crate) fn clear(&mut self, index: Option<usize>) {
@@ -150,8 +154,13 @@ fn candidates(query: &str, album: bool) -> Option<Vec<Candidate>> {
 }
 
 fn cache(dir: &Path, bytes: &[u8]) -> Option<(String, art::Cover)> {
-    use std::hash::{DefaultHasher, Hasher};
     let decoded = art::decode_cover(bytes)?;
+    Some((store(dir, bytes)?, decoded))
+}
+
+/// Keeps an image under the hash of its bytes.
+pub(super) fn store(dir: &Path, bytes: &[u8]) -> Option<String> {
+    use std::hash::{DefaultHasher, Hasher};
     let mut hash = DefaultHasher::new();
     hash.write(bytes);
     let name = format!("{:016x}", hash.finish());
@@ -165,7 +174,7 @@ fn cache(dir: &Path, bytes: &[u8]) -> Option<(String, art::Cover)> {
         let _ = fs::remove_file(tmp);
         return None;
     }
-    Some((name, decoded))
+    Some(name)
 }
 
 impl State {

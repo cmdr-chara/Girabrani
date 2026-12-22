@@ -381,11 +381,10 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
             };
             let heading = l.album_heading(
                 r.title(t),
-                name,
+                &design::heading(s, r, name),
                 subtitle,
                 &library::collection_meta(&ids, t),
                 row().child(tags).child(pin),
-                motion::centered(s),
             );
             body = body
                 .child(heading)
@@ -734,11 +733,10 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             }
             let heading = l.album_heading(
                 t.playlist,
-                &list.name,
+                &design::heading(s, r, &list.name),
                 None,
                 &library::collection_meta(&ids, t),
                 actions.child(l.collection_edit(edit)),
-                motion::centered(s),
             );
             body = body.child(heading.key("playlist-heading"));
             if ids.is_empty() {
@@ -760,6 +758,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                     move |s: &mut State, tx: &mut Tx| {
                         s.pages.lists.remove(i);
                         s.pages.motion.remove_list(i, s.pages.lists.len());
+                        s.pages.designs.remove_list(i, s.pages.lists.len());
                         s.leave(tx);
                         s.leave(tx);
                         s.save_settings();

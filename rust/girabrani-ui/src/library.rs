@@ -731,7 +731,7 @@ pub(super) fn artist_tools(s: &State, l: Layout, t: &Strings) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.edit_collection_tags(&ids, tx));
     row()
         .gap(4.)
-        .child(super::pages::motion::button(l, t))
+        .child(super::pages::design::button(l, t))
         .child(shuffle)
         .child(tags)
 }
@@ -1012,11 +1012,10 @@ pub(super) fn collection_detail(s: &State, layout: Layout, t: &'static Strings, 
         .pb(9.)
         .child(layout.album_heading(
             kind,
-            page.title(t),
+            &super::pages::design::page_heading(s, page.title(t)),
             subtitle,
             &meta,
             row().child(tags).child(pin),
-            super::pages::motion::centered(s),
         ))
         .child(actions.pt(14.).pb(8.));
     let mut body = col().w_full().child(heading);
@@ -1329,11 +1328,10 @@ pub(super) fn content(
                 layout
                     .spotlight(
                         credit,
-                        name,
+                        &super::pages::design::page_heading(s, name),
                         actions,
                         width,
                         video(),
-                        super::pages::motion::centered(s),
                     )
                     .child(release)
             }
@@ -1364,7 +1362,7 @@ pub(super) fn content(
             }
         };
         rows = rows.child(header.key("artist-header").child(
-            super::pages::motion::button(layout, strings).pin(None, Some(4.), Some(4.), None),
+            super::pages::design::button(layout, strings).pin(None, Some(4.), Some(4.), None),
         ));
     }
     if matches.is_empty() {
@@ -1415,7 +1413,7 @@ pub(super) fn content(
                 &subtitle,
                 actions,
                 sort(),
-                (video(), super::pages::motion::centered(s)),
+                (video(), &super::pages::design::page_heading(s, ALBUM_TITLE)),
             )
         } else {
             layout

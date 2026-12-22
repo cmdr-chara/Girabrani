@@ -19,7 +19,10 @@ impl Layout {
             .wrap_anywhere()
     }
 
-    fn home_font(self, font: TextStyle) -> TextStyle {
+    pub(super) fn home_font(self, font: TextStyle) -> TextStyle {
+        if self.custom_font {
+            return font;
+        }
         let family = match self.style {
             Style::Miuix => rune::Family::Named("MiSans, Roboto, Helvetica Neue"),
             Style::Material => rune::Family::Named("Roboto, Inter"),

@@ -345,7 +345,7 @@ impl Layout {
             weight,
             self.secondary.alpha(0.82),
         )
-        .font(Self::lettering(self.lyric_style, size * self.scale, weight))
+        .font(self.verse_font(size * self.scale, weight))
         .min_w(0.);
         if let Some(end) = end.filter(|&end| end > 0) {
             words = words.spans(vec![rune::Span::new(0, end).color(self.primary)]);
@@ -367,6 +367,11 @@ impl Layout {
         } else {
             rune::ScrollFade::strength((height * 0.12).min(32.))
         }
+    }
+
+    fn verse_font(self, size: f32, weight: f32) -> TextStyle {
+        let font = Self::lettering(self.lyric_style, size, weight);
+        self.lyric_font.map_or(font, |family| font.family(family))
     }
 
     pub fn lettering(style: usize, size: f32, weight: f32) -> TextStyle {
@@ -459,8 +464,7 @@ impl Layout {
             Some(_) => self.secondary.alpha(0.63),
         };
         let mut words = rune::text(content)
-            .font(Self::lettering(
-                self.lyric_style,
+            .font(self.verse_font(
                 size * self.scale,
                 if active { weight } else { weight - 100. },
             ))
