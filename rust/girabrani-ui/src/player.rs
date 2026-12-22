@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 mod actions;
 pub(super) use actions::{playback_modes, utilities};
 pub(super) mod motion;
+pub(crate) mod video;
 mod visuals;
 pub(super) use visuals::{blank_record, preview_record};
 
@@ -71,6 +72,7 @@ pub(super) struct Player {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub glass: std::cell::OnceCell<Option<rune::NativeView>>,
     pub has_session: bool,
+    pub(crate) video: video::Video,
     pub queue_playlist: Option<String>,
     pub open: bool,
     #[cfg(target_os = "android")]
@@ -211,6 +213,7 @@ impl State {
             self.player.tapped_lyric = None;
         }
         if self.selected != index {
+            self.player.video.track_changed();
             self.lyrics[self.selected].release_embedded();
             let elapsed = self.player.elapsed();
             // Manual skips update the selection while buffering. A playing-to-playing
@@ -242,9 +245,13 @@ impl State {
         }
         self.selected = index;
         self.load_embedded_lyrics();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        art::promote(self);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         art::promote(index);
         self.prepare_waveform();
         self.status = status;
+        self.player.video.sync(index, status, position_ms);
         self.player.position_ms = position_ms;
         self.player.started = (status == Status::Playing).then(Instant::now);
         self.player.last_saved = self.player.started;
@@ -330,6 +337,7 @@ impl Player {
     }
 
     fn reset_panel(&mut self) {
+        self.video.editing = false;
         self.tapped_lyric = None;
         self.panel = Panel::Cover;
         self.reordering = false;
@@ -340,7 +348,9 @@ impl Player {
 
     pub(crate) fn back(&mut self) {
         self.tapped_lyric = None;
-        if self.timer_open {
+        if self.video.editing {
+            self.video.editing = false;
+        } else if self.timer_open {
             self.timer_open = false;
         } else if self.rating_open {
             self.rating_open = false;
@@ -395,7 +405,14 @@ pub(super) const THEME: Icon = Icon {
     body: r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" d="M12 3A9 9 0 0 1 12 21Z"/>"#,
 };
 
-fn header(s: &State, strings: &Strings, layout: Layout, travel: f32, hero: bool) -> El {
+fn header(
+    s: &State,
+    strings: &Strings,
+    layout: Layout,
+    travel: f32,
+    hero: bool,
+    cx: &Cx<State>,
+) -> El {
     const DOWN: Icon = Icon {
         name: "player-collapse",
         view: 24.,
@@ -416,7 +433,13 @@ fn header(s: &State, strings: &Strings, layout: Layout, travel: f32, hero: bool)
         && s.settings.player_view != PlayerView::Fullscreen
         && !s.settings.hide_player_rating;
     let collapse = layout.collapse_face(collapse, &DOWN, hero || show_score);
-    let mut header = row().w_full().px(16.).child(collapse);
+    let mut header = video::header(
+        row().w_full().px(16.).child(collapse),
+        s,
+        layout,
+        strings,
+        cx,
+    );
     if show_score {
         header = header.child(rating(s, layout, strings, hero));
     }
@@ -1131,7 +1154,7 @@ fn details(
     let (spacing, utility_gap) = if relaxed { (24., 20.) } else { (16., 12.) };
     let transport = actions::transport(s, layout, strings, width);
     let mut playback = col().w(width);
-    if show_preview && (s.status == Status::Playing || s.player.preview.is_some()) {
+    if show_preview && (s.status.active() || s.player.preview.is_some()) {
         let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
         let preview = super::lyrics::preview(s, layout, strings, position)
             .h(PREVIEW_HEIGHT)
@@ -1139,7 +1162,13 @@ fn details(
                 s.player.reset_panel();
                 s.player.panel = Panel::Lyrics;
             });
-        playback = playback.child(preview);
+        playback = playback.child(
+            el().key(format!("preview-{selected}"))
+                .w_full()
+                .mount_whole()
+                .transition(rune::Transition::none())
+                .child(preview),
+        );
     } else {
         playback = playback.pt(if relaxed { 16. } else { 12. });
     }
@@ -1205,7 +1234,8 @@ pub(super) fn sheet(
         accent: Color::srgb(colors.accent),
         ..layout
     };
-    if alternate {
+    let movie = video::layer(s, cx);
+    if alternate || movie.is_some() {
         layout.dark = true;
         layout.primary = Color::WHITE;
         layout.secondary = Color::WHITE.alpha(0.83);
@@ -1336,6 +1366,12 @@ pub(super) fn sheet(
         relaxed,
     };
     let body_y = (tokens.dock.art_inset - top - 48.) * compact;
+    let mini_y = if dock.stacked {
+        tokens.dock.art_inset
+    } else {
+        (dock.mini_height - tokens.dock.art_size) * 0.5
+    };
+    let expanded_y = top + 48. + (height - side).max(0.) * 0.5;
     let height = if showing_panel {
         height
     } else if !wide {
@@ -1398,6 +1434,20 @@ pub(super) fn sheet(
         cover_gestures(visual)
     } else {
         visual
+    };
+    // The full-size controls impose a minimum row height even when the sheet
+    // has almost closed. Let the moving sleeve follow the two real endpoints
+    // outside that scroll view, keeping its space in the row for the title.
+    let (visual, moving_art) = if wide && !showing_panel && progress < 1. {
+        let x = left + art_x(side + 40. + pane);
+        let y = mini_y + (expanded_y - mini_y) * grow;
+        let moving = visual
+            .absolute(x, y)
+            .transition(rune::Transition::none())
+            .inert();
+        (el().size(sleeve, sleeve), Some(moving))
+    } else {
+        (visual, None)
     };
     let main = if panel_header {
         col()
@@ -1467,7 +1517,9 @@ pub(super) fn sheet(
         .corners([radius, radius, radius * compact, radius * compact])
         .gradient(if immersive { bg } else { tint }, bg)
         .inert();
-    if alternate {
+    if let Some(movie) = movie {
+        background = background.child(movie);
+    } else if alternate {
         background = visuals::backdrop(
             background,
             cover_id,
@@ -1505,6 +1557,9 @@ pub(super) fn sheet(
                 .opacity(surface)
                 .opacity_motion(rune::Spring::NONE),
         );
+    if s.player.video.watching(s.selected) && s.player.open {
+        return video::cinema(root, strings);
+    }
     if fullscreen && !wide {
         let size = reveal(width);
         let y = ((top + 48. + side * 0.5 - width * 0.5).max(0.)) * grow;
@@ -1567,8 +1622,9 @@ pub(super) fn sheet(
         );
     }
     root = root
+        .children(moving_art)
         .child(
-            header(s, strings, layout, travel, immersive || alternate)
+            header(s, strings, layout, travel, immersive || alternate, cx)
                 .key("player-header")
                 .opacity(expanded)
                 .opacity_motion(rune::Spring::NONE),
@@ -1603,7 +1659,7 @@ pub(super) fn sheet(
             root = root.child(
                 artwork(s, strings, tokens.dock.art_size)
                     .key("lifted-art")
-                    .absolute(left + inset, tokens.dock.art_inset)
+                    .absolute(left + inset, mini_y)
                     .corners(tokens.dock.art_corners)
                     .transition(rune::Transition::none())
                     .opacity(mini)
@@ -1632,6 +1688,9 @@ pub(super) fn sheet(
     }
     if !s.player.open {
         return root.inert();
+    }
+    if s.player.video.editing {
+        root = root.child(video::editor(s, cx, dock.layout, strings));
     }
     root.modal(false, |s: &mut State| s.player.back())
         .focus_return("expand")

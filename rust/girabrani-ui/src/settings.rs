@@ -89,6 +89,8 @@ pub(super) struct Settings {
     pub artwork: ArtworkStyle,
     pub player_view: PlayerView,
     pub hide_controls_panel: bool,
+    pub hide_video: bool,
+    pub video_blur: usize,
     pub artist_page: ArtistPage,
     pub album_list: bool,
     blur: Option<usize>,
@@ -352,6 +354,7 @@ impl Loaded {
         s.restore(&self.data);
         s.pages.artwork = self.artwork;
         s.pages.motion.load(&self.data);
+        s.player.video.load(&self.data);
         s.pages.designs = self.designs;
         for id in s.pages.motion.take_centered() {
             s.pages.designs.center(id);
@@ -362,6 +365,10 @@ impl Loaded {
         s.publish_artwork();
         s.lyrics = self.lyrics;
         s.restore_session(&self.data);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if s.player.has_session {
+            crate::art::promote(s);
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         s.restore_outputs(&self.data, self.system_device);
         if s.player.has_session
@@ -405,6 +412,8 @@ impl State {
             ),
             ("artwork_style".into(), self.settings.artwork as usize),
             ("player_view".into(), self.settings.player_view as usize),
+            ("hide_video".into(), self.settings.hide_video as usize),
+            ("video_blur".into(), self.settings.video_blur),
             (
                 "hide_controls_panel".into(),
                 self.settings.hide_controls_panel as usize,
@@ -577,6 +586,8 @@ impl State {
         self.settings.detached_search =
             !data.contains_key("detached_search") || get("detached_search") == 1;
         self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
+        self.settings.hide_video = get("hide_video") == 1;
+        self.settings.video_blur = get("video_blur").min(BLUR_SCALES.len() - 1);
         self.settings.player_view = PLAYER_VIEWS
             .get(get("player_view"))
             .copied()
@@ -759,6 +770,8 @@ impl State {
                 Pane::Player => {
                     p.player_view = PlayerView::default();
                     p.hide_controls_panel = false;
+                    p.hide_video = false;
+                    p.video_blur = 0;
                     p.offset_ms = 0;
                     p.line_only = false;
                     p.lyric_size = 0;
@@ -919,6 +932,7 @@ enum Picker {
     Artwork,
     Artist,
     Blur,
+    VideoBlur,
     Size,
 }
 
@@ -953,6 +967,7 @@ impl Picker {
             Self::LyricStyle => t.lyric_style,
             Self::Artist => t.artist_page,
             Self::Blur => t.blur,
+            Self::VideoBlur => t.video_blur,
             Self::Size => t.text_size,
         }
     }
@@ -975,6 +990,7 @@ impl Picker {
             Self::LyricStyle => "choose-lyric-style",
             Self::Artist => "choose-artist-page",
             Self::Blur => "choose-blur",
+            Self::VideoBlur => "choose-video-blur",
             Self::Size => "text-size",
         }
     }
@@ -997,7 +1013,7 @@ impl Picker {
             Self::PlayerView => t.player_views[index],
             Self::LyricStyle => t.lettering[index],
             Self::Artist => t.artist_styles[index],
-            Self::Blur => t.blur_levels[index],
+            Self::Blur | Self::VideoBlur => t.blur_levels[index],
             Self::Size if index == 0 => t.mode[0],
             Self::Size => SIZES[index].0,
         }
@@ -1025,6 +1041,7 @@ impl Picker {
             Self::LyricStyle => s.settings.lyric_style,
             Self::Artist => s.settings.artist_page as usize,
             Self::Blur => s.settings.blur.unwrap_or(DEFAULT_BLUR),
+            Self::VideoBlur => s.settings.video_blur,
         }
     }
     fn field(self, s: &State, layout: Layout, t: &Strings, width: f32) -> El {
@@ -1039,6 +1056,7 @@ impl Picker {
             Self::Artist => Field::Artist,
             Self::Size
             | Self::Blur
+            | Self::VideoBlur
             | Self::Action
             | Self::Start
             | Self::ShuffleMode
@@ -1080,6 +1098,7 @@ impl Picker {
             Self::LyricStyle => ("lyric-style", t.lettering.len()),
             Self::Artist => ("artist-page", ARTIST_PAGES.len()),
             Self::Blur => ("blur", BLUR_SCALES.len()),
+            Self::VideoBlur => ("video-blur", BLUR_SCALES.len()),
             Self::Size => ("size", SIZES.len()),
         };
         let selected = self.current(s);
@@ -1142,6 +1161,7 @@ impl Picker {
                     Self::LyricStyle => s.settings.lyric_style = i,
                     Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
                     Self::Blur => s.settings.blur = Some(i),
+                    Self::VideoBlur => s.settings.video_blur = i,
                     Self::Size => s.settings.size = i,
                 }
                 s.settings.picker = None;
@@ -1689,6 +1709,19 @@ fn sections(
                         add(&title, button);
                     }
                 }
+                if crate::player::video::AVAILABLE {
+                    add(
+                        t.background_video,
+                        toggle(
+                            "background-video",
+                            t.background_video,
+                            !s.settings.hide_video,
+                            layout,
+                            |p| p.hide_video ^= true,
+                        ),
+                    );
+                    add(t.video_blur, Picker::VideoBlur.field(s, layout, t, width));
+                }
                 add(
                     t.private_session,
                     col()
@@ -1970,13 +2003,14 @@ fn sections(
             } else {
                 "reset"
             };
-            entry(key, reset, layout).on_press(move |s: &mut State| {
+            entry(key, reset, layout).on_press(move |s: &mut State, tx: &mut Tx| {
                 match part {
                     Part::Whole => {}
                     Part::Index => s.settings.pane = None,
                     Part::Detail => s.settings.pane = pane,
                 }
                 s.settings.confirming_reset = true;
+                tx.scroll_into_view("cancel-reset");
             })
         };
         body = body.child(control);
@@ -2458,6 +2492,28 @@ mod tests {
         tap(&mut rt, "private-session");
         rt.update(|s, _| s.sync_playback(3, Status::Playing, 0));
         assert_eq!(rt.state.recently_played, [3, 0]);
+    }
+
+    #[test]
+    fn video_settings_are_independent_of_artwork_blur_and_restore_after_restart() {
+        if !crate::player::video::AVAILABLE {
+            return;
+        }
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, tx| {
+            s.settings.blur = Some(1);
+            show_overview(s, tx);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "pane-player");
+        tap(&mut rt, "choose-video-blur");
+        tap(&mut rt, "video-blur-3");
+        tap(&mut rt, "background-video");
+        let mut restored = State::default();
+        restored.restore(&rt.state.snapshot());
+        assert_eq!(restored.settings.blur, Some(1));
+        assert_eq!(restored.settings.video_blur, 3);
+        assert!(restored.settings.hide_video);
     }
 
     #[test]

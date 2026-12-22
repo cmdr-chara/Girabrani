@@ -836,7 +836,7 @@ fn page(s: &State, cx: &mut Cx<State>, layout: Layout, strings: &'static strings
         // Freeze reflections during the handoff, then resume on the visible
         // controls with the same phase as the mini-player.
         let settled = if s.player.open {
-            progress == 1. && s.pages.current().is_none()
+            progress == 1. && s.pages.current().is_none() && !s.player.video.watching(s.selected)
         } else {
             progress == 0.
         };
@@ -1065,8 +1065,10 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw =
-        held::poll(s, now, tx) | look::metal::Motion::poll(s, now, tx) | welcome::turn(s, now, tx);
+    let redraw = player::video::poll(s, now, tx)
+        | held::poll(s, now, tx)
+        | look::metal::Motion::poll(s, now, tx)
+        | welcome::turn(s, now, tx);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let redraw = s.turntable.poll(now, tx) | redraw;
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -1802,6 +1804,51 @@ mod tests {
                 rt.state.player.elapsed(),
                 girabrani_audio::analyze(1).unwrap().peak_ms
             );
+        }
+    }
+
+    #[test]
+    fn desktop_cover_follows_the_sheet_all_the_way_to_the_mini_player() {
+        use rune::TouchPhase;
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(1920., 1080., 1.);
+            rt.update(move |s, tx| {
+                tx.instant();
+                s.style = style;
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            rt.set_system_reduced_motion(false);
+            let (mx, my) = rt.find("mini-art").unwrap();
+            let (x, y) = rt.find("expand").unwrap();
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            for (step, distance) in [24., 110., 330., 790., 420., 120., 32., 2.]
+                .into_iter()
+                .enumerate()
+            {
+                rt.touch(
+                    1,
+                    TouchPhase::Moved,
+                    x,
+                    y - distance,
+                    0.1 * (step + 1) as f64,
+                );
+                rt.frame(0.016);
+                let (ax, ay) = rt
+                    .find("player-art")
+                    .expect("visible during the whole gesture");
+                assert!(
+                    ay <= my + 1. && ax >= mx - 1.,
+                    "{style:?} {distance} art {ax},{ay} vs {mx},{my}"
+                );
+                if distance < 4. {
+                    assert!(
+                        (ax - mx).abs() < 2. && (ay - my).abs() < 4.,
+                        "{style:?} {ax},{ay} vs {mx},{my}"
+                    );
+                }
+            }
+            rt.touch(1, TouchPhase::Ended, x, y, 1.);
         }
     }
 

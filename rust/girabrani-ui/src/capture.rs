@@ -527,6 +527,9 @@ pub(super) fn preview(state: &mut State, route: &str) {
                 state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
             }
             state.player.open = true;
+            if let Some(path) = std::env::var_os("GIRABRANI_PLAYER_CLIP") {
+                crate::player::video::preview(state, &std::path::PathBuf::from(path));
+            }
             if route == "player-menu" {
                 state.prepare_page(super::pages::Route::Track(state.selected));
             } else if route == "player-queue" {

@@ -95,14 +95,14 @@ pub(crate) fn rim(surface: El, radius: f32) -> El {
         .radius(radius)
         .transition(rune::Transition::none())
         .border_linear_gradient(
-            1.5,
+            1.65,
             1.95,
             [
-                (0., Color::srgb(0x25262a)),
+                (0., Color::srgb(0x686b72)),
                 (0.25, Color::srgb(0xf5f6fa)),
                 (0.5, Color::srgb(0x767980)),
                 (0.75, Color::srgb(0xe5e7ee)),
-                (1., Color::srgb(0x303237)),
+                (1., Color::srgb(0x656971)),
             ],
         );
     let rim = if let Some(phase) = rune::provided::<Phase>() {

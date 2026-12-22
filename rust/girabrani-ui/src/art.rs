@@ -101,6 +101,8 @@ impl super::State {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop;
 mod landscape;
 
 /// Share one small sleeve across a synthetic library.
@@ -200,7 +202,19 @@ fn install_offline(at: usize) {
 }
 
 pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
-    install_index(cover_index(catalog));
+    let index = cover_index(catalog);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let first: Vec<_> = index
+        .0
+        .values()
+        .take(15)
+        .filter_map(|ids| ids.iter().copied().find(|&i| has_local_cover(i)))
+        .collect();
+    install_index(index);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    for i in first {
+        desktop::request_tile(i);
+    }
 }
 
 pub(super) fn cover_index(catalog: &girabrani_library::Catalog) -> (Releases, Vec<usize>) {
@@ -396,8 +410,28 @@ fn pending_preview(index: usize) -> Option<&'static Pixels> {
     Some(PLACEHOLDER.get_or_init(|| landscape::fallback(&Default::default(), true).thumb))
 }
 
-// Keep the startup set ready. Beyond it, promote only the playing track,
-// replacing the previous full-size bitmap with its small preview.
+/// Album tiles are much larger than song rows. Upgrade only the visible grid
+/// and its overscan, keeping the pixel handle stable while the image arrives.
+pub(super) fn tile(index: usize) -> &'static Pixels {
+    let image = large(index);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    desktop::request_tile(index);
+    image
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) fn promote(s: &crate::State) {
+    use girabrani_core::Step;
+    if girabrani_library::local_count() > TRACKS {
+        desktop::request_player(
+            [Some(s.selected), s.step(Step::Next), s.step(Step::Previous)]
+                .map(|id| id.map(|i| s.cover_id(i))),
+        );
+    }
+}
+
+// Keep the smaller, single-cover working set on phones.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(super) fn promote(index: usize) {
     use crate::track_reader::TrackReader;
     static WORKER: OnceLock<TrackReader> = OnceLock::new();
@@ -429,10 +463,6 @@ pub(super) fn promote(index: usize) {
                             image = decode_cover(bytes);
                         }
                     });
-                }
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
-                {
-                    image = image.or_else(|| folder_cover(&track.path, false));
                 }
             }
             if current() {
@@ -564,17 +594,17 @@ fn copy_pixels(image: &Pixels) -> Option<Pixels> {
     image.with_rgba(|w, h, rgba| Pixels::from_rgba(w, h, rgba.to_vec()))
 }
 
-fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
+fn raster(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     let limits = rune::image::ImageLimits::new()
         .with_max_encoded_bytes(8 * 1024 * 1024)
         .with_max_source_side(8192)
         .with_max_source_pixels(16_777_216)
         .with_max_source_alloc(96 * 1024 * 1024);
-    let square = |side| {
-        rune::image::raster_rgba_cover(bytes, side, limits)
-            .ok()
-            .map(|rgba| Pixels::from_rgba(side, side, rgba))
-    };
+    rune::image::raster_rgba_cover(bytes, side, limits).ok()
+}
+
+fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
+    let square = |side| raster(bytes, side).map(|rgba| Pixels::from_rgba(side, side, rgba));
     let thumb = square(128)?;
     let full = if preview {
         Pixels::default()

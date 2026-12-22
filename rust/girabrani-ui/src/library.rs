@@ -215,7 +215,7 @@ fn release_tiles(
                 let image = el()
                     .size(side, side)
                     .radius(l.tokens().cover_radius)
-                    .pixels(art::large(cover));
+                    .pixels(art::tile(cover));
                 l.shelf_tile(key.title, Some(credit), image, side)
             };
             line = line.child(
@@ -227,7 +227,7 @@ fn release_tiles(
         }
         line
     };
-    if lines <= 24 {
+    if lines <= 24 && (s.settings.album_list || albums.len() <= 40) {
         return body.children((0..lines).map(|at| line(s, at, &albums)));
     }
     let gap = if s.settings.album_list { 0. } else { 20. };

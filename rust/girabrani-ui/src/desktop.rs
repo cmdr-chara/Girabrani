@@ -71,18 +71,25 @@ pub(super) fn window(s: &State, cx: &Cx<State>, l: Layout, body: El) -> El {
         let credit = s.playback_credit(s.selected);
         bar = bar.child(
             row()
-                .key("window-track")
+                .key(format!("window-track-{}", s.selected))
+                .mount_whole()
+                .transition(rune::Transition::none())
                 .absolute(margin, 0.)
                 .size(room, height)
                 .center()
                 .gap(8.)
                 .inert()
                 .child(icon(&library::NOTE, 15.).color(l.accent))
-                .child(crate::label(&track.title, 13., 630., ink).min_w(0.))
-                .children(
-                    (!credit.is_empty())
-                        .then(|| crate::label(credit, 13., 480., ink.alpha(0.72)).min_w(0.)),
-                ),
+                .child(
+                    crate::label(&track.title, 13., 630., ink)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .children((!credit.is_empty()).then(|| {
+                    crate::label(credit, 13., 480., ink.alpha(0.72))
+                        .min_w(0.)
+                        .truncate()
+                })),
         );
     }
     let divider = el()
