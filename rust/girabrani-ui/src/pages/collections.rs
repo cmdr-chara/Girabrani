@@ -807,6 +807,15 @@ pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> 
                 s.leave(tx);
             }),
         );
+        let view = t.player_views[s.settings.player_view as usize];
+        items.push(
+            entry("player-view", &format!("{} · {view}", t.player_view), l).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.leave(tx);
+                    s.settings.choose_player_view(tx);
+                },
+            ),
+        );
     }
     items.extend([
         Route::Online(Some(i)).link("online", l, t),
