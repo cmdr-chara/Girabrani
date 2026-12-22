@@ -14,8 +14,9 @@ use super::{
 };
 use rune::{
     Color, Curve, Drag, Easing, El, Haptic, Icon, ImpactStrength, Phase, Picked, Spring,
-    Transition, Tx, col, el, icon, row,
+    Transition, Tx, WakeKey, col, el, icon, row,
 };
+use std::time::Duration;
 
 const NEXT_UP: Icon = Icon {
     name: "held-next",
@@ -75,11 +76,23 @@ pub(super) struct Held {
     muted: bool,
     /// Previewed songs whose late playback reports must not reach the player.
     echo: Vec<usize>,
+    /// When the press now down becomes a hold.
+    pressed: Option<f64>,
 }
+
+const WAKE: WakeKey = WakeKey::new(3);
+const HOLD: Duration = Duration::from_millis(500);
 
 /// Lets `item` open its menu. The item keeps its own tap.
 pub(super) fn holds(item: El, target: Target) -> El {
     item.data(target)
+        .long_press_delay(HOLD)
+        .on_pressing_change(|s: &mut State, pressing, tx| {
+            s.held.pressed = pressing.then(|| tx.clock() + HOLD.as_secs_f64());
+            if let Some(due) = s.held.pressed {
+                tx.wake_at_key(WAKE, due);
+            }
+        })
         .on_long_press_drag(move |s: &mut State, drag: &mut Drag, tx| {
             let [x, y] = drag.window;
             match drag.phase {
@@ -432,7 +445,12 @@ impl State {
 }
 
 pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    preview::poll(s, now, tx)
+    // A window at rest polls when a hold is due, but only a frame can fire the long press.
+    let held = s.held.pressed.is_some_and(|due| now + 0.001 >= due);
+    if held {
+        s.held.pressed = None;
+    }
+    preview::poll(s, now, tx) | held
 }
 
 fn enters(layer: El, reduced: bool, effect: Transition) -> El {
@@ -794,6 +812,24 @@ mod tests {
             assert_eq!(rt.state.selected, selected);
             assert!(rt.panic_report().is_none());
         }
+    }
+
+    #[test]
+    fn a_due_hold_asks_a_resting_window_for_a_frame() {
+        let mut rt = songs();
+        let key = rt.state.catalog.tracks()[2].key.clone();
+        let (x, y) = rt.find(&key).unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.update(|s, tx| {
+            let now = tx.clock();
+            assert!(!poll(s, now + 0.3, tx));
+            assert!(poll(s, now + 0.6, tx));
+            assert!(!poll(s, now + 0.7, tx), "one frame is enough");
+        });
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert!(rt.state.held.pressed.is_none());
     }
 
     #[test]
