@@ -14,6 +14,9 @@ static PENDING: Mutex<Option<(mpsc::Receiver<Boot>, Instant)>> = Mutex::new(None
 pub(super) struct Boot {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     restored: Option<Vec<usize>>,
+    /// The remembered music became the library after the state was built.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    remembered: bool,
     local: bool,
     needs_catalog: bool,
     new_window: bool,
@@ -74,9 +77,28 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         Some(Err(_)) => None,
         None => Some(Vec::new()),
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let remembered = match &store {
+        Some(Ok(prefs)) if plain_launch() && girabrani_library::local_count() == 0 => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::remember::restore(prefs)
+            }))
+            .unwrap_or(false)
+        }
+        _ => false,
+    };
     let local = girabrani_library::local_track(0).is_some();
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let new_window = local && girabrani_platform::music::launched_window();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if new_window && let Some(Ok(prefs)) = &store {
+        let prefs = prefs.path().map(rune::prefs::Prefs::at);
+        std::thread::spawn(move || {
+            if let Some(prefs) = prefs {
+                crate::remember::save(&prefs, &settings::catalog_key());
+            }
+        });
+    }
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let new_window = false;
     let prefs = store.map(|store| {
@@ -116,6 +138,8 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
     Boot {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         restored,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        remembered,
         local,
         needs_catalog,
         new_window,
@@ -149,6 +173,13 @@ impl Boot {
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let _ = needs_catalog;
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if self.remembered {
+            *s = State {
+                handle: s.handle.take(),
+                ..crate::initial_state()
+            };
+        }
         if let Some(catalog) = catalog {
             s.catalog = catalog;
         }
