@@ -38,7 +38,13 @@ fn tag(revision: &MetadataRevision, key: StandardTagKey) -> Option<String> {
         .tags()
         .iter()
         .find(|t| t.std_key == Some(key))
-        .map(|t| t.value.to_string().trim().to_owned())
+        // RIFF INFO strings keep their NUL terminator and padding.
+        .map(|t| {
+            t.value
+                .to_string()
+                .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                .to_owned()
+        })
         .filter(|v| !v.is_empty())
 }
 
