@@ -557,6 +557,8 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "custom" => Route::Home,
         "browse" => Route::Browse,
         "styled-list" | "logo-list" | "design-list" => Route::List(0),
+        "held-list" => Route::Lists,
+        "held-track" | "held-album" | "held-artist" => Route::List(0),
         "fonts" => Route::Fonts(crate::pages::fonts::Use::App),
         "app-font" => {
             state.pages.fonts.app = Some("Avenir Next".into());
@@ -603,6 +605,9 @@ pub(super) fn preview(state: &mut State, route: &str) {
     if route == "design-list" {
         state.pages.lists[0].tracks = vec![1, 6, 4, 2];
         state.prepare_page(Route::Design);
+    }
+    if let Some(target) = route.strip_prefix("held-") {
+        super::held::preview(state, target);
     }
     if route == "smart-rules" {
         state.prepare_page(Route::ListRule);

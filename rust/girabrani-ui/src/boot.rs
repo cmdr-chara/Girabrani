@@ -129,6 +129,7 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
             sink.update(move |s, _| {
                 if index < s.catalog.tracks().len()
                     && source.is_some() == girabrani_library::local_track(index).is_some()
+                    && !s.previewed(index)
                 {
                     s.sync_playback(index, status, position_ms);
                 }

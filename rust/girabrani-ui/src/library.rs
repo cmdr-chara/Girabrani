@@ -6,6 +6,7 @@ use super::{
     strings::Strings,
     track_row,
 };
+use crate::held::{Holds, Target};
 use girabrani_library::{Sort, duration_ms};
 use rune::{El, Icon, TextStyle, Tx, col, el, icon, row, text};
 use std::sync::Arc;
@@ -219,7 +220,8 @@ fn release_tiles(
             line = line.child(
                 tile.key(format!("release-{first}"))
                     .label(format!("{}, {credit}", key.title))
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx))
+                    .holds(Some(Target::Album(first))),
             );
         }
         line
@@ -508,7 +510,8 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
         let item = l
             .home_cover(s.cover_id(i), side, title, s.playback_credit(i))
             .key(format!("library-cover-{i}"))
-            .on_press(move |s: &mut State| s.select_track(i, None));
+            .on_press(move |s: &mut State| s.select_track(i, None))
+            .holds(Some(Target::Track(i)));
         strip = strip.child(item);
     }
     let title = if count == 0 {
@@ -685,7 +688,8 @@ fn pinned(s: &State, layout: Layout, t: &Strings, width: f32) -> El {
                 _ => format!("pinned-{name}"),
             })
             .label(name)
-            .on_press(move |s: &mut State, tx: &mut Tx| page.open(s, tx));
+            .on_press(move |s: &mut State, tx: &mut Tx| page.open(s, tx))
+            .holds(Target::of(page));
         tiles.push(tile);
     }
     col()
@@ -861,7 +865,8 @@ pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f3
         .radius(20.)
         .fill(l.primary.alpha(0.06))
         .border(0.75, l.primary.alpha(0.12))
-        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx));
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx))
+        .holds(Some(Target::Album(first)));
     let queue: std::sync::Arc<[usize]> = ids.clone().into();
     ids.sort_by_key(|&i| std::cmp::Reverse(s.play_counts[i]));
     let mut body = col()
@@ -1086,7 +1091,8 @@ pub(super) fn track_list(
                 .label(format!("{}, {artist}", track.title))
                 .on_press(move |s: &mut State| {
                     s.select_track(i, Some(tracks.to_vec()));
-                });
+                })
+                .holds(Some(Target::Track(i)));
             let cover = (!numbered).then(|| s.cover_id(i));
             let song = layout.collection_row(tap, s, i, cover);
             let line = row()
@@ -1174,6 +1180,7 @@ pub(super) fn content(
                             .press_scale(0.97)
                             .press_scale_snap_reduced_motion(true)
                             .on_press(move |s: &mut State| s.select_track(i, None))
+                            .holds(Some(Target::Track(i)))
                             .child(
                                 el().size(side, side)
                                     .radius(10.)
@@ -1233,7 +1240,8 @@ pub(super) fn content(
                             .key(format!("credit-{name}"))
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 Page::Artist(name).open(s, tx)
-                            });
+                            })
+                            .holds(Some(Target::Artist(name)));
                         rows.child(item).child(layout.divider(62.))
                     },
                 );
@@ -1313,7 +1321,8 @@ pub(super) fn content(
             .focusable(true)
             .label(title)
             .press_fill(layout.accent.alpha(0.12))
-            .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx));
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx))
+            .holds(Some(Target::Album(first)));
         let actions = collection_actions(&matches, layout, strings, desktop, None);
         let header = match s.settings.artist_page {
             ArtistPage::Spotlight => {

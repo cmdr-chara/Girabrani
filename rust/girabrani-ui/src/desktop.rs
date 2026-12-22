@@ -6,6 +6,7 @@ use super::{
     player, settings,
     strings::Strings,
 };
+use crate::held::{Holds, Target};
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
 
 fn scroll_area() -> El {
@@ -115,6 +116,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings) -> El {
                     .hover_fill(l.primary.alpha(0.07))
                     .press_fill(l.accent.alpha(0.14))
                     .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx))
+                    .holds(Some(Target::List(i)))
                     .child(l.playlist_art(&covers, 32., 6.))
                     .child(
                         l.home_label(&list.name, 14., 480., l.primary)
