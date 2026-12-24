@@ -1230,7 +1230,11 @@ pub fn start() {
             ..rune::Chrome::DEFAULT
         });
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    let app = app.titlebar(desktop::TITLEBAR);
+    let app = if cfg!(feature = "capture") && std::env::var_os("GIRABRANI_PHONE").is_some() {
+        app
+    } else {
+        app.titlebar(desktop::TITLEBAR)
+    };
     #[cfg(feature = "capture")]
     let app = capture::instrument(app, started);
     let handle = app.handle();

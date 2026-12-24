@@ -173,10 +173,24 @@ impl Spin {
     }
 }
 
+fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) -> Option<&Spin> {
+    let last = held.take();
+    if !turning {
+        return None;
+    }
+    let spin = last
+        .filter(|spin| spin.follows(ms, speed))
+        .unwrap_or_else(|| Spin::new(ms, speed));
+    spin.sheen.set(sheen_angle(turned(ms)));
+    Some(held.insert(spin))
+}
+
 pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
     let phase = if reduced { 0. } else { turned(ms) };
-    let label = artwork(s, t, side * (1. - grow * 0.65));
+    // The mini-player's single picture becomes the printed label.
+    let print = side * (1. - grow * 0.65);
+    let label = artwork(s, t, print);
     let id = s.cover_id(s.selected);
     let playing = s.status == Status::Playing && s.player.preview.is_none();
     let mut held = s.player.spin.borrow_mut();
@@ -190,22 +204,39 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
         grow,
         engaged.then(|| (ms as f32 / duration as f32).min(1.)),
     );
-    let spin = if reduced || !playing || grow < 1. || s.pages.covers_player() {
-        *held = None;
-        None
-    } else {
-        let spin = match held.take() {
-            Some(spin) if spin.follows(ms, speed) => spin,
-            _ => Spin::new(ms, speed),
-        };
-        spin.sheen.set(sheen_angle(phase));
-        Some(held.insert(spin))
-    };
+    let turning = playing && !reduced && grow >= 1. && !s.pages.covers_player();
+    let spin = keep_spin(&mut held, (ms, speed), turning);
     let colors = art::palette(id).vinyl_colors();
     // The arm stays put while one record is swapped for the next.
     let record =
-        disc(colors, side, grow, phase, lag, spin.as_deref(), label).key(format!("record-{id}"));
+        disc(colors, (side, print), grow, phase, lag, spin, label).key(format!("record-{id}"));
     el().size(side, side).key("vinyl").child(record).child(arm)
+}
+
+/// A record too big for the window, printed with a wide picture and played without an arm.
+pub(super) fn large_record(s: &State, t: &Strings, side: f32, reduced: bool) -> El {
+    let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+    let phase = if reduced { 0. } else { turned(ms) };
+    let mut held = s.player.spin.borrow_mut();
+    let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
+    let playing = s.status == Status::Playing && s.player.preview.is_none();
+    let spin = keep_spin(
+        &mut held,
+        (ms, speed),
+        playing && !reduced && !s.pages.covers_player(),
+    );
+    let lag = if s.status.active() && !reduced {
+        lag(speed)
+    } else {
+        0.
+    };
+    let id = s.cover_id(s.selected);
+    let colors = art::palette(id).vinyl_colors();
+    let label = side * 0.7;
+    let picture = artwork(s, t, label);
+    el().size(side, side).child(
+        disc(colors, (side, label), 1., phase, lag, spin, picture).key(format!("record-{id}")),
+    )
 }
 
 /// The onboarding turntable has its own needle. Spin the label when it drops.
@@ -219,8 +250,15 @@ pub(crate) fn preview_record(id: usize, side: f32, phase: f32, turn: Option<f64>
     } else {
         label
     };
-    el().size(side, side)
-        .child(disc(colors, side, 1., phase, 0., None, label))
+    el().size(side, side).child(disc(
+        colors,
+        (side, side * 0.35),
+        1.,
+        phase,
+        0.,
+        None,
+        label,
+    ))
 }
 
 /// Black vinyl, before it has any artwork to take its color from.
@@ -259,7 +297,7 @@ fn tonearm(side: f32, grow: f32, played: Option<f32>) -> El {
 
 fn disc(
     colors: [u32; 3],
-    side: f32,
+    (side, label): (f32, f32),
     grow: f32,
     phase: f32,
     lag: f32,
@@ -324,8 +362,6 @@ fn disc(
             .pixels(art::record())
             .opacity(0.82),
     );
-    // The mini-player's single picture becomes the printed label.
-    let label = side * (1. - grow * 0.65);
     let artwork = artwork
         .radius(label * (0.2 + 0.3 * grow))
         .border(1., Color::BLACK.alpha(0.30));

@@ -506,7 +506,10 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
             return;
         }
-        "lyrics-notes" | "lyrics-only" | "lyrics-cinema" => {
+        "lyrics-notes" | "lyrics-only" | "lyrics-cinema" | "lyrics-vinyl" | "queue-vinyl" => {
+            if route.ends_with("vinyl") {
+                state.settings.player_view = crate::settings::PlayerView::Vinyl;
+            }
             state.lyrics_scene(state.style);
             state.settings.lyric_view = match route {
                 "lyrics-only" => crate::settings::LyricView::Verses,
@@ -523,6 +526,9 @@ pub(super) fn preview(state: &mut State, route: &str) {
                 [00:14]星がゆっくり帰ってくる\n[00:14]Hoshi ga yukkuri kaette kuru\n\
                 [00:15]また明日ここで会おう\n[00:15]Mata ashita koko de aō";
             state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+            if route == "queue-vinyl" {
+                state.player.queue_scene();
+            }
             return;
         }
         "upnext" => {

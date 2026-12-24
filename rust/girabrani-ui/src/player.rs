@@ -7,6 +7,7 @@ use rune::{BackGestureEvent, Color, Cx, El, Icon, Phase, ScrollSpec, col, el, ic
 use std::time::{Duration, Instant, SystemTime};
 
 mod actions;
+mod landscape;
 pub(super) use actions::{playback_modes, utilities};
 pub(super) mod motion;
 pub(crate) mod video;
@@ -851,21 +852,26 @@ pub(super) fn seek_slider(strings: &Strings, value: u32, total: u32) -> El {
         .on_set_value(|s: &mut State, seconds, _| s.seek((seconds * 1000.0) as u32))
         .touch_drag_axis(true)
         .on_drag(move |s: &mut State, drag, tx| {
-            tx.instant();
-            let ms = ((drag.x / drag.w.max(1.0)).clamp(0.0, 1.0) * total as f32) as u32;
-            if drag.phase == Phase::Down {
-                drag.data = s.selected as f32;
-            }
-            if drag.phase == Phase::Up {
-                s.player.preview = None;
-                if !drag.cancelled() && drag.data as usize == s.selected {
-                    s.seek(ms);
-                }
-            } else if drag.data as usize == s.selected {
-                s.player.preview = Some(ms);
-            }
+            let fraction = drag.x / drag.w.max(1.0);
+            seek_drag(s, drag, tx, fraction, total);
         })
         .w_full()
+}
+
+fn seek_drag(s: &mut State, drag: &mut rune::Drag, tx: &mut rune::Tx, fraction: f32, total: u32) {
+    tx.instant();
+    let ms = (fraction.clamp(0.0, 1.0) * total as f32) as u32;
+    if drag.phase == Phase::Down {
+        drag.data = s.selected as f32;
+    }
+    if drag.phase == Phase::Up {
+        s.player.preview = None;
+        if !drag.cancelled() && drag.data as usize == s.selected {
+            s.seek(ms);
+        }
+    } else if drag.data as usize == s.selected {
+        s.player.preview = Some(ms);
+    }
 }
 
 fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &DetailMotion) -> El {
@@ -1237,6 +1243,7 @@ pub(super) fn sheet(
     let fullscreen = view == PlayerView::Fullscreen;
     let reduced = cx.is_reduced_motion();
     let full_bleed = !alternate && s.settings.artwork == super::settings::ArtworkStyle::FullBleed;
+    let stage = landscape::Stage::new(s, layout, [top, bottom + footer, left], width, height);
     let lyric_view = s.settings.lyric_view;
     let centered = s.player.panel == Panel::Lyrics && lyric_view != LyricView::Cover;
     // Centered lyrics use the narrow arrangement at any size, with a wider column of text.
@@ -1397,7 +1404,7 @@ pub(super) fn sheet(
     let panel_header = !wide && showing_panel;
     // The heading above a panel grows out of the mini player. One below lyrics fades in.
     let below = centered && lyric_view == LyricView::Verses;
-    let grows = panel_header && !below;
+    let grows = panel_header && !below && stage.is_none();
     let handoff = if showing_panel { 0.11 } else { 0.23 };
     let ink = Layout {
         primary: dock.layout.primary.mix(layout.primary, surface),
@@ -1431,200 +1438,211 @@ pub(super) fn sheet(
     } else {
         (height - offset).max(0.)
     };
-    let (info, playback) = details(s, ink, strings, pane, motion, panel_header, show_preview);
-    let (info, playback) = if fullscreen && !s.settings.hide_controls_panel {
+    let (body, moving_art) = if let Some(stage) = &stage {
         (
-            visuals::glass(info, pane, effects && dock.blur > 0., expanded),
-            playback,
+            stage
+                .body(s, layout, strings, s.lyric_effects(cx))
+                .opacity(expanded)
+                .opacity_motion(rune::Spring::NONE),
+            None,
         )
     } else {
-        (info, playback)
-    };
-    let visual = if wide && showing_panel {
-        cover(s, strings, layout, side)
-    } else if vinyl {
-        let x = if wide {
-            0.
-        } else {
-            art_x(side) - (width - sleeve) / 2.
-        };
-        visuals::record(s, strings, sleeve, grow, reduced)
-            .offset(x, 0.)
-            .offset_motion(rune::Spring::NONE)
-    } else if (fullscreen && !wide) || immersive {
-        el().size(pane, sleeve).key("cover-area")
-    } else if !showing_panel {
-        cover(s, strings, layout, sleeve)
-            .corners(
-                tokens
-                    .dock
-                    .art_corners
-                    .map(|corner| corner + (tokens.player.radius - corner) * grow),
+        let (info, playback) = details(s, ink, strings, pane, motion, panel_header, show_preview);
+        let (info, playback) = if fullscreen && !s.settings.hide_controls_panel {
+            (
+                visuals::glass(info, pane, effects && dock.blur > 0., expanded),
+                playback,
             )
-            .offset(
-                if wide {
-                    0.
+        } else {
+            (info, playback)
+        };
+        let visual = if wide && showing_panel {
+            cover(s, strings, layout, side)
+        } else if vinyl {
+            let x = if wide {
+                0.
+            } else {
+                art_x(side) - (width - sleeve) / 2.
+            };
+            visuals::record(s, strings, sleeve, grow, reduced)
+                .offset(x, 0.)
+                .offset_motion(rune::Spring::NONE)
+        } else if (fullscreen && !wide) || immersive {
+            el().size(pane, sleeve).key("cover-area")
+        } else if !showing_panel {
+            cover(s, strings, layout, sleeve)
+                .corners(
+                    tokens
+                        .dock
+                        .art_corners
+                        .map(|corner| corner + (tokens.player.radius - corner) * grow),
+                )
+                .offset(
+                    if wide {
+                        0.
+                    } else {
+                        art_x(side) - (width - sleeve) / 2.
+                    },
+                    0.0,
+                )
+                .offset_motion(rune::Spring::NONE)
+        } else {
+            let minimum = if listening {
+                // Two wrapped lines at the user's lyric size, plus row padding.
+                (92. * layout.scale * s.settings.lyric_scale() + 12.).max(166.)
+            } else {
+                166.
+            };
+            let panel_height = (height - controls - picker).max(minimum);
+            media(
+                s,
+                layout,
+                strings,
+                text_width,
+                panel_height,
+                s.lyric_effects(cx),
+            )
+        };
+        // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
+        let visual = if wide && !vinyl && !reduced && progress == 1. {
+            visual
+                .matched("listening-cover")
+                .matched_motion(rune::Curve::tween(0.22, rune::Easing::EASE_IN_OUT))
+        } else {
+            visual
+        };
+        let visual = if !panel_header && progress >= 0.99 {
+            cover_gestures(visual)
+        } else {
+            visual
+        };
+        // The full-size controls impose a minimum row height even when the sheet
+        // has almost closed. Let the moving sleeve follow the two real endpoints
+        // outside that scroll view, keeping its space in the row for the title.
+        let (visual, moving_art) = if wide && !showing_panel && progress < 1. {
+            let x = left + art_x(side + 40. + pane);
+            let y = mini_y + (expanded_y - mini_y) * grow;
+            let moving = visual
+                .absolute(x, y)
+                .transition(rune::Transition::none())
+                .inert();
+            (el().size(sleeve, sleeve), Some(moving))
+        } else {
+            (visual, None)
+        };
+        let main = if panel_header {
+            let playback = playback.w(pane).self_center();
+            let (above, playback) = if let Some(side) = beside {
+                let controls = row()
+                    .self_center()
+                    .gap(24.)
+                    .center_y()
+                    .child(info.w(side))
+                    .child(playback)
+                    .child(el().w(side));
+                (None, controls)
+            } else if below {
+                let info = info.w(pane).self_center().mb(8.);
+                (None, col().w_full().child(info).child(playback))
+            } else {
+                let info = info
+                    .w(pane)
+                    .self_center()
+                    .mt(12. * lift)
+                    .offset((inset - (width - pane) / 2.) * compact, 0.)
+                    .offset_motion(rune::Spring::NONE);
+                (Some(info), playback)
+            };
+            col()
+                .w(if beside.is_some() {
+                    width - 48.
                 } else {
-                    art_x(side) - (width - sleeve) / 2.
-                },
-                0.0,
-            )
-            .offset_motion(rune::Spring::NONE)
-    } else {
-        let minimum = if listening {
-            // Two wrapped lines at the user's lyric size, plus row padding.
-            (92. * layout.scale * s.settings.lyric_scale() + 12.).max(166.)
-        } else {
-            166.
-        };
-        let panel_height = (height - controls - picker).max(minimum);
-        media(
-            s,
-            layout,
-            strings,
-            text_width,
-            panel_height,
-            s.lyric_effects(cx),
-        )
-    };
-    // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
-    let visual = if wide && !vinyl && !reduced && progress == 1. {
-        visual
-            .matched("listening-cover")
-            .matched_motion(rune::Curve::tween(0.22, rune::Easing::EASE_IN_OUT))
-    } else {
-        visual
-    };
-    let visual = if !panel_header && progress >= 0.99 {
-        cover_gestures(visual)
-    } else {
-        visual
-    };
-    // The full-size controls impose a minimum row height even when the sheet
-    // has almost closed. Let the moving sleeve follow the two real endpoints
-    // outside that scroll view, keeping its space in the row for the title.
-    let (visual, moving_art) = if wide && !showing_panel && progress < 1. {
-        let x = left + art_x(side + 40. + pane);
-        let y = mini_y + (expanded_y - mini_y) * grow;
-        let moving = visual
-            .absolute(x, y)
-            .transition(rune::Transition::none())
-            .inert();
-        (el().size(sleeve, sleeve), Some(moving))
-    } else {
-        (visual, None)
-    };
-    let main = if panel_header {
-        let playback = playback.w(pane).self_center();
-        let (above, playback) = if let Some(side) = beside {
-            let controls = row()
-                .self_center()
-                .gap(24.)
-                .center_y()
-                .child(info.w(side))
+                    text_width
+                })
+                .min_h(height)
+                .children(above)
+                .child(
+                    col()
+                        .key("panel-content")
+                        .opacity(lift)
+                        .opacity_motion(rune::Spring::NONE)
+                        .w_full()
+                        .grow(1.)
+                        .center()
+                        .child(visual),
+                )
                 .child(playback)
-                .child(el().w(side));
-            (None, controls)
-        } else if below {
-            let info = info.w(pane).self_center().mb(8.);
-            (None, col().w_full().child(info).child(playback))
-        } else {
-            let info = info
+        } else if wide && !showing_panel {
+            let details = col().w(pane).child(info).child(playback);
+            let gap = 10. + 30. * grow;
+            let center_x = (width - sleeve - gap - pane) / 2.;
+            row()
+                .gap(gap)
+                .offset(art_x(side + 40. + pane) - center_x, 0.)
+                .offset_motion(rune::Spring::NONE)
+                .child(col().min_h(height).center().child(visual))
+                .child(col().min_h(height).center().child(details))
+        } else if split_panel {
+            // One block with fixed gaps, whatever the window's height.
+            col()
                 .w(pane)
                 .self_center()
-                .mt(12. * lift)
-                .offset((inset - (width - pane) / 2.) * compact, 0.)
-                .offset_motion(rune::Spring::NONE);
-            (Some(info), playback)
+                .gap(24.)
+                .child(row().w_full().child(visual))
+                .child(col().w(pane).child(info).child(playback))
+        } else {
+            col()
+                .w(pane)
+                .min_h(height)
+                .self_center()
+                .gap(if alternate { 8. } else { ART_GAP })
+                .child(col().w_full().grow(1.0).center().child(visual))
+                .child(col().w(pane).child(info).child(playback))
         };
-        col()
-            .w(if beside.is_some() {
-                width - 48.
+        let body = if split_panel {
+            let limit = if listening {
+                (pane * 1.75).min(760.)
             } else {
-                text_width
-            })
-            .min_h(height)
-            .children(above)
-            .child(
-                col()
-                    .key("panel-content")
-                    .opacity(lift)
-                    .opacity_motion(rune::Spring::NONE)
-                    .w_full()
-                    .grow(1.)
-                    .center()
-                    .child(visual),
-            )
-            .child(playback)
-    } else if wide && !showing_panel {
-        let details = col().w(pane).child(info).child(playback);
-        let gap = 10. + 30. * grow;
-        let center_x = (width - sleeve - gap - pane) / 2.;
-        row()
-            .gap(gap)
-            .offset(art_x(side + 40. + pane) - center_x, 0.)
-            .offset_motion(rune::Spring::NONE)
-            .child(col().min_h(height).center().child(visual))
-            .child(col().min_h(height).center().child(details))
-    } else if split_panel {
-        // One block with fixed gaps, whatever the window's height.
-        col()
-            .w(pane)
-            .self_center()
-            .gap(24.)
-            .child(row().w_full().child(visual))
-            .child(col().w(pane).child(info).child(playback))
-    } else {
-        col()
-            .w(pane)
-            .min_h(height)
-            .self_center()
-            .gap(if alternate { 8. } else { ART_GAP })
-            .child(col().w_full().grow(1.0).center().child(visual))
-            .child(col().w(pane).child(info).child(playback))
-    };
-    let body = if split_panel {
-        let limit = if listening {
-            (pane * 1.75).min(760.)
+                540.
+            };
+            let panel_width = (available - pane).min(limit);
+            let panel = media(
+                s,
+                layout,
+                strings,
+                panel_width,
+                height.clamp(200.0, if listening { 960. } else { 720. }),
+                s.lyric_effects(cx),
+            );
+            row().w_full().center().gap(gap).child(main).child(panel)
         } else {
-            540.
+            main.self_center()
         };
-        let panel_width = (available - pane).min(limit);
-        let panel = media(
-            s,
-            layout,
-            strings,
-            panel_width,
-            height.clamp(200.0, if listening { 960. } else { 720. }),
-            s.lyric_effects(cx),
-        );
-        row().w_full().center().gap(gap).child(main).child(panel)
-    } else {
-        main.self_center()
-    };
-    let body = if split_panel {
-        body.opacity(motion::reveal(progress, handoff, 0.23))
-            .opacity_motion(rune::Spring::NONE)
-    } else {
-        body
-    };
-    // Cover and side panel place the transport in different columns. Don't
-    // retain a second copy of the controls as the lyrics slide into place.
-    let body = if wide {
-        let mut enter = rune::Transition::opacity();
-        enter.insertion.opacity = 0.65;
-        body.key(if split_panel {
-            "listening-layout"
+        let body = if split_panel {
+            body.opacity(motion::reveal(progress, handoff, 0.23))
+                .opacity_motion(rune::Spring::NONE)
         } else {
-            "cover-layout"
-        })
-        .transition(enter)
-        .transition_motion(
-            rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
-            rune::Anim::INSTANT,
-        )
-    } else {
-        body
+            body
+        };
+        // Cover and side panel place the transport in different columns. Don't
+        // retain a second copy of the controls as the lyrics slide into place.
+        let body = if wide {
+            let mut enter = rune::Transition::opacity();
+            enter.insertion.opacity = 0.65;
+            body.key(if split_panel {
+                "listening-layout"
+            } else {
+                "cover-layout"
+            })
+            .transition(enter)
+            .transition_motion(
+                rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
+                rune::Anim::INSTANT,
+            )
+        } else {
+            body
+        };
+        (body, moving_art)
     };
     let bottom_gap = cx.window_height() - travel - dock.mini_height;
     let backdrop_compact = if wide {
@@ -1762,27 +1780,50 @@ pub(super) fn sheet(
             element
         }
     };
+    if let Some(stage) = &stage {
+        for part in stage.backdrop(s, layout, strings, reduced) {
+            root = root.child(
+                part.opacity(expanded)
+                    .opacity_motion(rune::Spring::NONE)
+                    .transition(rune::Transition::none()),
+            );
+        }
+    }
     root = root
         .children(moving_art)
         .child(controls(
-            header(s, strings, layout, travel, immersive || alternate, cx)
-                .key("player-header")
-                .opacity(expanded)
-                .opacity_motion(rune::Spring::NONE),
+            header(
+                s,
+                strings,
+                layout,
+                travel,
+                immersive || alternate || stage.is_some(),
+                cx,
+            )
+            .key("player-header")
+            .opacity(expanded)
+            .opacity_motion(rune::Spring::NONE),
             true,
         ))
         .child(controls(
-            col()
-                .key("player-body")
-                .offset(0., body_y)
-                .offset_motion(rune::Spring::NONE)
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body),
+            {
+                let area = col()
+                    .key("player-body")
+                    .offset(0., body_y)
+                    .offset_motion(rune::Spring::NONE)
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(body);
+                // The sideways layout always fits, and its record lies underneath.
+                if stage.is_some() {
+                    area
+                } else {
+                    area.scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                }
+            },
             false,
         ));
     let mini = 1. - motion::reveal(progress, handoff * 0.60, handoff);
@@ -1798,7 +1839,7 @@ pub(super) fn sheet(
         } else {
             art_x(side) + sleeve
         };
-        if split_panel || below {
+        if split_panel || below || stage.is_some() {
             root = root.child(
                 artwork(s, strings, tokens.dock.art_size)
                     .key("lifted-art")
