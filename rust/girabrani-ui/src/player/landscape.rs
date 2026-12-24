@@ -1,30 +1,82 @@
 //! Lyrics and the queue on a phone held sideways. The usual controls need more
 //! height than there is, so they become one row that always stays on screen.
 use super::*;
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
 
 const EDGE: f32 = 24.;
 const GAP: f32 = 28.;
 /// Height of the transport, and of the seek bar with its times on the same row.
 const KEYS: f32 = 70.;
 const SEEK: f32 = 48.;
-/// Half the angle the curved seek bar covers.
-const SWEEP: f32 = 0.48;
-/// Distance from the record's rim to the seek bar.
-const RIM: f32 = 18.;
+/// The needle's distance from the record's center at the two ends of a song,
+/// as fractions of its radius.
+const OUTER: f32 = 0.93;
+const INNER: f32 = 0.52;
 
 /// Where the song's artwork sits, in the coordinates of the whole window.
 #[derive(Clone, Copy)]
 enum Art {
-    /// A record larger than the window, cut by its left edge.
-    Record {
-        radius: f32,
-        center: [f32; 2],
-    },
+    /// A turntable on the right. Its arm is the seek bar.
+    Record(Turntable),
     Cover {
         side: f32,
     },
     None,
+}
+
+/// The arm hangs from beyond the record's upper left and swings in towards the label.
+#[derive(Clone, Copy)]
+struct Turntable {
+    radius: f32,
+    center: [f32; 2],
+    pivot: [f32; 2],
+    /// From the pivot to the needle.
+    reach: f32,
+}
+
+impl Turntable {
+    fn new(radius: f32, center: [f32; 2]) -> Self {
+        let away = radius * 1.11 / SQRT_2;
+        Self {
+            radius,
+            center,
+            pivot: [center[0] - away, center[1] - away],
+            reach: radius * 0.96,
+        }
+    }
+
+    /// The arm's direction, clockwise from pointing right, when the needle is
+    /// `groove` of the radius from the center.
+    fn direction(&self, groove: f32) -> f32 {
+        let (far, reach, groove) = (self.radius * 1.11, self.reach, self.radius * groove);
+        let cos = (far * far + reach * reach - groove * groove) / (2. * far * reach);
+        FRAC_PI_4 + cos.clamp(-1., 1.).acos()
+    }
+
+    fn arm(&self, fraction: f32) -> f32 {
+        let (from, to) = (self.direction(OUTER), self.direction(INNER));
+        from + (to - from) * fraction
+    }
+
+    fn fraction(&self, at: [f32; 2]) -> f32 {
+        let (from, to) = (self.direction(OUTER), self.direction(INNER));
+        let angle = (at[1] - self.pivot[1]).max(1.).atan2(at[0] - self.pivot[0]);
+        ((angle - from) / (to - from)).clamp(0., 1.)
+    }
+
+    fn needle(&self, fraction: f32) -> [f32; 2] {
+        let (sin, cos) = self.arm(fraction).sin_cos();
+        [
+            self.pivot[0] + self.reach * cos,
+            self.pivot[1] + self.reach * sin,
+        ]
+    }
+
+    /// The needle's distance from the center, as a fraction of the radius.
+    fn groove(&self, fraction: f32) -> f32 {
+        let [x, y] = self.needle(fraction);
+        (x - self.center[0]).hypot(y - self.center[1]) / self.radius
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,40 +110,53 @@ impl Stage {
         let art = if centered {
             Art::None
         } else if s.settings.player_view == PlayerView::Vinyl {
-            let edge = (window * 0.90).min(width * 0.42) + left;
-            let radius = window * 0.74;
-            Art::Record {
-                radius,
-                center: [edge - radius, window * 0.5],
-            }
+            let radius = (window * 0.64).min(width * 0.30);
+            let center = [left + width - radius * 0.58, window * 0.64];
+            Art::Record(Turntable::new(radius, center))
         } else {
             Art::Cover {
                 side: (height - SEEK - 8.).min(width * 0.38),
             }
         };
         let x = match art {
-            Art::Record { radius, center } => center[0] + radius + RIM + GAP,
             Art::Cover { side } => left + EDGE + side + GAP,
-            Art::None => left + EDGE,
+            _ => left + EDGE,
         };
         let end = left + width - EDGE;
+        let (words_end, title_end) = match art {
+            Art::Record(deck) => {
+                let edge = deck.pivot[0] - deck.reach * 0.27;
+                (edge, edge + 4.)
+            }
+            _ => (end, 0.),
+        };
         let actions = match s.player.panel {
             Panel::Lyrics if !s.lines().is_empty() => 162.,
             _ => 0.,
         };
         let title_x = x.max(left + 72.);
+        let title_width = if title_end > 0. {
+            title_end - title_x
+        } else {
+            end - title_x - actions
+        };
         Some(Self {
             art,
             x: x - left,
-            width: end - x,
-            title: (title_x, (end - title_x - actions).max(0.)),
+            width: words_end - x,
+            title: (title_x, title_width.max(0.)),
             top,
             height,
             scale: layout.scale.min(1.25),
         })
     }
 
-    /// The artwork, the curved seek bar and the title. They reach past the body,
+    /// The record always plays in the dark, like the usual vinyl player.
+    pub(super) fn dark(&self) -> bool {
+        matches!(self.art, Art::Record(_))
+    }
+
+    /// The artwork, the turntable's arm and the title. They reach past the body,
     /// under the header and the display's cutout.
     pub(super) fn backdrop(
         &self,
@@ -101,11 +166,13 @@ impl Stage {
         reduced: bool,
     ) -> Vec<El> {
         let mut parts = Vec::with_capacity(4);
-        if let Art::Record { radius, center } = self.art {
-            let record = visuals::large_record(s, t, radius * 2., reduced)
+        let now = progress(s);
+        if let Art::Record(deck) = self.art {
+            let Turntable { radius, center, .. } = deck;
+            let record = visuals::lit_record(s, t, radius * 2., deck.groove(now.fraction), reduced)
                 .absolute(center[0] - radius, center[1] - radius);
             parts.push(open_player(record, s, t));
-            parts.extend(arc(s, layout, t, center, radius + RIM));
+            parts.extend(arm(s, layout, t, deck, &now));
         }
         let failed = s.status == Status::Failed;
         let (credit, ink) = if failed {
@@ -116,6 +183,15 @@ impl Stage {
         let mut heading = row().key("stage-title").center_y().gap(12.);
         if matches!(self.art, Art::None) {
             heading = heading.child(artwork(s, t, 40.).radius(8.));
+        }
+        let mut line = row().w_full().child(
+            Layout::player_text(credit, 13. * self.scale, 480., ink)
+                .truncate()
+                .min_w(0.),
+        );
+        if matches!(self.art, Art::Record(_)) {
+            let [from, to] = &now.times;
+            line = line.child(clock(layout, &format!(" · {from} · {to}")).key("stage-time"));
         }
         let name = &s.catalog.tracks()[s.selected].title;
         parts.push(
@@ -130,7 +206,7 @@ impl Stage {
                             Layout::player_text(name, 17. * self.scale, 700., layout.primary)
                                 .truncate(),
                         )
-                        .child(Layout::player_text(credit, 13. * self.scale, 480., ink).truncate()),
+                        .child(line),
                 )
                 .inert(),
         );
@@ -259,84 +335,55 @@ fn timeline(s: &State, layout: Layout, t: &Strings, width: f32) -> El {
         )
 }
 
-/// The seek bar follows the record's rim. The song starts at the bottom.
-fn arc(s: &State, layout: Layout, t: &Strings, center: [f32; 2], radius: f32) -> [El; 3] {
-    const TOUCH: f32 = 24.;
-    let now = progress(s);
-    let (sin, cos) = SWEEP.sin_cos();
-    let origin = [center[0] + radius * cos - TOUCH, center[1] - radius * sin];
-    let size = [radius * (1. - cos) + TOUCH * 2., 2. * radius * sin];
-    let point = |angle: f32, radius: f32| {
-        [
-            center[0] + radius * angle.cos() - origin[0],
-            center[1] + radius * angle.sin() - origin[1],
-        ]
-    };
-    let at = SWEEP - 2. * SWEEP * now.fraction;
-    let space = 7. / radius;
-    let mut shape = rune::Shape::new();
-    let rest = at - space;
-    if rest > -SWEEP {
-        let mut path = rune::Path::new().move_to(point(rest, radius));
-        for i in 1..=48 {
-            path = path.line_to(point(rest + (-SWEEP - rest) * i as f32 / 48., radius));
-        }
-        shape = shape.stroke_path(&path, 3., rune::LineCap::Round, layout.primary.alpha(0.23));
-    }
-    let played = (SWEEP - at - space) * radius;
-    if played > 0. {
-        let mut path = rune::Path::new().move_to(point(SWEEP, radius));
-        for i in 1..=(played / 1.5).ceil() as u32 {
-            let along = (i as f32 * 1.5).min(played);
-            let envelope = (along.min(played - along) / 12.8).min(1.);
-            let wave = 4. * envelope * (along * TAU / 32.).sin();
-            path = path.line_to(point(SWEEP - along / radius, radius + wave));
-        }
-        let ink = if layout.tokens().player.immersive {
-            layout.primary
-        } else {
-            layout.accent
-        };
-        shape = shape.stroke_path(&path, 3., rune::LineCap::Round, ink);
-    }
-    let [x, y] = point(at, radius);
-    let (w, h) = if s.player.preview.is_some() {
-        (8., 28.)
-    } else {
-        (5., 26.)
-    };
-    let slider = seek_slider(t, now.value, now.total)
+/// The needle travels from the rim to the label over the song. Dragging it seeks.
+fn arm(s: &State, layout: Layout, t: &Strings, deck: Turntable, now: &Progress) -> Vec<El> {
+    const TOUCH: f32 = 34.;
+    let held = s.player.preview.is_some();
+    let total = now.total;
+    // The lower half of the arm, over everything it sweeps.
+    let (start, end) = (deck.needle(0.), deck.needle(1.));
+    let top = deck.pivot[1] + deck.reach * 0.42;
+    let origin = [start[0] - TOUCH, top];
+    let size = [end[0] - start[0] + 2. * TOUCH, start[1] + TOUCH - top];
+    let slider = seek_slider(t, now.value, total)
         .key("seek")
-        .touch_drag_axis(false)
         .on_drag(move |s: &mut State, drag, tx| {
-            let from = [
-                origin[0] + drag.x - center[0],
-                origin[1] + drag.y - center[1],
-            ];
-            let angle = from[1].atan2(from[0].max(1.));
-            seek_drag(s, drag, tx, (SWEEP - angle) / (2. * SWEEP), now.total);
+            let at = [origin[0] + drag.x, origin[1] + drag.y];
+            seek_drag(s, drag, tx, deck.fraction(at), total);
         })
         .absolute(origin[0], origin[1])
         .size(size[0], size[1])
-        .child(el().size(size[0], size[1]).shape(shape).inert())
-        .child(
-            layout
-                .seek_thumb(&s.player, w, h)
-                .absolute(x - w / 2., y - h / 2.)
-                .rotate(at + FRAC_PI_2)
-                .rotate_motion(rune::Spring::NONE),
+        .radius(TOUCH);
+    let length = deck.reach / 0.95;
+    let angle = deck.arm(now.fraction) - FRAC_PI_2;
+    let mut parts = Vec::with_capacity(3);
+    parts.push(
+        el().absolute(deck.pivot[0], deck.pivot[1])
+            .size(0., 0.)
+            .children(visuals::seek_arm(length, angle, held))
+            .inert(),
+    );
+    parts.push(slider);
+    if held {
+        let [x, y] = deck.needle(now.fraction);
+        parts.push(
+            el().key("needle-time")
+                .absolute(x + 26., y - 18.)
+                .h(36.)
+                .px(13.)
+                .center()
+                .radius(18.)
+                .fill(Color::BLACK.alpha(0.72))
+                .child(Layout::player_text(
+                    &now.times[0],
+                    17. * layout.scale.min(1.25),
+                    700.,
+                    Color::WHITE,
+                ))
+                .inert(),
         );
-    // Beyond the bar's two ends, where the rim curves away from the lyrics.
-    let label = |value: &str, y: f32| {
-        clock(layout, value)
-            .absolute(center[0] + radius * cos + 14., y)
-            .inert()
-    };
-    [
-        slider,
-        label(&now.times[0], origin[1] + size[1] - 10.),
-        label(&now.times[1], origin[1] - 8.),
-    ]
+    }
+    parts
 }
 
 /// The transport keeps the middle. Other actions join it in pairs as the width allows.
@@ -446,23 +493,31 @@ mod tests {
     }
 
     #[test]
-    fn the_curved_bar_seeks_from_the_bottom_up() {
+    fn dragging_the_arm_moves_through_the_song() {
+        let deck = Turntable::new(260., [760., 250.]);
+        for fraction in [0., 0.3, 0.5, 1.] {
+            assert!((deck.fraction(deck.needle(fraction)) - fraction).abs() < 0.001);
+        }
+        assert!((deck.groove(0.) - OUTER).abs() < 0.001);
+        assert!((deck.groove(1.) - INNER).abs() < 0.001);
+
         let mut rt = open((915., 412.), 1., PlayerView::Vinyl);
         let total = girabrani_library::duration_ms(rt.state.selected) as f32;
         let [x, y, w, h] = rt.presented("seek").unwrap().0;
-        let middle = (x + w - 24., y + h / 2.);
-        rt.touch(1, TouchPhase::Started, x + 24., y + h - 2., 0.);
-        rt.frame(0.016);
-        rt.touch(1, TouchPhase::Moved, middle.0, middle.1, 0.1);
-        rt.frame(0.016);
-        let held = rt.state.player.preview.unwrap() as f32 / total;
-        assert!((held - 0.5).abs() < 0.02, "{held}");
-        rt.touch(1, TouchPhase::Moved, x + 24., y + 2., 0.2);
-        rt.frame(0.016);
-        assert!(rt.state.player.preview.unwrap() as f32 / total > 0.95);
-        rt.touch(1, TouchPhase::Moved, middle.0, middle.1, 0.3);
-        rt.frame(0.016);
-        rt.touch(1, TouchPhase::Ended, middle.0, middle.1, 0.4);
+        let low = y + h - 40.;
+        let mut last = -1.;
+        rt.touch(1, TouchPhase::Started, x + 20., low, 0.);
+        for step in 1..=8 {
+            let at = x + 20. + (w - 40.) * step as f32 / 8.;
+            rt.touch(1, TouchPhase::Moved, at, low, 0.02 * f64::from(step));
+            rt.frame(0.016);
+            let heard = rt.state.player.preview.unwrap() as f32 / total;
+            assert!(heard >= last, "{heard} after {last}");
+            last = heard;
+        }
+        assert!(last > 0.95);
+        assert!(rt.find("needle-time").is_some());
+        rt.touch(1, TouchPhase::Ended, x + w - 20., low, 0.3);
         rt.frame(0.016);
         assert!(rt.state.player.preview.is_none());
     }
@@ -485,8 +540,8 @@ mod tests {
         assert!(rt.find("stage-title").is_none());
         assert!(rt.find("vinyl").is_some());
         tap(&mut rt, "lyrics");
-        rt.touch(1, TouchPhase::Started, 150., 300., 0.);
-        rt.touch(1, TouchPhase::Ended, 150., 300., 0.05);
+        rt.touch(1, TouchPhase::Started, 860., 330., 0.);
+        rt.touch(1, TouchPhase::Ended, 860., 330., 0.05);
         settle(&mut rt);
         assert!(rt.state.player.panel == Panel::Cover);
     }

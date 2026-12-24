@@ -213,8 +213,12 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
     el().size(side, side).key("vinyl").child(record).child(arm)
 }
 
-/// A record too big for the window, printed with a wide picture and played without an arm.
-pub(super) fn large_record(s: &State, t: &Strings, side: f32, reduced: bool) -> El {
+/// How much of the large record its printed picture covers.
+pub(super) const PRINT: f32 = 0.44;
+
+/// A record whose grooves light up from the rim to the needle. `needle` is the
+/// needle's distance from the center, as a fraction of the radius.
+pub(super) fn lit_record(s: &State, t: &Strings, side: f32, needle: f32, reduced: bool) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
     let phase = if reduced { 0. } else { turned(ms) };
     let mut held = s.player.spin.borrow_mut();
@@ -232,11 +236,91 @@ pub(super) fn large_record(s: &State, t: &Strings, side: f32, reduced: bool) -> 
     };
     let id = s.cover_id(s.selected);
     let colors = art::palette(id).vinyl_colors();
-    let label = side * 0.7;
+    let label = side * PRINT;
     let picture = artwork(s, t, label);
-    el().size(side, side).child(
-        disc(colors, (side, label), 1., phase, lag, spin, picture).key(format!("record-{id}")),
-    )
+    let groove = groove(colors, side, needle);
+    let groove = match spin {
+        Some(spin) => groove.live_rotation(&spin.turn),
+        None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
+    };
+    el().size(side, side)
+        .child(
+            disc(colors, (side, label), 1., phase, lag, spin, picture).key(format!("record-{id}")),
+        )
+        .child(glow(colors, side, needle))
+        .child(groove)
+}
+
+/// Light on the grooves already played, strongest beside the needle.
+fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
+    const RIM: f32 = 0.955;
+    let light = Color::srgb(colors[1]).mix(Color::WHITE, 0.25);
+    let vivid = Color::srgb(colors[0]);
+    let start = needle.min(RIM - 0.004);
+    let near = (start + 0.07).min(RIM - 0.002);
+    el().size(side, side)
+        .absolute(0., 0.)
+        .radius(side * 0.5)
+        .radial_gradient(
+            [0.5, 0.5],
+            side * 0.5,
+            [
+                (0., light.alpha(0.)),
+                (start - 0.004, light.alpha(0.)),
+                (start, light.alpha(0.55)),
+                (near, vivid.alpha(0.44)),
+                (RIM, vivid.alpha(0.16)),
+                (RIM + 0.004, vivid.alpha(0.)),
+                (1., vivid.alpha(0.)),
+            ],
+        )
+        .blend_mode(rune::BlendMode::Screen)
+        .inert()
+}
+
+/// The groove under the needle: the seek bar's wave, closed into a circle.
+fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
+    let ink = Color::srgb(colors[1]).mix(Color::WHITE, 0.72);
+    let center = side * 0.5;
+    let radius = center * needle;
+    let waves = (radius * TAU / 26.).round();
+    let steps = (waves * 16.) as u32;
+    let point = |i: u32| {
+        let turn = i as f32 / steps as f32;
+        // The wave swells and settles around the circle, like a passage of music.
+        let swell = 0.55 + 0.45 * (turn * TAU * 3.).sin() * (turn * TAU * 5.).cos();
+        let radius = radius + 3.4 * swell * (turn * TAU * waves).sin();
+        let (sin, cos) = (turn * TAU).sin_cos();
+        [center + radius * cos, center + radius * sin]
+    };
+    let mut path = rune::Path::new().move_to(point(0));
+    for i in 1..=steps {
+        path = path.line_to(point(i));
+    }
+    el().size(side, side)
+        .absolute(0., 0.)
+        .shape(rune::Shape::new().stroke_path(&path, 2., rune::LineCap::Round, ink))
+        .inert()
+}
+
+/// The arm of the lit record, turned to `angle` about a pivot at the origin.
+pub(super) fn seek_arm(length: f32, angle: f32, held: bool) -> [El; 2] {
+    use crate::look::welcome::{ARM_ORIGIN, arm_image, pivot_image};
+    let base = length * 0.27;
+    [
+        pivot_image(base).absolute(-base * 0.5, -base * 0.5).inert(),
+        arm_image(length)
+            .key("tonearm")
+            .absolute(-length * 0.1, -length * 0.17)
+            .origin(0.5, ARM_ORIGIN)
+            .rotate(angle)
+            .rotate_motion(if held {
+                rune::Spring::NONE
+            } else {
+                rune::Spring::new(0.36, 0.08)
+            })
+            .inert(),
+    ]
 }
 
 /// The onboarding turntable has its own needle. Spin the label when it drops.

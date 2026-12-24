@@ -527,6 +527,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
                 [00:15]また明日ここで会おう\n[00:15]Mata ashita koko de aō";
             state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
             if route == "queue-vinyl" {
+                state.sync_playback(1, girabrani_platform::Status::Paused, 3_200);
                 state.player.queue_scene();
             }
             return;
