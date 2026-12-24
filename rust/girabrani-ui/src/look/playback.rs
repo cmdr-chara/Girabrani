@@ -446,9 +446,9 @@ impl Layout {
 
     pub fn verse_height(self, viewport: f32) -> f32 {
         let (line, padding) = match self.style {
-            Style::Liquid => (46., 20.),
-            Style::Material => (42., 16.),
-            Style::Miuix => (43., 12.),
+            Style::Liquid => (46., 10.),
+            Style::Material => (42., 10.),
+            Style::Miuix => (43., 8.),
         };
         let height = line * self.scale + 2. * padding;
         // Keep an equal number of complete lines above and below the current verse.
@@ -461,7 +461,7 @@ impl Layout {
     pub fn verse(
         self,
         item: El,
-        content: &str,
+        (content, note): (&str, Option<&str>),
         distance: Option<usize>,
         sung_end: Option<usize>,
         lighting: Option<(usize, f32)>,
@@ -495,8 +495,6 @@ impl Layout {
                 if active { weight } else { weight - 100. },
             ))
             .wrap_anywhere()
-            .grow(1.)
-            .min_w(0.)
             .color(ink);
         if let Some(end) = sung_end.filter(|&end| end > 0) {
             let mut spans = Vec::new();
@@ -505,21 +503,39 @@ impl Layout {
                 spans.push(rune::Span::new(0, completed).color(sung));
             }
             if let Some((start, progress)) = lighting {
-                let t = progress * progress * (3. - 2. * progress);
-                spans.push(rune::Span::new(start, end).color(ink.mix(sung, t)));
+                for (bytes, t) in filling(&content[start..end], progress) {
+                    spans.push(
+                        rune::Span::new(start + bytes.start, start + bytes.end)
+                            .color(ink.mix(sung, t)),
+                    );
+                }
             }
             words = words.spans(spans);
         }
-        if self.center_lyrics {
+        let centered = self.center_lyrics || self.style == Style::Miuix;
+        if centered {
             words = words.align(rune::Align::Center);
+        }
+        let mut words = rune::col().grow(1.).min_w(0.).child(words.w_full());
+        if let Some(note) = note {
+            let mut note = rune::text(note)
+                .font(self.verse_font(size * 0.46 * self.scale, 560.))
+                .wrap_anywhere()
+                .w_full()
+                .color(if active {
+                    self.primary.alpha(0.82)
+                } else {
+                    ink
+                });
+            if centered {
+                note = note.align(rune::Align::Center);
+            }
+            words = words.gap(2.).child(note);
         }
         match self.style {
             Style::Liquid => item.px(6.).radius(20.).child(words),
             Style::Material => item.px(18.).radius(28.).child(words),
-            Style::Miuix => item
-                .px(4.)
-                .radius(18.)
-                .child(words.align(rune::Align::Center)),
+            Style::Miuix => item.px(4.).radius(18.).child(words),
         }
     }
 
@@ -713,5 +729,52 @@ impl Layout {
             Style::Liquid | Style::Miuix => rune::Edge::Trailing,
         };
         rune::Transition::move_edge(edge).fade_last(0.01)
+    }
+}
+
+/// How lit each letter of a word is while it is being sung, as the light crosses it.
+/// Joined scripts and combined symbols light up whole, since their letters share a shape.
+fn filling(word: &str, progress: f32) -> Vec<(std::ops::Range<usize>, f32)> {
+    let ease = |t: f32| t * t * (3. - 2. * t);
+    let joined = word.chars().any(|c| {
+        matches!(u32::from(c), 0x300..=0x36f | 0x590..=0x1cff | 0x200d | 0x3099..=0x309a
+            | 0xfe00..=0xfe0f | 0x1f000..)
+    });
+    if joined {
+        return vec![(0..word.len(), ease(progress))];
+    }
+    /// Letters the edge of the light spans.
+    const EDGE: f32 = 1.6;
+    let count = word.trim_end().chars().count().max(1) as f32;
+    let front = progress * (count - 1. + EDGE);
+    word.char_indices()
+        .enumerate()
+        .map(|(i, (at, c))| {
+            let t = ((front - i as f32) / EDGE).clamp(0., 1.);
+            (at..at + c.len_utf8(), ease(t))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filling;
+
+    #[test]
+    fn light_crosses_a_word_letter_by_letter() {
+        let lit = |word, at| {
+            filling(word, at)
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>()
+        };
+        assert!(lit("città", 0.).iter().all(|&t| t == 0.));
+        assert!(lit("città", 1.).iter().all(|&t| t == 1.));
+        let half = lit("時はまくら", 0.5);
+        assert!(half.is_sorted_by(|a, b| a >= b));
+        assert_eq!((half[0], half[4]), (1., 0.));
+        assert_eq!(filling("città", 0.5).last().unwrap().0, 4..6);
+        // Arabic letters join, so the word stays one piece.
+        assert_eq!(filling("سلام", 0.5), [(0..8, 0.5)]);
     }
 }

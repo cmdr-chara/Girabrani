@@ -1,5 +1,5 @@
 use super::navigation::DockLayout;
-use super::settings::PlayerView;
+use super::settings::{LyricView, PlayerView};
 use super::{Layout, State, art, label, strings::Strings, track_row};
 use girabrani_core::Step;
 use girabrani_platform::Status;
@@ -1237,7 +1237,10 @@ pub(super) fn sheet(
     let fullscreen = view == PlayerView::Fullscreen;
     let reduced = cx.is_reduced_motion();
     let full_bleed = !alternate && s.settings.artwork == super::settings::ArtworkStyle::FullBleed;
-    let wide = width >= 720.0;
+    let lyric_view = s.settings.lyric_view;
+    let centered = s.player.panel == Panel::Lyrics && lyric_view != LyricView::Cover;
+    // Centered lyrics use the narrow arrangement at any size, with a wider column of text.
+    let wide = width >= 720.0 && !centered;
     let showing_panel = s.player.panel != Panel::Cover;
     let hero = tokens.player.immersive && full_bleed && !wide && !showing_panel;
     let palette = if hero {
@@ -1285,8 +1288,20 @@ pub(super) fn sheet(
     } else {
         (width - 48.0).max(width.min(256.0)).min(480.0)
     };
+    let text_width = if centered {
+        (width - 48.).clamp(pane, 960.)
+    } else {
+        pane
+    };
+    // With room to spare, the song sits beside the controls and leaves more verses visible.
+    let beside = (width - pane) / 2. - 48.;
+    let beside = (centered && lyric_view == LyricView::Verses && beside >= 220. * layout.scale)
+        .then_some(beside);
     let stacked_actions = pane < 200. * layout.scale;
     let mut controls = 284.0 + 76.0 * layout.scale;
+    if beside.is_some() {
+        controls -= 88.;
+    }
     if stacked_actions {
         controls += STAR_SIZE;
         if !showing_panel {
@@ -1376,6 +1391,9 @@ pub(super) fn sheet(
     let art_x = |size: f32| inset + ((width - size) / 2. - inset) * grow;
     let sleeve = reveal(side);
     let panel_header = !wide && showing_panel;
+    // The heading above a panel grows out of the mini player. One below lyrics fades in.
+    let below = centered && lyric_view == LyricView::Verses;
+    let grows = panel_header && !below;
     let handoff = if showing_panel { 0.11 } else { 0.23 };
     let ink = Layout {
         primary: dock.layout.primary.mix(layout.primary, surface),
@@ -1384,12 +1402,12 @@ pub(super) fn sheet(
         ..layout
     };
     let motion = DetailMotion {
-        title: if panel_header {
+        title: if grows {
             1.
         } else {
             motion::reveal(progress, handoff, handoff + 0.10)
         },
-        lift: if panel_header { lift } else { 1. },
+        lift: if grows { lift } else { 1. },
         controls: expanded,
         wave_width: pane + (dock.wave_width().min(pane) - pane) * (1. - expanded),
         relaxed,
@@ -1456,7 +1474,14 @@ pub(super) fn sheet(
             166.
         };
         let panel_height = (height - controls - picker).max(minimum);
-        media(s, layout, strings, pane, panel_height, s.lyric_effects(cx))
+        media(
+            s,
+            layout,
+            strings,
+            text_width,
+            panel_height,
+            s.lyric_effects(cx),
+        )
     };
     // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
     let visual = if wide && !vinyl && !reduced && progress == 1. {
@@ -1486,14 +1511,36 @@ pub(super) fn sheet(
         (visual, None)
     };
     let main = if panel_header {
+        let playback = playback.w(pane).self_center();
+        let (above, playback) = if let Some(side) = beside {
+            let controls = row()
+                .self_center()
+                .gap(24.)
+                .center_y()
+                .child(info.w(side))
+                .child(playback)
+                .child(el().w(side));
+            (None, controls)
+        } else if below {
+            let info = info.w(pane).self_center().mb(8.);
+            (None, col().w_full().child(info).child(playback))
+        } else {
+            let info = info
+                .w(pane)
+                .self_center()
+                .mt(12. * lift)
+                .offset((inset - (width - pane) / 2.) * compact, 0.)
+                .offset_motion(rune::Spring::NONE);
+            (Some(info), playback)
+        };
         col()
-            .w(pane)
+            .w(if beside.is_some() {
+                width - 48.
+            } else {
+                text_width
+            })
             .min_h(height)
-            .child(
-                info.mt(12. * lift)
-                    .offset((inset - (width - pane) / 2.) * compact, 0.)
-                    .offset_motion(rune::Spring::NONE),
-            )
+            .children(above)
             .child(
                 col()
                     .key("panel-content")
@@ -1733,7 +1780,7 @@ pub(super) fn sheet(
         } else {
             art_x(side) + sleeve
         };
-        if split_panel {
+        if split_panel || below {
             root = root.child(
                 artwork(s, strings, tokens.dock.art_size)
                     .key("lifted-art")
@@ -1754,7 +1801,7 @@ pub(super) fn sheet(
                 },
                 strings,
                 edge - margin,
-                panel_header,
+                grows,
             )
             .key("lifted-transport")
             .w(mini_width)
@@ -1780,4 +1827,48 @@ pub(super) fn sheet(
             true
         });
     (root, sheet_header)
+}
+
+#[cfg(test)]
+mod lyric_view_tests {
+    use super::*;
+
+    #[test]
+    fn lyric_views_change_from_the_player_and_are_remembered() {
+        use crate::view;
+        for size in [(430., 840.), (1200., 800.)] {
+            let mut state = State {
+                library_ready: true,
+                ..State::default()
+            };
+            state.catalog = girabrani_library::Catalog::album();
+            state.player.open = true;
+            state.player.panel = Panel::Lyrics;
+            let mut rt = rune::Runtime::new(state, view, size, rune::Env::default());
+            let settle = |rt: &mut rune::Runtime<State>| {
+                (0..60).for_each(|_| {
+                    rt.frame(0.016);
+                })
+            };
+            settle(&mut rt);
+            assert!(rt.find("lyrics-list").is_some());
+            for (expected, cinema) in [
+                (LyricView::Verses, false),
+                (LyricView::Cinema, true),
+                (LyricView::Cover, false),
+            ] {
+                let (x, y) = rt.find("lyric-view").unwrap();
+                rt.touch(1, rune::TouchPhase::Started, x, y, 0.);
+                rt.touch(1, rune::TouchPhase::Ended, x, y, 0.05);
+                settle(&mut rt);
+                assert!(rt.state.settings.lyric_view == expected);
+                assert_eq!(rt.find("cinema-0").is_some(), cinema);
+                assert_eq!(rt.find("lyrics-list").is_some(), !cinema);
+                assert!(rt.find("favorite").is_some());
+                let mut restored = State::default();
+                restored.restore(&rt.state.snapshot());
+                assert!(restored.settings.lyric_view == expected);
+            }
+        }
+    }
 }

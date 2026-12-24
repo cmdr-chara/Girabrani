@@ -49,6 +49,20 @@ pub(super) enum PlayerView {
     Fullscreen,
 }
 
+/// How the open player arranges lyrics.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum LyricView {
+    #[default]
+    Cover,
+    /// Centered verses, with the song's small cover below them.
+    Verses,
+    /// One large verse at a time.
+    Cinema,
+}
+
+pub(super) const LYRIC_VIEWS: [LyricView; 3] =
+    [LyricView::Cover, LyricView::Verses, LyricView::Cinema];
+
 const PLAYER_VIEWS: [PlayerView; 3] = [
     PlayerView::Classic,
     PlayerView::Vinyl,
@@ -113,6 +127,7 @@ pub(super) struct Settings {
     pub filter: girabrani_library::LibraryFilter,
     lyric_size: usize,
     pub lyric_style: usize,
+    pub lyric_view: LyricView,
     pub private_session: bool,
     confirming_reset: bool,
     pub hide_recent: bool,
@@ -455,6 +470,7 @@ impl State {
             ),
             ("lyric_size".into(), self.settings.lyric_size),
             ("lyric_style".into(), self.settings.lyric_style),
+            ("lyric_view".into(), self.settings.lyric_view as usize),
             (
                 "min_rating".into(),
                 self.settings.filter.minimum_rating as usize,
@@ -640,6 +656,10 @@ impl State {
         self.settings.hide_player_rating = get("hide_player_rating") == 1;
         self.settings.lyric_size = get("lyric_size").min(4);
         self.settings.lyric_style = get("lyric_style").min(2);
+        self.settings.lyric_view = LYRIC_VIEWS
+            .get(get("lyric_view"))
+            .copied()
+            .unwrap_or_default();
         self.settings.filter.minimum_rating = get("min_rating").min(5) as u8;
         self.settings.filter.minimum_seconds = get("min_seconds").min(120) as u32;
         self.settings.hide_recent = get("hide_recent") == 1;
@@ -799,6 +819,7 @@ impl State {
                     p.line_only = false;
                     p.lyric_size = 0;
                     p.lyric_style = 0;
+                    p.lyric_view = LyricView::default();
                     self.pages.fonts.lyrics = None;
                     p.private_session = false;
                     p.hide_player_rating = false;
@@ -941,6 +962,7 @@ fn choice(key: &str, title: &str, selected: bool, layout: Layout) -> El {
 enum Picker {
     PlayerView,
     LyricStyle,
+    LyricView,
     Order,
     Language,
     Action,
@@ -990,6 +1012,7 @@ impl Picker {
             Self::Artwork => t.artwork,
             Self::PlayerView => t.player_view,
             Self::LyricStyle => t.lyric_style,
+            Self::LyricView => t.lyric_view,
             Self::Artist => t.artist_page,
             Self::Blur => t.blur,
             Self::VideoBlur => t.video_blur,
@@ -1014,6 +1037,7 @@ impl Picker {
             Self::Artwork => "choose-artwork",
             Self::PlayerView => "choose-player-view",
             Self::LyricStyle => "choose-lyric-style",
+            Self::LyricView => "choose-lyric-view",
             Self::Artist => "choose-artist-page",
             Self::Blur => "choose-blur",
             Self::VideoBlur => "choose-video-blur",
@@ -1039,6 +1063,7 @@ impl Picker {
             Self::Artwork => t.artwork_styles[index],
             Self::PlayerView => t.player_views[index],
             Self::LyricStyle => t.lettering[index],
+            Self::LyricView => t.lyric_views[index],
             Self::Artist => t.artist_styles[index],
             Self::Blur | Self::VideoBlur => t.blur_levels[index],
             Self::VideoMode => t.video_modes[index],
@@ -1067,6 +1092,7 @@ impl Picker {
             Self::Artwork => s.settings.artwork as usize,
             Self::PlayerView => s.settings.player_view as usize,
             Self::LyricStyle => s.settings.lyric_style,
+            Self::LyricView => s.settings.lyric_view as usize,
             Self::Artist => s.settings.artist_page as usize,
             Self::Blur => s.settings.blur.unwrap_or(DEFAULT_BLUR),
             Self::VideoBlur => s.settings.video_blur,
@@ -1081,7 +1107,7 @@ impl Picker {
             Self::Mode => Field::Mode,
             Self::Finish => Field::Finish,
             Self::Artwork => Field::Artwork,
-            Self::PlayerView | Self::LyricStyle => Field::Value,
+            Self::PlayerView | Self::LyricStyle | Self::LyricView => Field::Value,
             Self::Artist => Field::Artist,
             Self::Size
             | Self::Blur
@@ -1126,6 +1152,7 @@ impl Picker {
             Self::Artwork => ("artwork-style", ARTWORK_STYLES.len()),
             Self::PlayerView => ("player-view", PLAYER_VIEWS.len()),
             Self::LyricStyle => ("lyric-style", t.lettering.len()),
+            Self::LyricView => ("lyric-view", LYRIC_VIEWS.len()),
             Self::Artist => ("artist-page", ARTIST_PAGES.len()),
             Self::Blur => ("blur", BLUR_SCALES.len()),
             Self::VideoBlur => ("video-blur", BLUR_SCALES.len()),
@@ -1190,6 +1217,7 @@ impl Picker {
                     Self::Artwork => s.settings.artwork = ARTWORK_STYLES[i],
                     Self::PlayerView => s.settings.player_view = PLAYER_VIEWS[i],
                     Self::LyricStyle => s.settings.lyric_style = i,
+                    Self::LyricView => s.settings.lyric_view = LYRIC_VIEWS[i],
                     Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
                     Self::Blur => s.settings.blur = Some(i),
                     Self::VideoBlur => s.settings.video_blur = i,
@@ -1874,6 +1902,13 @@ fn sections(
                             .min(4);
                     }),
                 );
+                if pane.is_some() {
+                    add(t.lyric_view, Picker::LyricView.field(s, layout, t, width));
+                } else {
+                    for (title, button) in Picker::LyricView.options(s, layout, t) {
+                        add(&title, button);
+                    }
+                }
                 if pane.is_some() {
                     add(t.lyric_style, Picker::LyricStyle.field(s, layout, t, width));
                 } else {

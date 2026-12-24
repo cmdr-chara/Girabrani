@@ -506,6 +506,23 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
             return;
         }
+        "lyrics-notes" | "lyrics-only" | "lyrics-cinema" => {
+            state.lyrics_scene(state.style);
+            state.settings.lyric_view = match route {
+                "lyrics-only" => crate::settings::LyricView::Verses,
+                "lyrics-cinema" => crate::settings::LyricView::Cinema,
+                _ => crate::settings::LyricView::Cover,
+            };
+            let cues = "[00:00]朝の光が街を包む\n[00:00]Asa no hikari ga machi o tsutsumu\n\
+                [00:03]静かな川が歌っている\n[00:03]Shizuka na kawa ga utatte iru\n\
+                [00:08]<00:08.00>青い<00:08.40>空の<00:08.70>下で<00:09.20>歩こう<00:11.00>\n\
+                [00:08]Aoi sora no shita de arukō\n\
+                [00:12]窓を開けて風を待つ\n[00:12]Mado o akete kaze o matsu\n\
+                [00:14]星がゆっくり帰ってくる\n[00:14]Hoshi ga yukkuri kaette kuru\n\
+                [00:15]また明日ここで会おう\n[00:15]Mata ashita koko de aō";
+            state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+            return;
+        }
         "upnext" => {
             state.player.queue_scene();
             return;
