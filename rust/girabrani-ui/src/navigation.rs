@@ -863,6 +863,15 @@ impl DockLayout {
         self.layout.style == Style::Liquid && self.blur > 0. && !self.layout.metal
     }
 
+    /// Dark glass turns pale over bright covers, so labels softer than white need more light.
+    pub fn ink(self, color: Color) -> Color {
+        if self.layout.dark && self.liquid_glass() {
+            color.mix(Color::WHITE, 0.55)
+        } else {
+            color
+        }
+    }
+
     pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
         // The glass needs something to bend, so the page runs under it at full strength and
         // fades only below the tabs.
@@ -919,6 +928,7 @@ impl DockLayout {
                 .w_full()
                 .h_full()
                 .radius(radius)
+                .continuous_corners()
                 .fill(tint.alpha(opacity))
                 .paint_order(-1)
                 .inert(),
@@ -1070,7 +1080,7 @@ impl DockLayout {
         {
             let highlighted = index == preview;
             let tint = if highlighted {
-                layout.accent
+                self.ink(layout.accent)
             } else {
                 layout.primary
             };
@@ -1154,7 +1164,7 @@ impl DockLayout {
     fn search_button(self, strings: &Strings, selected: bool, highlighted: bool) -> El {
         let size = self.tab_height;
         let tint = if highlighted {
-            self.layout.accent
+            self.ink(self.layout.accent)
         } else {
             self.layout.primary
         };
@@ -1213,7 +1223,7 @@ impl DockLayout {
                 .border_gradient(1.0, Color::WHITE.alpha(0.85), layout.primary.alpha(0.18))
                 .shadow(3.0, 8.0, Color::BLACK.alpha(0.15))
         } else if self.liquid_glass() {
-            lens.fill(layout.primary.alpha(if layout.dark { 0.13 } else { 0.07 }))
+            lens.fill(layout.primary.alpha(if layout.dark { 0.10 } else { 0.07 }))
         } else {
             lens.fill(fill)
         };

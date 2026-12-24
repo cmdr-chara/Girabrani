@@ -20,7 +20,6 @@ shutil.copy(root / "LICENSE", assets / "Rune.txt")
 shutil.copy(root / "THIRD_PARTY_NOTICES.md", assets)
 shutil.copy(root / "crates/rune-a11y/THIRD_PARTY_NOTICES.md", assets / "Rune-a11y.md")
 shutil.copy(rune / "assets/Inter-LICENSE.txt", assets)
-shutil.copy("girabrani-ui/LiquidRune-LICENSE.txt", assets)
 
 # Keep the Android app's upstream texts together, including the notices for
 # AndroidX Media3, Kotlin and Guava shared with this smaller benchmark build.
@@ -30,8 +29,6 @@ else:
     shutil.copy("../licenses/paper-shaders-LICENSE.txt", assets)
 
 with (assets / "dependencies.txt").open("w", encoding="utf-8") as notices:
-    print("Liquid Rune contributors, MIT. Adapted glass shader and optics for Girabrani.", file=notices)
-    print("https://github.com/theatlasteam/liquidrune/tree/95878114fd456a53d727f09cd45b8d2efcfcadc6", file=notices)
     print("Paper Shaders by Paper Design, Apache-2.0. Adapted to WGSL for Girabrani Liquid Metal.", file=notices)
     print("https://github.com/paper-design/shaders/tree/1923e9f536ea079e2a95d23291cbfacfd69d37f6", file=notices)
     for package in packages:

@@ -19,6 +19,7 @@ mod library;
 mod look;
 mod lyrics;
 mod navigation;
+mod optics;
 mod pages;
 mod player;
 mod search;

@@ -1,7 +1,5 @@
 //! Draws Girabrani's glass (`glass.wgsl`) into Rune's effect slots.
-//! The slot renderer started from Liquid Rune's single-surface pass:
-//! https://github.com/theatlasteam/liquidrune/tree/95878114fd456a53d727f09cd45b8d2efcfcadc6
-//! MIT, see ../LiquidRune-LICENSE.txt.
+use crate::optics::{Material, Table};
 use rune::compose::{CacheTrim, DeviceKey, EffectCompositor, PaintFrame};
 use rune::gpu;
 use rune::render::{CLIP_WGSL, EffectPhase, EffectSite};
@@ -11,9 +9,7 @@ pub(super) const SURFACE: u32 = 2;
 const SEEK: u32 = 3;
 
 /// Room around a surface for its shadow and for the light it picks up.
-const BLEED: f32 = 24.;
-/// How far the middle of the glass scatters light, in points.
-const SCATTER: f32 = 9.;
+const BLEED: f32 = 48.;
 
 pub(super) fn overlay(element: rune::El) -> rune::El {
     element
@@ -55,16 +51,17 @@ pub(super) fn thumb(element: rune::El) -> rune::El {
 
 // One uniform per simultaneous lens. Several surfaces share the SURFACE mark,
 // so a buffer keyed by mark would make earlier draws use the last rectangle.
-type Uniform = [[f32; 4]; 8];
-type ScatterUniform = [[f32; 4]; 2];
+type Uniform = [[f32; 4]; 11];
+type ScatterUniform = [[f32; 4]; 3];
 
 const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 
-/// The small blurred copy of the page behind one surface.
+/// Small blurred copies of the page behind one surface: a close frost, then the light from afar.
+/// Each keeps a second texture for the first half of its blur.
 struct Scattered {
-    size: [u32; 2],
-    views: [gpu::TextureView; 2],
-    uniforms: [gpu::Buffer; 3],
+    sizes: [[u32; 2]; 2],
+    views: [[gpu::TextureView; 2]; 2],
+    uniforms: [gpu::Buffer; 5],
 }
 
 struct Renderer {
@@ -75,6 +72,7 @@ struct Renderer {
     shrink: gpu::RenderPipeline,
     blur: gpu::RenderPipeline,
     sampler: gpu::Sampler,
+    tables: [gpu::Buffer; 3],
     uniforms: Vec<gpu::Buffer>,
     scattered: Vec<Scattered>,
 }
@@ -175,6 +173,29 @@ fn region(site: &EffectSite<'_>) -> [f32; 4] {
     ]
 }
 
+fn write<const N: usize>(queue: &gpu::Queue, buffer: &gpu::Buffer, data: &[[f32; 4]; N]) {
+    let bytes = data.map(|v| v.map(f32::to_ne_bytes));
+    queue.write_buffer(buffer, 0, bytes.as_flattened().as_flattened());
+}
+
+fn material(site: &EffectSite<'_>) -> Material {
+    match site.mark {
+        SURFACE => Material::of(site.data[0]),
+        _ => Material::Clear,
+    }
+}
+
+/// The shorter side of a surface, in points.
+fn side(site: &EffectSite<'_>) -> f32 {
+    let [_, _, w, h] = site.instance.rect;
+    w.min(h) / site.scale
+}
+
+/// How many pixels share a texel of a copy blurred this wide.
+fn shrunk(sigma: f32) -> f32 {
+    (sigma / 2.2).max(1.).log2().floor().exp2()
+}
+
 fn bleed(site: &EffectSite<'_>) -> f32 {
     match site.mark {
         SURFACE => BLEED,
@@ -184,7 +205,7 @@ fn bleed(site: &EffectSite<'_>) -> f32 {
 }
 
 impl Renderer {
-    fn new(device: &gpu::Device, format: gpu::TextureFormat) -> Self {
+    fn new(device: &gpu::Device, queue: &gpu::Queue, format: gpu::TextureFormat) -> Self {
         gpu::register_wgsl_compiler();
         let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("Girabrani glass"),
@@ -203,6 +224,8 @@ impl Renderer {
                 entry(1, TEXTURE),
                 entry(2, TEXTURE),
                 entry(3, SAMPLER),
+                entry(4, TEXTURE),
+                entry(5, UNIFORM),
             ],
         });
         let scatter_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
@@ -223,6 +246,11 @@ impl Renderer {
             pipelines: Vec::new(),
             scatter_layout,
             sampler,
+            tables: Material::ALL.map(|material| {
+                let buffer = uniform_buffer(device, size_of::<Table>());
+                write(queue, &buffer, &material.table());
+                buffer
+            }),
             uniforms: Vec::new(),
             scattered: Vec::new(),
         };
@@ -255,53 +283,60 @@ impl Renderer {
         self.prepare_format(device, site.format);
         let [left, top, right, bottom] = region(site);
         let extent = [(right - left).max(1.), (bottom - top).max(1.)];
-        // The blur is wide, so a smaller copy loses nothing and costs far less.
-        let factor = if site.scale >= 1.75 { 4. } else { 2. };
-        let size = extent.map(|v| (v / factor).ceil().max(1.) as u32);
+        let material = material(site);
+        let measures = material.measures(side(site));
+        let blur = if site.mark == SURFACE {
+            site.data[3]
+        } else {
+            1.
+        };
+        let [close, far] = [measures.close, measures.far].map(|v| v * blur * site.scale);
+        // The far light is blurred from the frost, which already carries part of its width.
+        let rest = (far * far - close * close).max(0.).sqrt();
+        // The blurs are wide, so smaller copies lose nothing and cost far less.
+        let factors = [close, rest].map(shrunk);
+        let sizes = factors.map(|factor| extent.map(|v| (v / factor).ceil().max(1.) as u32));
         if self.scattered.len() == index {
-            self.scattered.push(Scattered::new(device, size));
-        } else if self.scattered[index].size != size {
-            self.scattered[index] = Scattered::new(device, size);
+            self.scattered.push(Scattered::new(device, sizes));
+        } else if self.scattered[index].sizes != sizes {
+            self.scattered[index] = Scattered::new(device, sizes);
         }
         let target = &self.scattered[index];
-        let scatter = if site.mark == SURFACE {
-            SCATTER * site.data[3]
-        } else {
-            2.
-        };
-        let sigma = scatter * site.scale / factor;
+        // Shrinking and reading back between texels each soften the copy a little already.
+        let sigma = |sigma: f32, factor: f32| ((sigma / factor).powi(2) - 0.25).max(0.01).sqrt();
+        let [frost, light] = [sigma(close, factors[0]), sigma(rest, factors[1])];
         let source = [left, top, extent[0], extent[1]];
-        let passes: [(
-            &gpu::RenderPipeline,
-            &gpu::TextureView,
-            usize,
-            ScatterUniform,
-        ); 3] = [
+        let texel = |size: [u32; 2]| size.map(|v| 1. / v as f32);
+        let ([w, h], [far_w, far_h]) = (texel(sizes[0]), texel(sizes[1]));
+        let ground = f32::from(u8::from(site.data[0] > 0.));
+        let mode = [f32::from(site.srgb_blend), 0., 0., 0.];
+        let [frosted, lit] = &target.views;
+        let step = factors[0] * 0.25;
+        type Pass<'a> = (
+            &'a gpu::RenderPipeline,
+            &'a gpu::TextureView,
+            &'a gpu::TextureView,
+            [f32; 4],
+        );
+        let passes: [Pass<'_>; 5] = [
             (
                 &self.shrink,
                 backdrop,
-                0,
-                [
-                    source,
-                    [factor * 0.25, factor * 0.25, 0., f32::from(site.srgb_blend)],
-                ],
+                &frosted[0],
+                [step, step, 0., ground],
             ),
-            (
-                &self.blur,
-                &target.views[0],
-                1,
-                [source, [1. / size[0] as f32, 0., sigma, 2.]],
-            ),
-            (
-                &self.blur,
-                &target.views[1],
-                0,
-                [source, [0., 1. / size[1] as f32, sigma, 2.]],
-            ),
+            (&self.blur, &frosted[0], &frosted[1], [w, 0., frost, 0.]),
+            (&self.blur, &frosted[1], &frosted[0], [0., h, frost, 0.]),
+            (&self.blur, &frosted[0], &lit[1], [far_w, 0., light, 0.]),
+            (&self.blur, &lit[1], &lit[0], [0., far_h, light, 0.]),
         ];
-        for ((pipeline, input, output, data), buffer) in passes.into_iter().zip(&target.uniforms) {
-            let bytes = data.map(|v| v.map(f32::to_ne_bytes));
-            queue.write_buffer(buffer, 0, bytes.as_flattened().as_flattened());
+        // Clear glass never looks at the far light.
+        let count = if material == Material::Clear { 3 } else { 5 };
+        for ((pipeline, input, output, step), buffer) in
+            passes.into_iter().zip(&target.uniforms).take(count)
+        {
+            let data: ScatterUniform = [source, step, mode];
+            write(queue, buffer, &data);
             let group = device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("glass scatter"),
                 layout: &self.scatter_layout,
@@ -323,7 +358,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("glass scatter"),
                 color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view: &target.views[output],
+                    view: output,
                     depth_slice: None,
                     resolve_target: None,
                     ops: gpu::Operations {
@@ -361,19 +396,29 @@ impl Renderer {
                 .push(uniform_buffer(device, size_of::<Uniform>()));
         }
         let buffer = &self.uniforms[index];
-        let [_, _, w, h] = site.instance.rect;
-        let half = w.min(h) / 2.;
-        let points = |v: f32| v * site.scale;
-        // Corner radius, width of the bent rim and how far it reaches, in device pixels.
-        let (radius, band, bend) = match site.mark {
-            SURFACE => {
-                let radius = half.min(points(site.data[1]));
-                let band = (radius * 0.56).clamp(points(5.), points(20.));
-                (radius, band, band * 1.3)
-            }
-            DOCK => (half, points(12.), points(8.)),
-            _ => (half, half * 0.9, half * 0.8),
+        let material = material(site);
+        let side = side(site);
+        let half = side / 2.;
+        let mut measures = material.measures(side);
+        if site.mark == DOCK {
+            // A full bend would hide the symbols the lens passes over.
+            measures.push *= 0.3;
+        }
+        let radius = match site.mark {
+            SURFACE => half.min(site.data[1]),
+            _ => half,
         };
+        // Corners turn wide where they have the room. Pills and circles have none.
+        let room = ((half / radius.max(1.) - 1.) / 0.528665).clamp(0., 1.);
+        let [_, _, w, h] = site.instance.rect;
+        let pill = if (w - h).abs() < 0.5 { 0. } else { 1. - room };
+        let wide = if material == Material::Clear {
+            1.528665
+        } else {
+            2.5
+        };
+        let points = |v: f32| v * site.scale;
+        let [softness, shadow] = measures.shadow;
         let data: Uniform = [
             site.instance.rect,
             site.instance.clip,
@@ -385,7 +430,16 @@ impl Renderer {
                 f32::from(site.srgb_blend),
             ],
             region(site),
-            [radius, band, bend, points(bleed(site))],
+            [
+                points(if radius < half - 0.01 {
+                    -radius
+                } else {
+                    radius
+                }),
+                points((radius * wide).min(half)),
+                points(bleed(site)),
+                side,
+            ],
             [
                 site.fade_stops[0],
                 site.fade_stops[1],
@@ -393,9 +447,11 @@ impl Renderer {
                 site.opacity,
             ],
             [site.origin[0], site.origin[1], site.data[2], 0.],
+            [measures.push, measures.reach, room, pill],
+            [measures.share, 0., measures.shade, measures.sharp],
+            [softness, shadow, measures.outline, measures.deepen],
         ];
-        let bytes = data.map(|v| v.map(f32::to_ne_bytes));
-        queue.write_buffer(buffer, 0, bytes.as_flattened().as_flattened());
+        write(queue, buffer, &data);
         let group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("Girabrani glass backdrop"),
             layout: &self.layout,
@@ -410,11 +466,19 @@ impl Renderer {
                 },
                 gpu::BindGroupEntry {
                     binding: 2,
-                    resource: gpu::BindingResource::TextureView(&scattered.views[0]),
+                    resource: gpu::BindingResource::TextureView(&scattered.views[0][0]),
                 },
                 gpu::BindGroupEntry {
                     binding: 3,
                     resource: gpu::BindingResource::Sampler(&self.sampler),
+                },
+                gpu::BindGroupEntry {
+                    binding: 4,
+                    resource: gpu::BindingResource::TextureView(&scattered.views[1][0]),
+                },
+                gpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.tables[material as usize].as_entire_binding(),
                 },
             ],
         });
@@ -425,8 +489,8 @@ impl Renderer {
 }
 
 impl Scattered {
-    fn new(device: &gpu::Device, size: [u32; 2]) -> Self {
-        let view = |_| {
+    fn new(device: &gpu::Device, sizes: [[u32; 2]; 2]) -> Self {
+        let view = |size: [u32; 2]| {
             device
                 .create_texture(&gpu::TextureDescriptor {
                     label: Some("scattered glass backdrop"),
@@ -446,9 +510,9 @@ impl Scattered {
                 .create_view(&Default::default())
         };
         Self {
-            size,
-            views: [0, 1].map(view),
-            uniforms: [0; 3].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),
+            sizes,
+            views: sizes.map(|size| [view(size), view(size)]),
+            uniforms: [0; 5].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),
         }
     }
 }
@@ -476,10 +540,11 @@ impl EffectCompositor for Glass {
             self.key = Some(key);
             self.renderer = None;
             if frame.adapter().is_some()
-                && device.limits().max_uniform_buffer_binding_size >= size_of::<Uniform>() as u64
+                && device.limits().max_uniform_buffer_binding_size >= size_of::<Table>() as u64
             {
-                let (renderer, errors) =
-                    gpu::health::with_error_scopes(device, || Renderer::new(device, frame.format));
+                let (renderer, errors) = gpu::health::with_error_scopes(device, || {
+                    Renderer::new(device, frame.queue, frame.format)
+                });
                 if let Some(error) = errors.validation.or(errors.internal).or(errors.memory) {
                     eprintln!("Girabrani glass unavailable: {error}");
                 } else {
