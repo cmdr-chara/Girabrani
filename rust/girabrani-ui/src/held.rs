@@ -457,9 +457,10 @@ fn enters(layer: El, reduced: bool, effect: Transition) -> El {
     if reduced {
         return layer.mount_whole().transition(Transition::none());
     }
-    layer
-        .transition(effect)
-        .transition_motion(Spring::new(0.32, 0.18), Curve::tween(0.16, Easing::EASE_IN))
+    layer.transition(effect).transition_motion(
+        Spring::new(0.32, 0.18),
+        Curve::tween(0.14, Easing::EASE_OUT),
+    )
 }
 
 /// Draws the menu over the whole app.
@@ -588,9 +589,8 @@ pub(super) fn layer(
 }
 
 fn place(menu: El, [x, y]: [f32; 2], origin: [f32; 2], reduced: bool) -> El {
-    let grow = Transition::scale_anchor(0.55, rune::Vec2::new(origin[0], origin[1]))
-        .combined(Transition::opacity())
-        .allow_small_scale();
+    let grow = Transition::scale_anchor(0.88, rune::Vec2::new(origin[0], origin[1]))
+        .combined(Transition::opacity());
     enters(el(), reduced, grow)
         .key("held-menu")
         .absolute(x, y)

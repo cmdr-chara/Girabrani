@@ -1,9 +1,9 @@
 use super::navigation::DockLayout;
-use super::{Layout, State, player, strings::Strings};
+use super::{Layout, State, look, player, strings::Strings};
 use girabrani_core::Step;
 use girabrani_platform::{Status, queue_target};
 use girabrani_themes::MiniPlay;
-use rune::{Color, El, Icon, col, el, icon, row};
+use rune::{Color, El, Icon, col, el, row};
 use std::collections::HashSet;
 
 const PREVIOUS: Icon = Icon {
@@ -461,14 +461,14 @@ fn mini_play(s: &State, layout: Layout, symbol: &'static Icon) -> El {
     use std::f32::consts::{FRAC_PI_2, TAU};
     let tokens = layout.tokens();
     match tokens.dock.play {
-        MiniPlay::Plain => icon(symbol, 25.0).color(layout.primary),
+        MiniPlay::Plain => look::swapped(symbol, 25.0).color(layout.primary),
         MiniPlay::Rounded => el()
             .size(46.0, 46.0)
             .radius(16.0)
             .continuous_corners()
             .fill(layout.primary.alpha(0.08))
             .center()
-            .child(icon(symbol, 26.0).color(layout.primary)),
+            .child(look::swapped(symbol, 26.0).color(layout.primary)),
         MiniPlay::Ring => {
             let track = rune::Path::arc([24.0, 24.0], 21.5, -FRAC_PI_2, TAU - FRAC_PI_2);
             let mut ring = rune::Shape::new().stroke_path(
@@ -487,7 +487,7 @@ fn mini_play(s: &State, layout: Layout, symbol: &'static Icon) -> El {
                     .radius(18.0)
                     .fill(layout.accent)
                     .center()
-                    .child(icon(symbol, 20.0).color(Color::srgb(tokens.background))),
+                    .child(look::swapped(symbol, 20.0).color(Color::srgb(tokens.background))),
             )
         }
     }
@@ -603,7 +603,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 24.
             };
-            icon(symbol, size).color(if primary && plain {
+            look::swapped(symbol, size).color(if primary && plain {
                 Color::BLACK
             } else if filled || (primary && full.immersive && !layout.metal) {
                 layout.background
@@ -617,11 +617,11 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                     .center()
                     .fill(layout.primary)
                     .child(
-                        icon(if playing { &PLAYER_PAUSE } else { &PLAYER_PLAY }, 25.)
+                        look::swapped(if playing { &PLAYER_PAUSE } else { &PLAYER_PLAY }, 25.)
                             .color(layout.background),
                     )
             } else {
-                icon(
+                look::swapped(
                     if step == Some(Step::Previous) {
                         &SKIP_BACK
                     } else {
@@ -639,11 +639,11 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 &PLAYER_PLAY
             };
-            icon(symbol, 24.).color(layout.primary)
+            look::swapped(symbol, 24.).color(layout.primary)
         } else if primary {
             mini_play(s, layout, symbol)
         } else {
-            icon(symbol, 24.0).color(layout.primary)
+            look::swapped(symbol, 24.0).color(layout.primary)
         };
         if transport == Transport::Desktop {
             control = control.hover_fill(layout.primary.alpha(0.09));
@@ -661,6 +661,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 0.91
             })
             .press_scale_snap_reduced_motion(true)
+            .mount_whole()
             .on_press(move |s: &mut State| {
                 if let Some(step) = step {
                     s.press_skip(step);
@@ -712,7 +713,7 @@ fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
 fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
     let layout = dock.layout;
     let track = &s.catalog.tracks()[s.selected];
-    let meta = col()
+    let meta = look::arriving(col(), "mini-song", s.selected)
         .grow(1.0)
         .min_w(0.0)
         .gap(1.0)

@@ -199,7 +199,7 @@ impl Stage {
                 .absolute(self.title.0, self.top)
                 .size(self.title.1, 48.)
                 .child(
-                    col()
+                    crate::look::arriving(col(), "stage-song", s.selected)
                         .w(0.)
                         .grow(1.)
                         .child(

@@ -327,7 +327,7 @@ pub(super) fn foreground(element: El, header: bool) -> El {
     };
     element.transition(motion).transition_motion(
         rune::Curve::tween(0.23, rune::Easing::EASE_OUT),
-        rune::Curve::tween(0.15, rune::Easing::EASE_IN),
+        rune::Curve::tween(0.15, rune::Easing::EASE_OUT),
     )
 }
 

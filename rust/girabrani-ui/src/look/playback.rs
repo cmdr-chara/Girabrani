@@ -26,7 +26,9 @@ impl Layout {
             (Style::Liquid, true) => (button.fill(self.accent), self.background),
             (_, true) => (button.fill(self.accent.alpha(0.14)), self.accent),
         };
-        button.child(icon(symbol, 24.).color(ink))
+        button
+            .mount_whole()
+            .child(super::swapped(symbol, 24.).color(ink))
     }
 
     pub fn collapse_face(self, button: El, down: &'static Icon, hero: bool) -> El {
@@ -70,7 +72,7 @@ impl Layout {
                 .transition(rune::Transition::opacity())
                 .transition_motion(
                     rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
-                    rune::Curve::tween(0.14, rune::Easing::EASE_IN),
+                    rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
                 )
                 .inert(),
         )
@@ -240,7 +242,7 @@ impl Layout {
                 .transition(rune::Transition::opacity())
                 .transition_motion(
                     rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
-                    rune::Curve::tween(0.14, rune::Easing::EASE_IN),
+                    rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
                 )
                 .inert(),
         )
