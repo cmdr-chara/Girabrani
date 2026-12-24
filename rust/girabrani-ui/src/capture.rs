@@ -513,8 +513,10 @@ pub(super) fn preview(state: &mut State, route: &str) {
                 "lyrics-cinema" => crate::settings::LyricView::Cinema,
                 _ => crate::settings::LyricView::Cover,
             };
-            let cues = "[00:00]朝の光が街を包む\n[00:00]Asa no hikari ga machi o tsutsumu\n\
-                [00:03]静かな川が歌っている\n[00:03]Shizuka na kawa ga utatte iru\n\
+            let cues = "[00:00]夜が明ける前に\n[00:00]Yoru ga akeru mae ni\n\
+                [00:01]窓の灯りが消えて\n[00:01]Mado no akari ga kiete\n\
+                [00:02]朝の光が街を包む\n[00:02]Asa no hikari ga machi o tsutsumu\n\
+                [00:05]静かな川が歌っている\n[00:05]Shizuka na kawa ga utatte iru\n\
                 [00:08]<00:08.00>青い<00:08.40>空の<00:08.70>下で<00:09.20>歩こう<00:11.00>\n\
                 [00:08]Aoi sora no shita de arukō\n\
                 [00:12]窓を開けて風を待つ\n[00:12]Mado o akete kaze o matsu\n\

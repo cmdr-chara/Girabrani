@@ -1282,7 +1282,11 @@ pub(super) fn sheet(
     };
     let available = width - 56. - gap;
     let pane = if split_panel {
-        (available * 0.43).min(if listening { 480. } else { 380. })
+        // As wide as the cover can be, so the artwork, title and controls share both edges.
+        let cover = height - 284. - 76. * layout.scale;
+        (available * 0.43)
+            .min(if listening { 480. } else { 380. })
+            .min(cover.max(320. * layout.scale))
     } else if wide {
         ((width - 96.0) / 2.0).min(490.0)
     } else {
@@ -1562,6 +1566,14 @@ pub(super) fn sheet(
             .offset_motion(rune::Spring::NONE)
             .child(col().min_h(height).center().child(visual))
             .child(col().min_h(height).center().child(details))
+    } else if split_panel {
+        // One block with fixed gaps, whatever the window's height.
+        col()
+            .w(pane)
+            .self_center()
+            .gap(24.)
+            .child(row().w_full().child(visual))
+            .child(col().w(pane).child(info).child(playback))
     } else {
         col()
             .w(pane)
@@ -1572,13 +1584,18 @@ pub(super) fn sheet(
             .child(col().w(pane).child(info).child(playback))
     };
     let body = if split_panel {
-        let panel_width = (available - pane).min(if listening { 760. } else { 540. });
+        let limit = if listening {
+            (pane * 1.75).min(760.)
+        } else {
+            540.
+        };
+        let panel_width = (available - pane).min(limit);
         let panel = media(
             s,
             layout,
             strings,
             panel_width,
-            height.clamp(200.0, 720.0),
+            height.clamp(200.0, if listening { 960. } else { 720. }),
             s.lyric_effects(cx),
         );
         row().w_full().center().gap(gap).child(main).child(panel)
@@ -1640,6 +1657,7 @@ pub(super) fn sheet(
         );
     } else if effects {
         if split_panel {
+            background = layout.player_backdrop(background, s.cover_id(s.selected));
             background = layout.listening_background(background, palette, width, panel_height);
         } else if !immersive {
             background = layout.player_backdrop(background, s.cover_id(s.selected));
