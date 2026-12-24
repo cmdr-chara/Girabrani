@@ -104,7 +104,7 @@ object AudioHost : Player.Listener {
     }
     private var localCatalog = false
     external fun localTrack(index: Int): Array<String>?
-    external fun artwork(index: Int, local: Boolean): ByteArray?
+    external fun artwork(index: Int, local: Boolean, chosen: Boolean): ByteArray?
     @Volatile private var appContext: Context? = null
     private var pending: Command? = null
     private var checkpoint: Command? = null
@@ -118,6 +118,17 @@ object AudioHost : Player.Listener {
     fun tempo(percent: Int) = PlaybackOptions.tempo(percent)
     fun sleepTimer(seconds: Int) = PlaybackOptions.sleepTimer(seconds)
     fun pauseAfter(index: Int) = PlaybackOptions.pauseAfter(index)
+
+    fun lockScreen(on: Boolean, ask: Boolean): Boolean {
+        val app = appContext ?: return false
+        LockScreen.enable(app, on)
+        if (!on || !ask || Settings.canDrawOverlays(app)) return true
+        return main.post {
+            val page = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${app.packageName}"))
+            runCatching { app.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onFailure { Log.w("Girabrani", "No overlay permission page", it) }
+        }
+    }
 
     fun refreshArtwork() = main.post { PlaybackOptions.refreshArtwork() }
 

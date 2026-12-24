@@ -89,9 +89,11 @@ impl super::State {
         // independent of the UI thread and of subsequent catalog growth.
         let count = girabrani_library::track_count();
         let sleeves: Vec<_> = (0..count).map(|i| self.cover_id(i)).collect();
-        girabrani_platform::session_artwork(Arc::new(move |index| {
+        girabrani_platform::session_artwork(Arc::new(move |index, chosen| {
             let id = *sleeves.get(index)?;
-            let image = if id >= count {
+            let image = if chosen {
+                &overrides::slot(id.checked_sub(count)?).full
+            } else if id >= count {
                 &overrides::slot(id - count).thumb
             } else {
                 sleeve(id)

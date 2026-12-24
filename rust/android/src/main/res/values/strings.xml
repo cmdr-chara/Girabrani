@@ -1,0 +1,8 @@
+<resources>
+    <string name="lock_previous">Previous</string>
+    <string name="lock_play">Play</string>
+    <string name="lock_pause">Pause</string>
+    <string name="lock_next">Next</string>
+    <string name="lock_seek">Playback position</string>
+    <string name="lock_unlock">Unlock</string>
+</resources>

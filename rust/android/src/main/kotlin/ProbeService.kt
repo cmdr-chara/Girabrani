@@ -1,6 +1,8 @@
 package dev.cmdrchara.girabrani
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -70,7 +72,9 @@ internal object PlaybackOptions : Player.Listener {
     @Volatile var trackIndex = 0
         private set
     private val main = Handler(Looper.getMainLooper())
-    private var player: ExoPlayer? = null
+    /** Used on the main thread only. */
+    var player: ExoPlayer? = null
+        private set
     private var stopAt = -1
     private var speed = 1f
     private var repeatMode = Player.REPEAT_MODE_OFF
@@ -138,7 +142,7 @@ internal object PlaybackOptions : Player.Listener {
         val item = active.currentMediaItem ?: return
         val index = item.trackIndex() ?: return
         covers.execute {
-            val data = AudioHost.artwork(index, item.mediaId.startsWith(LOCAL_PREFIX)) ?: return@execute
+            val data = AudioHost.artwork(index, item.mediaId.startsWith(LOCAL_PREFIX), false) ?: return@execute
             main.post {
                 if (revision != artworkRevision || active.currentMediaItemIndex != slot) return@post
                 val current = active.currentMediaItem ?: return@post
@@ -192,6 +196,7 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
     }
 
     private lateinit var session: MediaSession
+    private val lockScreen = LockScreen()
 
     override fun onCreate() {
         super.onCreate()
@@ -213,6 +218,7 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
             .build()
         player.addAnalyticsListener(this)
         PlaybackOptions.bind(player)
+        registerReceiver(lockScreen, IntentFilter(Intent.ACTION_SCREEN_OFF))
         // The controller sends stable catalog IDs. Only the service resolves playable URIs.
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
             override fun onAddMediaItems(
@@ -242,6 +248,7 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(lockScreen)
         PlaybackOptions.bind(null)
         session.player.release()
         session.release()

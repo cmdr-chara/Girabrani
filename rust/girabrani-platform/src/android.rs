@@ -86,7 +86,8 @@ pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_localTrack(
 
 // Hold the process singleton, never an Activity. It posts commands to Media3's looper.
 static HOST: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
-type Artwork = Arc<dyn Fn(usize) -> Option<Vec<u8>> + Send + Sync>;
+/// Reads a song's thumbnail, or only the full picture chosen for it in the app.
+type Artwork = Arc<dyn Fn(usize, bool) -> Option<Vec<u8>> + Send + Sync>;
 static ARTWORK: Mutex<Option<Artwork>> = Mutex::new(None);
 
 pub fn session_artwork(provider: Artwork) {
@@ -101,15 +102,26 @@ pub extern "system" fn Java_dev_cmdrchara_girabrani_AudioHost_artwork(
     _host: JObject,
     index: jint,
     local: jboolean,
+    chosen: jboolean,
 ) -> jni::sys::jbyteArray {
     if index < 0 || (local != 0) != (girabrani_library::local_count() > 0) {
         return std::ptr::null_mut();
     }
     let provider = ARTWORK.lock().unwrap_or_else(|e| e.into_inner()).clone();
     provider
-        .and_then(|read| read(index as usize))
+        .and_then(|read| read(index as usize, chosen != 0))
         .and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
         .map_or(std::ptr::null_mut(), |bytes| bytes.into_raw())
+}
+
+/// Shows the player over the lock screen. With `ask`, opens the system page that
+/// allows it when that permission is still missing.
+pub fn lock_screen(on: bool, ask: bool) -> bool {
+    call_host(
+        "lockScreen",
+        "(ZZ)Z",
+        &[JValue::Bool(on.into()), JValue::Bool(ask.into())],
+    )
 }
 
 pub fn show_output_switcher() -> bool {
