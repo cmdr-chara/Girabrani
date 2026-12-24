@@ -18,6 +18,8 @@ pub struct Word {
 pub struct Line {
     pub start_ms: Option<i64>,
     pub text: Arc<str>,
+    /// Lines that share this one's time, such as a translation or a pronunciation.
+    pub note: Option<Arc<str>>,
     pub words: Vec<Word>,
 }
 
@@ -61,6 +63,7 @@ pub fn by_bar(verse: &[&str], duration_ms: u32) -> Vec<Line> {
             Line {
                 start_ms: Some(start),
                 text: text.into(),
+                note: None,
                 words,
             }
         })

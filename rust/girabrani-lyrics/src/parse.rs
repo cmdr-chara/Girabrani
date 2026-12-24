@@ -71,6 +71,7 @@ pub fn read_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
                 plain.push(Line {
                     start_ms: None,
                     text: content.into(),
+                    note: None,
                     words: Vec::new(),
                 });
             }
@@ -96,6 +97,7 @@ pub fn read_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
             timed.push(Line {
                 start_ms: Some(start),
                 text: text.clone(),
+                note: None,
                 words,
             });
         }
@@ -117,7 +119,7 @@ pub fn read_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
         }
     }
     timed.sort_by_key(|line| line.start_ms);
-    // Equal timestamps can represent translations. Only a later group ends this cue.
+    // Only a later time ends a cue. Lines that share one are joined below.
     let mut group = None;
     let mut next = None;
     for line in timed.iter_mut().rev() {
@@ -134,6 +136,20 @@ pub fn read_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
             line.words.clear();
         }
     }
+    timed.dedup_by(|extra, line| {
+        if extra.start_ms != line.start_ms {
+            return false;
+        }
+        if line.text.is_empty() {
+            std::mem::swap(line, extra);
+        } else if !extra.text.is_empty() && extra.text != line.text {
+            line.note = Some(match &line.note {
+                Some(note) => format!("{note}\n{}", extra.text).into(),
+                None => extra.text.clone(),
+            });
+        }
+        true
+    });
     Some((source, timed))
 }
 

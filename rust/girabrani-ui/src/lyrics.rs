@@ -1,4 +1,9 @@
-use super::{Layout, State, player::time, strings::Strings};
+use super::{
+    Layout, State,
+    player::time,
+    settings::{LYRIC_VIEWS, LyricView},
+    strings::Strings,
+};
 use girabrani_lyrics::Line;
 use rune::{
     El, FileDialogOptions, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
@@ -13,6 +18,12 @@ const RESTORE: Icon = Icon {
     name: "song-restore-lyrics",
     view: 24.0,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/>"#,
+};
+
+const VIEW: Icon = Icon {
+    name: "song-lyrics-view",
+    view: 24.0,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8 6h8M4 12h16M8 18h8"/>"#,
 };
 
 #[derive(Default)]
@@ -222,7 +233,14 @@ pub(super) fn actions(s: &State, layout: Layout, strings: &Strings) -> El {
     let open = button("open-lyrics", title, &OPEN)
         .disabled(track.loading)
         .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title));
-    let mut actions = row().gap(6.0).child(open);
+    let view = s.settings.lyric_view as usize;
+    let next = LYRIC_VIEWS[(view + 1) % LYRIC_VIEWS.len()];
+    let name = format!("{}, {}", strings.lyric_view, strings.lyric_views[view]);
+    let arrange = button("lyric-view", &name, &VIEW).on_press(move |s: &mut State| {
+        s.settings.lyric_view = next;
+        s.save_settings();
+    });
+    let mut actions = row().gap(6.0).child(arrange).child(open);
     if track.imported.is_some() || track.loading {
         actions = actions.child(
             button("restore-lyrics", strings.restore_lyrics, &RESTORE).on_press(|s: &mut State| {
@@ -249,9 +267,7 @@ fn sung_end(line: &Line, position: u32) -> Option<usize> {
 // A final enhanced-LRC word can have a start cue but no closing timestamp.
 pub(super) fn lighting_word(line: &Line, position: u32) -> Option<(usize, f32)> {
     let word = line.word_at(position)?;
-    let duration = word
-        .end_ms
-        .map_or(240, |end| (end - word.start_ms).min(700));
+    let duration = word.end_ms.map_or(240, |end| end - word.start_ms);
     let elapsed = i64::from(position) - word.start_ms;
     (elapsed < duration).then(|| (word.bytes.start, elapsed as f32 / duration as f32))
 }
@@ -369,6 +385,50 @@ pub(super) fn panel(
     if width >= 480. && height >= 520. && verse_layout.scale <= 1. {
         verse_layout.scale *= (width / 510.).clamp(1.18, 1.45);
     }
+    let view = if s.player.open {
+        s.settings.lyric_view
+    } else {
+        LyricView::Cover
+    };
+    verse_layout.center_lyrics |= view != LyricView::Cover;
+    if view == LyricView::Cinema && lines.first().is_some_and(|line| line.start_ms.is_some()) {
+        verse_layout.scale *= if width >= 480. { 1.25 } else { 1.1 };
+        let index = current.unwrap_or(0);
+        let height = height.max(48.);
+        let verse = match countdown.as_deref() {
+            Some(time) => verse_layout.verse(
+                row().key("lyric-countdown").w_full(),
+                (time, None),
+                Some(0),
+                None,
+                None,
+                false,
+            ),
+            None => lyric_row(
+                &lines[index],
+                verse_layout,
+                Some(current.map_or(1, |_| 0)),
+                (!s.settings.line_only).then_some(position),
+                0.,
+                effects,
+            )
+            .key(format!("cinema-{index}")),
+        };
+        let mut enter = rune::Transition::opacity();
+        enter.removal.opacity = 0.;
+        // A verse too long for the window can still be read by scrolling.
+        return col()
+            .size(width, height)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(col().w_full().min_h(height).center().child(
+                verse.transition(enter).transition_motion(
+                    rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
+                    rune::Anim::INSTANT,
+                ),
+            ));
+    }
     let line_height = verse_layout.verse_height(height);
     // Let the first and last cues reach the same focus point as the middle ones.
     let timed = lines.first().is_some_and(|line| line.start_ms.is_some());
@@ -405,7 +465,7 @@ pub(super) fn panel(
                             .min_h(line_height)
                             .w_full()
                             .center_y(),
-                        time,
+                        (time, None),
                         Some(0),
                         None,
                         None,
@@ -522,7 +582,10 @@ fn lyric_row(
         item = item
             .role("button")
             .focusable(true)
-            .label(format!("{}, {}", time(ms / 1000), line.text))
+            .label(match &line.note {
+                Some(note) => format!("{}, {}, {note}", time(ms / 1000), line.text),
+                None => format!("{}, {}", time(ms / 1000), line.text),
+            })
             .a11y_selected(selected)
             .press_fill(layout.accent.alpha(0.14))
             .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -532,7 +595,14 @@ fn lyric_row(
                 s.seek(target);
             });
     }
-    layout.verse(item, &line.text, distance, sung_end, lighting, effects)
+    layout.verse(
+        item,
+        (&line.text, line.note.as_deref()),
+        distance,
+        sung_end,
+        lighting,
+        effects,
+    )
 }
 
 #[cfg(test)]
@@ -571,6 +641,8 @@ mod tests {
         assert_eq!(lighting_word(line, 1200), Some((0, 0.5)));
         assert_eq!(lighting_word(line, 1520), Some(("È ".len(), 0.5)));
         assert_eq!(lighting_word(line, 1640), None);
+        let long = girabrani_lyrics::read(&b"[00:01]<00:01>Held<00:05>"[..]).unwrap();
+        assert_eq!(lighting_word(&long[0], 3000), Some((0, 0.5)));
         assert_eq!(sung_end(line, 1640), Some(line.text.len()));
         assert_eq!(lighting_word(line, 1400), Some(("È ".len(), 0.)));
         assert_eq!(sung_end(line, 1200), Some("È ".len()));

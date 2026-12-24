@@ -46,11 +46,11 @@ fn repeated_cues_offsets_and_stable_order() {
     let lines = parse(
         "\u{feff}[ti:Test]\r[00:01][00:10]<00:01>A [00:02]B<00:03>\r\n[00:01]C\n[offset:-500]",
     );
-    assert_eq!(active(&lines, 1500), Some(1));
-    assert_eq!(&*lines[1].text, "C");
-    assert_eq!(lines[2].start_ms, Some(10500));
-    assert_eq!(lines[2].words[1].start_ms, 11500);
-    assert_eq!(lines[2].words[1].end_ms, Some(12500));
+    assert_eq!(active(&lines, 1500), Some(0));
+    assert_eq!(lines[0].note.as_deref(), Some("C"));
+    assert_eq!(lines[1].start_ms, Some(10500));
+    assert_eq!(lines[1].words[1].start_ms, 11500);
+    assert_eq!(lines[1].words[1].end_ms, Some(12500));
     assert_eq!(parse("[00:00.123]A\n[offset:+250]")[0].start_ms, Some(0));
     assert_eq!(
         parse("[00:00.123]A\n[offset:-9223372036854775808]")[0].start_ms,
@@ -96,4 +96,20 @@ fn demo_words_use_only_their_bar() {
     assert_eq!(lines[0].word_at(850).unwrap().bytes, 3..7);
     assert_eq!(lines[1].word_at(2000).unwrap().bytes, 0..2);
     assert!(lines[1].word_at(4000).is_none());
+}
+
+#[test]
+fn lines_at_the_same_time_become_one_verse_with_notes() {
+    let lines = parse(
+        "[00:01]<00:01>時は<00:02>まくらぎ<00:03>\n[00:01]Toki wa makura gi\n[00:01]Time is a sleeper\n[00:04]風\n[00:04]風\n[00:06]\n[00:06]Kaze",
+    );
+    assert_eq!(lines.len(), 3);
+    assert_eq!(&*lines[0].text, "時はまくらぎ");
+    assert_eq!(lines[0].words.len(), 2);
+    assert_eq!(
+        lines[0].note.as_deref(),
+        Some("Toki wa makura gi\nTime is a sleeper")
+    );
+    assert_eq!(lines[1].note, None);
+    assert_eq!((&*lines[2].text, &lines[2].note), ("Kaze", &None));
 }
