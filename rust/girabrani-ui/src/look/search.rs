@@ -18,6 +18,11 @@ pub(super) fn columns(items: Vec<El>, two: bool) -> El {
     grid
 }
 
+/// Equal tiles, two to a line.
+pub(crate) fn pairs(items: Vec<El>) -> El {
+    columns(items, true)
+}
+
 /// Short groups stay whole. The scroll view mounts only the nearby rows of long ones.
 fn mounted(
     s: &State,

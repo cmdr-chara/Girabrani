@@ -1,5 +1,6 @@
 use super::look::PALETTE;
 use super::{Layout, State, art::PreviewCover, look::Field, navigation, strings::Strings};
+use crate::readings::Status;
 use girabrani_library::Sort;
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, ScrollSpec, TextEdit, Tx, col, el, prefs::Prefs, row};
@@ -47,6 +48,8 @@ pub(super) enum PlayerView {
     Classic,
     Vinyl,
     Fullscreen,
+    /// A record larger than the window, with an arm that seeks.
+    Turntable,
 }
 
 /// How the open player arranges lyrics.
@@ -58,15 +61,47 @@ pub(super) enum LyricView {
     Verses,
     /// One large verse at a time.
     Cinema,
+    /// Verses on the left and the song on the right.
+    Panorama,
+    /// The cover in the middle, with the verse being sung under it.
+    Center,
+    /// Cover, controls and verse on one card.
+    Card,
+    /// The cover fills the window behind the verses.
+    Backdrop,
 }
 
-pub(super) const LYRIC_VIEWS: [LyricView; 3] =
-    [LyricView::Cover, LyricView::Verses, LyricView::Cinema];
+impl LyricView {
+    /// Verses run down the middle, at any window size.
+    pub(super) fn centered(self) -> bool {
+        matches!(self, Self::Verses | Self::Cinema)
+    }
 
-const PLAYER_VIEWS: [PlayerView; 3] = [
+    /// Arrangements that need a wide window. Smaller ones show `Cover` instead.
+    pub(super) fn wide(self) -> bool {
+        !self.centered() && self != Self::Cover
+    }
+}
+
+pub(super) const LYRIC_VIEWS: &[LyricView] = &[
+    LyricView::Cover,
+    LyricView::Verses,
+    LyricView::Cinema,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    LyricView::Panorama,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    LyricView::Center,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    LyricView::Card,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    LyricView::Backdrop,
+];
+
+const PLAYER_VIEWS: [PlayerView; 4] = [
     PlayerView::Classic,
     PlayerView::Vinyl,
     PlayerView::Fullscreen,
+    PlayerView::Turntable,
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -160,6 +195,7 @@ pub(super) struct Settings {
     pub eq_locked: bool,
     pub offset_ms: i32,
     pub line_only: bool,
+    pub hide_romaji: bool,
     pub pause_on_select: bool,
     pub current_first: bool,
     pub track_action: usize,
@@ -187,6 +223,10 @@ impl Settings {
         self.picker = Some(Picker::PlayerView);
         let current = format!("player-view-{}", self.player_view as usize);
         tx.scroll_into_view_in("player-previews", current);
+    }
+
+    pub(super) fn choose_lyric_view(&mut self) {
+        self.picker = Some(Picker::LyricView);
     }
 
     pub(super) fn choose_order(&mut self) {
@@ -299,6 +339,18 @@ impl Settings {
     }
 }
 
+impl State {
+    /// Leaves Settings and the pages opened inside it.
+    pub(super) fn close_settings(&mut self) {
+        if self.settings.open {
+            if self.pages.in_settings > 0 {
+                self.pages.clear();
+            }
+            self.settings.close();
+        }
+    }
+}
+
 // Keep only the newest pending library snapshot while a write is in flight.
 struct Writer {
     pending: Arc<Mutex<Option<session::Save>>>,
@@ -319,6 +371,7 @@ pub(super) struct Loaded {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     system_device: Option<String>,
     artwork: crate::pages::covers::Picker,
+    dictionary: crate::readings::Dictionary,
     designs: crate::pages::design::Designs,
     fonts: crate::pages::fonts::Fonts,
     data: Snapshot,
@@ -330,6 +383,8 @@ pub(super) struct Loaded {
 
 pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let key = catalog_key();
+    // Saved lyrics get their readings while they are parsed.
+    let dictionary = crate::readings::Dictionary::open(prefs.path());
     let (data, lyrics) = session::load(&prefs, &key);
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
     let designs = crate::pages::design::Designs::load(artwork.directory(), &data);
@@ -364,6 +419,7 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         system_device: girabrani_platform::Output::default_device(),
         artwork,
+        dictionary,
         designs,
         fonts,
         data,
@@ -382,6 +438,7 @@ impl Loaded {
             .then_some(crate::welcome::Step::Intro);
         s.restore(&self.data);
         s.pages.artwork = self.artwork;
+        s.dictionary = self.dictionary;
         s.pages.motion.load(&self.data);
         s.player.video.load(&self.data);
         s.pages.designs = self.designs;
@@ -485,6 +542,7 @@ impl State {
             ),
             ("hide_recent".into(), self.settings.hide_recent as usize),
             ("line_only".into(), self.settings.line_only as usize),
+            ("hide_romaji".into(), self.settings.hide_romaji as usize),
             (
                 "pause_on_select".into(),
                 self.settings.pause_on_select as usize,
@@ -672,6 +730,7 @@ impl State {
         self.settings.filter.minimum_seconds = get("min_seconds").min(120) as u32;
         self.settings.hide_recent = get("hide_recent") == 1;
         self.settings.line_only = get("line_only") == 1;
+        self.settings.hide_romaji = get("hide_romaji") == 1;
         self.settings.pause_on_select = get("pause_on_select") == 1;
         self.settings.current_first = get("current_first") == 1;
         self.settings.track_action = get("track_action").min(2);
@@ -828,6 +887,7 @@ impl State {
                     p.video_blur = 0;
                     p.offset_ms = 0;
                     p.line_only = false;
+                    p.hide_romaji = false;
                     p.lyric_size = 0;
                     p.lyric_style = 0;
                     p.lyric_view = LyricView::default();
@@ -1111,16 +1171,102 @@ impl Picker {
             Self::VideoMode => s.settings.video_mode as usize,
         }
     }
+    fn choose(self, s: &mut State, i: usize, tx: &mut Tx) {
+        // A new hierarchy or line layout must not morph from the old one.
+        if matches!(self, Self::Style | Self::Language | Self::Size) {
+            tx.instant();
+        }
+        match self {
+            Self::Style => s.style = STYLES[i],
+            Self::Order => s.order = Sort::ALL[i],
+            Self::Language => s.settings.language = i,
+            Self::Action => s.settings.track_action = i,
+            Self::Start => s.settings.queue_start = i,
+            Self::ShuffleMode => s.settings.shuffle_mode = i,
+            Self::ChannelMode => s.settings.channel_mode = i,
+            Self::AutoFade => s.settings.auto_fade = i,
+            Self::ManualFade => s.settings.manual_fade = i,
+            Self::ReplayGain => s.settings.replay_gain = i,
+            Self::Finish => s.settings.metal = i == 1,
+            Self::Mode => s.settings.dark = MODES[i],
+            Self::Artwork => s.settings.artwork = ARTWORK_STYLES[i],
+            Self::PlayerView => s.settings.player_view = PLAYER_VIEWS[i],
+            Self::LyricStyle => s.settings.lyric_style = i,
+            Self::LyricView => s.settings.lyric_view = LYRIC_VIEWS[i],
+            Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
+            Self::Blur => s.settings.blur = Some(i),
+            Self::VideoBlur => s.settings.video_blur = i,
+            Self::VideoMode => s.set_video_mode(VIDEO_MODES[i]),
+            Self::Size => s.settings.size = i,
+        }
+        s.settings.picker = None;
+        s.save_settings();
+    }
+
+    /// Few and short choices sit in the row itself. `None` when they need a list.
+    fn segments(self, s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
+        let (prefix, count) = match self {
+            Self::Mode => ("mode", MODES.len()),
+            Self::Finish => ("finish", t.finishes.len()),
+            Self::Artwork => ("artwork-style", ARTWORK_STYLES.len()),
+            Self::Artist => ("artist-page", ARTIST_PAGES.len()),
+            Self::Language => ("language", 3),
+            Self::Blur => ("blur", BLUR_SCALES.len()),
+            Self::VideoBlur => ("video-blur", BLUR_SCALES.len()),
+            Self::VideoMode => ("video-mode", VIDEO_MODES.len()),
+            Self::LyricStyle => ("lyric-style", t.lettering.len()),
+            Self::ReplayGain => ("replay-gain", t.replay_modes.len()),
+            Self::Action => ("track-action", t.actions_song.len()),
+            Self::Start => ("queue-start", t.added_when.len()),
+            _ => return None,
+        };
+        let names: Vec<_> = (0..count).map(|i| self.value(i, t)).collect();
+        let letters: usize = names.iter().map(|name| name.chars().count()).sum();
+        let room = letters as f32 * 7.6 * l.scale + count as f32 * 28.;
+        // A phone puts the choices under their name.
+        let name = self.title(t).chars().count() as f32 * 9.6 * l.scale;
+        // The page's margins and the row's own.
+        let free = width - 68.;
+        let stacked = room + name + 16. > free;
+        if room > free || stacked && width >= 600. {
+            return None;
+        }
+        let current = self.current(s);
+        let choices = names.into_iter().enumerate().map(|(i, name)| {
+            l.segment(prefix, name, [i, count], i == current)
+                .key(format!("{prefix}-{i}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| self.choose(s, i, tx))
+        });
+        let name = l.preference_label(self.title(t), 16., 470., l.primary);
+        let line = if stacked {
+            col()
+                .gap(8.)
+                .py(12.)
+                .child(name)
+                .child(row().child(l.segments(choices.collect())))
+        } else {
+            row()
+                .min_h(58.)
+                .py(8.)
+                .gap(16.)
+                .center_y()
+                .child(name.grow(1.).min_w(0.))
+                .child(l.segments(choices.collect()))
+        };
+        let line = line.key(self.key()).w_full().px(16.);
+        Some(line)
+    }
+
     fn field(self, s: &State, layout: Layout, t: &Strings, width: f32) -> El {
+        if let Some(line) = self.segments(s, layout, t, width) {
+            return line;
+        }
         let field = match self {
             Self::Style => Field::Style,
             Self::Order => Field::Value,
             Self::Language => Field::Value,
-            Self::Mode => Field::Mode,
-            Self::Finish => Field::Finish,
-            Self::Artwork => Field::Artwork,
+            Self::Mode | Self::Finish | Self::Artwork | Self::Artist => Field::Value,
             Self::PlayerView | Self::LyricStyle | Self::LyricView => Field::Value,
-            Self::Artist => Field::Artist,
             Self::Size
             | Self::Blur
             | Self::VideoBlur
@@ -1179,7 +1325,10 @@ impl Picker {
                 position
             };
             let value = self.value(i, t);
-            let title = if s.settings.open && s.settings.pane.is_none() {
+            let title = if s.settings.open
+                && s.settings.pane.is_none()
+                && s.settings.picker != Some(self)
+            {
                 format!("{} · {value}", self.title(t))
             } else {
                 value.to_owned()
@@ -1206,39 +1355,14 @@ impl Picker {
                     layout.player_choice(&key, &title, preview, checked)
                 }
                 Self::LyricStyle => layout.lettering_option(&key, &title, i, checked),
+                Self::LyricView => {
+                    let preview =
+                        layout.lyric_view_preview(PreviewCover::current(s), LYRIC_VIEWS[i]);
+                    layout.player_choice(&key, &title, preview, checked)
+                }
                 _ => choice(&key, &title, checked, layout),
             };
-            let button = option.on_press(move |s: &mut State, tx: &mut Tx| {
-                // A new hierarchy or line layout must not morph from the old one.
-                if matches!(self, Self::Style | Self::Language | Self::Size) {
-                    tx.instant();
-                }
-                match self {
-                    Self::Style => s.style = STYLES[i],
-                    Self::Order => s.order = Sort::ALL[i],
-                    Self::Language => s.settings.language = i,
-                    Self::Action => s.settings.track_action = i,
-                    Self::Start => s.settings.queue_start = i,
-                    Self::ShuffleMode => s.settings.shuffle_mode = i,
-                    Self::ChannelMode => s.settings.channel_mode = i,
-                    Self::AutoFade => s.settings.auto_fade = i,
-                    Self::ManualFade => s.settings.manual_fade = i,
-                    Self::ReplayGain => s.settings.replay_gain = i,
-                    Self::Finish => s.settings.metal = i == 1,
-                    Self::Mode => s.settings.dark = MODES[i],
-                    Self::Artwork => s.settings.artwork = ARTWORK_STYLES[i],
-                    Self::PlayerView => s.settings.player_view = PLAYER_VIEWS[i],
-                    Self::LyricStyle => s.settings.lyric_style = i,
-                    Self::LyricView => s.settings.lyric_view = LYRIC_VIEWS[i],
-                    Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
-                    Self::Blur => s.settings.blur = Some(i),
-                    Self::VideoBlur => s.settings.video_blur = i,
-                    Self::VideoMode => s.set_video_mode(VIDEO_MODES[i]),
-                    Self::Size => s.settings.size = i,
-                }
-                s.settings.picker = None;
-                s.save_settings();
-            });
+            let button = option.on_press(move |s: &mut State, tx: &mut Tx| self.choose(s, i, tx));
             (title, button)
         })
     }
@@ -1270,6 +1394,11 @@ pub(super) fn with_picker(
 ) -> El {
     let Some(picker) = s.settings.picker else {
         return root;
+    };
+    let layout = if s.player.open && !s.catalog.tracks().is_empty() {
+        layout.song_sheet(s.cover_id(s.selected))
+    } else {
+        layout
     };
     let close = |s: &mut State| s.settings.picker = None;
     let header = row()
@@ -1313,17 +1442,37 @@ pub(super) fn with_picker(
                 .pb(8.),
         );
     }
-    let items = picker.options(s, layout, t).map(|(_, item)| item);
+    // The wide arrangements would show as the first one in a small window.
+    let fits = |i: usize| {
+        !matches!(picker, Picker::LyricView)
+            || cx.window_width() >= crate::player::ROOMY
+            || !LYRIC_VIEWS[i].wide()
+    };
+    let items = picker
+        .options(s, layout, t)
+        .enumerate()
+        .filter_map(|(i, (_, item))| fits(i).then_some(item));
     options = if matches!(picker, Picker::PlayerView) {
         options.child(
             row()
                 .key("player-previews")
                 .w_full()
+                .justify_evenly()
                 .gap(6.)
                 .pb(8.)
                 .scroll_x()
                 .scroll_edge_fade(20.)
                 .scroll_mouse_drag(true)
+                .children(items),
+        )
+    } else if matches!(picker, Picker::LyricView) {
+        options.child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .justify_center()
+                .gap(10.)
+                .pb(8.)
                 .children(items),
         )
     } else {
@@ -1376,12 +1525,100 @@ fn search_in_bar(s: &State, t: &Strings, layout: Layout) -> El {
     )
 }
 
-/// On a phone one column shows everything. On desktop the index stays beside the section.
+/// On a phone one column shows everything. In a window the index has its own column.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     Whole,
-    Index,
     Detail,
+}
+
+fn open_pane(s: &mut State, pane: Pane, tx: &mut Tx) {
+    s.settings.pane = Some(pane);
+    s.settings.confirming_reset = false;
+    s.settings.query = TextEdit::default();
+    tx.blur();
+    tx.scroll_to_instant("preferences-list", 0., 0.);
+}
+
+/// Every section and page of Settings in one column. A single mark slides to the open one.
+fn index(s: &State, l: Layout, t: &Strings) -> El {
+    let searching = !s.settings.query.text.trim().is_empty();
+    let root = s.pages.stack.first().map(|(route, _)| *route);
+    let page = root.filter(|&route| s.pages.in_settings > 0 && super::pages::is_destination(route));
+    let shown = (page.is_none() && !searching).then(|| s.settings.shown_pane());
+    let mut list = col()
+        .key("preferences-index")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(12.)
+        .gap(2.)
+        .pb(12.);
+    for (pane, key, symbol, color) in [
+        (Pane::Appearance, "appearance", &PALETTE, 0x7150df),
+        (Pane::Library, "library", &navigation::LIBRARY, 0x3282ee),
+        (Pane::Sound, "sound", &super::library::NOTE, 0xef5345),
+        (Pane::Player, "player", &super::controls::PLAY, 0x24a96b),
+        (Pane::Queue, "queue", &super::player::LIST, 0xee912f),
+    ] {
+        let link = l
+            .index_link(pane.title(t), symbol, color, shown == Some(pane), true)
+            .key(format!("pane-{key}"))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if s.pages.in_settings > 0 {
+                    s.pages.clear();
+                }
+                open_pane(s, pane, tx);
+            });
+        list = list.child(link);
+    }
+    for group in super::pages::DESTINATIONS {
+        list = list.child(l.divider(12.).py(8.));
+        for &(route, symbol, color) in *group {
+            let works = !matches!(
+                route,
+                super::pages::Route::Cast | super::pages::Route::LastFm
+            );
+            let link = l
+                .index_link(route.title(t), symbol, color, page == Some(route), works)
+                .key(format!("settings-{route:?}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.pages.clear();
+                    s.settings.confirming_reset = false;
+                    s.settings.query = TextEdit::default();
+                    s.show(route, tx);
+                });
+            list = list.child(link);
+        }
+    }
+    let asking = s.settings.confirming_reset && s.settings.pane.is_none();
+    list = list.child(l.divider(12.).py(8.));
+    list.children(if asking {
+        vec![
+            caption(t.reset_question, 14., l, l.secondary)
+                .px(12.)
+                .py(6.),
+            l.index_link(t.reset, &super::held::TRASH, 0xc9433f, false, true)
+                .key("confirm-reset")
+                .on_press(State::reset_settings),
+            l.index_link(t.close, &CLOSE, 0x74757d, false, true)
+                .key("cancel-reset")
+                .on_press(|s: &mut State| s.settings.confirming_reset = false),
+        ]
+    } else {
+        vec![
+            l.index_link(t.reset, &super::held::TRASH, 0xc9433f, false, true)
+                .key("reset")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.settings.pane = None;
+                    s.settings.confirming_reset = true;
+                    tx.scroll_into_view("cancel-reset");
+                }),
+        ]
+    })
 }
 
 fn looks(s: &State, l: Layout, width: f32) -> El {
@@ -1422,31 +1659,24 @@ fn sections(
     part: Part,
 ) -> El {
     let mut body = col()
-        .key(if part == Part::Index {
-            "preferences-index"
-        } else {
-            "preferences-list"
-        })
+        .key("preferences-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .px(if part == Part::Index { 12. } else { 18. })
+        .px(if part == Part::Detail { 0. } else { 18. })
+        .scroll_edge_fade(if part == Part::Detail { 12. } else { 0. })
         .gap(if pane.is_none() { 16. } else { 10. })
         .pb(12.);
     if pane.is_none() && part != Part::Detail {
         body = body.child(search(s, layout, t));
     }
-    if s.settings.failed && part != Part::Index {
+    if s.settings.failed {
         body = body.child(caption(t.save_failed, 15.0, layout, layout.primary).key("save-failed"));
     }
-    let query = if part == Part::Index {
-        String::new()
-    } else {
-        s.settings.query.text.trim().to_lowercase()
-    };
+    let query = s.settings.query.text.trim().to_lowercase();
     let overview = pane.is_none() && query.is_empty();
     let mut found = false;
     let mut links = Vec::new();
@@ -1489,24 +1719,17 @@ fn sections(
                 .preference(name, summary, Field::Destination(symbol, color), width)
                 .key(format!("pane-{key}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if part == Part::Whole {
-                        tx.read_scroll_offset("preferences-list", |s: &mut State, pos, _| {
-                            s.settings.overview_scroll = pos.map_or(0., |p| p.offset[1]);
-                        });
-                    }
-                    s.settings.pane = Some(group);
-                    s.settings.confirming_reset = false;
-                    s.settings.query = TextEdit::default();
-                    tx.blur();
-                    tx.scroll_to_instant("preferences-list", 0., 0.);
+                    tx.read_scroll_offset("preferences-list", |s: &mut State, pos, _| {
+                        s.settings.overview_scroll = pos.map_or(0., |p| p.offset[1]);
+                    });
+                    open_pane(s, group, tx);
                 });
-            let active = part == Part::Index
-                && s.settings.shown_pane() == group
-                && s.settings.query.text.is_empty();
-            links.push(layout.open_section(open, active));
+            links.push(open);
             continue;
         }
         let mut options = Vec::new();
+        // Which heading the next options go under.
+        let under = std::cell::Cell::new(0);
         let destinations: &[super::pages::Route] = {
             use super::pages::Route::*;
             match group {
@@ -1527,7 +1750,7 @@ fn sections(
         let all = query.is_empty() || name.to_lowercase().contains(&query);
         let mut add = |label: &str, item: El| {
             if all || label.to_lowercase().contains(&query) {
-                options.push(item);
+                options.push((under.get(), item));
             }
         };
         match group {
@@ -1536,23 +1759,34 @@ fn sections(
                 if part == Part::Detail {
                     body = body.child(looks(s, layout, width));
                 }
-                body = body
-                    .child(
+                let look = if part == Part::Detail {
+                    // The previews above already choose the style in a window.
+                    let pickers = [
+                        Picker::Mode,
+                        Picker::Finish,
+                        Picker::Artwork,
+                        Picker::Artist,
+                    ];
+                    let rows = pickers
+                        .into_iter()
+                        .filter(|&p| p != Picker::Finish || layout.style.offers_finish())
+                        .map(|picker| picker.field(s, layout, t, width))
+                        .collect();
+                    layout.settings_group(rows, 16.)
+                } else {
+                    layout.appearance_group(
+                        Some(Picker::Style.field(s, layout, t, width)),
+                        Picker::Mode.field(s, layout, t, width),
                         layout
-                            .appearance_group(
-                                // The previews above already choose the style in a window.
-                                (part != Part::Detail)
-                                    .then(|| Picker::Style.field(s, layout, t, width)),
-                                Picker::Mode.field(s, layout, t, width),
-                                layout
-                                    .style
-                                    .offers_finish()
-                                    .then(|| Picker::Finish.field(s, layout, t, width)),
-                                Picker::Artwork.field(s, layout, t, width),
-                                Picker::Artist.field(s, layout, t, width),
-                            )
-                            .key(format!("appearance-{:?}", layout.style)),
+                            .style
+                            .offers_finish()
+                            .then(|| Picker::Finish.field(s, layout, t, width)),
+                        Picker::Artwork.field(s, layout, t, width),
+                        Picker::Artist.field(s, layout, t, width),
                     )
+                };
+                body = body
+                    .child(look.key(format!("appearance-{:?}", layout.style)))
                     .child(layout.preference_section(t.display))
                     .child(layout.settings_group(
                         vec![
@@ -1724,6 +1958,7 @@ fn sections(
                     let replay = format!("ReplayGain {}", t.replay_modes.join(" "));
                     add(&replay, Picker::ReplayGain.field(s, layout, t, width));
                 }
+                under.set(1);
                 if !cfg!(any(target_os = "ios", target_os = "android")) {
                     let auto = format!(
                         "{} {} {} crossfade gapless",
@@ -1745,6 +1980,7 @@ fn sections(
                     let manual = format!("{} {} crossfade", t.manual_fade, t.replay_modes[0]);
                     add(&manual, Picker::ManualFade.field(s, layout, t, width));
                 }
+                under.set(2);
                 let channels = format!("{} {}", t.channel_mode, t.channels.join(" "));
                 add(&channels, Picker::ChannelMode.field(s, layout, t, width));
                 add(
@@ -1756,6 +1992,7 @@ fn sections(
                 for (label, item) in super::pages::tools::effects(s, layout, t) {
                     add(label, item);
                 }
+                under.set(0);
                 add(
                     t.autoplay,
                     toggle(
@@ -1793,6 +2030,7 @@ fn sections(
                     ),
                 );
                 if crate::player::video::AVAILABLE {
+                    under.set(1);
                     add(
                         t.background_video,
                         toggle(
@@ -1806,6 +2044,7 @@ fn sections(
                     add(t.video_mode, Picker::VideoMode.field(s, layout, t, width));
                     add(t.video_blur, Picker::VideoBlur.field(s, layout, t, width));
                 }
+                under.set(3);
                 add(
                     t.private_session,
                     col()
@@ -1826,6 +2065,7 @@ fn sections(
                                 .pb(12.),
                         ),
                 );
+                under.set(0);
                 if pane.is_none() || s.settings.player_view == PlayerView::Fullscreen {
                     add(
                         t.controls_panel,
@@ -1873,6 +2113,7 @@ fn sections(
                         |p| p.hide_player_rating ^= true,
                     ),
                 );
+                under.set(3);
                 add(
                     t.resume_track,
                     toggle(
@@ -1883,6 +2124,7 @@ fn sections(
                         |p| p.resume_track ^= true,
                     ),
                 );
+                under.set(2);
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if girabrani_library::local_track(0).is_some() {
                     add(
@@ -1906,6 +2148,7 @@ fn sections(
                         |p| p.center_lyrics ^= true,
                     ),
                 );
+                under.set(0);
                 add(
                     t.wave_seek,
                     toggle(
@@ -1928,6 +2171,7 @@ fn sections(
                         |p| p.display_remaining ^= true,
                     ),
                 );
+                under.set(2);
                 let size = format!("{} · {:.0}%", t.lyric_size, s.settings.lyric_scale() * 100.);
                 add(
                     t.lyric_size,
@@ -1971,6 +2215,32 @@ fn sections(
                         |p| p.line_only ^= true,
                     ),
                 );
+                if s.dictionary.status == Status::Ready {
+                    add(
+                        t.romaji,
+                        toggle(
+                            "show-romaji",
+                            t.romaji,
+                            !s.settings.hide_romaji,
+                            layout,
+                            |p| p.hide_romaji ^= true,
+                        ),
+                    );
+                    add(
+                        t.remove_dictionary,
+                        entry("remove-dictionary", t.remove_dictionary, layout)
+                            .on_press(State::remove_dictionary),
+                    );
+                } else {
+                    let value = s.dictionary.status.label(t);
+                    add(
+                        t.romaji,
+                        layout
+                            .preference(t.romaji, &value, Field::Value, width)
+                            .key("get-dictionary")
+                            .on_press(State::download_dictionary),
+                    );
+                }
             }
             Pane::Queue => {
                 add(
@@ -1994,6 +2264,7 @@ fn sections(
                     let search = format!("{} {}", picker.title(t), choices.join(" "));
                     add(&search, picker.field(s, layout, t, width));
                 }
+                under.set(1);
                 let shuffle = format!("{} {}", t.shuffle_mode, t.shuffle_modes.join(" "));
                 add(&shuffle, Picker::ShuffleMode.field(s, layout, t, width));
                 add(
@@ -2016,6 +2287,7 @@ fn sections(
                         |p| p.prefer_rare ^= true,
                     ),
                 );
+                under.set(2);
                 add(
                     t.random_add,
                     toggle(
@@ -2045,6 +2317,10 @@ fn sections(
             }
         }
         for &route in destinations {
+            // A window already lists these pages beside the section.
+            if part == Part::Detail && pane.is_some() && super::pages::is_destination(route) {
+                continue;
+            }
             let title = route.title(t);
             let terms: &[&str] = match route {
                 super::pages::Route::Eq => &[t.bass, t.voice, t.treble, t.bands, t.flat, t.eq_lock],
@@ -2064,7 +2340,7 @@ fn sections(
                     .iter()
                     .any(|value| value.to_lowercase().contains(&query))
             {
-                options.push(route.link(&format!("settings-{route:?}"), layout, t));
+                options.push((3, route.link(&format!("settings-{route:?}"), layout, t)));
             }
         }
         if options.is_empty() {
@@ -2074,17 +2350,43 @@ fn sections(
         if pane.is_none() {
             body = body.child(navigation::section(name, layout).key(format!("title-{key}")));
         }
+        if pane.is_some() {
+            let headings = match group {
+                Pane::Player => ["", t.video, t.lyrics, t.listening],
+                Pane::Sound => [t.playback, t.transitions, t.effects, ""],
+                Pane::Queue => ["", t.shuffle, t.added, ""],
+                _ => [""; 4],
+            };
+            for (at, heading) in headings.into_iter().enumerate() {
+                let rows: Vec<_> = options
+                    .extract_if(.., |(under, _)| *under == at)
+                    .map(|(_, row)| row)
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                if !heading.is_empty() {
+                    body = body.child(layout.preference_section(heading));
+                }
+                body = body.child(
+                    layout
+                        .settings_group(rows, 16.)
+                        .key(format!("options-{key}-{at}")),
+                );
+            }
+            continue;
+        }
+        let rows = options.into_iter().map(|(_, row)| row).collect();
         body = body.child(
             layout
-                .settings_group(options, 16.)
+                .settings_group(rows, 16.)
                 .key(format!("options-{key}")),
         );
     }
     if overview {
-        if part == Part::Whole {
-            body = body.child(looks(s, layout, width));
-        }
-        body = body.child(layout.settings_links(links).key("settings-links"));
+        body = body
+            .child(looks(s, layout, width))
+            .child(layout.settings_links(links).key("settings-links"));
     }
     if pane.is_none()
         && let Some(extra) = super::pages::settings_links(layout, t, &query, width)
@@ -2095,12 +2397,8 @@ fn sections(
     if overview || pane.is_some() {
         let reset = if overview { t.reset } else { t.reset_section };
         // Both columns are visible on desktop. Only the one that asked shows the question.
-        let asking = s.settings.confirming_reset
-            && match part {
-                Part::Whole => true,
-                Part::Index => s.settings.pane.is_none(),
-                Part::Detail => s.settings.pane.is_some(),
-            };
+        let asking =
+            s.settings.confirming_reset && (part == Part::Whole || s.settings.pane.is_some());
         let control = if asking {
             layout.preference_group(
                 vec![
@@ -2120,10 +2418,8 @@ fn sections(
                 "reset"
             };
             entry(key, reset, layout).on_press(move |s: &mut State, tx: &mut Tx| {
-                match part {
-                    Part::Whole => {}
-                    Part::Index => s.settings.pane = None,
-                    Part::Detail => s.settings.pane = pane,
+                if part == Part::Detail {
+                    s.settings.pane = pane;
                 }
                 s.settings.confirming_reset = true;
                 tx.scroll_into_view("cancel-reset");
@@ -2163,13 +2459,12 @@ pub(super) fn page(
         .min_h(0.)
         .child(heading)
         .child(body);
-    col()
+    let page = col()
         .key("preferences")
         .transition(rune::Transition::none())
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .fill(Color::srgb(layout.tokens().background))
         .pt(top + 6.0)
         .pb(bottom + reserved + 8.)
         .pl(left + margin)
@@ -2182,7 +2477,13 @@ pub(super) fn page(
             }
             true
         })
-        .child(layout.preferences_content(content, pane.is_some(), cx.is_reduced_motion()))
+        .child(layout.preferences_content(content, pane.is_some(), cx.is_reduced_motion()));
+    let background = Color::srgb(layout.tokens().background);
+    let page = page.fill(background);
+    if s.catalog.tracks().is_empty() {
+        return page;
+    }
+    layout.aura(page, s.cover_id(s.selected), background)
 }
 
 /// Settings inside the desktop window. The sidebar and the player stay where they are.
@@ -2190,7 +2491,7 @@ pub(super) fn desktop(
     s: &State,
     cx: &rune::Cx<State>,
     layout: Layout,
-    t: &Strings,
+    t: &'static Strings,
     [x, width]: [f32; 2],
     reserved: f32,
 ) -> El {
@@ -2198,36 +2499,61 @@ pub(super) fn desktop(
     let back = |s: &mut State, tx: &mut Tx| {
         tx.blur();
         let p = &mut s.settings;
-        if !std::mem::take(&mut p.confirming_reset) && p.picker.take().is_none() {
+        if std::mem::take(&mut p.confirming_reset) || p.picker.take().is_some() {
+            return;
+        }
+        if s.pages.in_settings > 0 {
+            s.leave(tx);
+        } else {
             p.close();
         }
     };
     let searching = !s.settings.query.text.trim().is_empty();
     let shown = (!searching).then(|| s.settings.shown_pane());
-    let side = (width * 0.36).clamp(250., 340. * layout.scale.max(1.));
+    let side = (width * 0.25).clamp(216., 268.) * layout.scale.clamp(1., 1.3);
     let detail = width - side;
-    let column = detail.min(720.);
-    let title = |name: &str| layout.home_page_title(name).w_full().px(18.).pt(6.).pb(14.);
+    let column = (detail - 56.).min(780.);
+    let page = super::desktop::settings_page(s, cx).filter(|_| !searching);
     let index = col()
         .w(side)
         .h_full()
-        .child(title(t.settings))
-        .child(sections(s, layout, t, side, None, Part::Index));
-    let options = col()
-        .key(shown.map_or_else(
-            || "preferences-results".to_owned(),
-            |pane| format!("preferences-{}", pane as usize),
-        ))
-        .w(column)
-        .h_full()
-        .child(title(shown.map_or(t.search_short, |pane| pane.title(t))))
-        .child(sections(s, layout, t, column, shown, Part::Detail));
+        .px(12.)
+        .gap(12.)
+        .child(
+            layout
+                .settings_title(t.settings)
+                .px(6.)
+                .h(48.)
+                .align_y(rune::Align::Center),
+        )
+        .child(search(s, layout, t))
+        .child(index(s, layout, t));
+    let content = if let Some(route) = page {
+        let nested = s.pages.in_settings > 1 || !super::pages::is_destination(route);
+        super::pages::in_settings(s, route, cx, layout, t, column, nested)
+    } else {
+        let title = shown.map_or(t.search_short, |pane| pane.title(t));
+        col()
+            .key(shown.map_or_else(
+                || "preferences-results".to_owned(),
+                |pane| format!("preferences-{}", pane as usize),
+            ))
+            .w(column)
+            .h_full()
+            .gap(14.)
+            .child(
+                row()
+                    .min_h(48.)
+                    .center_y()
+                    .child(layout.home_page_title(title)),
+            )
+            .child(sections(s, layout, t, column, shown, Part::Detail))
+    };
     row()
         .key("preferences")
         .transition(rune::Transition::none())
         .absolute(x, 0.)
         .size(width, cx.window_height())
-        .fill(Color::srgb(layout.tokens().background))
         .pt(top + 12.)
         .pb(bottom + reserved + 8.)
         .on_escape(back)
@@ -2239,11 +2565,21 @@ pub(super) fn desktop(
         })
         .child(index)
         .child(
-            col().w(detail).h_full().child(
-                layout
-                    .preferences_content(options, true, cx.is_reduced_motion())
-                    .self_center(),
-            ),
+            el().w(1.)
+                .h_full()
+                .fill(layout.primary.alpha(if layout.style == Style::Liquid {
+                    0.08
+                } else {
+                    0.
+                }))
+                .inert(),
+        )
+        .child(
+            col()
+                .w(detail - 1.)
+                .h_full()
+                .pl(28.)
+                .child(crate::look::entering(content, [0., 12.])),
         )
 }
 
@@ -2402,11 +2738,14 @@ mod tests {
             tap(&mut rt, "artwork-style-1");
             tap(&mut rt, "choose-artist-page");
             tap(&mut rt, "artist-page-2");
-            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 192.));
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "choose-blur"));
             rt.frame(0.016);
+            // Four choices do not fit a phone this narrow, so they open as a list.
             tap(&mut rt, "choose-blur");
             tap(&mut rt, "blur-1");
             if style.offers_detached_search() {
+                rt.update(|_, tx| tx.scroll_center_in("preferences-list", "search-in-bar"));
+                rt.frame(0.016);
                 tap(&mut rt, "search-in-bar");
                 assert!(rt.state.settings.detached_search);
                 assert!(rt.find("tab-search").unwrap().0 > rt.find("tab-library").unwrap().0);
@@ -2422,11 +2761,11 @@ mod tests {
             assert!(restored.settings.artwork == ArtworkStyle::Square);
             assert!(restored.settings.artist_page == ArtistPage::AlbumCover);
             assert_eq!(restored.settings.blur_scale(), 0.5);
-            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 330.));
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "opaque"));
             rt.frame(0.016);
             tap(&mut rt, "opaque");
             assert!(rt.state.settings.opaque);
-            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 256.));
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "text-size"));
             rt.frame(0.016);
             tap(&mut rt, "text-size");
             tap(&mut rt, "size-3");
@@ -2454,7 +2793,7 @@ mod tests {
     }
 
     #[test]
-    fn material_selection_moves_within_the_card_without_shifting_rows() {
+    fn one_mark_moves_through_the_index_without_shifting_rows() {
         let mut rt = album_runtime(1280., 820., 1.);
         rt.update(|s, tx| {
             s.style = Style::Material;
@@ -2480,17 +2819,12 @@ mod tests {
             });
             let rects = rows.map(|row| row.rect);
             assert_eq!(rects, *initial.get_or_insert(rects));
-            let gap = |a: usize, b: usize| rects[b][1] - rects[a][1] - rects[a][3];
-            assert!(gap(0, 1) > gap(1, 2));
-            for row in rows {
-                assert_eq!(
-                    row.fill.a > 0.5,
-                    row.key.as_deref() == Some(key),
-                    "{key}: {:?} has fill {:?}",
-                    row.key,
-                    row.fill
-                );
-            }
+            let marks: Vec<_> = elements
+                .iter()
+                .filter(|e| e.key.as_deref() == Some("index-mark"))
+                .collect();
+            assert_eq!(marks.len(), 1);
+            assert!(marks[0].path.contains(key), "{key}: {}", marks[0].path);
         }
     }
 
@@ -2539,6 +2873,59 @@ mod tests {
             assert!(rt.find("desktop-queue").is_some());
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
         }
+    }
+
+    #[test]
+    fn a_window_opens_every_settings_page_beside_the_index() {
+        use crate::pages::{DESTINATIONS, Route};
+        let mut rt = album_runtime(1280., 820., 1.);
+        rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8500));
+        tap(&mut rt, "settings");
+        for &(route, ..) in DESTINATIONS.iter().copied().flatten() {
+            let key = format!("settings-{route:?}");
+            rt.update({
+                let key = key.clone();
+                move |_, tx| tx.scroll_center_in("preferences-index", key)
+            });
+            rt.frame(0.016);
+            tap(&mut rt, &key);
+            assert_eq!(rt.state.pages.current(), Some(route));
+            for shown in ["desktop-sidebar", "preferences-index", "page-body", "play"] {
+                assert!(rt.find(shown).is_some(), "{shown} beside {route:?}");
+            }
+            assert!(
+                rt.find("secondary-page").is_none(),
+                "{route:?} covers the app"
+            );
+            assert!(
+                rt.find("page-back").is_none(),
+                "{route:?} is already in the index"
+            );
+        }
+        // A page inside a page can go back. Escape leaves one level at a time.
+        rt.update(|s, tx| {
+            s.pages.clear();
+            s.show(Route::Library, tx);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "page-Duplicates");
+        assert!(rt.find("page-back").is_some());
+        tap(&mut rt, "page-back");
+        assert_eq!(rt.state.pages.current(), Some(Route::Library));
+        rt.update(|_, tx| tx.scroll_to_instant("preferences-index", 0., 0.));
+        rt.frame(0.016);
+        tap(&mut rt, "pane-sound");
+        assert!(rt.state.pages.current().is_none());
+        assert!(rt.find("limiter").is_some());
+        // Short choices apply in the row, without a dialog.
+        tap(&mut rt, "pane-appearance");
+        tap(&mut rt, "mode-2");
+        assert!(rt.state.settings.dark == Some(true) && rt.state.settings.picker.is_none());
+        // The sidebar leaves Settings together with its page.
+        tap(&mut rt, "settings-Home");
+        tap(&mut rt, "desktop-artists");
+        assert!(!rt.state.settings.open && rt.state.pages.current().is_none());
+        assert_eq!(rt.state.player.elapsed(), 8500);
     }
 
     #[test]
@@ -2593,6 +2980,8 @@ mod tests {
         });
         rt.frame(0.016);
         tap(&mut rt, "pane-player");
+        rt.update(|_, tx| tx.scroll_center_in("preferences-list", "private-session"));
+        rt.frame(0.016);
         tap(&mut rt, "private-session");
         rt.update(|s, _| {
             s.sync_playback(1, Status::Playing, 0);

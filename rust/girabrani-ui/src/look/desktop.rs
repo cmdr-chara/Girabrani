@@ -20,10 +20,28 @@ impl Layout {
         if self.style != Style::Liquid || self.theme.is_some() {
             return page;
         }
+        self.aura(page, cover, self.home_background())
+    }
+
+    /// The cover's color over a page and the panels beside it.
+    pub fn aura(self, page: El, cover: usize, bg: Color) -> El {
+        if self.style != Style::Liquid || self.theme.is_some() {
+            return page;
+        }
         let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
-        let bg = self.home_background();
-        let top = bg.mix(tint, if self.dark { 0.085 } else { 0.12 });
-        page.linear_gradient(std::f32::consts::PI, [(0., top), (0.62, bg), (1., bg)])
+        let at = |share: f32| bg.mix(tint, share * if self.dark { 0.11 } else { 0.12 });
+        // Eased stops: a straight ramp shows where it ends.
+        page.linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0., at(1.)),
+                (0.18, at(0.78)),
+                (0.38, at(0.46)),
+                (0.60, at(0.20)),
+                (0.82, at(0.05)),
+                (1., bg),
+            ],
+        )
     }
 
     pub fn album_palette(mut self, id: usize) -> Self {
@@ -41,6 +59,135 @@ impl Layout {
                 .accent,
         );
         self
+    }
+
+    /// The colors of a panel about one song: a single surface taken from its cover.
+    pub fn song_sheet(self, id: usize) -> Self {
+        if self.own_color() {
+            return Self {
+                background: self.surface(),
+                ..self
+            };
+        }
+        let style = if self.dark {
+            self.style
+        } else {
+            Style::Material
+        };
+        let colors = style.player_colors(crate::art::palette(id), self.dark);
+        let background = Color::srgb(colors.top).mix(Color::srgb(colors.base), 0.45);
+        Self {
+            background,
+            tint: Some(background),
+            primary: Color::srgb(colors.primary),
+            secondary: Color::srgb(colors.secondary),
+            accent: Color::srgb(colors.accent),
+            ..self
+        }
+    }
+
+    /// A large shortcut: its icon over its name, lit while it is on.
+    pub fn tool_tile(self, button: El, symbol: &'static Icon, name: &str, active: bool) -> El {
+        let ink = if active { self.accent } else { self.primary };
+        button
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(name)
+            .w(0.)
+            .grow(1.)
+            .min_h(92.)
+            .px(4.)
+            .py(12.)
+            .gap(9.)
+            .center()
+            .radius(20.)
+            .continuous_corners()
+            .fill(if active {
+                self.accent.alpha(0.20)
+            } else {
+                self.primary.alpha(0.07)
+            })
+            .hover_fill(if active {
+                self.accent.alpha(0.28)
+            } else {
+                self.primary.alpha(0.12)
+            })
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .child(super::swapped(symbol, 25.).color(ink))
+            .child(
+                self.home_label(name, 13., 590., ink)
+                    .max_lines(2)
+                    .align(rune::Align::Center),
+            )
+    }
+
+    /// One action on a panel: icon, name and, at the end, its current value.
+    pub fn tool_row(self, button: El, symbol: &'static Icon, name: &str, value: &str) -> El {
+        button
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(if value.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}, {value}")
+            })
+            .w_full()
+            .min_h(46.)
+            .px(12.)
+            .gap(14.)
+            .center_y()
+            .radius(13.)
+            .continuous_corners()
+            .hover_fill(self.primary.alpha(0.08))
+            .press_fill(self.primary.alpha(0.14))
+            .child(icon(symbol, 21.).color(self.primary.alpha(0.72)))
+            .child(
+                self.home_label(name, 15.5, 550., self.primary)
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .children((!value.is_empty()).then(|| {
+                self.home_label(value, 14.5, 480., self.primary.alpha(0.62))
+                    .truncate()
+                    .align(rune::Align::End)
+            }))
+    }
+
+    /// A pill for one of a few exclusive choices.
+    pub fn tool_chip(self, button: El, name: &str, active: bool) -> El {
+        button
+            .focusable(true)
+            .press_on_return()
+            .label(name)
+            .h(42.)
+            .px(20.)
+            .center()
+            .radius(21.)
+            .fill(if active {
+                self.accent
+            } else {
+                self.primary.alpha(0.08)
+            })
+            .hover_fill(if active {
+                self.accent
+            } else {
+                self.primary.alpha(0.14)
+            })
+            .press_scale(0.97)
+            .press_scale_snap_reduced_motion(true)
+            .child(self.home_label(
+                name,
+                15.,
+                610.,
+                if active {
+                    self.background
+                } else {
+                    self.primary
+                },
+            ))
     }
 
     pub fn album_wash(self, page: El, id: usize) -> El {

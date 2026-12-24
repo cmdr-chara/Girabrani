@@ -18,12 +18,12 @@ use rune::{
 };
 use std::time::Duration;
 
-const NEXT_UP: Icon = Icon {
+pub(super) const NEXT_UP: Icon = Icon {
     name: "held-next",
     view: 24.,
     body: r#"<path d="M4 7h9M4 12h9M4 17h5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"/><path d="m15 12 6 3.5-6 3.5Z" fill="currentColor"/>"#,
 };
-const TRASH: Icon = Icon {
+pub(super) const TRASH: Icon = Icon {
     name: "held-delete",
     view: 24.,
     body: r#"<path d="M4 6.5h16M9.5 6V4h5v2M6.5 7l.8 13h9.4l.8-13M10.2 10.5v6M13.8 10.5v6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
@@ -361,7 +361,7 @@ impl State {
                 Action::Favorite | Action::Pin | Action::Next | Action::Enqueue
             )
         {
-            self.settings.close();
+            self.close_settings();
         }
         match action {
             Action::Play => {

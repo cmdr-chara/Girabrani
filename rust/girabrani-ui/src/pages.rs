@@ -99,6 +99,10 @@ pub(super) struct Pages {
     music: music::Picker,
     playlist_transfer: playlists::Transfer,
     pub(super) stack: Vec<(Route, f32)>,
+    /// How many pages of the stack opened from Settings. A window shows them in its own column.
+    pub(super) in_settings: usize,
+    /// The page on screen took the place of another one, instead of opening over the app.
+    swapped: bool,
     pub lists: Vec<Playlist>,
     draft: Playlist,
     previous_rule: Option<Rule>,
@@ -172,6 +176,7 @@ impl Pages {
         self.designs.cancel();
         self.fonts.cancel();
         self.stack.clear();
+        self.in_settings = 0;
         self.backup = None;
     }
 }
@@ -202,10 +207,10 @@ impl State {
     }
 
     pub(super) fn show(&mut self, route: Route, tx: &mut Tx) {
-        if !self.pages.stack.is_empty() {
-            // Nested routes reuse the same opaque page. Crossfading its
-            // children would expose the outgoing text through the new grid.
-            tx.instant();
+        // Nested routes reuse the same page. Its old content leaves at once, so the
+        // outgoing text never shows through, and the new content settles in.
+        self.pages.swapped = !self.pages.stack.is_empty();
+        if self.pages.swapped {
             let parent = self.pages.stack.len() - 1;
             tx.read_scroll_offset("page-body", move |s: &mut State, pos, _| {
                 if let (Some(entry), Some(pos)) = (s.pages.stack.get_mut(parent), pos) {
@@ -274,6 +279,14 @@ impl State {
             _ => {}
         }
         self.pages.stack.push((route, 0.));
+        let depth = self.pages.stack.len();
+        if self.settings.open
+            && !self.player.open
+            && self.pages.in_settings + 1 == depth
+            && route.fits_settings()
+        {
+            self.pages.in_settings = depth;
+        }
         self.prepare_waveform();
     }
 
@@ -287,11 +300,12 @@ impl State {
             _ => {}
         }
         self.pages.stack.pop();
+        self.pages.in_settings = self.pages.in_settings.min(self.pages.stack.len());
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         self.prepare_waveform();
         tx.blur();
+        self.pages.swapped = !self.pages.stack.is_empty();
         if let Some((_, y)) = self.pages.stack.last() {
-            tx.instant();
             tx.scroll_to_instant("page-body", 0., *y);
         }
     }
@@ -327,11 +341,22 @@ impl Route {
         }
     }
 
+    /// The song whose colors these tools wear.
+    fn song(self, s: &State) -> Option<usize> {
+        match self {
+            Self::Track(id) => Some(id),
+            Self::Eq => s.player.has_session.then_some(s.selected),
+            _ => None,
+        }
+    }
+
     pub(super) fn palette(self, s: &State, l: Layout) -> Layout {
         if let Some(color) = design::tint(s, self) {
             l.tinted(color)
         } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
+        } else if let Some(id) = self.song(s) {
+            l.song_sheet(s.cover_id(id))
         } else if self.shows_dock() {
             Layout {
                 background: l.media_background(),
@@ -339,6 +364,22 @@ impl Route {
             }
         } else {
             l
+        }
+    }
+
+    /// Pages that read well in one column. The rest bring a cover or an editor of their own.
+    fn fits_settings(self) -> bool {
+        match self {
+            Self::Track(_)
+            | Self::Group(..)
+            | Self::Release(_)
+            | Self::Lists
+            | Self::List(_)
+            | Self::Design
+            | Self::Motion => false,
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::OpenMusic | Self::LocalTracks => false,
+            _ => true,
         }
     }
 
@@ -483,35 +524,61 @@ pub(super) const STATS: rune::Icon = rune::Icon {
     body: r#"<path fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" d="M5 13v7M12 5v15M19 10v10"/>"#,
 };
 
-pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) -> Option<El> {
-    use super::{look::Field, navigation, settings};
+const WAVE: rune::Icon = rune::Icon {
+    name: "audio-wave",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M2 12h4l3-8 5 16 3-8h5"/>"#,
+};
+const SPEAKER: rune::Icon = rune::Icon {
+    name: "speaker",
+    view: 24.,
+    body: r#"<path fill="currentColor" d="M2 9h4l6-5v16l-6-5H2z"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M16 8q4 4 0 8M19 5q6 7 0 14"/>"#,
+};
+const INFO: rune::Icon = rune::Icon {
+    name: "app-info",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v2m0 2v6"/></g>"#,
+};
+const PICTURE: rune::Icon = rune::Icon {
+    name: "choose-picture",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m4 17 5-5 4 4 3-3 4 4"/></g><circle cx="15.5" cy="8.8" r="1.7" fill="currentColor"/>"#,
+};
+const LOOP: rune::Icon = rune::Icon {
+    name: "loop-points",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H5v16h3M16 4h3v16h-3M9.5 12h5"/></g>"#,
+};
+
+const CAST: rune::Icon = rune::Icon {
+    name: "cast-output",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" d="M2 8V4h20v15h-7M2 11a9 9 0 0 1 9 9M2 15a5 5 0 0 1 5 5M2 19h2"/>"#,
+};
+const ARCHIVE: rune::Icon = rune::Icon {
+    name: "backup-archive",
+    view: 24.,
+    body: r#"<path fill="currentColor" fill-rule="evenodd" d="M2 3h20v5H2zM4 10h16v11H4zM9 12v2h6v-2z"/>"#,
+};
+const HEADPHONES: rune::Icon = rune::Icon {
+    name: "headphones",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><path d="M4 14h3v6H6q-2 0-2-2zM20 14h-3v6h1q2 0 2-2z"/></g>"#,
+};
+
+pub(super) fn is_destination(route: Route) -> bool {
+    DESTINATIONS
+        .iter()
+        .any(|group| group.iter().any(|&(listed, ..)| listed == route))
+}
+
+type Destination = (Route, &'static rune::Icon, u32);
+
+/// Pages listed in Settings, in groups.
+pub(super) const DESTINATIONS: &[&[Destination]] = {
+    use super::{navigation, settings};
     use Route::*;
-    const WAVE: rune::Icon = rune::Icon {
-        name: "audio-wave",
-        view: 24.,
-        body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M2 12h4l3-8 5 16 3-8h5"/>"#,
-    };
-    const SPEAKER: rune::Icon = rune::Icon {
-        name: "speaker",
-        view: 24.,
-        body: r#"<path fill="currentColor" d="M2 9h4l6-5v16l-6-5H2z"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M16 8q4 4 0 8M19 5q6 7 0 14"/>"#,
-    };
-    const CAST: rune::Icon = rune::Icon {
-        name: "cast-output",
-        view: 24.,
-        body: r#"<path fill="none" stroke="currentColor" stroke-width="2" d="M2 8V4h20v15h-7M2 11a9 9 0 0 1 9 9M2 15a5 5 0 0 1 5 5M2 19h2"/>"#,
-    };
-    const ARCHIVE: rune::Icon = rune::Icon {
-        name: "backup-archive",
-        view: 24.,
-        body: r#"<path fill="currentColor" fill-rule="evenodd" d="M2 3h20v5H2zM4 10h16v11H4zM9 12v2h6v-2z"/>"#,
-    };
-    const INFO: rune::Icon = rune::Icon {
-        name: "app-info",
-        view: 24.,
-        body: r#"<g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v2m0 2v6"/></g>"#,
-    };
-    let groups: &[&[(Route, &rune::Icon, u32)]] = &[
+    &[
         &[
             (Home, &navigation::HOME, 0xe07619),
             (Library, &library::ALBUM, 0x3479d8),
@@ -521,14 +588,19 @@ pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) ->
             (Eq, &settings::TUNE, 0x794ce8),
             (Visual, &WAVE, 0xd33875),
             (Output, &SPEAKER, 0x2979cb),
-            (AutoEq, &settings::TUNE, 0x168980),
+            (AutoEq, &HEADPHONES, 0x168980),
         ],
         &[(Cast, &CAST, 0x4170c4), (LastFm, &WAVE, 0xd02c36)],
         &[(Backup, &ARCHIVE, 0x3971c8), (About, &INFO, 0x6c7385)],
-    ];
+    ]
+};
+
+pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) -> Option<El> {
+    use super::look::Field;
+    use Route::*;
     let mut body = col().w_full().gap(12.);
     let mut found = false;
-    for group in groups {
+    for group in DESTINATIONS {
         let mut links = Vec::new();
         for &(route, symbol, color) in *group {
             let title = route.title(t);
@@ -725,6 +797,95 @@ pub(super) fn more_button(i: usize, l: Layout, label: &'static str) -> El {
         .child(rune::icon(&MORE, 24.).color(l.primary))
 }
 
+fn content(
+    s: &State,
+    r: Route,
+    cx: &rune::Cx<State>,
+    l: Layout,
+    t: &'static Strings,
+    width: f32,
+) -> El {
+    use Route::*;
+    match r {
+        Design => design::editor(s, l, t, width),
+        Fonts(target) => fonts::page(s, target, l, t),
+        Theme => theme::page(s, cx, l, t, width),
+        Motion => motion::editor(s, l, t, cx),
+        ArtistInfo(name) => library::artist_info(s, name, l, t),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        OpenMusic => music::picker(s, l, t, width),
+        LocalTracks => collections::browser(s, r, l, t, width),
+        #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+        ImportMusic => imports::page(s, l, t, width),
+        Browse => {
+            let mut destinations = vec![Folders, Facets(0), Facets(1), Facets(2)];
+            if girabrani_library::local_count() > 0 {
+                destinations.push(Facets(4));
+            }
+            destinations.extend([Stats, Duplicates, Tags(None)]);
+            routes(l, t, &destinations)
+        }
+        Folders | Facets(_) | Group(..) | Release(_) | Ratings | Marks | TrackMarks(_) | Stats
+        | Duplicates => collections::browser(s, r, l, t, width),
+        Lists | List(_) | Editor(_) | ListRule | Delete(_) | Add(_) | AddSelection => {
+            collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
+        }
+        Track(i) => desktop::track_actions(s, i, l, t, width),
+        Eq => tools::equalizer(s, l, t, width, cx.window_height() - 120.),
+        Format(i) => format::page(s, i, l, t),
+        SelectTracks => collections::track_selection(s, l, t),
+        Tags(index) => collections::tags(s, index, l, t),
+        ReviewTags => collections::review_tags(s, l, t),
+        Artwork(index) => collections::artwork(s, index, l, t, width),
+        _ => tools::content(s, r, l, t, width),
+    }
+}
+
+/// A page inside the Settings column of a window. The sidebar and the player stay in place.
+pub(super) fn in_settings(
+    s: &State,
+    r: Route,
+    cx: &rune::Cx<State>,
+    l: Layout,
+    t: &'static Strings,
+    width: f32,
+    nested: bool,
+) -> El {
+    let back = nested.then(|| {
+        l.back_button(t)
+            .key("page-back")
+            .press_on_return()
+            .on_press(State::leave)
+    });
+    let header = row()
+        .w_full()
+        .min_h(48.)
+        .gap(8.)
+        .center_y()
+        .children(back)
+        .child(l.home_page_title(r.title(t)).grow(1.).min_w(0.));
+    let body = content(s, r, cx, l, t, width);
+    col()
+        .key(format!("settings-page-{r:?}"))
+        .w(width)
+        .h_full()
+        .gap(14.)
+        .child(header)
+        .child(
+            col()
+                .key("page-body")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .scroll_edge_fade(12.)
+                .pb(24.)
+                .child(body),
+        )
+}
+
 pub(super) fn page(
     s: &State,
     r: Route,
@@ -752,38 +913,10 @@ pub(super) fn page(
     }
     let margin = ((cx.window_width() - 760.) / 2.).max(0.);
     let cover = r.cover(s);
-    let body = match r {
-        Design => design::editor(s, l, t, width),
-        Fonts(target) => fonts::page(s, target, l, t),
-        Theme => theme::page(s, cx, l, t, width),
-        Motion => motion::editor(s, l, t, cx),
-        ArtistInfo(name) => library::artist_info(s, name, l, t),
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        OpenMusic => music::picker(s, l, t, width),
-        LocalTracks => collections::browser(s, r, l, t, width),
-        #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
-        ImportMusic => imports::page(s, l, t, width),
-        Browse => {
-            let mut destinations = vec![Folders, Facets(0), Facets(1), Facets(2)];
-            if girabrani_library::local_count() > 0 {
-                destinations.push(Facets(4));
-            }
-            destinations.extend([Stats, Duplicates, Tags(None)]);
-            routes(l, t, &destinations)
-        }
-        Folders | Facets(_) | Group(..) | Release(_) | Ratings | Marks | TrackMarks(_) | Stats
-        | Duplicates => collections::browser(s, r, l, t, width),
-        Lists | List(_) | Editor(_) | ListRule | Delete(_) | Add(_) | AddSelection => {
-            collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
-        }
-        Track(i) => collections::track(s, i, l, t, width),
-        Format(i) => format::page(s, i, l, t),
-        SelectTracks => collections::track_selection(s, l, t),
-        Tags(index) => collections::tags(s, index, l, t),
-        ReviewTags => collections::review_tags(s, l, t),
-        Artwork(index) => collections::artwork(s, index, l, t, width),
-        _ => tools::content(s, r, l, t, width),
-    };
+    let inner = if cover.is_some() { width } else { width - 36. };
+    let body = content(s, r, cx, l, t, inner);
+    let part = col().key(format!("content-{r:?}")).w_full().child(body);
+    let body = super::look::swapping(part, s.pages.swapped);
     let mut scroll = col()
         .key("page-body")
         .grow(1.)
@@ -846,7 +979,7 @@ pub(super) fn page(
         .pr(right + margin)
         .key("secondary-page")
         .transition(l.page_transition(cx.is_reduced_motion()))
-        .fill(if r.shows_dock() {
+        .fill(if r.shows_dock() || r.song(s).is_some() {
             l.background
         } else {
             rune::Color::srgb(l.tokens().background)
@@ -1093,7 +1226,13 @@ mod tests {
         rt.update(|s, tx| s.show(Route::Eq, tx));
         rt.frame(0.016);
         tap(&mut rt, "bass");
-        tap(&mut rt, "band-0--1");
+        rt.update(|_, tx| tx.focus("eq-band-0", true));
+        rt.frame(0.016);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Down,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.016);
         assert_eq!(rt.state.settings.gains[0], 5);
         tap(&mut rt, "eq-catalog");
         let elements = rt.elements();
@@ -1449,6 +1588,8 @@ mod tests {
         tap(&mut rt, "player-actions");
         tap(&mut rt, "bookmark");
         assert_eq!(rt.state.pages.marked, vec![(1, 4250)]);
+        rt.update(|_, tx| tx.scroll_center_in("page-body", "page-Tags(Some(1))"));
+        rt.frame(0.016);
         tap(&mut rt, "page-Tags(Some(1))");
         rt.update(|s, _| {
             s.pages.name = TextEdit::new("Blue Hour II");

@@ -4,3 +4,11 @@ version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 publish.workspace = true
+
+[dependencies]
+# Reads a dictionary the listener can download. The version has to match its files,
+# which girabrani-platform fetches.
+lindera = { version = "=7.4.2", default-features = false, features = ["mmap"] }
+
+[dev-dependencies]
+lindera = { version = "=7.4.2", default-features = false, features = ["embed-ipadic"] }

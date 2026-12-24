@@ -1,5 +1,6 @@
 //! Lyrics and the queue on a phone held sideways. The usual controls need more
 //! height than there is, so they become one row that always stays on screen.
+//! The turntable view uses the same record in windows of any size.
 use super::*;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
 
@@ -90,6 +91,9 @@ pub(super) struct Stage {
     top: f32,
     height: f32,
     scale: f32,
+    panel: Panel,
+    /// The record sits above the song instead of beside it.
+    tall: bool,
 }
 
 impl Stage {
@@ -103,15 +107,27 @@ impl Stage {
         width: f32,
         height: f32,
     ) -> Option<Self> {
+        let panel = s.player.panel;
+        let view = s.settings.player_view;
+        let deck = view == PlayerView::Turntable;
+        let lyric_view = s.settings.lyric_view;
+        let centered = panel == Panel::Lyrics && lyric_view.centered();
         let short = height < 390. + 76. * layout.scale && width > height * 1.3 && width >= 520.;
-        if s.player.panel == Panel::Cover || !short {
+        let wide = deck
+            && !centered
+            && !(panel == Panel::Lyrics && lyric_view.wide())
+            && width >= 760. * layout.scale.clamp(1., 1.25)
+            && width > height * 1.15;
+        if panel == Panel::Cover && deck && !short && !wide {
+            return Self::tall(s, layout, [top, left], width, height);
+        }
+        if !short && !wide || panel == Panel::Cover && !deck {
             return None;
         }
         let room = top + 48. + height + bottom - bar;
-        let centered = s.player.panel == Panel::Lyrics && s.settings.lyric_view != LyricView::Cover;
         let art = if centered {
             Art::None
-        } else if s.settings.player_view == PlayerView::Vinyl {
+        } else if deck || view == PlayerView::Vinyl {
             let radius = (room * 0.64).min(width * 0.30);
             let center = [left + width - radius * 0.58, bar + room * 0.64];
             Art::Record(Turntable::new(radius, center))
@@ -150,6 +166,45 @@ impl Stage {
             top,
             height,
             scale: layout.scale.min(1.25),
+            panel,
+            tall: false,
+        })
+    }
+
+    /// Upright, the record reaches past the right edge and the arm starts under the header.
+    fn tall(
+        s: &State,
+        layout: Layout,
+        [top, left]: [f32; 2],
+        width: f32,
+        height: f32,
+    ) -> Option<Self> {
+        let room = (width - 2. * EDGE).min(480.);
+        let mut controls = 180. + 84. * layout.scale;
+        if actions::stacked_transport(layout, room) {
+            controls += 56.;
+        }
+        if s.player.rating_open || s.player.timer_open {
+            controls += STAR_SIZE + 44.;
+        }
+        let radius = ((height - controls) / 1.86).min(width * 0.62).min(420.);
+        if radius < 120. {
+            return None;
+        }
+        let center = [
+            left + width * 0.5 + radius * 0.16,
+            top + 52. + radius * 0.957,
+        ];
+        Some(Self {
+            art: Art::Record(Turntable::new(radius, center)),
+            x: (width - room) / 2.,
+            width: room,
+            title: (left, 0.),
+            top,
+            height,
+            scale: layout.scale,
+            panel: Panel::Cover,
+            tall: true,
         })
     }
 
@@ -165,16 +220,37 @@ impl Stage {
         s: &State,
         layout: Layout,
         t: &Strings,
-        reduced: bool,
+        [reduced, hidden]: [bool; 2],
+        shown: f32,
     ) -> Vec<El> {
         let mut parts = Vec::with_capacity(4);
         let now = progress(s);
         if let Art::Record(deck) = self.art {
             let Turntable { radius, center, .. } = deck;
-            let record = visuals::lit_record(s, t, radius * 2., deck.groove(now.fraction), reduced)
-                .absolute(center[0] - radius, center[1] - radius);
-            parts.push(open_player(record, s, t));
+            let record = visuals::lit_record(
+                s,
+                t,
+                radius * 2.,
+                deck.groove(now.fraction),
+                reduced,
+                hidden,
+            )
+            .absolute(center[0] - radius, center[1] - radius);
+            parts.push(if self.panel == Panel::Cover {
+                cover_gestures(record.key("stage-art"))
+            } else {
+                open_player(record, s, t)
+            });
             parts.extend(arm(s, layout, t, deck, &now));
+            // The record rolls in from the side as the player opens.
+            let away = radius * 0.5 * (1. - shown);
+            parts = parts
+                .into_iter()
+                .map(|part| part.offset(away, 0.).offset_motion(rune::Spring::NONE))
+                .collect();
+        }
+        if self.panel == Panel::Cover {
+            return parts;
         }
         let failed = s.status == Status::Failed;
         let (credit, ink) = if failed {
@@ -216,6 +292,110 @@ impl Stage {
     }
 
     pub(super) fn body(&self, s: &State, layout: Layout, t: &'static Strings, effects: bool) -> El {
+        let (part, body) = match self.panel {
+            Panel::Cover => ("stage-cover", self.song(s, layout, t)),
+            Panel::Lyrics => ("stage-lyrics", self.words(s, layout, t, effects)),
+            Panel::Queue => ("stage-queue", self.words(s, layout, t, effects)),
+        };
+        // The record stays where it is while the column beside it changes.
+        crate::look::entering(body.key(part), [-16., 0.])
+    }
+
+    /// The song's name and its controls, beside or below the record.
+    fn song(&self, s: &State, layout: Layout, t: &Strings) -> El {
+        let compact = !self.tall && self.height < 340. * self.scale;
+        let inset = if self.tall || compact {
+            0.
+        } else {
+            (self.width * 0.085).clamp(12., 72.)
+        };
+        let width = (self.width - inset).min(520.);
+        let size = if self.tall {
+            30.
+        } else if compact {
+            28.
+        } else {
+            (self.width * 0.082).clamp(34., 54.)
+        };
+        let (credit, ink) = if s.status == Status::Failed {
+            (t.failed, layout.accent)
+        } else {
+            (s.playback_credit(s.selected), layout.secondary)
+        };
+        let title = &s.catalog.tracks()[s.selected].title;
+        let song = crate::look::arriving(col(), "stage-song", s.selected)
+            .w(0.)
+            .grow(1.)
+            .gap(4.)
+            .child(
+                Layout::player_text(title, size * self.scale, 720., layout.primary)
+                    .max_lines(2)
+                    .wrap_anywhere(),
+            )
+            .child(
+                Layout::player_text(credit, (size * 0.42).max(16.) * self.scale, 490., ink)
+                    .truncate(),
+            );
+        let mut heading = row().w_full().center_y().gap(12.).child(song);
+        if !compact {
+            heading = heading.child(current_favorite("favorite", s, layout, t));
+        }
+        let [from, to] = progress(s).times;
+        let mut times = row()
+            .w_full()
+            .center_y()
+            .gap(12.)
+            .child(clock(layout, &format!("{from} · {to}")));
+        if !s.settings.hide_format {
+            let quality = t.track_quality(s.selected);
+            times = times.child(
+                clock(layout, quality)
+                    .key("audio-format")
+                    .role("button")
+                    .label(format!("{} · {quality}", t.audio_format))
+                    .focusable(true)
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        s.show(crate::pages::Route::Format(s.selected), tx);
+                    }),
+            );
+        }
+        let mut column = col().w(width).child(heading).child(times.mt(12.));
+        if s.player.rating_open {
+            column = column.child(rating_picker(s, s.selected, layout, t, true).mt(8.));
+        } else if s.player.timer_open {
+            column = column.child(actions::timer_choices(layout, t).mt(8.));
+        }
+        let body = col().w_full().h(self.height).pl(self.x + inset);
+        if compact {
+            let words = col().w_full().grow(1.).min_h(0.).justify_center();
+            return body.child(words.child(column)).child(
+                row()
+                    .w(self.width)
+                    .justify_center()
+                    .mt(8.)
+                    .child(keys(s, layout, t, self.width)),
+            );
+        }
+        let gap = if self.tall { 14. } else { 24. };
+        let column = column
+            .child(
+                actions::transport(s, layout, t, width)
+                    .key("transport")
+                    .mt(gap),
+            )
+            .child(
+                actions::utilities(s, layout, t, width)
+                    .key("utilities")
+                    .mt(gap.min(18.)),
+            );
+        if self.tall {
+            body.justify_end().child(column)
+        } else {
+            body.justify_center().child(column)
+        }
+    }
+
+    fn words(&self, s: &State, layout: Layout, t: &'static Strings, effects: bool) -> El {
         let straight = |width| timeline(s, layout, t, width);
         let mut below = KEYS + 8.;
         if matches!(self.art, Art::None) {
@@ -508,6 +688,60 @@ mod tests {
                 assert!(y >= bar, "{key} at {size:?}: {y} under {bar}");
             }
         }
+    }
+
+    #[test]
+    fn the_turntable_fits_every_window_and_its_record_stays_for_lyrics_and_queue() {
+        for size in [
+            (430., 840.),
+            (700., 900.),
+            (915., 412.),
+            (1080., 720.),
+            (1568., 850.),
+        ] {
+            let mut rt = open(size, 1., PlayerView::Turntable);
+            rt.update(|s, _| s.player.panel = Panel::Cover);
+            settle(&mut rt);
+            for key in [
+                "seek",
+                "favorite",
+                "player-play",
+                "lyrics",
+                "queue",
+                "collapse",
+            ] {
+                let [x, y, w, h] = rt.presented(key).expect(key).0;
+                assert!(
+                    x >= 0. && y >= 24. && x + w <= size.0 + 1. && y + h <= size.1 - 20.,
+                    "{key} at {size:?}: {x} {y} {w} {h}"
+                );
+            }
+            let [_, y, w, h] = rt.presented("stage-art").unwrap().0;
+            assert!(
+                w > size.0.min(size.1) * 0.6,
+                "small record at {size:?}: {w}"
+            );
+            if size.0 < size.1 {
+                let title = rt.presented("stage-song-0").unwrap().0;
+                assert!(
+                    title[1] >= y + h * 0.95,
+                    "the record hides the title at {size:?}"
+                );
+                continue;
+            }
+            let record = rt.presented("stage-art").unwrap().0;
+            for panel in ["lyrics", "queue"] {
+                tap(&mut rt, panel);
+                assert_eq!(rt.presented("stage-art").unwrap().0, record);
+            }
+            tap(&mut rt, "queue");
+            assert!(rt.state.player.panel == Panel::Cover);
+        }
+        let mut restored = State::default();
+        let mut state = State::default();
+        state.settings.player_view = PlayerView::Turntable;
+        restored.restore(&state.snapshot());
+        assert!(restored.settings.player_view == PlayerView::Turntable);
     }
 
     #[test]

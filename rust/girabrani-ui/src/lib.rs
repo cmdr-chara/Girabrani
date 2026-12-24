@@ -3,6 +3,7 @@
 
 mod art;
 mod boot;
+mod readings;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod remember;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -93,6 +94,8 @@ struct State {
     pages: pages::Pages,
     held: held::Held,
     /// The switch or slider under a finger, by its key.
+    /// The transport button held down, counted from the left.
+    pressed_key: Option<usize>,
     pressed_knob: Option<u64>,
     /// The Home section being moved to another place.
     home_drag: Option<home_order::Section>,
@@ -140,6 +143,7 @@ struct State {
     player: player::Player,
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
     lyric_reader: Option<track_reader::TrackReader>,
+    dictionary: readings::Dictionary,
     waveform_reader: Option<track_reader::TrackReader>,
     handle: Option<rune::AppHandle<State>>,
     favorites: crate::PerTrack<bool>,
@@ -172,11 +176,16 @@ struct Layout {
     tint: Option<Color>,
     /// The app's own color, in place of the style's.
     theme: Option<girabrani_themes::Seed>,
+    /// The theme follows the playing song, so pages about other songs keep their own colors.
+    dynamic: bool,
     style: Style,
     background: Color,
     player_glass: bool,
     /// Buttons over artwork are glass.
     glass: bool,
+    /// Material's glass takes the color of what it controls.
+    tonal: bool,
+    pressed_key: Option<usize>,
     pressed_knob: Option<u64>,
     metal: bool,
     dark: bool,
@@ -320,13 +329,38 @@ fn safe_area(cx: &Cx<State>) -> [f32; 4] {
     insets
 }
 
+impl State {
+    /// Material takes the app's color from the song in the player.
+    fn song_theme(&self) -> Option<girabrani_themes::Seed> {
+        if self.style != Style::Material
+            || !self.player.has_session
+            || self.catalog.tracks().is_empty()
+        {
+            return None;
+        }
+        let color = art::palette(self.cover_id(self.selected)).vinyl_colors()[0];
+        let [hue, saturation] = girabrani_themes::seed(color);
+        // Strong covers would turn every surface into the cover.
+        Some([hue, saturation.min(58)])
+    }
+}
+
+impl Layout {
+    /// Someone picked the app's color, so nothing else changes it.
+    fn own_color(self) -> bool {
+        self.theme.is_some() && !self.dynamic
+    }
+}
+
 fn content(s: &State, cx: &mut Cx<State>) -> El {
     if desktop::compact(cx) {
         cx.titlebar_height(desktop::COMPACT_BAR);
     }
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
-    let tokens = s.style.themed(dark, s.settings.theme);
+    let song = s.song_theme();
+    let theme = s.settings.theme.or(song);
+    let tokens = s.style.themed(dark, theme);
     let italian = match s.settings.language {
         1 => true,
         2 => false,
@@ -339,7 +373,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         lyric_font: pages::design::lyric_font(s),
         custom_font: s.pages.fonts.app.is_some(),
         tint: None,
-        theme: s.settings.theme,
+        theme,
+        dynamic: s.settings.theme.is_none() && song.is_some(),
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
@@ -347,7 +382,11 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             && !s.settings.metal
             && tokens.blur * s.settings.blur_scale() > 0.
             && navigation::translucent(cx, &s.settings),
+        tonal: s.style == Style::Material
+            && s.settings.blur_scale() > 0.
+            && navigation::translucent(cx, &s.settings),
         pressed_knob: s.pressed_knob,
+        pressed_key: s.pressed_key,
         metal: s.settings.metal && s.style.offers_finish(),
         dark,
         pixel_scale: cx.env().scale,
@@ -824,7 +863,7 @@ fn page(
         if desktop
             && route == pages::Route::LocalTracks
             && s.player.has_session
-            && layout.theme.is_none()
+            && !layout.own_color()
         {
             palette.album_palette(s.cover_id(s.selected))
         } else {
@@ -896,7 +935,7 @@ fn page(
         keyboard - bottom + 8.
     } else if (mobile_album || mobile_library) && dock.stacked {
         reserved + 8.
-    } else if dock.liquid_glass() {
+    } else if dock.floats() {
         list = list.pb(reserved + 16.);
         // Start the blur just above the mini-player so the next row's
         // timestamps do not compete with the transport buttons.
@@ -922,15 +961,34 @@ fn page(
         .mount_whole()
         .transition(rune::Transition::none())
         .pb(bottom + inset);
-    let page = page.child(viewport.child(list));
+    let surface = if album {
+        "album"
+    } else if nested {
+        "collection"
+    } else {
+        ["home", "library", "search"][s.tab as usize]
+    };
+    let page = look::entering(
+        el().key(format!("surface-{surface}"))
+            .w_full()
+            .h_full()
+            .child(page.child(viewport.child(list))),
+        [0., 10.],
+    );
     let mut root = el()
         .w_full()
         .h_full()
         // Settings covers the tab. Retain its scroll and input state without
         // laying out and painting the whole library under every settings frame.
         .child(page.hidden(s.settings.open || desktop_collection));
-    if desktop_collection {
-        root = root.fill(dock_layout.background);
+    // The page fades in over its own color, never over a bare window.
+    root = root.fill(if desktop_collection {
+        dock_layout.background
+    } else {
+        background
+    });
+    if preferences && !empty {
+        root = layout.aura(root, s.cover_id(s.selected), background);
     }
     if let Some(driver) = s.player.frame_driver(progress) {
         root = root.child(driver);
@@ -1035,7 +1093,11 @@ fn page(
     }
     let root = if s.player.open || progress > 0.0 {
         let (sheet, header) = player::sheet(s, cx, dock, strings, margin, travel, progress);
-        if s.pages.current().is_none() || browser.is_some() || tool.is_some() {
+        if s.pages.current().is_none()
+            || browser.is_some()
+            || tool.is_some()
+            || desktop::in_settings(s, cx)
+        {
             *player_bar = Some(header);
         }
         root.child(sheet)
@@ -1054,7 +1116,11 @@ fn page(
     };
     let root = if let Some(route) = tool {
         root.child(pages::desktop_tool(s, route, cx, layout, strings))
-    } else if let Some(route) = s.pages.current().filter(|_| browser.is_none()) {
+    } else if let Some(route) = s
+        .pages
+        .current()
+        .filter(|_| browser.is_none() && !desktop::in_settings(s, cx))
+    {
         root.child(pages::page(
             s,
             route,
@@ -1653,6 +1719,8 @@ mod tests {
             }
             tap(&mut rt, "queue");
             tap(&mut rt, "player-actions");
+            rt.update(|_, tx| tx.scroll_center_in("page-body", "player-style"));
+            rt.frame(0.016);
             tap(&mut rt, "player-style");
             assert_eq!(rt.state.style, Style::Miuix);
             assert!(rt.find("queue-1").is_some());
@@ -2328,6 +2396,98 @@ mod tests {
             rt.frame(0.016);
         }
         assert!(!rt.animating(), "a paused record keeps drawing");
+    }
+
+    #[test]
+    fn a_record_keeps_turning_behind_a_desktop_tool() {
+        use settings::PlayerView::{Turntable, Vinyl};
+        for (view, route) in [
+            (Turntable, pages::Route::Track(0)),
+            (Turntable, pages::Route::Eq),
+            (Vinyl, pages::Route::Track(0)),
+        ] {
+            let mut rt = album_runtime(1280., 820., 1.);
+            rt.set_system_reduced_motion(false);
+            rt.update(move |s, tx| {
+                s.settings.player_view = view;
+                s.sync_playback(0, Status::Playing, 0);
+                s.player.open = true;
+                s.show(route, tx);
+            });
+            for _ in 0..200 {
+                rt.frame(0.016);
+            }
+            assert!(rt.find("desktop-tool").is_some());
+            let mut last = rt.presented_pose("player-art").unwrap().rotation();
+            let mut turned = 0;
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                rt.frame(0.005);
+                let angle = rt.presented_pose("player-art").unwrap().rotation();
+                turned += usize::from(angle != last);
+                last = angle;
+            }
+            assert!(turned >= 18, "{turned} of 20 frames turn behind {route:?}");
+        }
+    }
+
+    #[test]
+    fn material_follows_the_song_until_someone_picks_a_color() {
+        let mut rt = album_runtime(1280., 820., 1.);
+        rt.update(|s, _| {
+            s.style = Style::Material;
+            s.tab = Tab::Home;
+            s.sync_playback(1, Status::Paused, 0);
+        });
+        rt.frame(0.016);
+        let blue = rt.state.song_theme().unwrap();
+        rt.update(|s, _| s.sync_playback(0, Status::Paused, 0));
+        assert_ne!(rt.state.song_theme().unwrap()[0], blue[0]);
+        rt.update(|s, _| s.style = Style::Liquid);
+        assert!(rt.state.song_theme().is_none());
+        // An empty library has no cover to take a color from.
+        rt.update(|s, _| {
+            s.style = Style::Material;
+            s.catalog = girabrani_library::Catalog::default();
+        });
+        assert!(rt.state.song_theme().is_none());
+    }
+
+    #[test]
+    fn material_keys_give_way_to_the_pressed_one_and_play_follows_the_music() {
+        let mut rt = album_runtime(1100., 760., 1.);
+        rt.update(|s, _| {
+            s.style = Style::Material;
+            s.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+            s.sync_playback(1, Status::Paused, 2000);
+            s.player.open = true;
+        });
+        let settle = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..90 {
+                rt.frame(0.016);
+            }
+        };
+        let keys = ["player-previous", "player-play", "player-next"];
+        let widths = |rt: &rune::Runtime<State>| keys.map(|key| rt.presented(key).unwrap().0[2]);
+        settle(&mut rt);
+        let rest = widths(&rt);
+        for (at, key) in keys.into_iter().enumerate() {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            settle(&mut rt);
+            let held = widths(&rt);
+            assert!(held[at] > rest[at] + 10., "{key} does not grow: {held:?}");
+            assert!((held.iter().sum::<f32>() - rest.iter().sum::<f32>()).abs() < 1.);
+            // Letting go elsewhere presses nothing and restores every key.
+            rt.pointer_move(x, y + 300.);
+            rt.pointer_up(x, y + 300.);
+            settle(&mut rt);
+            assert_eq!(widths(&rt), rest);
+            assert_eq!(rt.state.selected, 1);
+        }
+        tap(&mut rt, "player-next");
+        assert_eq!(rt.state.selected, 2);
+        assert!(rt.state.pressed_key.is_none());
     }
 
     #[test]

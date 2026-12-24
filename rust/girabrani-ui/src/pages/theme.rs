@@ -17,6 +17,8 @@ const SEEDS: [Seed; 8] = [
 pub(crate) fn field(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let value = if s.settings.theme.is_some() {
         t.custom_color
+    } else if l.dynamic {
+        t.song_color
     } else {
         t.style_color
     };
@@ -58,7 +60,7 @@ fn preview(s: &State, cx: &rune::Cx<State>, l: Layout, width: f32) -> El {
 
 fn swatches(s: &State, l: Layout, t: &Strings) -> El {
     let choice = |key: String, name: String, theme: Option<Seed>| {
-        let tokens = s.style.themed(l.dark, theme);
+        let tokens = s.style.themed(l.dark, theme.or_else(|| s.song_theme()));
         let selected = s.settings.theme == theme;
         el().key(key)
             .size(48., 48.)
@@ -83,7 +85,12 @@ fn swatches(s: &State, l: Layout, t: &Strings) -> El {
     };
     let mut colors = row().w_full().flex_wrap().gap(6.).child(choice(
         "theme-style".into(),
-        t.style_color.into(),
+        if l.dynamic {
+            t.song_color
+        } else {
+            t.style_color
+        }
+        .into(),
         None,
     ));
     for (i, seed) in SEEDS.into_iter().enumerate() {

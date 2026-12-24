@@ -44,6 +44,16 @@ pub(super) fn surface(
         .effect_fallback(rune::Color::srgb(solid).alpha(0.94))
 }
 
+/// Glass whose corners follow the element's own, also while they spring to another shape.
+pub(super) fn shifting(element: rune::El, dark: bool, blur_scale: f32) -> rune::El {
+    let solid = if dark { 0x26262c } else { 0xffffff };
+    overlay(element)
+        .effect(SURFACE)
+        .effect_bleed(BLEED)
+        .effect_data([if dark { -1. } else { 1. }, -1., 0., blur_scale])
+        .effect_fallback(rune::Color::srgb(solid).alpha(0.94))
+}
+
 pub(super) fn thumb(element: rune::El) -> rune::El {
     overlay(element)
         .effect(SEEK)
@@ -445,6 +455,7 @@ impl Renderer {
             measures.push *= 0.3;
         }
         let radius = match site.mark {
+            SURFACE if site.data[1] < 0. => half.min(site.instance.radii[0] / site.scale),
             SURFACE => half.min(site.data[1]),
             _ => half,
         };

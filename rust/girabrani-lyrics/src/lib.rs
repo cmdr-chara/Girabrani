@@ -2,10 +2,12 @@
 #![forbid(unsafe_code)]
 
 mod parse;
+mod romaji;
 
 use std::{ops::Range, sync::Arc};
 
 pub use parse::{read, read_document};
+pub use romaji::{load as load_readings, unload as unload_readings};
 
 #[derive(Clone, Debug)]
 pub struct Word {
@@ -20,6 +22,9 @@ pub struct Line {
     pub text: Arc<str>,
     /// Lines that share this one's time, such as a translation or a pronunciation.
     pub note: Option<Arc<str>>,
+    /// How a Japanese line sounds, in Latin letters, when the file does not say and a
+    /// dictionary is open.
+    pub reading: Option<Arc<str>>,
     pub words: Vec<Word>,
 }
 
@@ -64,10 +69,30 @@ pub fn by_bar(verse: &[&str], duration_ms: u32) -> Vec<Line> {
                 start_ms: Some(start),
                 text: text.into(),
                 note: None,
+                reading: None,
                 words,
             }
         })
         .collect()
+}
+
+/// Whether a dictionary would tell how these lines sound. Verses written only in kanji are
+/// Japanese when the rest of the song is.
+pub fn wants_readings(lines: &[Line]) -> bool {
+    lines.iter().any(|line| romaji::has_kana(&line.text))
+        && lines
+            .iter()
+            .any(|line| line.note.is_none() && romaji::is_japanese_text(&line.text))
+}
+
+/// Fills in readings for the lines of a Japanese song that have no note of their own.
+pub fn add_readings(lines: &mut [Line]) {
+    if !wants_readings(lines) {
+        return;
+    }
+    for line in lines.iter_mut().filter(|line| line.note.is_none()) {
+        line.reading = romaji::romaji(&line.text).map(Into::into);
+    }
 }
 
 /// Lines are either all timed and sorted, or all plain text.

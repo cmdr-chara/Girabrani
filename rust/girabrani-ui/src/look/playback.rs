@@ -31,6 +31,41 @@ impl Layout {
             .child(super::swapped(symbol, 24.).color(ink))
     }
 
+    /// Material's glass: the page bends behind it and it keeps the tone of its content.
+    pub fn tonal_glass(self, base: El, radius: f32, tone: Color) -> El {
+        if !self.tonal {
+            return base.radius(radius).fill(tone);
+        }
+        let dark = tone.luminance() < 0.35;
+        crate::lens::shifting(base, dark, 0.7).radius(radius).child(
+            el().key("tone")
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(radius)
+                .fill(tone)
+                .border_gradient(1., Color::WHITE.alpha(0.34), Color::WHITE.alpha(0.05))
+                .paint_order(-1)
+                .inert(),
+        )
+    }
+
+    /// The pale glass of Material's smaller keys, and the ink that reads on it.
+    pub fn key_tone(self) -> (Color, Color) {
+        if self.dark {
+            // Over artwork the background can stay pale, so the ink comes from the accent.
+            (
+                self.accent.alpha(0.58),
+                self.accent.mix(Color::BLACK, 0.975),
+            )
+        } else {
+            (
+                self.accent.mix(Color::WHITE, 0.74).alpha(0.62),
+                self.primary,
+            )
+        }
+    }
+
     pub fn collapse_face(self, button: El, down: &'static Icon, hero: bool) -> El {
         if self.style == Style::Liquid {
             if !hero {
@@ -44,13 +79,17 @@ impl Layout {
                     .child(icon(down, 22.).color(self.primary)),
             );
         }
-        button.child(
-            el().size(40., 40.)
-                .center()
-                .radius(20.)
+        let face = el().size(40., 40.).center();
+        let face = if self.tonal {
+            let (tone, ink) = self.key_tone();
+            self.tonal_glass(face, 20., tone)
+                .child(icon(down, 22.).color(ink))
+        } else {
+            face.radius(20.)
                 .fill(Color::BLACK.alpha(0.40))
-                .child(icon(down, 22.).color(Color::WHITE)),
-        )
+                .child(icon(down, 22.).color(Color::WHITE))
+        };
+        button.child(face)
     }
 
     pub fn player_backdrop(self, base: El, image: usize) -> El {
@@ -195,6 +234,30 @@ impl Layout {
         }
     }
 
+    /// The column that holds the player's tools in a window.
+    pub fn player_rail(self, tools: Vec<El>) -> El {
+        let rail = col().padding(4.).gap(2.).children(tools);
+        match self.style {
+            Style::Liquid if self.glass => {
+                let dark = self.primary.luminance() > 0.4;
+                crate::lens::surface(rail, dark, 27., false, 1.)
+            }
+            Style::Liquid => {
+                let rail = rail.radius(27.).fill(self.primary.alpha(0.07));
+                if self.metal {
+                    super::metal::rim(rail, 27.)
+                } else {
+                    rail.border(1., self.primary.alpha(0.10))
+                }
+            }
+            Style::Material => rail.radius(27.).fill(self.accent.alpha(0.13)),
+            Style::Miuix => rail
+                .radius(20.)
+                .continuous_corners()
+                .fill(self.primary.alpha(0.08)),
+        }
+    }
+
     pub fn utility_row(self, width: f32) -> El {
         let gap: f32 = match self.style {
             Style::Liquid => 4.,
@@ -250,7 +313,10 @@ impl Layout {
 
     /// A round button beside the arrow that closes the player.
     pub fn player_header_action(self, button: El, symbol: &'static Icon) -> El {
-        let mark = icon(symbol, 22.).color(self.primary);
+        self.player_header_face(button, icon(symbol, 22.).color(self.primary))
+    }
+
+    pub fn player_header_face(self, button: El, mark: El) -> El {
         let button = button.size(48., 48.).radius(24.).center();
         if self.glass {
             return button

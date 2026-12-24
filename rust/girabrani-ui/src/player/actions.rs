@@ -166,7 +166,78 @@ pub(super) fn queue_handle(s: &State, l: Layout, t: &Strings) -> El {
         )
 }
 
+const VIEWS: Icon = Icon {
+    name: "player-arrangement",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="4.5" width="8" height="15" rx="2"/><path d="M15.5 6h5M15.5 12h5M15.5 18h5" stroke-linecap="round"/></g>"#,
+};
+
+/// The player's tools in a column at the window's edge, where they leave the song alone.
+pub(super) fn rail(s: &State, l: Layout, t: &Strings) -> El {
+    let face = |button: El, active: bool| {
+        button
+            .size(46., 46.)
+            .radius(23.)
+            .center()
+            .fill(l.primary.alpha(if active { 0.17 } else { 0. }))
+            .hover_fill(l.primary.alpha(if active { 0.22 } else { 0.09 }))
+            .press_fill(l.accent.alpha(0.24))
+            .press_scale(0.92)
+            .press_scale_snap_reduced_motion(true)
+    };
+    let ink = |active: bool| if active { l.accent } else { l.primary };
+    let listening = s.player.panel == Panel::Lyrics;
+    let name = if listening {
+        t.lyric_view
+    } else {
+        t.player_view
+    };
+    let views = button(
+        if listening {
+            "lyric-view"
+        } else {
+            "arrange-player"
+        },
+        name,
+    )
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        if listening {
+            s.settings.choose_lyric_view();
+        } else {
+            s.settings.choose_player_view(tx);
+        }
+    })
+    .child(icon(&VIEWS, 22.).color(l.primary));
+    let mut tools = vec![face(views, false)];
+    if listening && let Some((reading, shown)) = crate::lyrics::romaji(s, t) {
+        let reading = reading.child(label("あA", 15., 650., ink(shown)));
+        tools.push(face(reading, shown));
+    }
+    tools.extend(tools_of(s, l, t).map(|(button, active)| face(button, active)));
+    l.player_rail(tools)
+}
+
 pub(crate) fn utilities(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    if s.plain_player() {
+        let [timer, lyrics, _, audio, _] = tools_of(s, l, t);
+        let route = el().center().child(super::visuals::route_button(s, l, t));
+        return l
+            .utility_row(width)
+            .child(l.player_utility(timer.0, 0, timer.1))
+            .child(l.player_utility(lyrics.0, 1, lyrics.1))
+            .child(l.player_utility(route, 2, false))
+            .child(l.player_utility(audio.0, 4, false));
+    }
+    l.utility_row(width).children(
+        tools_of(s, l, t)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (button, active))| l.player_utility(button, index, active)),
+    )
+}
+
+/// Timer, lyrics, queue, equalizer and the other actions, each with whether it is on.
+fn tools_of(s: &State, l: Layout, t: &Strings) -> [(El, bool); 5] {
     let remaining = s
         .player
         .sleep_until
@@ -176,9 +247,9 @@ pub(crate) fn utilities(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .div_ceil(60_000)
         })
         .unwrap_or(0);
-    let utility = |index, action: El, symbol: &'static Icon, active| {
+    let utility = |action: El, symbol: &'static Icon, active: bool| {
         let ink = if active { l.accent } else { l.primary };
-        l.player_utility(action.child(icon(symbol, 22.).color(ink)), index, active)
+        (action.child(icon(symbol, 22.).color(ink)), active)
     };
     let mut timer = button("timer", t.sleep)
         .checked(remaining > 0 || s.player.stop_after_song)
@@ -209,7 +280,7 @@ pub(crate) fn utilities(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             },
         ));
     }
-    let panel = |index, key: &str, name: &str, symbol, target| {
+    let panel = |key: &str, name: &str, symbol, target| {
         let selected = s.player.panel == target;
         let action =
             button(key, name)
@@ -223,28 +294,20 @@ pub(crate) fn utilities(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         s.player.panel = target;
                     }
                 });
-        utility(index, action, symbol, selected)
+        utility(action, symbol, selected)
     };
     let audio =
         button("player-eq", t.eq).on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Eq, tx));
-    let tools = l
-        .utility_row(width)
-        .child(l.player_utility(
+    [
+        (
             timer,
-            0,
             s.player.timer_open || remaining > 0 || s.player.stop_after_song,
-        ))
-        .child(panel(1, "lyrics", t.lyrics, &LYRICS, Panel::Lyrics));
-    if s.plain_player() {
-        let route = el().center().child(super::visuals::route_button(s, l, t));
-        return tools
-            .child(l.player_utility(route, 2, false))
-            .child(utility(4, audio, &AUDIO, false));
-    }
-    tools
-        .child(panel(2, "queue", t.queue, &QUEUE, Panel::Queue))
-        .child(utility(3, audio, &AUDIO, false))
-        .child(utility(4, more(t), &MORE, false))
+        ),
+        panel("lyrics", t.lyrics, &LYRICS, Panel::Lyrics),
+        panel("queue", t.queue, &QUEUE, Panel::Queue),
+        utility(audio, &AUDIO, false),
+        utility(more(t), &MORE, false),
+    ]
 }
 
 /// A round button that opens a panel, or closes it when it is already open.

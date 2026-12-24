@@ -113,3 +113,42 @@ fn lines_at_the_same_time_become_one_verse_with_notes() {
     assert_eq!(lines[1].note, None);
     assert_eq!((&*lines[2].text, &lines[2].note), ("Kaze", &None));
 }
+
+#[test]
+fn japanese_verses_get_a_reading_unless_the_file_has_one() {
+    let read = |text: &str| crate::read(text.as_bytes()).unwrap();
+    // Without a dictionary the lines only say that one would help.
+    let mut waiting = read("[00:01]私は東京へ行く");
+    assert!(waiting[0].reading.is_none() && crate::wants_readings(&waiting));
+    assert!(crate::romaji::open("embedded://ipadic"));
+    crate::add_readings(&mut waiting);
+    assert_eq!(
+        waiting[0].reading.as_deref(),
+        Some("Watashi wa toukyou e iku")
+    );
+    for settled in ["[00:01]Hello", "[00:01]时间", "[00:01]かぜ\n[00:01]Wind"] {
+        assert!(!crate::wants_readings(&read(settled)), "{settled}");
+    }
+    let lines = read(
+        "[00:01]狂った時計 刻む命 こぼれてく記憶の砂\n[00:02]消えてしまうの I wish I was there\n\
+         [00:03]私は東京へ行く\n[00:04]一人きりで愛してる\n[00:05]Hello\n[00:06]青空\n\
+         [00:07]風\n[00:07]Wind\n[00:08]こんにちは、ティーカップ！",
+    );
+    let readings: Vec<_> = lines.iter().map(|line| line.reading.as_deref()).collect();
+    assert_eq!(
+        readings,
+        [
+            Some("Kurutta tokei kizamu inochi koboreteku kioku no suna"),
+            Some("Kiete shimau no I wish I was there"),
+            Some("Watashi wa toukyou e iku"),
+            Some("Hitori kiri de aishiteru"),
+            None,
+            Some("Aozora"),
+            None,
+            Some("Konnichiwa, tii kappu!"),
+        ]
+    );
+    assert_eq!(lines[6].note.as_deref(), Some("Wind"));
+    // Without kana the same characters may be Chinese.
+    assert!(read("[00:01]时间\n[00:02]青空")[1].reading.is_none());
+}

@@ -15,27 +15,35 @@ pub(crate) fn desktop_tool(
 ) -> El {
     let [top, right, bottom, left] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 48.).max(180.);
-    let width = (cx.window_width() - left - right - 64.).min(1180. * l.scale.max(1.));
-    let track = match route {
-        Route::Track(i) => Some(i),
-        Route::Eq => s.player.has_session.then_some(s.selected),
+    let (track, limit) = match route {
+        Route::Track(i) => (Some(i), 1040.),
+        Route::Eq => (s.player.has_session.then_some(s.selected), 1120.),
         _ => unreachable!(),
     };
-    let l = match track {
-        Some(i) if l.theme.is_none() => l.album_palette(s.cover_id(i)),
-        _ => l,
+    let width = (cx.window_width() - left - right - 64.).min(limit * l.scale.max(1.));
+    let cover = track.map(|i| s.cover_id(i));
+    let l = match cover {
+        Some(id) => l.song_sheet(id),
+        None => Layout {
+            background: l.surface(),
+            ..l
+        },
     };
     let content = match route {
-        Route::Track(i) => collections::track(s, i, l, t, width - 56.),
-        Route::Eq => tools::desktop_equalizer(s, l, t, height),
+        Route::Track(i) => track_actions(s, i, l, t, width - 56.),
+        Route::Eq => tools::equalizer(s, l, t, width - 56., height),
         _ => unreachable!(),
     };
+    // Going from one tool to another keeps the panel and replaces what it holds.
+    let part = col().key(format!("tool-{route:?}")).w_full().child(content);
+    let content = crate::look::swapping(part, s.pages.swapped);
     let header = row()
         .w_full()
         .center_y()
-        .gap(12.)
-        .px(18.)
-        .py(14.)
+        .gap(8.)
+        .px(16.)
+        .pt(14.)
+        .pb(10.)
         .child(
             l.back_button(t)
                 .key("page-back")
@@ -43,7 +51,7 @@ pub(crate) fn desktop_tool(
                 .on_press(State::leave),
         )
         .child(
-            l.home_label(route.title(t), 24., 690., l.primary)
+            l.home_label(route.title(t), 20., 660., l.primary)
                 .grow(1.)
                 .min_w(0.),
         );
@@ -51,7 +59,7 @@ pub(crate) fn desktop_tool(
         .key("page-body")
         .w_full()
         .min_h(0.)
-        .max_h((height - 76.).max(100.))
+        .max_h((height - 72.).max(100.))
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -59,17 +67,26 @@ pub(crate) fn desktop_tool(
         .px(28.)
         .pb(28.)
         .child(content);
-    let surface = l.background.mix(l.surface(), 0.22);
     let mut panel = col()
         .key("desktop-tool")
         .w(width)
-        .radius(l.tokens().group_radius + 10.)
-        .gradient(
-            surface.mix(l.accent, if l.dark { 0.065 } else { 0.04 }),
-            surface,
-        )
-        .border(1., l.primary.alpha(0.11))
-        .shadow(12., 36., Color::BLACK.alpha(0.3))
+        .clip_rounded(30.)
+        .continuous_corners()
+        .fill(l.background)
+        .border(1., l.primary.alpha(0.10))
+        .shadow(18., 56., Color::BLACK.alpha(0.42));
+    if let Some(id) = cover.filter(|_| !l.own_color() && !s.settings.opaque) {
+        // The cover lights the panel from above, too soft to compete with the text.
+        panel = panel.child(
+            el().absolute(0., -60.)
+                .size(width, 300.)
+                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
+                .blur(56.)
+                .opacity(if l.dark { 0.34 } else { 0.22 })
+                .inert(),
+        );
+    }
+    let mut panel = panel
         .child(header)
         .child(body)
         .modal_tx(true, State::leave)
@@ -86,12 +103,23 @@ pub(crate) fn desktop_tool(
             "player-actions"
         });
     }
-    let transition = if cx.is_reduced_motion() {
-        rune::Transition::none()
-    } else {
-        rune::Transition::opacity()
+    let reduced = cx.is_reduced_motion();
+    let appears = |layer: El, effect: rune::Transition| {
+        let effect = if reduced {
+            rune::Transition::opacity()
+        } else {
+            effect
+        };
+        layer.transition(effect).transition_motion(
+            rune::Curve::tween(0.26, crate::look::SETTLE),
+            rune::Curve::tween(0.15, rune::Easing::EASE_OUT),
+        )
     };
-    col()
+    let panel = appears(
+        panel,
+        rune::Transition::scale(0.95).combined(rune::Transition::offset(0., 18.)),
+    );
+    appears(col(), rune::Transition::opacity())
         .key("secondary-page")
         .absolute(0., 0.)
         .w_full()
@@ -99,14 +127,186 @@ pub(crate) fn desktop_tool(
         .pt(top)
         .pb(bottom)
         .center()
-        .fill(Color::BLACK.alpha(0.52))
+        .fill(Color::BLACK.alpha(0.50))
         .child(panel)
-        .mount_whole()
-        .transition(transition)
-        .transition_motion(
-            rune::Curve::tween(0.16, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.11, rune::Easing::EASE_OUT),
+}
+
+/// Everything to do with one song: its cover, four shortcuts, and the rest as two lists.
+pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings, width: f32) -> El {
+    use crate::{look, navigation, player as song, settings};
+    let narrow = width < 600. * l.scale;
+    let side = (width * 0.25).clamp(220., 260.);
+    let title = &s.catalog.tracks()[i].title;
+    let summary = col()
+        .key("action-summary")
+        .w(side.max(228. * l.scale))
+        .gap(4.)
+        .child(
+            el().size(side, side)
+                .clip_rounded(22.)
+                .continuous_corners()
+                .shadow(8., 26., Color::BLACK.alpha(0.30))
+                .pixels(art::tile(s.cover_id(i))),
         )
+        .child(
+            l.home_label(title, 25., 720., l.primary)
+                .max_lines(2)
+                .pt(16.),
+        )
+        .child(
+            l.home_label(s.playback_credit(i), 16., 490., l.primary.alpha(0.68))
+                .max_lines(2),
+        )
+        .child(player::rating_picker(s, i, l, t, false).mt(8.));
+    let button = |key: &str| row().key(key);
+    let open = |key: &str, route: Route| {
+        button(key).on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
+    };
+    let (saved, pinned) = (s.favorites[i], s.pages.pins.contains(&i));
+    let column = |key: &str, gap: f32| col().key(key).gap(gap).center();
+    let shortcuts = vec![
+        l.tool_tile(
+            column("track-favorite", 9.).on_press(move |s: &mut State| s.toggle_favorite(i)),
+            if saved {
+                &song::HEART_FILLED
+            } else {
+                &song::HEART
+            },
+            t.favorites,
+            saved,
+        ),
+        l.tool_tile(
+            column("add-to-list", 9.)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Add(i), tx)),
+            &super::ADD,
+            t.add_to,
+            false,
+        ),
+        l.tool_tile(
+            column("pin", 9.).on_press(move |s: &mut State| s.toggle_pin(i)),
+            &look::PIN,
+            if pinned { t.unpin } else { t.pin },
+            pinned,
+        ),
+        l.tool_tile(
+            column("page-Eq", 9.).on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Eq, tx)),
+            &settings::TUNE,
+            t.eq,
+            s.settings.gains != [0; 10],
+        ),
+    ];
+    let link = |route: Route, symbol| {
+        l.tool_row(
+            open(&format!("page-{route:?}"), route),
+            symbol,
+            route.title(t),
+            "",
+        )
+    };
+    let about = vec![
+        l.tool_row(
+            open("online", Route::Online(Some(i))),
+            &navigation::SEARCH,
+            t.online,
+            "",
+        ),
+        link(Route::Artwork(Some(i)), &super::PICTURE),
+        link(Route::Tags(Some(i)), &look::EDIT),
+        link(Route::Info(i), &super::INFO),
+        link(Route::Visual, &super::WAVE),
+    ];
+    let mut playing = Vec::new();
+    if s.player.open && i == s.selected {
+        playing.push(l.tool_row(
+            button("player-view").on_press(State::pick_player_view),
+            &library::ALBUM,
+            t.player_view,
+            t.player_views[s.settings.player_view as usize],
+        ));
+        playing.push(l.tool_row(
+            button("player-style").on_press(State::next_style),
+            &look::PALETTE,
+            t.switch,
+            l.tokens().name,
+        ));
+    }
+    if i == s.selected {
+        let pos = s.player.elapsed().min(girabrani_library::duration_ms(i));
+        let (step, points) = collections::loop_step(s, t);
+        playing.push(l.tool_row(
+            button("loop-ab").on_press(move |s: &mut State, tx: &mut Tx| s.step_loop(i, tx)),
+            &super::LOOP,
+            step,
+            &points,
+        ));
+        playing.push(
+            l.tool_row(
+                button("bookmark").on_press(move |s: &mut State| s.add_mark(i, pos)),
+                &super::BOOKMARK,
+                t.add_mark,
+                &player::time(pos / 1000),
+            )
+            .disabled(s.pages.marked.contains(&(i, pos))),
+        );
+    } else {
+        playing.push(l.tool_row(
+            button("play-next").on_press(move |s: &mut State, tx: &mut Tx| {
+                s.insert_next(&[i]);
+                s.leave(tx);
+            }),
+            &crate::held::NEXT_UP,
+            t.next_up,
+            "",
+        ));
+        playing.push(l.tool_row(
+            button("enqueue").on_press(move |s: &mut State, tx: &mut Tx| {
+                s.enqueue(&[i]);
+                s.leave(tx);
+            }),
+            &song::LIST,
+            t.enqueue,
+            "",
+        ));
+    }
+    let count = s.pages.marked.iter().filter(|(id, _)| *id == i).count();
+    playing.push(l.tool_row(
+        open("track-marks", Route::TrackMarks(i)),
+        &song::LIST,
+        t.marks,
+        &count.to_string(),
+    ));
+    playing.push(link(Route::Output, &super::SPEAKER));
+    if narrow {
+        let plain = s.player.open && i == s.selected && s.plain_player();
+        return col()
+            .key("action-summary")
+            .w_full()
+            .gap(14.)
+            .child(l.track_header(s.cover_id(i), title, s.playback_credit(i), width))
+            .child(player::rating_picker(s, i, l, t, false))
+            // This player keeps its tools here.
+            .children(plain.then(|| player::utilities(s, l, t, width)))
+            // Two by two, so every name fits.
+            .child(crate::look::pairs(shortcuts))
+            .child(l.preference_group(playing, 47.))
+            .child(l.preference_group(about, 47.));
+    }
+    let list = |rows: Vec<El>| col().w(0.).min_w(0.).grow(1.).children(rows);
+    row().w_full().gap(32.).child(summary).child(
+        col()
+            .w(0.)
+            .min_w(0.)
+            .grow(1.)
+            .gap(18.)
+            .child(row().w_full().gap(10.).children(shortcuts))
+            .child(
+                row()
+                    .w_full()
+                    .gap(18.)
+                    .child(list(about))
+                    .child(list(playing)),
+            ),
+    )
 }
 
 pub(crate) fn desktop_collection(

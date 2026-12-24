@@ -829,184 +829,48 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
     body
 }
 
-pub(super) fn track(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> El {
-    let wide = width >= 900. * l.scale.max(1.);
-    let title = &s.catalog.tracks()[i].title;
-    let credit = s.playback_credit(i);
-    let mut body = col().w_full().gap(10.);
-    if wide {
-        let side = (width * 0.245).clamp(220., 282.);
-        body = body
-            .key("action-summary")
-            .w(side.max(228. * l.scale))
-            .child(
-                el().size(side, side)
-                    .clip_rounded(l.tokens().player.radius.max(12.))
-                    .pixels(art::tile(s.cover_id(i)))
-                    .self_center(),
-            )
-            .child(
-                l.preference_label(title, 23., 680., l.primary)
-                    .pt(6.)
-                    .align(rune::Align::Center),
-            )
-            .child(
-                l.preference_label(credit, 16., 500., l.secondary)
-                    .align(rune::Align::Center),
-            );
-    } else {
-        body = body.child(l.track_header(s.cover_id(i), title, credit, width));
+impl State {
+    /// Moves the A–B loop of song `i` to its next step.
+    pub(super) fn step_loop(&mut self, i: usize, tx: &mut Tx) {
+        if self.selected == i {
+            self.mark_loop();
+        }
+        self.leave(tx);
     }
-    let pinned = s.pages.pins.contains(&i);
-    let favorite = if s.favorites[i] {
-        t.unfavorite
-    } else {
-        t.favorite
-    };
-    let now_playing = s.player.open && i == s.selected;
-    let player_tools = now_playing && s.plain_player();
-    if player_tools {
-        body = body.child(player::utilities(s, l, t, width));
-    }
-    body = body.child(player::rating_picker(s, i, l, t, false));
-    let mut items = Vec::new();
-    let mut collection = Vec::new();
-    if wide || !now_playing || player_tools {
-        let save = entry("track-favorite", favorite, l)
-            .on_press(move |s: &mut State| s.toggle_favorite(i));
-        if wide {
-            collection.push(save);
-        } else {
-            items.push(save);
+
+    pub(super) fn add_mark(&mut self, i: usize, pos: u32) {
+        if !self.pages.marked.contains(&(i, pos)) {
+            self.pages.marked.push((i, pos));
+            self.save_settings();
         }
     }
-    if now_playing {
-        let switch = format!("{} · {}", t.switch, l.tokens().name);
-        items.push(
-            entry("player-style", &switch, l).on_press(|s: &mut State, tx: &mut Tx| {
-                s.change_style(s.style.next());
-                s.leave(tx);
-            }),
-        );
-        let view = t.player_views[s.settings.player_view as usize];
-        items.push(
-            entry("player-view", &format!("{} · {view}", t.player_view), l).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    s.leave(tx);
-                    s.settings.choose_player_view(tx);
-                },
-            ),
-        );
+
+    pub(super) fn toggle_pin(&mut self, i: usize) {
+        toggle_id(&mut self.pages.pins, i);
+        self.save_settings();
     }
-    collection.extend([
-        Route::Online(Some(i)).link("online", l, t),
-        Route::Add(i).link("add-to-list", l, t),
-        entry("pin", if pinned { t.unpin } else { t.pin }, l).on_press(move |s: &mut State| {
-            toggle_id(&mut s.pages.pins, i);
-            s.save_settings();
-        }),
-    ]);
-    if !wide {
-        items.append(&mut collection);
+
+    pub(super) fn next_style(&mut self, tx: &mut Tx) {
+        self.change_style(self.style.next());
+        self.leave(tx);
     }
-    if i == s.selected {
-        let pos = s.player.elapsed().min(duration_ms(i));
-        let loop_label = match s.player.segment {
-            None => format!("A–B · {}", t.loop_start),
-            Some((a, None)) => format!("{} · A {}", t.loop_end, player::time(a / 1000)),
-            Some((a, Some(b))) => format!(
-                "{} · {} – {}",
-                t.loop_clear,
-                player::time(a / 1000),
-                player::time(b / 1000)
-            ),
-        };
-        items.push(
-            entry("loop-ab", &loop_label, l).on_press(move |s: &mut State, tx: &mut Tx| {
-                if s.selected == i {
-                    s.mark_loop();
-                }
-                s.leave(tx);
-            }),
-        );
-        let caption = format!("{} · {}", t.add_mark, player::time(pos / 1000));
-        items.push(
-            entry("bookmark", &caption, l)
-                .disabled(s.pages.marked.contains(&(i, pos)))
-                .on_press(move |s: &mut State| {
-                    if !s.pages.marked.contains(&(i, pos)) {
-                        s.pages.marked.push((i, pos));
-                        s.save_settings();
-                    }
-                }),
-        );
-    } else {
-        items.push(
-            entry("enqueue", t.enqueue, l).on_press(move |s: &mut State, tx: &mut Tx| {
-                s.enqueue(&[i]);
-                s.leave(tx);
-            }),
-        );
-        items.push(
-            entry("play-next", t.next_up, l).on_press(move |s: &mut State, tx: &mut Tx| {
-                s.insert_next(&[i]);
-                s.leave(tx);
-            }),
-        );
+
+    pub(super) fn pick_player_view(&mut self, tx: &mut Tx) {
+        self.leave(tx);
+        self.settings.choose_player_view(tx);
     }
-    let count = s.pages.marked.iter().filter(|(id, _)| *id == i).count();
-    items.push(Route::TrackMarks(i).named("track-marks", &format!("{} · {count}", t.marks), l));
-    let metadata = [
-        Route::Info(i),
-        Route::Tags(Some(i)),
-        Route::Artwork(Some(i)),
-    ];
-    let mut links = Vec::new();
-    if !player_tools {
-        links.push(Route::Eq);
+}
+
+/// What pressing A–B does next, and the points already set.
+pub(super) fn loop_step(s: &State, t: &Strings) -> (&'static str, String) {
+    match s.player.segment {
+        None => (t.loop_start, String::new()),
+        Some((a, None)) => (t.loop_end, format!("A {}", player::time(a / 1000))),
+        Some((a, Some(b))) => (
+            t.loop_clear,
+            format!("{} – {}", player::time(a / 1000), player::time(b / 1000)),
+        ),
     }
-    links.push(Route::Visual);
-    if !player_tools {
-        links.push(Route::Output);
-    }
-    if wide {
-        let column = |heading: &str, actions: Vec<El>, links: &[Route]| {
-            let group = |rows: Vec<El>| {
-                l.settings_group(
-                    rows.into_iter()
-                        .map(|r| {
-                            r.press_on_return()
-                                .hover_fill(l.primary.alpha(0.06))
-                                .min_h(50.)
-                        })
-                        .collect(),
-                    16.,
-                )
-            };
-            col()
-                .min_w(0.)
-                .grow(1.)
-                .w(0.)
-                .gap(12.)
-                .child(l.home_label(heading, 17., 620., l.primary))
-                .child(group(actions))
-                .child(group(
-                    links
-                        .iter()
-                        .map(|&r| r.link(&format!("page-{r:?}"), l, t))
-                        .collect(),
-                ))
-        };
-        return row()
-            .w_full()
-            .gap(24.)
-            .child(body)
-            .child(column(t.library, collection, &metadata))
-            .child(column(t.player, items, &links));
-    }
-    links.splice(..0, metadata);
-    body.child(l.preference_group(items, 16.))
-        .child(routes(l, t, &links))
 }
 
 pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> El {

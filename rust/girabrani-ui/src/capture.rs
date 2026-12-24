@@ -506,7 +506,8 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
             return;
         }
-        "lyrics-notes" | "lyrics-only" | "lyrics-cinema" | "lyrics-vinyl" | "queue-vinyl" => {
+        "lyrics-panorama" | "lyrics-center" | "lyrics-card" | "lyrics-backdrop"
+        | "lyrics-notes" | "lyrics-only" | "lyrics-cinema" | "lyrics-vinyl" | "queue-vinyl" => {
             if route.ends_with("vinyl") {
                 state.settings.player_view = crate::settings::PlayerView::Vinyl;
             }
@@ -514,6 +515,10 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.settings.lyric_view = match route {
                 "lyrics-only" => crate::settings::LyricView::Verses,
                 "lyrics-cinema" => crate::settings::LyricView::Cinema,
+                "lyrics-panorama" => crate::settings::LyricView::Panorama,
+                "lyrics-center" => crate::settings::LyricView::Center,
+                "lyrics-card" => crate::settings::LyricView::Card,
+                "lyrics-backdrop" => crate::settings::LyricView::Backdrop,
                 _ => crate::settings::LyricView::Cover,
             };
             let cues = "[00:00]夜が明ける前に\n[00:00]Yoru ga akeru mae ni\n\
@@ -536,13 +541,14 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.player.queue_scene();
             return;
         }
-        "player" | "player-blue" | "player-wave" | "player-vinyl" | "player-fullscreen"
-        | "player-plain" | "player-menu" | "player-queue" => {
+        "player" | "player-blue" | "player-wave" | "player-vinyl" | "player-turntable"
+        | "player-fullscreen" | "player-plain" | "player-menu" | "player-queue" => {
             use super::settings::PlayerView;
             state.settings.hide_controls_panel =
                 matches!(route, "player-plain" | "player-menu" | "player-queue");
             state.settings.player_view = match route {
                 "player-vinyl" => PlayerView::Vinyl,
+                "player-turntable" => PlayerView::Turntable,
                 "player-fullscreen" | "player-plain" | "player-menu" | "player-queue" => {
                     PlayerView::Fullscreen
                 }
