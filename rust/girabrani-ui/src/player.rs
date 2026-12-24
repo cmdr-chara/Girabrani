@@ -1269,12 +1269,17 @@ pub(super) fn sheet(
     };
     let movie = video::layer(s, cx, progress);
     let video_controls = movie.is_some();
-    if alternate || movie.is_some() {
+    let turntable = stage.as_ref().is_some_and(landscape::Stage::dark);
+    if alternate || turntable || movie.is_some() {
         layout.dark = true;
         layout.primary = Color::WHITE;
         layout.secondary = Color::WHITE.alpha(0.83);
         layout.accent = Color::srgb(palette.vinyl_colors()[1]).mix(Color::WHITE, 0.68);
-        layout.background = Color::srgb(colors.base).mix(Color::BLACK, 0.76);
+        layout.background = if turntable {
+            Color::srgb(palette.vinyl_colors()[2]).mix(Color::BLACK, 0.8)
+        } else {
+            Color::srgb(colors.base).mix(Color::BLACK, 0.76)
+        };
     }
     let bg = layout.background;
     let tint = Color::srgb(colors.top);
@@ -1375,7 +1380,7 @@ pub(super) fn sheet(
     #[cfg(target_os = "android")]
     s.player
         .dark_header
-        .set(immersive || alternate || tokens.player.immersive);
+        .set(immersive || alternate || turntable || tokens.player.immersive);
     // Crop the top and bottom on shorter phones, keeping the photo edge-to-edge.
     let art_width = extent.max(width);
     // The sheet and mini-player track the same distance, including on reversal.
@@ -1665,14 +1670,23 @@ pub(super) fn sheet(
         .inert();
     if let Some(movie) = movie {
         background = background.child(movie);
-    } else if alternate {
+    } else if alternate || turntable {
         background = visuals::backdrop(
             background,
             cover_id,
-            vinyl,
+            vinyl || turntable,
             width,
             effects && dock.blur > 0.,
         );
+        if turntable {
+            // Verses need a calmer field than a title and a few controls.
+            background = background.child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .fill(Color::BLACK.alpha(0.30)),
+            );
+        }
     } else if effects {
         if split_panel {
             background = layout.player_backdrop(background, s.cover_id(s.selected));
