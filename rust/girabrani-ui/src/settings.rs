@@ -124,6 +124,8 @@ pub(super) struct Settings {
     pub opaque: bool,
     pub reduce_dock_motion: bool,
     pub hide_player_rating: bool,
+    /// Android: the player over the lock screen.
+    pub lock_screen: bool,
     pub filter: girabrani_library::LibraryFilter,
     lyric_size: usize,
     pub lyric_style: usize,
@@ -465,6 +467,7 @@ impl State {
                 "reduce_dock_motion".into(),
                 self.settings.reduce_dock_motion as usize,
             ),
+            ("lock_screen".into(), self.settings.lock_screen as usize),
             (
                 "hide_player_rating".into(),
                 self.settings.hide_player_rating as usize,
@@ -657,6 +660,7 @@ impl State {
             .and_then(|glass| u16::try_from(glass).ok())
             .filter(|glass| GLASS.contains(glass));
         self.settings.reduce_dock_motion = get("reduce_dock_motion") == 1;
+        self.settings.lock_screen = get("lock_screen") == 1;
         self.settings.hide_player_rating = get("hide_player_rating") == 1;
         self.settings.lyric_size = get("lyric_size").min(4);
         self.settings.lyric_style = get("lyric_style").min(2);
@@ -715,6 +719,8 @@ impl State {
                 FADES[p.manual_fade].0,
                 p.fade_between_albums,
             );
+            #[cfg(target_os = "android")]
+            girabrani_platform::lock_screen(p.lock_screen, false);
             output.set_effects(girabrani_platform::Effects {
                 tempo_delta: p.tempo_delta,
                 replay_gain: p.replay_gain,
@@ -828,6 +834,7 @@ impl State {
                     self.pages.fonts.lyrics = None;
                     p.private_session = false;
                     p.hide_player_rating = false;
+                    p.lock_screen = false;
                     p.resume_track = false;
                     p.auto_lyrics = false;
                     p.center_lyrics = false;
@@ -1829,6 +1836,31 @@ fn sections(
                             layout,
                             |p| p.hide_controls_panel ^= true,
                         ),
+                    );
+                }
+                if cfg!(any(target_os = "android", feature = "capture")) {
+                    add(
+                        t.lock_screen,
+                        col()
+                            .w_full()
+                            .child(toggle(
+                                "lock-screen",
+                                t.lock_screen,
+                                s.settings.lock_screen,
+                                layout,
+                                |p| {
+                                    p.lock_screen ^= true;
+                                    #[cfg(target_os = "android")]
+                                    girabrani_platform::lock_screen(p.lock_screen, true);
+                                },
+                            ))
+                            .child(
+                                layout
+                                    .preference_label(t.lock_hint, 14., 440., layout.secondary)
+                                    .w_full()
+                                    .px(16.)
+                                    .pb(12.),
+                            ),
                     );
                 }
                 add(

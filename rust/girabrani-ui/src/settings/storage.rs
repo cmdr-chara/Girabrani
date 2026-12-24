@@ -296,6 +296,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
     for key in [
         "reduce_dock_motion",
         "hide_player_rating",
+        "lock_screen",
         "lyric_size",
         "lyric_style",
         "lyric_view",
@@ -384,6 +385,7 @@ mod tests {
         for key in [
             "reduce_dock_motion",
             "hide_player_rating",
+            "lock_screen",
             "lyric_size",
             "lyric_style",
             "lyric_view",

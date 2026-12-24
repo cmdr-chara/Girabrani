@@ -32,6 +32,8 @@ pub struct Strings {
     pub navigation: &'static str,
     pub search_in_bar: &'static str,
     pub player_rating: &'static str,
+    pub lock_screen: &'static str,
+    pub lock_hint: &'static str,
     pub player_view: &'static str,
     pub controls_panel: &'static str,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -467,6 +469,8 @@ pub const IT: Strings = Strings {
     navigation: "Navigazione",
     search_in_bar: "Cerca nella barra di navigazione",
     player_rating: "Mostra il voto nel lettore",
+    lock_screen: "Lettore sulla schermata di blocco",
+    lock_hint: "Compare se spegni lo schermo mentre ascolti. Richiede il permesso «Mostra sopra altre app».",
     player_view: "Vista del player",
     controls_panel: "Riquadro dei controlli",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -940,6 +944,8 @@ pub const EN: Strings = Strings {
     navigation: "Navigation",
     search_in_bar: "Search in the navigation bar",
     player_rating: "Show rating in player",
+    lock_screen: "Player on the lock screen",
+    lock_hint: "Appears when the screen turns off while music plays. Needs the “Display over other apps” permission.",
     player_view: "Player view",
     controls_panel: "Controls panel",
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
