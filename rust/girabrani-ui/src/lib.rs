@@ -14,6 +14,7 @@ pub use capture::{measure_dock, measure_library, measure_settings};
 mod controls;
 mod desktop;
 mod held;
+mod knob;
 mod lens;
 mod library;
 mod look;
@@ -90,6 +91,8 @@ struct State {
     baseline: bool,
     pages: pages::Pages,
     held: held::Held,
+    /// The switch or slider under a finger, by its key.
+    pressed_knob: Option<u64>,
     queue: Vec<usize>,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
@@ -171,6 +174,7 @@ struct Layout {
     player_glass: bool,
     /// Buttons over artwork are glass.
     glass: bool,
+    pressed_knob: Option<u64>,
     metal: bool,
     dark: bool,
     /// Physical pixels per layout point, independent of the text size setting.
@@ -337,6 +341,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             && !s.settings.metal
             && tokens.blur * s.settings.blur_scale() > 0.
             && navigation::translucent(cx, &s.settings),
+        pressed_knob: s.pressed_knob,
         metal: s.settings.metal && s.style.offers_finish(),
         dark,
         pixel_scale: cx.env().scale,

@@ -300,6 +300,59 @@ impl Material {
     }
 }
 
+/// The table of `bubble.wgsl`: how the lens of a held switch or slider bends and lights the
+/// page, by depth in points.
+#[expect(clippy::approx_constant, reason = "a measured width, not pi")]
+pub(super) fn bubble(slider: bool) -> Table {
+    let mut table = [[0.; 4]; 88];
+    let (depths, push, shine, rest) = if slider {
+        (
+            [
+                0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 13.5, 14.5, 15.5, 16.5, 17.5, 18.5,
+            ],
+            [
+                0., -5.55, -2.94, -1.39, -0.49, 0., 0., 0., 0., 0., 0.82, 0.82, 0.82, 0.82, 0.82,
+                0.82,
+            ],
+            [0.1349, 0.0412, 0.0343, 0.026, 0.0202, 0.0167, 0.011, 0.008],
+            [
+                // Edge light on the sides and over white, then gain and lift.
+                [0.022, 0.673, 0.914, 0.084],
+                // Vividness, then how wide the shadow is, how far it falls and its inset.
+                [1.119, 3.28, 8.24, 3.33],
+                // Shadow on top, the outline on top and on the sides, how square the ends are.
+                [0.132, 0.12, 0.189, 2.14],
+                // Shadow in light and dark, the height this was measured at, color split.
+                [0.073, 0.201, 27., 0.],
+            ],
+        )
+    } else {
+        (
+            [
+                0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 12., 14., 17., 20., 24.,
+            ],
+            [
+                0., -1.68, 6.2, 4.7, 5.79, 6.71, 6.33, 5.85, 5.38, 5.15, 4.74, 4.2, 3.55, 2.88,
+                2.21, 1.94,
+            ],
+            [
+                0.1241, 0.038, 0.0259, 0.0205, 0.0141, 0.0057, 0.003, -0.0012,
+            ],
+            [
+                [-0.307, 0.39, 1.001, 0.],
+                [1., 3.14, 5.92, 0.73],
+                [0.313, 0.115, 0.169, 2.075],
+                [0.041, 0.042, 48., 1.],
+            ],
+        )
+    };
+    pack(&mut table[..4], depths);
+    pack(&mut table[4..8], push);
+    pack(&mut table[8..10], shine);
+    table[10..14].copy_from_slice(&rest);
+    table
+}
+
 pub(super) struct Measures {
     /// How far the lens throws the view, and how deep the bent edge is.
     pub push: f32,

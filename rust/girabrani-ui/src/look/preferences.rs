@@ -783,20 +783,30 @@ impl Layout {
         }
     }
 
-    pub fn switch(self, active: bool) -> El {
-        let off = self.secondary.alpha(0.42);
+    /// `key` names the row that holds the switch.
+    pub fn switch(self, key: &str, active: bool) -> El {
+        if self.style == Style::Liquid {
+            let track = if active {
+                Color::srgb(0x34c759)
+            } else {
+                self.secondary.alpha(0.42)
+            };
+            let knob = self.white_knob(key, [39., 24.], [60., 40.], false);
+            return row()
+                .size(64., 28.)
+                .radius(14.)
+                .fill(track)
+                .motion(rune::Spring::new(0.21, 0.))
+                .child(
+                    knob.absolute(if active { 23. } else { 2. }, 2.)
+                        .frame_motion(rune::Spring::new(0.3, 0.)),
+                );
+        }
         let (w, h, diameter, track, thumb) = match self.style {
-            Style::Liquid => (
-                52.,
-                32.,
-                27.,
-                if active { Color::srgb(0x34c759) } else { off },
-                Color::WHITE,
-            ),
-            Style::Material if !active => {
+            Style::Material | Style::Liquid if !active => {
                 (52., 32., 16., self.secondary.alpha(0.12), self.secondary)
             }
-            Style::Material => (52., 32., 24., self.accent, self.surface()),
+            Style::Material | Style::Liquid => (52., 32., 24., self.accent, self.surface()),
             Style::Miuix => (
                 48.,
                 28.,
