@@ -343,6 +343,11 @@ pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<Sta
     let button =
         |key: &str, name: &str, symbol: &'static Icon, selected: bool, text: Option<&str>| {
             let ink = if selected { l.background } else { l.primary };
+            // Text and the selected state need a fill of their own.
+            if l.glass && !selected && text.is_none() {
+                let button = el().key(key).role("button").focusable(true).label(name);
+                return l.player_header_action(button, symbol).press_on_return();
+            }
             let face = row()
                 .h(36.)
                 .radius(18.)

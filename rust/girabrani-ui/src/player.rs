@@ -1889,4 +1889,37 @@ mod lyric_view_tests {
             }
         }
     }
+
+    #[test]
+    fn lyric_buttons_are_glass_unless_transparency_is_off() {
+        for (style, opaque, expected) in [
+            (girabrani_themes::Style::Liquid, false, 4),
+            (girabrani_themes::Style::Liquid, true, 0),
+            (girabrani_themes::Style::Material, false, 0),
+        ] {
+            let mut state = State {
+                library_ready: true,
+                style,
+                ..State::default()
+            };
+            state.catalog = girabrani_library::Catalog::album();
+            state.settings.opaque = opaque;
+            state.player.open = true;
+            state.player.panel = Panel::Lyrics;
+            state.lyrics[0].replace(girabrani_lyrics::read_document(&b"[00:00]Luce"[..]));
+            let mut rt =
+                rune::Runtime::new(state, crate::view, (1200., 800.), rune::Env::default());
+            (0..60).for_each(|_| {
+                rt.frame(0.016);
+            });
+            for key in ["lyric-view", "open-lyrics", "restore-lyrics", "collapse"] {
+                assert!(rt.find(key).is_some());
+            }
+            let glass = rt
+                .effect_slots()
+                .filter(|slot| slot.mark == crate::lens::SURFACE)
+                .count();
+            assert_eq!(glass, expected);
+        }
+    }
 }
