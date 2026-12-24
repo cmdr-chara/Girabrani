@@ -246,7 +246,17 @@ impl Layout {
         )
     }
 
-    pub fn player_header_action(self, button: El) -> El {
+    /// A round button beside the arrow that closes the player.
+    pub fn player_header_action(self, button: El, symbol: &'static Icon) -> El {
+        let mark = icon(symbol, 22.).color(self.primary);
+        let button = button.size(48., 48.).radius(24.).center();
+        if self.glass {
+            return button
+                .press_scale(0.9)
+                .press_scale_snap_reduced_motion(true)
+                .child(self.cover_face(40.).child(mark));
+        }
+        let button = button.press_fill(self.accent.alpha(0.16)).child(mark);
         if self.style == Style::Liquid {
             button.fill(Color::BLACK.alpha(0.32)).border_gradient(
                 0.8,
@@ -254,7 +264,7 @@ impl Layout {
                 self.primary.alpha(0.05),
             )
         } else {
-            button
+            button.fill(self.primary.alpha(0.10))
         }
     }
 

@@ -215,18 +215,8 @@ impl State {
 
 pub(super) fn actions(s: &State, layout: Layout, strings: &Strings) -> El {
     let button = |key: &str, name: &str, symbol: &'static Icon| {
-        let action = el()
-            .key(key)
-            .size(48.0, 48.0)
-            .radius(24.0)
-            .center()
-            .role("button")
-            .focusable(true)
-            .label(name)
-            .fill(layout.primary.alpha(0.10))
-            .press_fill(layout.accent.alpha(0.16))
-            .child(icon(symbol, 22.0).color(layout.primary));
-        layout.player_header_action(action)
+        let action = el().key(key).role("button").focusable(true).label(name);
+        layout.player_header_action(action, symbol)
     };
     let track = &s.lyrics[s.selected];
     let title = strings.open_lyrics;
