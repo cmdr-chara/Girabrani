@@ -94,10 +94,12 @@ pub(super) struct Stage {
 
 impl Stage {
     /// `width` and `height` are the room left by the safe area, header and footer.
+    /// The turntable may reach under a phone's status bar, but not under the title `bar`.
     pub(super) fn new(
         s: &State,
         layout: Layout,
         [top, bottom, left]: [f32; 3],
+        bar: f32,
         width: f32,
         height: f32,
     ) -> Option<Self> {
@@ -105,13 +107,13 @@ impl Stage {
         if s.player.panel == Panel::Cover || !short {
             return None;
         }
-        let window = top + 48. + height + bottom;
+        let room = top + 48. + height + bottom - bar;
         let centered = s.player.panel == Panel::Lyrics && s.settings.lyric_view != LyricView::Cover;
         let art = if centered {
             Art::None
         } else if s.settings.player_view == PlayerView::Vinyl {
-            let radius = (window * 0.64).min(width * 0.30);
-            let center = [left + width - radius * 0.58, window * 0.64];
+            let radius = (room * 0.64).min(width * 0.30);
+            let center = [left + width - radius * 0.58, bar + room * 0.64];
             Art::Record(Turntable::new(radius, center))
         } else {
             Art::Cover {
@@ -488,6 +490,22 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn the_turntable_stays_below_the_title_bar() {
+        for size in [(915., 412.), (844., 390.), (760., 400.), (568., 440.)] {
+            let mut rt = open(size, 1., PlayerView::Vinyl);
+            rt.set_safe_area([0.; 4]);
+            rt.headless_chrome(rune::Chrome::DEFAULT, Some(crate::desktop::TITLEBAR), false);
+            settle(&mut rt);
+            let [_, _, _, bar] = rt.presented("window-titlebar").unwrap().0;
+            for key in ["stage-art", "tonearm"] {
+                let [_, y, _, _] = rt.presented(key).expect(key).0;
+                assert!(y >= bar, "{key} at {size:?}: {y} under {bar}");
             }
         }
     }

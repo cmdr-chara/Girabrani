@@ -1249,7 +1249,14 @@ pub(super) fn sheet(
     let fullscreen = view == PlayerView::Fullscreen;
     let reduced = cx.is_reduced_motion();
     let full_bleed = !alternate && s.settings.artwork == super::settings::ArtworkStyle::FullBleed;
-    let stage = landscape::Stage::new(s, layout, [top, bottom + footer, left], width, height);
+    let stage = landscape::Stage::new(
+        s,
+        layout,
+        [top, bottom + footer, left],
+        crate::desktop::bar_height(cx),
+        width,
+        height,
+    );
     let lyric_view = s.settings.lyric_view;
     let centered = s.player.panel == Panel::Lyrics && lyric_view != LyricView::Cover;
     // Centered lyrics use the narrow arrangement at any size, with a wider column of text.
