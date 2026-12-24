@@ -724,7 +724,7 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
                 caption(s, strings),
                 13. * layout.scale,
                 400.,
-                layout.secondary,
+                dock.ink(layout.secondary),
             )
             .truncate(),
         );
@@ -750,7 +750,7 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
                 &stamp,
                 12. * layout.scale,
                 490.,
-                layout.secondary,
+                dock.ink(layout.secondary),
             ));
         let seek = player::seek_slider(strings, value, total)
             .key("mini-seek")

@@ -142,5 +142,5 @@ the production backend URL during the build.
 
 Girabrani is source-available. See the [license](LICENSE) for personal use,
 contribution and distribution terms. Third-party components retain their own
-licenses, including the [AutoEQ catalog](rust/girabrani-ui/autoeq/autoeq-NOTICE.txt),
-[Liquid Rune](rust/girabrani-ui/LiquidRune-LICENSE.txt) and [Paper Shaders](licenses/paper-shaders-LICENSE.txt).
+licenses, including the [AutoEQ catalog](rust/girabrani-ui/autoeq/autoeq-NOTICE.txt)
+and [Paper Shaders](licenses/paper-shaders-LICENSE.txt).

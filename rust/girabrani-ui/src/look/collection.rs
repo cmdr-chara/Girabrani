@@ -333,7 +333,8 @@ impl Layout {
         if self.glass {
             // Artwork can call for light symbols in the light theme too.
             let dark = self.primary.luminance() > 0.4;
-            crate::lens::surface(face, dark, side / 2., false, 1.)
+            // Covers can be brighter than any page, so these symbols need dense glass.
+            crate::lens::surface(face, dark, side / 2., true, 1.)
         } else {
             face.radius(side / 2.).fill(self.background.alpha(0.88))
         }
