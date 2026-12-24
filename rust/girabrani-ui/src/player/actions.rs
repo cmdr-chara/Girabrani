@@ -247,6 +247,30 @@ pub(crate) fn utilities(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .child(utility(4, more(t), &MORE, false))
 }
 
+/// A round button that opens a panel, or closes it when it is already open.
+pub(super) fn panel_button(s: &State, l: Layout, t: &Strings, target: super::Panel) -> El {
+    let (key, name, symbol) = if target == Panel::Queue {
+        ("queue", t.queue, &QUEUE)
+    } else {
+        ("lyrics", t.lyrics, &LYRICS)
+    };
+    let selected = s.player.panel == target;
+    let ink = if selected { l.accent } else { l.primary };
+    button(key, name)
+        .size(48., 48.)
+        .radius(24.)
+        .checked(selected)
+        .fill(l.primary.alpha(if selected { 0.14 } else { 0. }))
+        .press_fill(l.accent.alpha(0.2))
+        .on_press(move |s: &mut State| {
+            s.player.reset_panel();
+            if !selected {
+                s.player.panel = target;
+            }
+        })
+        .child(icon(symbol, 22.).color(ink))
+}
+
 pub(super) fn stacked_transport(layout: Layout, width: f32) -> bool {
     width < 312. || layout.scale > 1.3
 }
