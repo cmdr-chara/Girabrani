@@ -1010,38 +1010,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
     use Route::*;
     let body = col().w_full().gap(10.);
     match r {
-        Home => l.preference_group(
-            vec![
-                toggle("show-recent", t.recent, !s.settings.hide_recent, l, |p| {
-                    p.hide_recent ^= true
-                }),
-                toggle(
-                    "show-favorites",
-                    t.favorites,
-                    !s.settings.hide_saved,
-                    l,
-                    |p| p.hide_saved ^= true,
-                ),
-                toggle(
-                    "show-frequent",
-                    t.frequent,
-                    !s.settings.hide_frequent,
-                    l,
-                    |p| p.hide_frequent ^= true,
-                ),
-                toggle(
-                    "show-explore",
-                    t.explore,
-                    !s.settings.hide_discover,
-                    l,
-                    |p| p.hide_discover ^= true,
-                ),
-                toggle("show-lists", t.playlists, !s.settings.hide_lists, l, |p| {
-                    p.hide_lists ^= true
-                }),
-            ],
-            16.,
-        ),
+        Home => crate::home_order::editor(s, l, t),
         Library if s.catalog.tracks().is_empty() => body
             .child(note(t.empty_library, l))
             .child(routes(l, t, &[Backup])),
