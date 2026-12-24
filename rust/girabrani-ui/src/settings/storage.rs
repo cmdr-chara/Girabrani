@@ -310,6 +310,9 @@ fn read_backup(input: impl Read) -> Option<Backup> {
     ] {
         data.entry(key.into()).or_insert(Value::Int(0));
     }
+    for key in crate::home_order::HomeOrder::keys() {
+        data.entry(key).or_insert(Value::Int(0));
+    }
     let mut check = State::default();
     let defaults = check.snapshot();
     for key in [

@@ -1,3 +1,4 @@
+use super::home_order::Section;
 use super::{Layout, State, art, strings::Strings, track_row};
 use crate::held::{Holds, Target};
 use girabrani_themes::Style;
@@ -67,15 +68,16 @@ pub(super) fn section(title: &str, layout: Layout) -> El {
         .py(8.0)
 }
 
+/// The playlists and artists shelves.
 fn collection_shortcuts(
     s: &State,
     layout: Layout,
     strings: &Strings,
     width: f32,
     ids: &[usize],
-    mut top: El,
-) -> El {
+) -> (Option<El>, Option<El>) {
     use super::{library::Page, pages::Route};
+    let mut playlists = None;
     if !s.settings.hide_lists && !s.pages.lists.is_empty() {
         let tiles = s
             .pages
@@ -118,10 +120,10 @@ fn collection_shortcuts(
             .section_link(strings.playlists)
             .key("home-playlists")
             .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx));
-        top = top.child(col().w_full().gap(8.).child(link).child(lists));
+        playlists = Some(col().w_full().gap(8.).child(link).child(lists));
     }
-    if s.settings.hide_discover || ids.is_empty() {
-        return top;
+    if s.hides_home(Section::Artists) || ids.is_empty() {
+        return (playlists, None);
     }
     let mut artists = row().key("home-artists");
     let mut seen = std::collections::HashSet::new();
@@ -141,7 +143,8 @@ fn collection_shortcuts(
                 .holds(Some(Target::Artist(artist))),
         );
     }
-    top.child(layout.shelf_card(layout.home_shelf(strings.artists, artists)))
+    let artists = layout.shelf_card(layout.home_shelf(strings.artists, artists));
+    (playlists, Some(artists))
 }
 
 fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, context: &str) -> El {
@@ -289,14 +292,9 @@ fn listening_arrows(l: Layout, t: &Strings, stride: f32) -> El {
         .child(arrow("listening-forward", t.next, 1.))
 }
 
-fn listening_shelves(
-    s: &State,
-    l: Layout,
-    t: &Strings,
-    width: f32,
-    ids: &[usize],
-) -> (El, Option<El>) {
-    let mut top = l.home_sections(width).key("home-sections");
+/// What opens Home, then the new albums and the songs to explore.
+fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize]) -> [Vec<El>; 3] {
+    let mut opening = Vec::new();
     let mut recent = Vec::new();
     if !s.settings.hide_recent {
         recent.extend(
@@ -363,7 +361,7 @@ fn listening_shelves(
                 .children(
                     (overflow && l.wide_home(width)).then(|| listening_arrows(l, t, w + 12.)),
                 );
-            top = top.child(
+            opening.push(
                 col()
                     .w_full()
                     .key("listening-shelf")
@@ -397,10 +395,10 @@ fn listening_shelves(
                 let heading = if history { t.recent } else { t.tracks };
                 line = line.child(l.quick_picks(heading, rows).w(side).key("listening-shelf"));
             }
-            top = top.child(line);
+            opening.push(line);
         } else {
-            top = top.child(match l.style {
-                Style::Miuix if room >= 300. * l.scale => {
+            opening.push(match l.style {
+                Style::Miuix if room >= 300. * l.scale && !s.hides_home(Section::ForYou) => {
                     let half = (room - 12.) * 0.5;
                     let height = half + 70. * l.scale;
                     row()
@@ -427,12 +425,9 @@ fn listening_shelves(
                     });
                 }
                 let shelf = l.shelf_card(l.home_shelf(t.recent, cards));
-                top = top.child(shelf.key("listening-shelf"));
+                opening.push(shelf.key("listening-shelf"));
             }
         }
-    }
-    if s.settings.hide_discover {
-        return (top, None);
     }
     // Local IDs follow import order, independently of the user's sort in Library.
     let local_count = girabrani_library::local_count();
@@ -451,7 +446,7 @@ fn listening_shelves(
         .filter(|i| !recent.contains(i))
         .take(12)
         .peekable();
-    let explore = others.peek().is_some().then(|| {
+    let explore = (!s.settings.hide_discover && others.peek().is_some()).then(|| {
         let mut songs = row().key("explore-strip");
         for i in others {
             songs = songs.child(song(i, side, "tile"));
@@ -459,9 +454,9 @@ fn listening_shelves(
         l.shelf_card(l.home_shelf(t.explore, songs))
             .key("explore-shelf")
     });
-    if releases.len() > 1 {
+    if releases.len() > 1 && !s.hides_home(Section::Albums) {
         let mut albums = row().key("home-albums");
-        for i in releases {
+        for &i in &releases {
             let key = super::library::album_key(i);
             let tracks = art::release_tracks(i);
             let artist = super::library::album_credit(key, s, &tracks, t);
@@ -475,12 +470,13 @@ fn listening_shelves(
         let shelf = l
             .shelf_card(l.home_shelf(t.new_albums, albums))
             .key("albums-shelf");
-        return (top.child(shelf), explore);
+        return [opening, vec![shelf], explore.into_iter().collect()];
     }
-    if let Some(songs) = explore {
-        top = top.child(songs);
+    // Until someone arranges Home, songs take the place of the missing albums.
+    if releases.len() <= 1 && s.settings.home.is_default() {
+        return [opening, explore.into_iter().collect(), Vec::new()];
     }
-    (top, None)
+    [opening, Vec::new(), explore.into_iter().collect()]
 }
 
 pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> El {
@@ -489,7 +485,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
     if ids.is_empty() {
         return super::library::filtered_library(layout, strings);
     }
-    let (mut top, explore) = listening_shelves(s, layout, strings, width, &ids);
+    let [opening, mut albums, explore] = listening_shelves(s, layout, strings, width, &ids);
     if let Some((i, years)) = girabrani_library::release_anniversary()
         && s.visible_in_library(i)
     {
@@ -515,7 +511,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         } else {
             strings.on_this_day.to_owned()
         };
-        top = top.child(
+        albums.push(
             col()
                 .key("anniversary-section")
                 .w_full()
@@ -524,27 +520,25 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
                 .child(track),
         );
     }
-    top = collection_shortcuts(s, layout, strings, width, &ids, top);
+    let (playlists, artists) = collection_shortcuts(s, layout, strings, width, &ids);
     let current = current_song(s, &ids);
     // HyperOS already shows them as widgets beside the featured song.
     let shown = layout.style == Style::Miuix
         && !layout.wide_home(width)
         && width - 32. >= 300. * layout.scale
         && top_has_feature(s, &ids);
-    if !shown {
+    let highlights = (!shown && !s.hides_home(Section::ForYou)).then(|| {
         let [album, artist] = for_you(s, strings, current).map(|item| {
             let link = layout.recommendation(item.kind, item.name, item.image, item.round, width);
             item.open(s, link)
         });
-        top = top.child(
-            col()
-                .key("home-highlights")
-                .w_full()
-                .gap(10.)
-                .child(layout.home_title(strings.for_you))
-                .child(layout.highlights(album, artist, width)),
-        );
-    }
+        col()
+            .key("home-highlights")
+            .w_full()
+            .gap(10.)
+            .child(layout.home_title(strings.for_you))
+            .child(layout.highlights(album, artist, width))
+    });
     let listening = layout
         .listening(strings, width)
         .key("page-Stats")
@@ -552,11 +546,10 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         .focusable(true)
         .label(format!("{}, {}", strings.listening, strings.listening_hint))
         .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Stats, tx));
-    top = top.child(listening);
-    if let Some(songs) = explore {
-        top = top.child(songs);
-    }
-    let mut feed = col().key("home-feed").w_full().gap(8.).child(top);
+    let group = || col().w_full().gap(8.);
+    let mut pinned = None;
+    let mut favorites = None;
+    let mut most_played = None;
     let pins = s
         .pages
         .pins
@@ -574,25 +567,26 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
                 .holds(Some(Target::Track(i)))
         })
         .collect::<Vec<_>>();
-    if !pins.is_empty() {
-        feed = feed
-            .child(section(strings.pinned, layout))
-            .child(layout.shortcuts(pins, width).px(6.));
+    if !pins.is_empty() && !s.hides_home(Section::Pinned) {
+        pinned = Some(
+            group()
+                .child(section(strings.pinned, layout))
+                .child(layout.shortcuts(pins, width).px(6.)),
+        );
     }
     if !s.settings.hide_saved {
         let saved: Vec<_> = ids.iter().copied().filter(|&i| s.favorites[i]).collect();
         if !saved.is_empty() {
-            feed = feed.child(section(strings.favorites, layout));
-            feed = super::library::track_rows(
+            favorites = Some(super::library::track_rows(
                 s,
-                feed,
+                group().child(section(strings.favorites, layout)),
                 saved.into(),
                 layout.height,
                 move |rows, s, at, ids| {
                     let index = ids[at];
                     rows.child(track_row(s, index, layout).key(format!("saved-{index}")))
                 },
-            );
+            ));
         }
     }
 
@@ -609,12 +603,63 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         }
         frequent.sort_unstable_by_key(rank);
         if !frequent.is_empty() {
-            feed = feed.child(section(strings.frequent, layout));
-            for index in frequent {
-                feed = feed.child(track_row(s, index, layout).key(format!("frequent-{index}")));
-            }
+            most_played = Some(
+                group().child(section(strings.frequent, layout)).children(
+                    frequent
+                        .into_iter()
+                        .map(|index| track_row(s, index, layout).key(format!("frequent-{index}"))),
+                ),
+            );
         }
     }
+    let one = |shelf: Option<El>| shelf.into_iter().collect::<Vec<_>>();
+    let listening = (!s.hides_home(Section::Listening)).then_some(listening);
+    let mut pieces = [
+        (Section::Recent, opening),
+        (Section::Albums, albums),
+        (Section::Playlists, one(playlists)),
+        (Section::Artists, one(artists)),
+        (Section::ForYou, one(highlights)),
+        (Section::Listening, one(listening)),
+        (Section::Explore, explore),
+        (Section::Pinned, one(pinned)),
+        (Section::Favorites, one(favorites)),
+        (Section::Frequent, one(most_played)),
+    ];
+    // Shelves breathe more than lists of songs, so neighbouring shelves share a column.
+    let mut feed = group().key("home-feed");
+    let mut shelves: Option<El> = None;
+    let mut runs = 0;
+    let mut after_list = false;
+    for section in s.settings.home.sections() {
+        let piece = pieces.iter_mut().find(|(s, _)| *s == section);
+        let piece = piece
+            .map(|(_, piece)| std::mem::take(piece))
+            .unwrap_or_default();
+        if piece.is_empty() {
+            continue;
+        }
+        if matches!(
+            section,
+            Section::Pinned | Section::Favorites | Section::Frequent
+        ) {
+            feed = feed.children(shelves.take()).children(piece);
+            after_list = true;
+            continue;
+        }
+        let run = shelves.take().unwrap_or_else(|| {
+            runs += 1;
+            let run = layout.home_sections(width);
+            let run = if after_list { run.pt(16.) } else { run };
+            if runs == 1 {
+                run.key("home-sections")
+            } else {
+                run.key(format!("home-sections-{runs}"))
+            }
+        });
+        shelves = Some(run.children(piece));
+    }
+    let feed = feed.children(shelves);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let feed = feed.on_unmount(|_: &mut State, _| art::clear_featured());
     feed.child(super::pages::routes(layout, strings, &[Route::Home]))

@@ -697,6 +697,14 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "auto" => Route::AutoEq,
         "backup" => Route::Backup,
         "custom" => Route::Home,
+        "home-order" | "home-moving" => {
+            state.arrange_home_scene(route == "home-moving");
+            if route == "home-moving" {
+                Route::Home
+            } else {
+                return;
+            }
+        }
         "browse" => Route::Browse,
         "styled-list" | "logo-list" | "design-list" => Route::List(0),
         "held-list" => Route::Lists,

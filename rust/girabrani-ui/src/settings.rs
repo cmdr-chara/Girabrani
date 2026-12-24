@@ -135,6 +135,7 @@ pub(super) struct Settings {
     pub hide_discover: bool,
     pub hide_frequent: bool,
     pub hide_lists: bool,
+    pub home: super::home_order::HomeOrder,
     pub gains: [i8; 10],
     pub preamp: i8,
     pub tempo_delta: i8,
@@ -526,6 +527,7 @@ impl State {
         }
         let mut snapshot: Snapshot = data
             .into_iter()
+            .chain(self.settings.home.save())
             .map(|(k, n)| (k, Value::Int(n as i64)))
             .collect();
         snapshot.insert("library-v1".into(), self.library_snapshot());
@@ -574,6 +576,8 @@ impl State {
         self.settings.hide_frequent = get("hide_frequent") == 1;
         self.settings.hide_discover = get("hide_discover") == 1;
         self.settings.hide_lists = get("hide_lists") == 1;
+        self.settings.home =
+            super::home_order::HomeOrder::restore(get, self.settings.hide_discover);
         if let Some(library) = data.get("library-v1") {
             self.restore_library(library);
         }
@@ -788,6 +792,7 @@ impl State {
                     p.hide_frequent = false;
                     p.hide_discover = false;
                     p.hide_lists = false;
+                    p.home = Default::default();
                 }
                 Pane::Sound => {
                     #[cfg(not(any(target_os = "ios", target_os = "android")))]

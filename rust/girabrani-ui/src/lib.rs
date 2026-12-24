@@ -14,6 +14,7 @@ pub use capture::{measure_dock, measure_library, measure_settings};
 mod controls;
 mod desktop;
 mod held;
+mod home_order;
 mod knob;
 mod lens;
 mod library;
@@ -93,6 +94,8 @@ struct State {
     held: held::Held,
     /// The switch or slider under a finger, by its key.
     pressed_knob: Option<u64>,
+    /// The Home section being moved to another place.
+    home_drag: Option<home_order::Section>,
     queue: Vec<usize>,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
