@@ -1,5 +1,5 @@
 //! Draws Girabrani's glass (`glass.wgsl`) into Rune's effect slots.
-use crate::optics::{Material, Table};
+use crate::optics::{self, Material, Table};
 use rune::compose::{CacheTrim, DeviceKey, EffectCompositor, PaintFrame};
 use rune::gpu;
 use rune::render::{CLIP_WGSL, EffectPhase, EffectSite};
@@ -7,9 +7,11 @@ use rune::render::{CLIP_WGSL, EffectPhase, EffectSite};
 pub(super) const DOCK: u32 = 1;
 pub(super) const SURFACE: u32 = 2;
 const SEEK: u32 = 3;
+pub(super) const BUBBLE: u32 = 4;
 
 /// Room around a surface for its shadow and for the light it picks up.
 const BLEED: f32 = 48.;
+const BUBBLE_BLEED: f32 = 20.;
 
 pub(super) fn overlay(element: rune::El) -> rune::El {
     element
@@ -49,6 +51,19 @@ pub(super) fn thumb(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::WHITE)
 }
 
+/// The lens a held switch or slider becomes. The page has to be painted below it.
+pub(super) fn bubble(element: rune::El, dark: bool, slider: bool) -> rune::El {
+    overlay(element)
+        .effect(BUBBLE)
+        .effect_bleed(BUBBLE_BLEED)
+        .effect_data([
+            if dark { -1. } else { 1. },
+            f32::from(u8::from(slider)),
+            0.,
+            0.,
+        ])
+}
+
 // One uniform per simultaneous lens. Several surfaces share the SURFACE mark,
 // so a buffer keyed by mark would make earlier draws use the last rectangle.
 type Uniform = [[f32; 4]; 11];
@@ -66,15 +81,17 @@ struct Scattered {
 
 struct Renderer {
     layout: gpu::BindGroupLayout,
-    module: gpu::ShaderModule,
-    pipelines: Vec<(gpu::TextureFormat, gpu::RenderPipeline)>,
+    modules: [gpu::ShaderModule; 2],
+    /// Glass and bubble, for each format in use.
+    pipelines: Vec<(gpu::TextureFormat, [gpu::RenderPipeline; 2])>,
     scatter_layout: gpu::BindGroupLayout,
     shrink: gpu::RenderPipeline,
     blur: gpu::RenderPipeline,
     sampler: gpu::Sampler,
-    tables: [gpu::Buffer; 3],
+    tables: [gpu::Buffer; 5],
     uniforms: Vec<gpu::Buffer>,
-    scattered: Vec<Scattered>,
+    /// Bubbles bend the page without blurring it, so their places stay empty.
+    scattered: Vec<Option<Scattered>>,
 }
 
 fn entry(binding: u32, ty: gpu::BindingType) -> gpu::BindGroupLayoutEntry {
@@ -200,6 +217,7 @@ fn bleed(site: &EffectSite<'_>) -> f32 {
     match site.mark {
         SURFACE => BLEED,
         DOCK => 12.,
+        BUBBLE => BUBBLE_BLEED,
         _ => 10.,
     }
 }
@@ -207,11 +225,11 @@ fn bleed(site: &EffectSite<'_>) -> f32 {
 impl Renderer {
     fn new(device: &gpu::Device, queue: &gpu::Queue, format: gpu::TextureFormat) -> Self {
         gpu::register_wgsl_compiler();
-        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("Girabrani glass"),
-            source: gpu::ShaderSource::Wgsl(
-                format!("{CLIP_WGSL}\n{}", include_str!("glass.wgsl")).into(),
-            ),
+        let modules = [include_str!("glass.wgsl"), include_str!("bubble.wgsl")].map(|source| {
+            device.create_shader_module(gpu::ShaderModuleDescriptor {
+                label: Some("Girabrani glass"),
+                source: gpu::ShaderSource::Wgsl(format!("{CLIP_WGSL}\n{source}").into()),
+            })
         });
         let scatter = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("Girabrani glass scatter"),
@@ -238,17 +256,25 @@ impl Renderer {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
+        let [clear, light, dark] = Material::ALL.map(Material::table);
+        let tables = [
+            clear,
+            light,
+            dark,
+            optics::bubble(false),
+            optics::bubble(true),
+        ];
         let mut renderer = Self {
             shrink: pipeline(device, &scatter_layout, &scatter, "shrink", SCATTERED, None),
             blur: pipeline(device, &scatter_layout, &scatter, "blur", SCATTERED, None),
             layout,
-            module,
+            modules,
             pipelines: Vec::new(),
             scatter_layout,
             sampler,
-            tables: Material::ALL.map(|material| {
+            tables: tables.map(|table| {
                 let buffer = uniform_buffer(device, size_of::<Table>());
-                write(queue, &buffer, &material.table());
+                write(queue, &buffer, &table);
                 buffer
             }),
             uniforms: Vec::new(),
@@ -264,8 +290,11 @@ impl Renderer {
             return;
         }
         let blend = Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let pipeline = pipeline(device, &self.layout, &self.module, "fs", format, blend);
-        self.pipelines.push((format, pipeline));
+        let pipelines = self
+            .modules
+            .each_ref()
+            .map(|module| pipeline(device, &self.layout, module, "fs", format, blend));
+        self.pipelines.push((format, pipelines));
     }
 
     /// Runs between render passes, right after Rune copied the backdrop.
@@ -281,6 +310,13 @@ impl Renderer {
             return;
         };
         self.prepare_format(device, site.format);
+        if self.scattered.len() <= index {
+            self.scattered.resize_with(index + 1, || None);
+        }
+        if site.mark == BUBBLE {
+            self.scattered[index] = None;
+            return;
+        }
         let [left, top, right, bottom] = region(site);
         let extent = [(right - left).max(1.), (bottom - top).max(1.)];
         let material = material(site);
@@ -296,12 +332,11 @@ impl Renderer {
         // The blurs are wide, so smaller copies lose nothing and cost far less.
         let factors = [close, rest].map(shrunk);
         let sizes = factors.map(|factor| extent.map(|v| (v / factor).ceil().max(1.) as u32));
-        if self.scattered.len() == index {
-            self.scattered.push(Scattered::new(device, sizes));
-        } else if self.scattered[index].sizes != sizes {
-            self.scattered[index] = Scattered::new(device, sizes);
+        let target = &mut self.scattered[index];
+        if target.as_ref().is_some_and(|target| target.sizes != sizes) {
+            *target = None;
         }
-        let target = &self.scattered[index];
+        let target = &*target.get_or_insert_with(|| Scattered::new(device, sizes));
         // Shrinking and reading back between texels each soften the copy a little already.
         let sigma = |sigma: f32, factor: f32| ((sigma / factor).powi(2) - 0.25).max(0.01).sqrt();
         let [frost, light] = [sigma(close, factors[0]), sigma(rest, factors[1])];
@@ -388,7 +423,12 @@ impl Renderer {
         let (Some(backdrop), Some(scattered)) = (site.backdrop, self.scattered.get(index)) else {
             return;
         };
-        let Some((_, pipeline)) = self.pipelines.iter().find(|(f, _)| *f == site.format) else {
+        let bubble = site.mark == BUBBLE;
+        let [close, far] = match scattered {
+            Some(scattered) => [&scattered.views[0][0], &scattered.views[1][0]],
+            None => [backdrop; 2],
+        };
+        let Some((_, pipelines)) = self.pipelines.iter().find(|(f, _)| *f == site.format) else {
             return;
         };
         if index == self.uniforms.len() {
@@ -452,6 +492,11 @@ impl Renderer {
             [softness, shadow, measures.outline, measures.deepen],
         ];
         write(queue, buffer, &data);
+        let table = match site.mark {
+            BUBBLE if site.data[1] > 0. => 4,
+            BUBBLE => 3,
+            _ => material as usize,
+        };
         let group = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("Girabrani glass backdrop"),
             layout: &self.layout,
@@ -466,7 +511,7 @@ impl Renderer {
                 },
                 gpu::BindGroupEntry {
                     binding: 2,
-                    resource: gpu::BindingResource::TextureView(&scattered.views[0][0]),
+                    resource: gpu::BindingResource::TextureView(close),
                 },
                 gpu::BindGroupEntry {
                     binding: 3,
@@ -474,15 +519,15 @@ impl Renderer {
                 },
                 gpu::BindGroupEntry {
                     binding: 4,
-                    resource: gpu::BindingResource::TextureView(&scattered.views[1][0]),
+                    resource: gpu::BindingResource::TextureView(far),
                 },
                 gpu::BindGroupEntry {
                     binding: 5,
-                    resource: self.tables[material as usize].as_entire_binding(),
+                    resource: self.tables[table].as_entire_binding(),
                 },
             ],
         });
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&pipelines[usize::from(bubble)]);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..4, 0..1);
     }
@@ -529,7 +574,7 @@ impl EffectCompositor for Glass {
         self.active = false;
         if !frame
             .effect_slots()
-            .any(|slot| matches!(slot.mark, DOCK | SURFACE | SEEK))
+            .any(|slot| matches!(slot.mark, DOCK | SURFACE | SEEK | BUBBLE))
         {
             frame.draw_ui();
             return;
@@ -564,7 +609,7 @@ impl EffectCompositor for Glass {
         frame
             .ui
             .draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site| {
-                if !matches!(site.mark, DOCK | SURFACE | SEEK) || site.backdrop.is_none() {
+                if !matches!(site.mark, DOCK | SURFACE | SEEK | BUBBLE) || site.backdrop.is_none() {
                     return;
                 }
                 match phase {

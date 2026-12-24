@@ -235,7 +235,7 @@ impl Settings {
         };
     }
 
-    #[cfg(feature = "capture")]
+    #[cfg(any(test, feature = "capture"))]
     pub(super) fn appearance_scene(s: &mut State, style: Style) {
         s.catalog = girabrani_library::Catalog::album();
         s.style = style;
@@ -919,14 +919,15 @@ pub(super) fn toggle(
     layout: Layout,
     change: fn(&mut Settings),
 ) -> El {
-    entry(key, title, layout)
+    layout
+        .holds_knob(entry(key, title, layout), key)
         .role("switch")
         .checked(active)
         .on_press(move |s: &mut State| {
             change(&mut s.settings);
             s.save_settings();
         })
-        .child(layout.switch(active))
+        .child(layout.switch(key, active))
 }
 
 fn choice(key: &str, title: &str, selected: bool, layout: Layout) -> El {

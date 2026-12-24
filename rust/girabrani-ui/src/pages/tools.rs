@@ -318,14 +318,16 @@ fn band_slider(s: &State, l: Layout, i: usize, hz: u32, travel: f32) -> El {
     let ink = if locked { l.secondary } else { l.accent };
     let middle = travel / 2.;
     let y = middle - f32::from(gain) * travel / 24.;
-    let thumb = el()
-        .size(28., 16.)
-        .absolute(0., y)
+    let key = format!("eq-band-{i}");
+    let face = el()
         .radius(8.)
         .shadow(1., 4., rune::Color::BLACK.alpha(0.22))
         .fill(ink)
         .center()
         .child(el().size(14., 2.).radius(1.).fill(l.surface()));
+    let thumb = l
+        .knob(&key, [28., 16.], [44., 30.], true, face)
+        .absolute(0., y);
     let rail = el()
         .size(28., travel + 16.)
         .child(
@@ -341,8 +343,9 @@ fn band_slider(s: &State, l: Layout, i: usize, hz: u32, travel: f32) -> El {
                 .fill(ink),
         )
         .child(thumb);
-    let mut slot = el()
-        .key(format!("eq-band-{i}"))
+    let mut slot = l
+        .holds_knob(el(), &key)
+        .key(key)
         .w_full()
         .h(travel + 16.)
         .center()

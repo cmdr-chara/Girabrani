@@ -571,10 +571,10 @@ fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -
             },
         ))
         .child(
-            entry("smart", t.smart, l)
+            l.holds_knob(entry("smart", t.smart, l), "smart")
                 .role("switch")
                 .checked(draft.rule.is_some())
-                .child(l.switch(draft.rule.is_some()))
+                .child(l.switch("smart", draft.rule.is_some()))
                 .on_press(|s: &mut State| {
                     if s.pages.draft.rule.is_some() {
                         if s.pages.draft.tracks.is_empty() {

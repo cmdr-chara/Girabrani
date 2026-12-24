@@ -109,6 +109,7 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
         .child(l.preference_section(t.app_color))
         .child(swatches(s, l, t))
         .child(design::slider(
+            l,
             "theme-hue",
             t.hue,
             hue,
@@ -117,6 +118,7 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
             move |s, hue| s.settings.theme = Some([hue, saturation.max(20)]),
         ))
         .child(design::slider(
+            l,
             "theme-saturation",
             t.saturation,
             saturation,
@@ -142,6 +144,7 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
         body = body
             .child(l.preference_section(t.glass))
             .child(design::slider_between(
+                l,
                 "glass-density",
                 t.glass,
                 s.settings.glass(),

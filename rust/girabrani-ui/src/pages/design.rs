@@ -321,6 +321,7 @@ fn edit_tint(s: &mut State, change: impl FnOnce(&mut Tint)) {
 }
 
 pub(super) fn slider(
+    l: Layout,
     key: &str,
     name: &'static str,
     value: u16,
@@ -336,10 +337,12 @@ pub(super) fn slider(
         .enumerate()
         .map(|(i, &color)| (i as f32 / last, rune::Color::srgb(color)))
         .collect();
-    slider_between(key, name, value, limit, stops, thumb, set)
+    slider_between(l, key, name, value, limit, stops, thumb, set)
 }
 
+#[expect(clippy::too_many_arguments)]
 pub(super) fn slider_between(
+    l: Layout,
     key: &str,
     name: &'static str,
     value: u16,
@@ -362,15 +365,21 @@ pub(super) fn slider_between(
         .h(32.)
         .child(el().w(0.).grow(at))
         .child(
-            el().size(32., 32.)
-                .radius(16.)
-                .fill(rune::Color::WHITE)
-                .shadow(2., 6., rune::Color::BLACK.alpha(0.28))
-                .center()
-                .child(el().size(24., 24.).radius(12.).fill(color)),
+            l.knob(
+                key,
+                [32.; 2],
+                [46., 38.],
+                true,
+                el().radius(16.)
+                    .fill(rune::Color::WHITE)
+                    .shadow(2., 6., rune::Color::BLACK.alpha(0.28))
+                    .center()
+                    .child(el().size(24., 24.).radius(12.).fill(color)),
+            ),
         )
         .child(el().w(0.).grow(1. - at));
-    el().key(key)
+    l.holds_knob(el(), key)
+        .key(key)
         .w_full()
         .h(48.)
         .role("slider")
@@ -452,7 +461,7 @@ fn colors(l: Layout, t: &Strings, tint: Option<Tint>) -> El {
         .gap(6.)
         .child(l.preference_section(t.page_color))
         .child(swatches)
-        .child(slider("tint-hue", t.hue, h, 360, &hues, |s, hue| {
+        .child(slider(l, "tint-hue", t.hue, h, 360, &hues, |s, hue| {
             edit_tint(s, |tint| {
                 tint[0] = hue;
                 // A gray has no hue to move until it gains some color.
@@ -460,6 +469,7 @@ fn colors(l: Layout, t: &Strings, tint: Option<Tint>) -> El {
             });
         }))
         .child(slider(
+            l,
             "tint-light",
             t.lightness,
             light,
@@ -528,10 +538,10 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         options.push(fonts::field(s, Use::Verses, l, t, width));
     }
     options.push(
-        entry("center-title", t.center_title, l)
+        l.holds_knob(entry("center-title", t.center_title, l), "center-title")
             .role("switch")
             .checked(title.centered)
-            .child(l.switch(title.centered))
+            .child(l.switch("center-title", title.centered))
             .on_press(|s: &mut State| {
                 edit(s, |d| d.centered ^= true);
                 s.save_settings();
