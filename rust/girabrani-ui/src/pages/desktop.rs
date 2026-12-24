@@ -105,7 +105,7 @@ pub(crate) fn desktop_tool(
         .transition(transition)
         .transition_motion(
             rune::Curve::tween(0.16, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.11, rune::Easing::EASE_IN),
+            rune::Curve::tween(0.11, rune::Easing::EASE_OUT),
         )
 }
 

@@ -868,7 +868,7 @@ impl Layout {
             Style::Miuix => rune::Transition::offset(0., 28.),
         };
         let enter = rune::Curve::tween(0.18, rune::Easing::EASE_OUT);
-        let exit = rune::Curve::tween(0.12, rune::Easing::EASE_IN);
+        let exit = rune::Curve::tween(0.12, rune::Easing::EASE_OUT);
         let animate = |layer: El, effect| {
             if reduced {
                 layer.mount_whole().transition(rune::Transition::none())

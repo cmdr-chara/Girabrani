@@ -398,7 +398,12 @@ fn mark(key: &str, name: &str, saved: bool, layout: Layout, symbol: &'static Ico
         .press_scale(0.94)
         .press_scale_snap_reduced_motion(true)
         .press_fill(layout.accent.alpha(0.16))
-        .child(icon(symbol, 24.0).color(if saved { layout.accent } else { layout.primary }))
+        .mount_whole()
+        .child(super::look::swapped(symbol, 24.0).color(if saved {
+            layout.accent
+        } else {
+            layout.primary
+        }))
 }
 
 pub(super) const THEME: Icon = Icon {
@@ -1063,6 +1068,7 @@ fn details(
     )
     .max_lines(2)
     .wrap_anywhere();
+    let title = super::look::arriving(title, "song-title", selected);
     let artist = if panel_header || alternate {
         Layout::player_text(
             s.playback_credit(selected),

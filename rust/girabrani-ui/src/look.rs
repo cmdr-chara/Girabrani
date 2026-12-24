@@ -3,6 +3,29 @@ use super::{Layout, navigation::SEARCH, strings::Strings};
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row};
 
+/// An icon that trades places with another in the same button. Only the new one moves:
+/// two glyphs crossing in one spot read as a smudge.
+pub(crate) fn swapped(symbol: &'static Icon, size: f32) -> El {
+    let mut enter = rune::Transition::scale(0.72);
+    enter.insertion.opacity = 0.3;
+    icon(symbol, size)
+        .key(format!("glyph-{}", symbol.name))
+        .transition(enter)
+        .transition_motion(rune::Spring::new(0.24, 0.2), rune::Anim::INSTANT)
+}
+
+/// Text about the current song, which rises softly into place when the song changes.
+pub(crate) fn arriving(words: El, part: &str, song: usize) -> El {
+    let enter = rune::Transition::offset(0., 5.).combined(rune::Transition::opacity());
+    words
+        .key(format!("{part}-{song}"))
+        .transition(enter)
+        .transition_motion(
+            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
+            rune::Anim::INSTANT,
+        )
+}
+
 mod collection;
 pub(super) use collection::{EDIT, Heading, PIN};
 mod desktop;
