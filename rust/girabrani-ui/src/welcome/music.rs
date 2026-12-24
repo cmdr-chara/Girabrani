@@ -677,8 +677,14 @@ mod tests {
         for size in [(1280., 820.), (430., 840.), (1722., 913.)] {
             rt.set_viewport(size, 1.);
             rt.frame(0.016);
+            rt.frame(0.016);
+            let bar = if size.0 < 500. {
+                crate::desktop::COMPACT_BAR
+            } else {
+                40.
+            };
             let (_, bar_y) = rt.find("window-titlebar").unwrap();
-            assert_eq!(bar_y, 20.);
+            assert_eq!(bar_y, bar / 2.);
             for name in [
                 "turntable-preview",
                 "pick-folder",
@@ -692,7 +698,7 @@ mod tests {
                     .unwrap()
                     .rect;
                 assert!(
-                    x >= 0. && y >= 40. && x + w <= size.0 && y + h <= size.1,
+                    x >= 0. && y >= bar && x + w <= size.0 && y + h <= size.1,
                     "{name} in {size:?}"
                 );
             }

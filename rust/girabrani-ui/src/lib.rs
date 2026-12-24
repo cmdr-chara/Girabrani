@@ -321,6 +321,9 @@ fn safe_area(cx: &Cx<State>) -> [f32; 4] {
 }
 
 fn content(s: &State, cx: &mut Cx<State>) -> El {
+    if desktop::compact(cx) {
+        cx.titlebar_height(desktop::COMPACT_BAR);
+    }
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
     let tokens = s.style.themed(dark, s.settings.theme);

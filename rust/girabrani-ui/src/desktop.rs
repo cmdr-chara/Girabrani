@@ -17,6 +17,14 @@ pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
     .own_frame(true)
     .controls(!cfg!(target_os = "windows"));
 
+/// The strip left for the window's own buttons once the title bar goes away.
+pub(super) const COMPACT_BAR: f32 = 32.;
+
+/// Phone-sized windows drop the title bar and keep only the window's buttons.
+pub(super) fn compact(cx: &Cx<State>) -> bool {
+    cx.window_width() < 500.
+}
+
 pub(super) fn wide(s: &State, cx: &Cx<State>) -> bool {
     let [_, right, _, left] = cx.safe_area();
     let scale = s.settings.scale(cx.system_text_scale());
@@ -105,6 +113,7 @@ pub(super) fn window(
         ),
         None => (ink, accent),
     };
+    let compact = compact(cx);
     let mut bar = row()
         .key("window-titlebar")
         .mount_whole()
@@ -115,13 +124,13 @@ pub(super) fn window(
         .window_drag()
         .modal_exempt(true)
         .center_y()
-        .child(
+        .children((!compact).then(|| {
             row()
                 .pl(inset.leading + 16.)
                 .child(brand(23., 14., ink, accent))
-                .inert(),
-        );
-    if visibility > 0. {
+                .inert()
+        }));
+    if visibility > 0. && !compact {
         let opacity = if l.glass {
             bar = bar.backdrop_blur(rune::BackdropBlur::new(18. * visibility));
             if l.dark || intro { 0.72 } else { 0.88 }
@@ -974,20 +983,36 @@ mod tests {
         let mut rt = album_runtime(1380., 800., 1.);
         rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
-        for width in [1380., 660., 540., 410.] {
+        for width in [1380., 660., 540.] {
             rt.set_viewport((width, 800.), 1.);
             rt.frame(0.016);
             assert_eq!(rt.find("window-titlebar"), Some((width / 2., 20.)));
             assert_eq!(rt.find("window-progress").is_some(), width >= 1000.);
             assert_eq!(rt.find("window-credit").is_some(), width >= 660.);
-            if width >= 540. {
-                assert_eq!(rt.find("window-track-1"), Some((width / 2., 20.)));
-                assert!(rt.find("window-cover").unwrap().0 > 140.);
-                assert!(rt.find("window-title").unwrap().0 < width - 140.);
-            } else {
-                assert!(rt.find("window-track-1").is_none());
-            }
+            assert_eq!(rt.find("window-track-1"), Some((width / 2., 20.)));
+            assert!(rt.find("window-cover").unwrap().0 > 140.);
+            assert!(rt.find("window-title").unwrap().0 < width - 140.);
         }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn phone_sized_windows_keep_only_the_window_buttons() {
+        let mut rt = album_runtime(430., 840., 1.);
+        rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+        rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
+        for (width, height) in [(430., COMPACT_BAR), (900., 40.), (430., COMPACT_BAR)] {
+            rt.set_viewport((width, 840.), 1.);
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            let [_, top, _, bar] = rt.presented("window-titlebar").unwrap().0;
+            assert_eq!((top, bar), (0., height), "{width}");
+            assert_eq!(rt.find("titlebar-divider").is_some(), width >= 500.);
+        }
+        assert!(rt.find("window-track-1").is_none());
+        #[cfg(target_os = "windows")]
+        tap(&mut rt, "window-close");
     }
 
     #[test]
