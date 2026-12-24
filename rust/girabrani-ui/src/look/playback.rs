@@ -211,9 +211,9 @@ impl Layout {
     ) -> El {
         let hue = Style::Liquid.player_colors(palette, true);
         let (glow, shade) = match self.style {
-            Style::Liquid => (0.38, 0.48),
-            Style::Material => (0.46, 0.20),
-            Style::Miuix => (0.25, 0.10),
+            Style::Liquid => (0.08, 0.24),
+            Style::Material => (0.16, 0.12),
+            Style::Miuix => (0.12, 0.10),
         };
         let (light, ambient, edge) = if self.dark || self.style == Style::Liquid {
             (
@@ -225,8 +225,8 @@ impl Layout {
             (Color::srgb(hue.accent), Color::WHITE, Color::WHITE)
         };
         let wash = el().absolute(0., 0.).w_full().h_full().radial_gradient(
-            [0.27, 0.21],
-            [width * 0.57, height * 0.81],
+            [0.30, 0.30],
+            [width * 0.95, height * 1.15],
             [
                 (0., light.alpha(glow)),
                 (0.6, ambient.alpha(glow * 0.45)),
@@ -391,7 +391,7 @@ impl Layout {
         } else if self.style == Style::Liquid && effects {
             rune::ScrollFade::strength((height * 0.30).min(210.)).blur(8.)
         } else {
-            rune::ScrollFade::strength((height * 0.12).min(32.))
+            rune::ScrollFade::strength((height * 0.12).min(64.))
         }
     }
 

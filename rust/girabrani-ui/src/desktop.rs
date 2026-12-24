@@ -818,7 +818,8 @@ mod tests {
             tap(&mut rt, key);
             rt.frame(0.35);
             assert!(rt.presented("listening-wash").is_some());
-            assert!(rt.presented("player-wallpaper").is_none());
+            // The blurred cover stays put while the panel changes above it.
+            assert!((rt.presented("player-wallpaper").unwrap().1 - settled).abs() < 0.001);
             tap(&mut rt, key);
             for _ in 0..15 {
                 rt.frame(0.016);
