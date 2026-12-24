@@ -35,6 +35,22 @@ pub(super) fn tool(s: &State, cx: &Cx<State>) -> Option<Route> {
     s.pages
         .current()
         .filter(|route| matches!(route, Route::Eq | Route::Track(_)) && wide(s, cx))
+        .filter(|_| !in_settings(s, cx))
+}
+
+/// The page on top belongs to the Settings column, so it covers nothing else.
+pub(super) fn in_settings(s: &State, cx: &Cx<State>) -> bool {
+    settings_page(s, cx).is_some() && s.pages.in_settings == s.pages.stack.len()
+}
+
+pub(super) fn settings_page(s: &State, cx: &Cx<State>) -> Option<Route> {
+    let at = s.pages.in_settings.checked_sub(1)?;
+    (s.settings.open && wide(s, cx)).then(|| s.pages.stack[at].0)
+}
+
+/// A page hides the player. A floating tool leaves it visible around its edges.
+pub(super) fn hides_player(s: &State, cx: &Cx<State>) -> bool {
+    s.pages.covers_player() && tool(s, cx).is_none() && !in_settings(s, cx)
 }
 
 pub(super) fn bar_height(cx: &Cx<State>) -> f32 {
@@ -101,7 +117,7 @@ pub(super) fn window(
         .tracks()
         .get(s.selected)
         .filter(|_| s.player.has_session && room >= 160.);
-    let accent = if visibility > 0. && track.is_some() && l.theme.is_none() {
+    let accent = if visibility > 0. && track.is_some() && !l.own_color() {
         l.album_palette(s.cover_id(s.selected)).accent
     } else {
         l.accent
@@ -243,9 +259,7 @@ pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
         tx.scroll_to_instant("page-body", 0., 0.);
         return;
     }
-    if s.settings.open {
-        s.settings.close();
-    }
+    s.close_settings();
     s.show(route, tx);
 }
 
@@ -320,7 +334,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                 .key(key)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     if s.settings.open {
-                        s.settings.close();
+                        s.close_settings();
                     }
                     if s.tab == Tab::Library && s.collection == page {
                         s.pages.clear();
@@ -419,6 +433,19 @@ pub(super) fn panel(
 ) -> El {
     let tab = |key: &str, title: &str, lyrics: bool| {
         let selected = s.desktop_lyrics == lyrics;
+        // One pill slides between the two tabs.
+        let pill = selected.then(|| {
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(12.)
+                .fill(l.primary.alpha(0.12))
+                .key("desktop-tab-pill")
+                .matched("desktop-tab")
+                .matched_in_place()
+                .matched_motion(rune::Curve::tween(0.24, crate::look::SETTLE))
+                .inert()
+        });
         row()
             .key(key)
             .role("button")
@@ -430,15 +457,18 @@ pub(super) fn panel(
             .h(44.)
             .center()
             .radius(12.)
-            .fill(l.primary.alpha(if selected { 0.12 } else { 0. }))
             .hover_fill(l.accent.alpha(0.12))
             .on_press(move |s: &mut State| s.desktop_lyrics = lyrics)
-            .child(l.home_label(
-                title,
-                15.,
-                630.,
-                if selected { l.primary } else { l.secondary },
-            ))
+            .children(pill)
+            .child(
+                l.home_label(
+                    title,
+                    15.,
+                    630.,
+                    if selected { l.primary } else { l.secondary },
+                )
+                .key("desktop-tab-name"),
+            )
     };
     let tabs = row()
         .w_full()
@@ -469,7 +499,13 @@ pub(super) fn panel(
     } else {
         queue(s, l, t)
     };
-    l.desktop_panel(panel.child(body))
+    let part = if s.desktop_lyrics {
+        "desktop-words"
+    } else {
+        "desktop-songs-ahead"
+    };
+    let body = col().key(part).w_full().grow(1.).min_h(0.).child(body);
+    l.desktop_panel(panel.child(crate::look::entering(body, [0., 10.])))
 }
 
 fn queue(s: &State, l: Layout, t: &'static Strings) -> El {
@@ -798,7 +834,11 @@ mod tests {
         rt.set_viewport((700., 820.), 1.);
         rt.frame(0.016);
         assert!(rt.find("desktop-tool").is_none());
-        assert!(rt.find("band-0--1").is_some());
+        // A narrow window keeps the same graph, with every band inside it.
+        for i in 0..10 {
+            let [x, _, w, _] = rt.presented(&format!("eq-band-{i}")).unwrap().0;
+            assert!(x >= 0. && x + w <= 700., "band {i}: {x} {w}");
+        }
         rt.set_viewport((1200., 820.), 1.);
         rt.frame(0.016);
         tap(&mut rt, "page-back");
@@ -1086,20 +1126,22 @@ mod tests {
             s.tab = Tab::Home;
             s.query = Default::default();
             s.settings.current_first = false;
+            // One recent song leaves enough covers to run past the edge.
+            s.recently_played = vec![1];
         });
         rt.frame(0.016);
         assert!(rt.find("desktop-earlier").is_some());
         assert!(rt.find("desktop-duration-1").is_some());
-        tap(&mut rt, "listening-forward");
+        tap(&mut rt, "explore-strip-forward");
         for _ in 0..30 {
             rt.frame(0.016);
         }
-        assert!(rt.scroll_offset_f64("home-listening").unwrap().0 > 100.);
-        tap(&mut rt, "listening-back");
+        assert!(rt.scroll_offset_f64("explore-strip").unwrap().0 > 100.);
+        tap(&mut rt, "explore-strip-back");
         for _ in 0..30 {
             rt.frame(0.016);
         }
-        assert!(rt.scroll_offset_f64("home-listening").unwrap().0 < 1.);
+        assert!(rt.scroll_offset_f64("explore-strip").unwrap().0 < 1.);
         rt.update(|s, _| {
             s.settings.current_first = true;
             s.settings.hide_discover = true;
@@ -1107,7 +1149,7 @@ mod tests {
         });
         rt.frame(0.016);
         assert!(rt.find("desktop-earlier").is_none());
-        assert!(rt.find("listening-forward").is_none());
+        assert!(rt.find("explore-strip-forward").is_none());
         assert!(rt.find("recent-1").is_some());
         assert!(rt.find("explore-shelf").is_none());
         tap(&mut rt, "desktop-new-list");

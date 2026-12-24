@@ -12,6 +12,12 @@ pub fn read(reader: impl Read) -> Option<Vec<Line>> {
 
 /// Keep the original cues for saving locally without re-encoding word ranges.
 pub fn read_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
+    let (source, mut lines) = parse_document(reader)?;
+    crate::add_readings(&mut lines);
+    Some((source, lines))
+}
+
+fn parse_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
     let mut source = String::new();
     reader
         .take((MAX_UNITS * 3 + 1) as u64)
@@ -72,6 +78,7 @@ pub fn read_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
                     start_ms: None,
                     text: content.into(),
                     note: None,
+                    reading: None,
                     words: Vec::new(),
                 });
             }
@@ -98,6 +105,7 @@ pub fn read_document(reader: impl Read) -> Option<(String, Vec<Line>)> {
                 start_ms: Some(start),
                 text: text.clone(),
                 note: None,
+                reading: None,
                 words,
             });
         }

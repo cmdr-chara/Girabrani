@@ -1,8 +1,7 @@
 use super::*;
 use crate::{
     State, art,
-    library::{ALBUM, ARTIST, CHEVRON},
-    player::THEME,
+    library::CHEVRON,
     settings::{ArtistPage, ArtworkStyle, PlayerView},
 };
 use rune::{Align, text};
@@ -25,10 +24,6 @@ pub(super) const CHECK: Icon = Icon {
 
 pub(crate) enum Field {
     Style,
-    Mode,
-    Finish,
-    Artwork,
-    Artist,
     Value,
     Destination(&'static Icon, u32),
 }
@@ -117,41 +112,54 @@ impl Layout {
             .wrap_anywhere()
     }
 
+    /// What rows lie on. Liquid lets the page's light through.
+    fn group_surface(self) -> Color {
+        match self.style {
+            Style::Liquid if self.theme.is_none() && self.tint.is_none() => {
+                if self.dark {
+                    Color::WHITE.alpha(0.075)
+                } else {
+                    Color::WHITE.alpha(0.78)
+                }
+            }
+            _ => self.surface(),
+        }
+    }
+
+    /// Liquid and HyperOS keep rows on one card. Material gives each its own, joined
+    /// by tight corners.
     pub fn preference_group(self, items: Vec<El>, inset: f32) -> El {
-        let mut group = col()
-            .w_full()
-            .radius(self.tokens().group_radius)
-            .fill(self.surface());
-        for (i, item) in items.into_iter().enumerate() {
-            if self.style == Style::Liquid && i > 0 {
+        let radius = self.tokens().group_radius;
+        let count = items.len();
+        let mut group = col().w_full();
+        group = match self.style {
+            Style::Material => group.gap(3.),
+            Style::Liquid => group.radius(radius).fill(self.group_surface()),
+            Style::Miuix => group
+                .radius(radius)
+                .continuous_corners()
+                .fill(self.surface()),
+        };
+        for (index, item) in items.into_iter().enumerate() {
+            if self.style == Style::Liquid && index > 0 {
                 group = group.child(self.divider(inset));
             }
-            group = group.child(item);
+            group = group.child(if self.style == Style::Material {
+                let place = Place {
+                    index,
+                    count,
+                    line: 1,
+                };
+                item.corners(place.corners(radius, 7.)).fill(self.surface())
+            } else {
+                item
+            });
         }
         group
     }
 
-    /// Settings uses a single Material surface. Give the first and last row
-    /// the same outer corners so selection and press fills follow the card.
     pub fn settings_group(self, items: Vec<El>, inset: f32) -> El {
-        if self.style != Style::Material {
-            return self.preference_group(items, inset);
-        }
-        let radius = self.tokens().group_radius;
-        let mut group = col().w_full().radius(radius).fill(self.surface());
-        let count = items.len();
-        for (index, item) in items.into_iter().enumerate() {
-            if index > 0 {
-                group = group.child(self.divider(inset));
-            }
-            let place = Place {
-                index,
-                count,
-                line: 1,
-            };
-            group = group.child(item.corners(place.corners(radius, 0.)));
-        }
-        group
+        self.preference_group(items, inset)
     }
 
     pub fn settings_destinations(self, links: Vec<El>) -> El {
@@ -202,11 +210,7 @@ impl Layout {
         let destination = matches!(field, Field::Destination(..));
         let pick = match field {
             Field::Style => Some((&PALETTE, 0x6945dc)),
-            Field::Mode => Some((&THEME, 0x727783)),
-            Field::Finish => Some((&PALETTE, 0x527b8d)),
             Field::Destination(icon, tint) => Some((icon, tint)),
-            Field::Artwork => Some((&ALBUM, 0xc56218)),
-            Field::Artist => Some((&ARTIST, 0x297ac9)),
             Field::Value => None,
         };
         let mut line = row()
@@ -229,16 +233,7 @@ impl Layout {
             let (side, radius, bg, tint) = match self.style {
                 Style::Liquid => (28., 7., Color::srgb(color), Color::WHITE),
                 Style::Material if main => (46., 22., self.accent, self.surface()),
-                Style::Material if destination => (
-                    40.,
-                    20.,
-                    Color::srgb(color).alpha(if self.dark { 0.26 } else { 0.15 }),
-                    if self.dark {
-                        self.primary
-                    } else {
-                        Color::srgb(girabrani_themes::mix(color, 0, 0.30))
-                    },
-                ),
+                Style::Material if destination => (40., 20., self.container(), self.accent),
                 Style::Material => (40., 12., self.container(), self.accent),
                 Style::Miuix if destination => (30., 9., Color::srgb(color), Color::WHITE),
                 Style::Miuix => (
@@ -498,38 +493,241 @@ impl Layout {
             .justify_around()
             .radius(self.tokens().group_radius.max(20.))
             .continuous_corners()
-            .fill(self.surface())
+            .fill(self.group_surface())
             .children(choices)
     }
 
-    /// The open section stays marked while its options show beside it.
-    pub fn open_section(self, link: El, active: bool) -> El {
-        if self.style == Style::Material {
-            let link = link
-                .a11y_selected(active)
-                .hover_fill(self.primary.alpha(0.06));
-            return if active {
-                link.fill(self.container())
+    pub fn settings_title(self, title: &str) -> El {
+        let (size, weight) = match self.style {
+            Style::Liquid => (25., 740.),
+            Style::Material => (27., 560.),
+            Style::Miuix => (25., 430.),
+        };
+        self.home_label(title, size, weight, self.primary)
+    }
+
+    /// The glass that marks a choice, or its metal rim when that finish is on.
+    fn pane(self, base: El, radius: f32) -> El {
+        let base = base.radius(radius);
+        if !self.dark {
+            let base = base
+                .fill(Color::WHITE)
+                .shadow(1., 5., Color::BLACK.alpha(0.14));
+            return if self.metal {
+                super::metal::rim(base, radius)
             } else {
-                link
+                base
             };
         }
-        if active {
-            link.a11y_selected(true).child(
-                el().absolute(0., 0.)
-                    .w_full()
-                    .h_full()
-                    .radius(if self.style == Style::Liquid {
-                        18.
-                    } else {
-                        14.
-                    })
-                    .fill(self.accent.alpha(if self.dark { 0.24 } else { 0.14 }))
-                    .inert(),
-            )
+        let base = base.gradient(Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.11));
+        if self.metal {
+            super::metal::rim(base, radius)
         } else {
-            link
+            base.border_gradient(1., Color::WHITE.alpha(0.42), Color::WHITE.alpha(0.06))
+                .shadow(2., 8., Color::BLACK.alpha(0.20))
         }
+    }
+
+    /// A line of the Settings index. The mark is one element that slides between lines.
+    pub fn index_link(
+        self,
+        title: &str,
+        symbol: &'static Icon,
+        color: u32,
+        open: bool,
+        works: bool,
+    ) -> El {
+        let (height, radius) = match self.style {
+            Style::Liquid => (42., 13.),
+            Style::Material => (50., 25.),
+            Style::Miuix => (48., 14.),
+        };
+        let mark = open.then(|| {
+            let mark = el()
+                .key("index-mark")
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(radius);
+            let mark = match self.style {
+                Style::Liquid => self.pane(mark, radius),
+                Style::Material => mark.fill(self.container()),
+                Style::Miuix => mark
+                    .continuous_corners()
+                    .fill(self.accent.alpha(if self.dark { 0.20 } else { 0.12 })),
+            };
+            mark.matched("settings-index")
+                .matched_in_place()
+                .matched_motion(rune::Curve::tween(0.26, super::SETTLE))
+                .inert()
+        });
+        let solid = Color::srgb(color);
+        let tile = match self.style {
+            Style::Liquid => el()
+                .size(27., 27.)
+                .radius(7.5)
+                .continuous_corners()
+                .gradient(solid.mix(Color::WHITE, 0.16), solid)
+                .center()
+                .child(icon(symbol, 17.).color(Color::WHITE)),
+            // Tonal circles. The open one lights up and turns into a rounded square.
+            Style::Material => {
+                let (fill, ink) = if open {
+                    (self.accent, self.background)
+                } else {
+                    (self.container().alpha(0.72), self.accent)
+                };
+                el().size(34., 34.)
+                    .radius(if open { 11. } else { 17. })
+                    .motion(rune::Spring::new(0.36, 0.3))
+                    .fill(fill)
+                    .center()
+                    .child(icon(symbol, 19.).color(ink))
+            }
+            Style::Miuix => el()
+                .size(28., 28.)
+                .radius(9.)
+                .continuous_corners()
+                .fill(solid)
+                .center()
+                .child(icon(symbol, 17.).color(Color::WHITE)),
+        };
+        let ink = if open && self.style != Style::Liquid {
+            self.accent
+        } else {
+            self.primary
+        };
+        let weight = match (self.style, open) {
+            (Style::Miuix, false) => 420.,
+            (Style::Miuix, true) => 540.,
+            (_, false) => 510.,
+            (_, true) => 650.,
+        };
+        row()
+            .w_full()
+            .min_h(height)
+            .px(if self.style == Style::Material {
+                8.
+            } else {
+                9.
+            })
+            .gap(12.)
+            .center_y()
+            .radius(radius)
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(title)
+            .a11y_selected(open)
+            .hover_fill(self.primary.alpha(0.06))
+            .press_fill(self.primary.alpha(0.10))
+            .children(mark)
+            .child(
+                tile.key("index-icon")
+                    .opacity(if works { 1. } else { 0.42 }),
+            )
+            .child(
+                self.home_label(
+                    title,
+                    14.5,
+                    weight,
+                    ink.alpha(if works { 1. } else { 0.45 }),
+                )
+                .key("index-name")
+                .grow(1.)
+                .min_w(0.),
+            )
+    }
+
+    /// Exclusive choices side by side.
+    pub fn segments(self, choices: Vec<El>) -> El {
+        let line = row().children(choices);
+        match self.style {
+            Style::Material => line.gap(3.),
+            Style::Liquid => line
+                .padding(3.)
+                .gap(2.)
+                .radius(20.)
+                .fill(self.primary.alpha(0.08)),
+            Style::Miuix => line
+                .padding(3.)
+                .gap(2.)
+                .radius(13.)
+                .continuous_corners()
+                .fill(self.primary.alpha(0.06)),
+        }
+    }
+
+    pub fn segment(self, group: &str, name: &str, [index, count]: [usize; 2], chosen: bool) -> El {
+        let base = el()
+            .center()
+            .role("radio")
+            .checked(chosen)
+            .focusable(true)
+            .press_on_return()
+            .label(name);
+        let label = |weight: f32, ink: Color| {
+            self.preference_label(name, 13.5, weight, ink)
+                .key("segment-name")
+        };
+        if self.style == Style::Material {
+            // Connected buttons: the chosen one rounds off and lights up.
+            let place = Place {
+                index,
+                count,
+                line: count,
+            };
+            let (corners, fill, ink) = if chosen {
+                ([20.; 4], self.accent, self.background)
+            } else {
+                (place.corners(20., 8.), self.container(), self.primary)
+            };
+            return base
+                .h(40.)
+                .px(17.)
+                .corners(corners)
+                .motion(rune::Spring::new(0.36, 0.3))
+                .fill(fill)
+                .hover_fill(fill.mix(self.primary, 0.10))
+                .press_fill(fill.mix(self.primary, 0.18))
+                .press_scale(0.96)
+                .press_scale_snap_reduced_motion(true)
+                .child(label(if chosen { 660. } else { 540. }, ink));
+        }
+        let radius = if self.style == Style::Liquid {
+            17.
+        } else {
+            10.
+        };
+        let mark = chosen.then(|| {
+            let mark = el()
+                .key("segment-mark")
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(radius);
+            let mark = if self.style == Style::Liquid {
+                self.pane(mark, radius)
+            } else {
+                mark.continuous_corners().fill(self.accent)
+            };
+            mark.matched(format!("segment-{group}"))
+                .matched_in_place()
+                .matched_motion(rune::Curve::tween(0.24, super::SETTLE))
+                .inert()
+        });
+        let ink = match (self.style, chosen) {
+            (Style::Miuix, true) if self.dark => self.background,
+            (Style::Miuix, true) => Color::WHITE,
+            (_, true) => self.primary,
+            _ => self.primary.alpha(0.70),
+        };
+        base.h(34.)
+            .px(14.)
+            .radius(radius)
+            .hover_fill(self.primary.alpha(if chosen { 0. } else { 0.06 }))
+            .children(mark)
+            .child(label(if chosen { 640. } else { 520. }, ink))
     }
 
     pub fn style_preview(self, style: Style, cover: art::PreviewCover) -> El {
@@ -635,6 +833,104 @@ impl Layout {
         }
     }
 
+    /// A small window for choosing how the player arranges a song and its verses.
+    pub fn lyric_view_preview(
+        self,
+        image: art::PreviewCover,
+        view: crate::settings::LyricView,
+    ) -> El {
+        use crate::settings::LyricView::*;
+        const W: f32 = 94.;
+        const H: f32 = 62.;
+        let colors = self.style.player_colors(image.palette(), true);
+        let ink = Color::srgb(colors.primary);
+        let cover = |side: f32| {
+            el().size(side, side)
+                .radius(3.)
+                .pixels_fit(image.sleeve(), rune::SurfaceFit::Fill)
+        };
+        let bar =
+            |w: f32, h: f32, light: f32| el().size(w, h).radius(h / 2.).fill(ink.alpha(light));
+        let verses = |centered: bool| {
+            let lines = col()
+                .gap(4.5)
+                .child(bar(26., 3., 0.28))
+                .child(bar(33., 3.5, 1.))
+                .child(bar(28., 3., 0.42))
+                .child(bar(22., 3., 0.24));
+            if centered { lines.center() } else { lines }
+        };
+        let song = || {
+            col()
+                .gap(4.)
+                .child(cover(27.))
+                .child(bar(20., 3., 0.9))
+                .child(bar(27., 2., 0.4))
+        };
+        let frame = row()
+            .size(W, H)
+            .clip_rounded(10.)
+            .gradient(Color::srgb(colors.top), Color::srgb(colors.base))
+            .center()
+            .gap(10.);
+        match view {
+            Cover => frame.child(song()).child(verses(false)),
+            Panorama => frame.child(verses(false)).child(song()),
+            Verses => frame.child(verses(true)),
+            Cinema => frame.child(
+                col()
+                    .center()
+                    .gap(5.)
+                    .child(bar(54., 6., 1.))
+                    .child(bar(34., 3., 0.4)),
+            ),
+            Center => frame.child(
+                col()
+                    .center()
+                    .gap(5.)
+                    .child(cover(28.))
+                    .child(bar(38., 3.5, 1.))
+                    .child(bar(24., 2., 0.4)),
+            ),
+            Card => frame.child(
+                row()
+                    .clip_rounded(5.)
+                    .fill(Color::BLACK.alpha(0.34))
+                    .center_y()
+                    .child(cover(38.).radius(0.))
+                    .child(
+                        col()
+                            .px(7.)
+                            .center()
+                            .gap(5.)
+                            .child(bar(22., 3., 0.9))
+                            .child(bar(24., 2., 0.4))
+                            .child(bar(20., 3., 1.)),
+                    ),
+            ),
+            Backdrop => frame
+                .child(
+                    el().absolute(0., 0.)
+                        .size(W, H)
+                        .pixels_fit(image.sleeve(), rune::SurfaceFit::Fill),
+                )
+                .child(
+                    el().absolute(0., 0.)
+                        .size(W, H)
+                        .fill(Color::BLACK.alpha(0.46)),
+                )
+                .child(
+                    col()
+                        .h(40.)
+                        .justify_end()
+                        .gap(4.)
+                        .child(bar(20., 3., 0.9))
+                        .child(bar(27., 2., 0.5)),
+                )
+                .child(verses(false)),
+        }
+    }
+
     /// A small player for choosing how the real one looks.
     pub fn player_preview(
         self,
@@ -695,6 +991,28 @@ impl Layout {
                             .rotate(24_f32.to_radians())
                             .absolute(75., 12.),
                     )
+            }
+            PlayerView::Turntable => {
+                let ring = |side: f32, tint: Color| {
+                    el().size(side, side)
+                        .radius(side / 2.)
+                        .absolute((116. - side) / 2., (116. - side) / 2.)
+                        .fill(tint)
+                };
+                let lit = Color::srgb(image.palette().vinyl_colors()[0]);
+                let disc = el()
+                    .size(116., 116.)
+                    .radius(58.)
+                    .fill(Color::srgb(0x0d0d0f).mix(lit, 0.45))
+                    .absolute(14., -10.)
+                    .child(ring(84., Color::WHITE.alpha(0.55)))
+                    .child(ring(82., Color::srgb(0x0d0d0f)))
+                    .child(cover(48., 48.).radius(24.).absolute(34., 34.));
+                frame.child(disc).child(
+                    bar(2.5, 56., Color::srgb(0xd9d9de))
+                        .rotate(-16_f32.to_radians())
+                        .absolute(22., 14.),
+                )
             }
         };
         let dot = |side: f32| bar(side, side, self.primary);
@@ -832,6 +1150,11 @@ impl Layout {
             el().size(diameter, diameter)
                 .radius(diameter / 2.)
                 .fill(thumb)
+                .center()
+                .children(
+                    (self.style == Style::Material && active)
+                        .then(|| icon(&CHECK, 15.).color(self.accent)),
+                )
                 .absolute(if active { w - diameter - inset } else { inset }, inset)
                 .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT)),
         )
@@ -867,8 +1190,8 @@ impl Layout {
             Style::Material => rune::Transition::scale(0.94),
             Style::Miuix => rune::Transition::offset(0., 28.),
         };
-        let enter = rune::Curve::tween(0.18, rune::Easing::EASE_OUT);
-        let exit = rune::Curve::tween(0.12, rune::Easing::EASE_OUT);
+        let enter = rune::Curve::tween(0.24, super::SETTLE);
+        let exit = rune::Curve::tween(0.14, rune::Easing::EASE_OUT);
         let animate = |layer: El, effect| {
             if reduced {
                 layer.mount_whole().transition(rune::Transition::none())
@@ -881,7 +1204,7 @@ impl Layout {
             .w((width - 32.).min(560.))
             .max_h(max_height)
             .radius(self.tokens().group_radius)
-            .fill(self.surface())
+            .fill(self.tint.unwrap_or_else(|| self.surface()))
             .padding(10.)
             .child(options);
         let overlay = animate(col(), rune::Transition::opacity())

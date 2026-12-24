@@ -1,9 +1,4 @@
-use super::{
-    Layout, State,
-    player::time,
-    settings::{LYRIC_VIEWS, LyricView},
-    strings::Strings,
-};
+use super::{Layout, State, player::time, readings::Status, settings::LyricView, strings::Strings};
 use girabrani_lyrics::Line;
 use rune::{
     El, FileDialogOptions, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
@@ -64,7 +59,66 @@ impl TrackLyrics {
     }
 }
 
+impl TrackLyrics {
+    fn sources(&mut self) -> impl Iterator<Item = &mut Vec<Line>> {
+        [&mut self.imported, &mut self.embedded, &mut self.sidecar]
+            .into_iter()
+            .flatten()
+    }
+}
+
 impl State {
+    /// Spells out the lyrics read before the dictionary arrived.
+    pub(super) fn add_readings(&mut self) {
+        // The song on screen first, then the rest away from the interface.
+        if let Some(track) = self.lyrics.get_mut(self.selected) {
+            track
+                .sources()
+                .for_each(|l| girabrani_lyrics::add_readings(l));
+        }
+        let mut waiting: Vec<(usize, u64, usize, Vec<Line>)> = Vec::new();
+        for (index, track) in self.lyrics.iter_mut().enumerate() {
+            let revision = track.revision;
+            for (at, lines) in track.sources().enumerate() {
+                let unread = lines.iter().all(|line| line.reading.is_none());
+                if unread && girabrani_lyrics::wants_readings(lines) {
+                    waiting.push((index, revision, at, lines.clone()));
+                }
+            }
+        }
+        let Some(handle) = self.handle.clone().filter(|_| !waiting.is_empty()) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            for (.., lines) in &mut waiting {
+                girabrani_lyrics::add_readings(lines);
+            }
+            handle.update(move |s, _| {
+                for (index, revision, at, read) in waiting {
+                    if let Some(track) = s.lyrics.get_mut(index)
+                        && track.revision == revision
+                        && let Some(lines) = track.sources().nth(at)
+                    {
+                        *lines = read;
+                    }
+                }
+            });
+        });
+    }
+
+    pub(super) fn forget_readings(&mut self) {
+        for track in self.lyrics.iter_mut() {
+            for line in track.sources().flatten() {
+                line.reading = None;
+            }
+        }
+    }
+
+    /// The song is in Japanese and only a dictionary can tell how it sounds.
+    pub(super) fn lacks_readings(&self) -> bool {
+        self.dictionary.status != Status::Ready && girabrani_lyrics::wants_readings(self.lines())
+    }
+
     pub(super) fn load_embedded_lyrics(&mut self) {
         let index = self.selected;
         if girabrani_library::local_track(index).is_none() {
@@ -213,7 +267,31 @@ impl State {
     }
 }
 
-pub(super) fn actions(s: &State, layout: Layout, strings: &Strings) -> El {
+/// The switch for pronunciations, and whether they show. Songs without any have none.
+pub(super) fn romaji(s: &State, t: &Strings) -> Option<(El, bool)> {
+    let lacking = s.lacks_readings();
+    if !lacking && s.lines().iter().all(|line| line.reading.is_none()) {
+        return None;
+    }
+    let shown = !lacking && !s.settings.hide_romaji;
+    let button = el()
+        .key("romaji")
+        .role("button")
+        .focusable(true)
+        .label(t.romaji)
+        .checked(shown)
+        .on_press(|s: &mut State| {
+            if s.lacks_readings() {
+                s.download_dictionary();
+            } else {
+                s.settings.hide_romaji ^= true;
+                s.save_settings();
+            }
+        });
+    Some((button, shown))
+}
+
+pub(super) fn actions(s: &State, layout: Layout, strings: &Strings, railed: bool) -> El {
     let button = |key: &str, name: &str, symbol: &'static Icon| {
         let action = el().key(key).role("button").focusable(true).label(name);
         layout.player_header_action(action, symbol)
@@ -223,14 +301,24 @@ pub(super) fn actions(s: &State, layout: Layout, strings: &Strings) -> El {
     let open = button("open-lyrics", title, &OPEN)
         .disabled(track.loading)
         .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title));
-    let view = s.settings.lyric_view as usize;
-    let next = LYRIC_VIEWS[(view + 1) % LYRIC_VIEWS.len()];
-    let name = format!("{}, {}", strings.lyric_view, strings.lyric_views[view]);
-    let arrange = button("lyric-view", &name, &VIEW).on_press(move |s: &mut State| {
-        s.settings.lyric_view = next;
-        s.save_settings();
+    let name = format!(
+        "{}, {}",
+        strings.lyric_view, strings.lyric_views[s.settings.lyric_view as usize]
+    );
+    let arrange =
+        button("lyric-view", &name, &VIEW).on_press(|s: &mut State| s.settings.choose_lyric_view());
+    let reading = romaji(s, strings).map(|(button, shown)| {
+        let ink = if shown { layout.accent } else { layout.primary };
+        layout.player_header_face(
+            button,
+            text("あA").font(TextStyle::new(14., 700.)).color(ink),
+        )
     });
-    let mut actions = row().gap(6.0).child(arrange).child(open);
+    let mut actions = row()
+        .gap(6.0)
+        .children((!railed).then_some(reading).flatten())
+        .children((!railed).then_some(arrange))
+        .child(open);
     if track.imported.is_some() || track.loading {
         actions = actions.child(
             button("restore-lyrics", strings.restore_lyrics, &RESTORE).on_press(|s: &mut State| {
@@ -319,6 +407,69 @@ pub(super) struct ScrollPosition {
     offset: f64,
 }
 
+/// The verse being sung on its own, or the whole panel when nothing says which one it is.
+pub(super) fn current(
+    s: &State,
+    mut layout: Layout,
+    strings: &Strings,
+    [width, height]: [f32; 2],
+    effects: bool,
+) -> El {
+    let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+    if s.lines().first().is_none_or(|line| line.start_ms.is_none()) {
+        return panel(s, layout, strings, width, height, position, effects);
+    }
+    layout.scale *= s.settings.lyric_scale();
+    layout.center_lyrics = true;
+    let position = position.saturating_add_signed(-s.settings.offset_ms);
+    single(s, layout, [width, height], position, effects)
+}
+
+fn single(
+    s: &State,
+    layout: Layout,
+    [width, height]: [f32; 2],
+    position: u32,
+    effects: bool,
+) -> El {
+    let lines = s.lines();
+    let current = girabrani_lyrics::active(lines, position);
+    let index = current.unwrap_or(0);
+    let height = height.max(48.);
+    let verse = match current.and_then(|i| interlude(lines, i, position)) {
+        Some(time) => layout.verse(
+            row().key("lyric-countdown").w_full(),
+            (&time, None),
+            Some(0),
+            None,
+            None,
+            false,
+        ),
+        None => lyric_row(
+            (&lines[index], note(s, &lines[index])),
+            layout,
+            Some(current.map_or(1, |_| 0)),
+            (!s.settings.line_only).then_some(position),
+            0.,
+            effects,
+        )
+        .key(format!("cinema-{index}")),
+    };
+    // A verse too long for the window can still be read by scrolling.
+    col()
+        .size(width, height)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .w_full()
+                .min_h(height)
+                .center()
+                .child(crate::look::entering(verse, [0., 10.])),
+        )
+}
+
 pub(super) fn panel(
     s: &State,
     layout: Layout,
@@ -380,44 +531,10 @@ pub(super) fn panel(
     } else {
         LyricView::Cover
     };
-    verse_layout.center_lyrics |= view != LyricView::Cover;
+    verse_layout.center_lyrics |= view.centered();
     if view == LyricView::Cinema && lines.first().is_some_and(|line| line.start_ms.is_some()) {
         verse_layout.scale *= if width >= 480. { 1.25 } else { 1.1 };
-        let index = current.unwrap_or(0);
-        let height = height.max(48.);
-        let verse = match countdown.as_deref() {
-            Some(time) => verse_layout.verse(
-                row().key("lyric-countdown").w_full(),
-                (time, None),
-                Some(0),
-                None,
-                None,
-                false,
-            ),
-            None => lyric_row(
-                &lines[index],
-                verse_layout,
-                Some(current.map_or(1, |_| 0)),
-                (!s.settings.line_only).then_some(position),
-                0.,
-                effects,
-            )
-            .key(format!("cinema-{index}")),
-        };
-        let mut enter = rune::Transition::opacity();
-        enter.removal.opacity = 0.;
-        // A verse too long for the window can still be read by scrolling.
-        return col()
-            .size(width, height)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(col().w_full().min_h(height).center().child(
-                verse.transition(enter).transition_motion(
-                    rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
-                    rune::Anim::INSTANT,
-                ),
-            ));
+        return single(s, verse_layout, [width, height], position, effects);
     }
     let line_height = verse_layout.verse_height(height);
     // Let the first and last cues reach the same focus point as the middle ones.
@@ -463,7 +580,7 @@ pub(super) fn panel(
                     );
                 }
                 lyric_row(
-                    line,
+                    (line, note(s, line)),
                     verse_layout,
                     current.map(|at| at.abs_diff(i)),
                     (!s.settings.line_only).then_some(position),
@@ -547,11 +664,72 @@ pub(super) fn panel(
         }
         body = body.child(notice);
     }
+    if !s.settings.hide_romaji && s.lacks_readings() {
+        body = body.child(offer(s, layout, strings));
+    }
     body.child(list.child(rows))
 }
 
+/// Offers the dictionary over Japanese lyrics. Closing it is remembered.
+fn offer(s: &State, l: Layout, t: &Strings) -> El {
+    let status = s.dictionary.status;
+    let label = |value: &str, weight: f32| {
+        text(value.to_owned())
+            .font(TextStyle::new(14. * l.scale, weight))
+            .color(l.primary)
+            .wrap_anywhere()
+    };
+    let value = status.label(t);
+    let get = row()
+        .key("get-dictionary")
+        .role("button")
+        .focusable(true)
+        .label(format!("{}, {value}", t.show_reading))
+        .min_h(48.)
+        .px(16.)
+        .gap(10.)
+        .center_y()
+        .radius(24.)
+        .hover_fill(l.primary.alpha(0.06))
+        .press_fill(l.accent.alpha(0.2))
+        .disabled(matches!(status, Status::Loading(_)))
+        .on_press(State::download_dictionary)
+        .child(label("あA", 700.))
+        .child(label(t.show_reading, 600.))
+        .child(label(&value, 460.).opacity(0.78));
+    let close = el()
+        .key("dismiss-dictionary")
+        .role("button")
+        .focusable(true)
+        .label(t.dismiss)
+        .size(48., 48.)
+        .radius(24.)
+        .center()
+        .hover_fill(l.primary.alpha(0.06))
+        .press_fill(l.accent.alpha(0.2))
+        .on_press(|s: &mut State| {
+            s.settings.hide_romaji = true;
+            s.save_settings();
+        })
+        .child(icon(&crate::settings::CLOSE, 16.).color(l.primary));
+    row().w_full().justify_center().child(
+        row()
+            .center_y()
+            .radius(24.)
+            .fill(l.primary.alpha(0.10))
+            .child(get.min_w(0.))
+            .child(close),
+    )
+}
+
+/// The line under a verse: the file's own, or its reading.
+fn note<'a>(s: &State, line: &'a Line) -> Option<&'a str> {
+    let reading = line.reading.as_deref().filter(|_| !s.settings.hide_romaji);
+    line.note.as_deref().or(reading)
+}
+
 fn lyric_row(
-    line: &Line,
+    (line, note): (&Line, Option<&str>),
     layout: Layout,
     distance: Option<usize>,
     position: Option<u32>,
@@ -572,7 +750,7 @@ fn lyric_row(
         item = item
             .role("button")
             .focusable(true)
-            .label(match &line.note {
+            .label(match note {
                 Some(note) => format!("{}, {}, {note}", time(ms / 1000), line.text),
                 None => format!("{}, {}", time(ms / 1000), line.text),
             })
@@ -587,7 +765,7 @@ fn lyric_row(
     }
     layout.verse(
         item,
-        (&line.text, line.note.as_deref()),
+        (&line.text, note),
         distance,
         sung_end,
         lighting,

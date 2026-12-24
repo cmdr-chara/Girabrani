@@ -117,6 +117,23 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
     ))
 }
 
+/// The cover as large as the window, dark enough for verses to sit on it.
+pub(super) fn cover_field(base: El, id: usize, pixels: f32) -> El {
+    let layer = || el().absolute(0., 0.).w_full().h_full();
+    base.fill(Color::BLACK)
+        .child(layer().pixels_fit(art::featured(id, pixels), rune::SurfaceFit::Fill))
+        .child(layer().fill(Color::BLACK.alpha(0.42)))
+        .child(layer().linear_gradient(
+            PI,
+            [
+                (0., Color::BLACK.alpha(0.30)),
+                (0.35, Color::BLACK.alpha(0.)),
+                (0.62, Color::BLACK.alpha(0.16)),
+                (1., Color::BLACK.alpha(0.70)),
+            ],
+        ))
+}
+
 /// One turn of the record, in milliseconds of music.
 const TURN: u32 = 6_000;
 /// How long the record takes to reach speed, and to coast to a stop.
@@ -185,12 +202,32 @@ fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) ->
     Some(held.insert(spin))
 }
 
-pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool) -> El {
+/// The song's picture flies between the sleeve and the record's label.
+fn flying(picture: El) -> El {
+    picture
+        .matched("listening-cover")
+        .matched_motion(Curve::tween(0.32, rune::Easing::EASE_IN_OUT))
+}
+
+pub(super) fn record(
+    s: &State,
+    t: &Strings,
+    side: f32,
+    grow: f32,
+    reduced: bool,
+    wide: bool,
+    hidden: bool,
+) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
     let phase = if reduced { 0. } else { turned(ms) };
     // The mini-player's single picture becomes the printed label.
     let print = side * (1. - grow * 0.65);
     let label = artwork(s, t, print);
+    let label = if wide && !reduced && grow >= 1. {
+        flying(label)
+    } else {
+        label
+    };
     let id = s.cover_id(s.selected);
     let playing = s.status == Status::Playing && s.player.preview.is_none();
     let mut held = s.player.spin.borrow_mut();
@@ -204,7 +241,7 @@ pub(super) fn record(s: &State, t: &Strings, side: f32, grow: f32, reduced: bool
         grow,
         engaged.then(|| (ms as f32 / duration as f32).min(1.)),
     );
-    let turning = playing && !reduced && grow >= 1. && !s.pages.covers_player();
+    let turning = playing && !reduced && grow >= 1. && !hidden;
     let spin = keep_spin(&mut held, (ms, speed), turning);
     let colors = art::palette(id).vinyl_colors();
     // The arm stays put while one record is swapped for the next.
@@ -218,17 +255,20 @@ pub(super) const PRINT: f32 = 0.44;
 
 /// A record whose grooves light up from the rim to the needle. `needle` is the
 /// needle's distance from the center, as a fraction of the radius.
-pub(super) fn lit_record(s: &State, t: &Strings, side: f32, needle: f32, reduced: bool) -> El {
+pub(super) fn lit_record(
+    s: &State,
+    t: &Strings,
+    side: f32,
+    needle: f32,
+    reduced: bool,
+    hidden: bool,
+) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
     let phase = if reduced { 0. } else { turned(ms) };
     let mut held = s.player.spin.borrow_mut();
     let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
     let playing = s.status == Status::Playing && s.player.preview.is_none();
-    let spin = keep_spin(
-        &mut held,
-        (ms, speed),
-        playing && !reduced && !s.pages.covers_player(),
-    );
+    let spin = keep_spin(&mut held, (ms, speed), playing && !reduced && !hidden);
     let lag = if s.status.active() && !reduced {
         lag(speed)
     } else {
@@ -238,6 +278,7 @@ pub(super) fn lit_record(s: &State, t: &Strings, side: f32, needle: f32, reduced
     let colors = art::palette(id).vinyl_colors();
     let label = side * PRINT;
     let picture = artwork(s, t, label);
+    let picture = if reduced { picture } else { flying(picture) };
     let groove = groove(colors, side, needle);
     let groove = match spin {
         Some(spin) => groove.live_rotation(&spin.turn),
@@ -462,6 +503,8 @@ fn disc(
         .child(
             el().key("vinyl-coast")
                 .size(label, label)
+                .radius(label * 0.5)
+                .fill(dark.alpha(grow))
                 .center()
                 .rotate(lag * grow)
                 .rotate_motion(if grow < 1. {

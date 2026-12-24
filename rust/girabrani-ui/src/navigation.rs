@@ -30,16 +30,13 @@ impl Tab {
             state.pages.clear();
         }
         if state.settings.open {
-            state.settings.close();
+            state.close_settings();
             if self == state.tab {
                 tx.blur();
                 return;
             }
         }
         if self != state.tab {
-            // A tab change swaps the entire surface. Never blend the previous
-            // tab's rows into the new header or search field.
-            tx.instant();
             let last = state.tab;
             tx.read_scroll_offset("viewport", move |s: &mut State, pos, _| {
                 if let Some(pos) = pos {
@@ -125,7 +122,7 @@ fn collection_shortcuts(
     if s.hides_home(Section::Artists) || ids.is_empty() {
         return (playlists, None);
     }
-    let mut artists = row().key("home-artists");
+    let mut artists = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for &i in ids
         .iter()
@@ -134,7 +131,7 @@ fn collection_shortcuts(
     {
         let artist = s.catalog.artist(i);
         let name = strings.artist_name(artist);
-        artists = artists.child(
+        artists.push(
             layout
                 .artist_shortcut(name, s.catalog.artist_index(i), width)
                 .key(format!("shortcut-artist-{i}"))
@@ -143,11 +140,25 @@ fn collection_shortcuts(
                 .holds(Some(Target::Artist(artist))),
         );
     }
-    let artists = layout.shelf_card(layout.home_shelf(strings.artists, artists));
+    let stride = layout.artist_side(width) + 12.;
+    let names = [strings.artists, "home-artists"];
+    let artists = shelf(layout, strings, names, [width, stride], artists);
     (playlists, Some(artists))
 }
 
 fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, context: &str) -> El {
+    featured(s, l, t, size, i, context, false)
+}
+
+fn featured(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    size: [f32; 2],
+    i: usize,
+    context: &str,
+    spotlight: bool,
+) -> El {
     let title = &s.catalog.tracks()[i].title;
     let artist = s.playback_credit(i);
     let pause = s.selected == i && s.status.active() && s.settings.track_action == 0;
@@ -158,24 +169,23 @@ fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, co
         _ if s.settings.pause_on_select => (t.song, &super::library::CHEVRON),
         _ => (t.play, &super::controls::PLAY),
     };
-    l.featured_track(
-        [title, artist, context],
-        s.cover_id(i),
-        size,
-        symbol,
-        action,
-    )
-    .role("button")
-    .focusable(true)
-    .label(format!("{context}, {title}, {artist}, {action}"))
-    .on_press(move |s: &mut State| {
-        if pause && s.selected == i {
-            s.request(i, false);
-        } else {
-            s.select_track(i, None);
-        }
-    })
-    .holds(Some(Target::Track(i)))
+    let words = [title, artist, context];
+    let card = if spotlight {
+        l.home_hero(words, s.cover_id(i), size, symbol, action)
+    } else {
+        l.featured_track(words, s.cover_id(i), size, symbol, action)
+    };
+    card.role("button")
+        .focusable(true)
+        .label(format!("{context}, {title}, {artist}, {action}"))
+        .on_press(move |s: &mut State| {
+            if pause && s.selected == i {
+                s.request(i, false);
+            } else {
+                s.select_track(i, None);
+            }
+        })
+        .holds(Some(Target::Track(i)))
 }
 
 /// The album and artist of a song, as links.
@@ -253,8 +263,31 @@ fn top_has_feature(s: &State, ids: &[usize]) -> bool {
         || !s.settings.hide_recent && s.recently_played.iter().any(|&i| s.visible_in_library(i))
 }
 
-fn listening_arrows(l: Layout, t: &Strings, stride: f32) -> El {
-    let arrow = |key: &str, label: &str, direction: f32| {
+/// A shelf with its title. A window adds arrows when the covers run past the edge.
+fn shelf(
+    l: Layout,
+    t: &Strings,
+    [title, key]: [&'static str; 2],
+    [width, stride]: [f32; 2],
+    items: Vec<El>,
+) -> El {
+    let overflow = stride * items.len() as f32 > width - 32. + 12.5;
+    let items = row().key(key).children(items);
+    if !l.wide_home(width) {
+        return l.shelf_card(l.home_shelf(title, items));
+    }
+    let heading = row()
+        .w_full()
+        .min_h(34.)
+        .center_y()
+        .gap(8.)
+        .child(l.home_title(title).grow(1.).min_w(0.))
+        .children(overflow.then(|| arrows(l, t, key, stride * 3.)));
+    l.shelf_card(col().w_full().gap(10.).child(heading).child(l.shelf(items)))
+}
+
+fn arrows(l: Layout, t: &Strings, shelf: &'static str, stride: f32) -> El {
+    let arrow = |key: String, label: &str, direction: f32| {
         let rotation = if direction < 0. {
             std::f32::consts::PI
         } else {
@@ -270,26 +303,25 @@ fn listening_arrows(l: Layout, t: &Strings, stride: f32) -> El {
             .fill(l.primary.alpha(0.08))
             .hover_fill(l.primary.alpha(0.16))
             .press_fill(l.accent.alpha(0.2))
+            .press_scale(0.92)
+            .press_scale_snap_reduced_motion(true)
             .child(
                 icon(&super::library::CHEVRON, 17.)
                     .color(l.primary)
                     .rotate(rotation),
             )
             .on_press(move |_: &mut State, tx: &mut Tx| {
-                tx.read_scroll_offset("home-listening", move |_: &mut State, pos, tx| {
+                tx.read_scroll_offset(shelf, move |_: &mut State, pos, tx| {
                     if let Some(pos) = pos {
-                        tx.scroll_to_x(
-                            "home-listening",
-                            (pos.offset[0] + direction * stride).max(0.),
-                        );
+                        tx.scroll_to_x(shelf, (pos.offset[0] + direction * stride).max(0.));
                     }
                 });
             })
     };
     row()
         .gap(6.)
-        .child(arrow("listening-back", t.previous, -1.))
-        .child(arrow("listening-forward", t.next, 1.))
+        .child(arrow(format!("{shelf}-back"), t.previous, -1.))
+        .child(arrow(format!("{shelf}-forward"), t.next, 1.))
 }
 
 /// What opens Home, then the new albums and the songs to explore.
@@ -308,10 +340,10 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
     let history = !recent.is_empty();
     if !history && !s.settings.hide_discover {
         // Fill the opening row with distinct sleeves, leaving the other tracks for Explore.
-        let count = if l.style == Style::Liquid {
-            4
-        } else if l.wide_home(width) {
+        let count = if l.wide_home(width) {
             5
+        } else if l.style == Style::Liquid {
+            4
         } else {
             1
         };
@@ -342,9 +374,9 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
     let prefix = if history { "recent" } else { "tile" };
     if let Some((&first, rest)) = recent.split_first() {
         let room = width - 32.;
-        let featured =
+        let opener =
             |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
-        if l.style == Style::Liquid {
+        if l.style == Style::Liquid && !l.wide_home(width) {
             let [w, h] = l.listening_size(room, recent.len());
             let cards =
                 row()
@@ -352,35 +384,34 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
                     .children(recent.iter().map(|&i| {
                         featured_song(s, l, t, [w, h], i, title).key(format!("{prefix}-{i}"))
                     }));
-            let overflow = (w + 12.) * recent.len() as f32 > room + 12.5;
-            let heading = row()
-                .w_full()
-                .center_y()
-                .gap(8.)
-                .child(l.home_title(title).grow(1.).min_w(0.))
-                .children(
-                    (overflow && l.wide_home(width)).then(|| listening_arrows(l, t, w + 12.)),
-                );
             opening.push(
                 col()
                     .w_full()
                     .key("listening-shelf")
                     .gap(10.)
-                    .child(heading)
+                    .child(l.home_title(title))
                     .child(l.shelf(cards)),
             );
         } else if l.wide_home(width) {
             // Wider windows get a taller card, so the artwork is not cut to a strip.
-            let height = (room * 0.36).clamp(344., 460.);
-            let side = (room * 0.38).clamp(220., 340.);
-            let mut line = row().w_full().gap(24.).child(featured([
+            let liquid = l.style == Style::Liquid;
+            let height = if liquid {
+                (room * 0.32).clamp(286., 340.)
+            } else {
+                (room * 0.36).clamp(344., 460.)
+            };
+            let side = (room * if liquid { 0.32 } else { 0.38 }).clamp(220., 340.);
+            let size = [
                 if rest.is_empty() {
                     room
                 } else {
                     room - side - 24.
                 },
                 height,
-            ]));
+            ];
+            let first =
+                featured(s, l, t, size, first, title, liquid).key(format!("{prefix}-{first}"));
+            let mut line = row().w_full().gap(24.).child(first);
             if !rest.is_empty() {
                 let rows = rest
                     .iter()
@@ -404,11 +435,11 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
                     row()
                         .w_full()
                         .gap(12.)
-                        .child(featured([half, height]))
+                        .child(opener([half, height]))
                         .child(widgets(s, l, t, current_song(s, ids)).w(half).h(height))
                 }
-                Style::Miuix => featured([room, room]),
-                _ => featured([room, 248.]),
+                Style::Miuix => opener([room, room]),
+                _ => opener([room, 248.]),
             });
             if !rest.is_empty() {
                 let mut cards = row().key("home-listening");
@@ -447,15 +478,12 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
         .take(12)
         .peekable();
     let explore = (!s.settings.hide_discover && others.peek().is_some()).then(|| {
-        let mut songs = row().key("explore-strip");
-        for i in others {
-            songs = songs.child(song(i, side, "tile"));
-        }
-        l.shelf_card(l.home_shelf(t.explore, songs))
-            .key("explore-shelf")
+        let songs = others.map(|i| song(i, side, "tile")).collect();
+        let names = [t.explore, "explore-strip"];
+        shelf(l, t, names, [width, side + 12.], songs).key("explore-shelf")
     });
     if releases.len() > 1 && !s.hides_home(Section::Albums) {
-        let mut albums = row().key("home-albums");
+        let mut albums = Vec::new();
         for &i in &releases {
             let key = super::library::album_key(i);
             let tracks = art::release_tracks(i);
@@ -465,11 +493,10 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
                 .key(format!("new-album-{i}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx))
                 .holds(Some(Target::Album(i)));
-            albums = albums.child(card);
+            albums.push(card);
         }
-        let shelf = l
-            .shelf_card(l.home_shelf(t.new_albums, albums))
-            .key("albums-shelf");
+        let names = [t.new_albums, "home-albums"];
+        let shelf = shelf(l, t, names, [width, side + 12.], albums).key("albums-shelf");
         return [opening, vec![shelf], explore.into_iter().collect()];
     }
     // Until someone arranges Home, songs take the place of the missing albums.
@@ -631,6 +658,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
     let mut shelves: Option<El> = None;
     let mut runs = 0;
     let mut after_list = false;
+    let mut order = 0;
     for section in s.settings.home.sections() {
         let piece = pieces.iter_mut().find(|(s, _)| *s == section);
         let piece = piece
@@ -647,6 +675,17 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
             after_list = true;
             continue;
         }
+        // The page settles from the top down.
+        let piece = piece.into_iter().map(|part| {
+            order += 1;
+            super::look::entering(
+                el().key(format!("home-part-{section:?}-{order}"))
+                    .w_full()
+                    .child(part),
+                [0., 18.],
+            )
+            .enter_delay(0.045 * (order - 1).min(6) as f32)
+        });
         let run = shelves.take().unwrap_or_else(|| {
             runs += 1;
             let run = layout.home_sections(width);
@@ -908,6 +947,11 @@ impl DockLayout {
         self.layout.style == Style::Liquid && self.blur > 0. && !self.layout.metal
     }
 
+    /// The page runs on under the dock, so its glass has something to bend.
+    pub fn floats(self) -> bool {
+        self.liquid_glass() || self.layout.tonal && self.blur > 0. && self.glass < 1.
+    }
+
     /// Dark glass turns pale over bright covers, so labels softer than white need more light.
     pub fn ink(self, color: Color) -> Color {
         if self.layout.dark && self.liquid_glass() {
@@ -1030,6 +1074,15 @@ impl DockLayout {
         let theme = self.layout.tokens();
         let dock = theme.dock;
         let surface = Color::srgb(dock.surface);
+        if self.floats() {
+            // Text sits right on this surface, so its tone stays dense.
+            let tone = surface
+                .mix(self.layout.background, 0.45)
+                .mix(self.layout.accent, 0.10);
+            return self
+                .layout
+                .tonal_glass(base, radius, tone.alpha(self.density(0.74).max(0.56)));
+        }
         let mut panel = base.radius(radius);
         if self.blur > 0.0 {
             panel = panel

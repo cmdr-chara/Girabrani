@@ -3,6 +3,8 @@ use super::{Layout, navigation::SEARCH, strings::Strings};
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row};
 
+pub(crate) use search::pairs;
+
 /// An icon that trades places with another in the same button. Only the new one moves:
 /// two glyphs crossing in one spot read as a smudge.
 pub(crate) fn swapped(symbol: &'static Icon, size: f32) -> El {
@@ -24,6 +26,30 @@ pub(crate) fn arriving(words: El, part: &str, song: usize) -> El {
             rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
             rune::Anim::INSTANT,
         )
+}
+
+/// A strong ease-out: most of the distance is covered at once, then it settles.
+pub(crate) const SETTLE: rune::Easing = rune::Easing::cubic(0.23, 1., 0.32, 1.);
+
+/// Content that replaces what was in the same place. The old content leaves at once, so
+/// two texts never cross, and the new one settles in from `from`.
+pub(crate) fn entering(content: El, from: [f32; 2]) -> El {
+    content
+        .transition(
+            rune::Transition::offset(from[0], from[1]).combined(rune::Transition::opacity()),
+        )
+        .transition_motion(rune::Curve::tween(0.26, SETTLE), rune::Anim::INSTANT)
+}
+
+/// A page's content. It enters only in place of another page's, and always leaves at once.
+pub(crate) fn swapping(content: El, swapped: bool) -> El {
+    if swapped {
+        entering(content, [0., 14.])
+    } else {
+        content
+            .transition(rune::Transition::none())
+            .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+    }
 }
 
 mod collection;

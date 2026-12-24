@@ -120,7 +120,9 @@ pub use desktop::{DeviceInfo, Output, output_devices, output_info};
 pub mod music;
 
 mod artwork;
+mod dictionary;
 mod dsp;
+pub use dictionary::download_dictionary;
 mod profiles;
 pub use artwork::{artwork_image, artwork_search};
 pub use dsp::{Effects, replay_factor};

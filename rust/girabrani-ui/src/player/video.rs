@@ -199,8 +199,7 @@ fn enabled(s: &State, cx: &Cx<State>) -> bool {
         && !s.settings.hide_video
         && !s.settings.reduce_motion
         && !cx.is_reduced_motion()
-        // A floating desktop tool leaves the picture visible around its edges.
-        && (!s.pages.covers_player() || crate::desktop::tool(s, cx).is_some())
+        && !crate::desktop::hides_player(s, cx)
         && s.player.panel == Panel::Cover
 }
 

@@ -556,11 +556,27 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         Transport::Expanded => (full.side_size, full.play_width, 20.),
         _ => (48., 48., 0.),
     };
+    // Material keys give way to the one under the finger, and Play changes shape with the music.
+    let shifts = layout.style == girabrani_themes::Style::Material
+        && matches!(transport, Transport::Player(_) | Transport::Fullscreen(_));
     let button = |key: &'static str,
                   name: &'static str,
                   symbol: &'static Icon,
                   step: Option<Step>| {
         let primary = step.is_none();
+        let place = match step {
+            Some(Step::Previous) => 0,
+            None => 1,
+            Some(_) => 2,
+        };
+        let held = layout.pressed_key == Some(place);
+        let grown = match layout.pressed_key {
+            _ if !shifts => 0.,
+            Some(_) if held => 18.,
+            Some(1) => -9.,
+            Some(_) if primary => -18.,
+            _ => 0.,
+        };
         let mut control = el().size(48.0, 48.0).radius(24.0).key(key);
         let glyph = if expanded {
             control = control.key(format!("player-{key}"));
@@ -603,7 +619,49 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 24.
             };
-            look::swapped(symbol, size).color(if primary && plain {
+            let mut tone = None;
+            if shifts {
+                let (width, height) = if primary {
+                    (play_width, if plain { 64. } else { 60_f32.max(side) })
+                } else {
+                    (side, if plain { 64. } else { side })
+                };
+                let radius = if held {
+                    15.
+                } else if primary && playing {
+                    20.
+                } else {
+                    height / 2.
+                };
+                // Paused, the key is lit. Playing, it steps back into the picture.
+                let (fill, ink) = if !primary {
+                    layout.key_tone()
+                } else if playing {
+                    let away = if layout.dark {
+                        Color::BLACK
+                    } else {
+                        Color::WHITE
+                    };
+                    let quiet = layout.accent.mix(away, 0.62);
+                    (quiet.alpha(0.70), layout.primary)
+                } else {
+                    let ink = if layout.dark {
+                        layout.key_tone().1
+                    } else {
+                        layout.background
+                    };
+                    (layout.accent.alpha(0.90), ink)
+                };
+                control = el()
+                    .key(format!("player-{key}"))
+                    .size(width + grown, height)
+                    .motion(rune::Spring::new(0.34, 0.28));
+                control = layout.tonal_glass(control, radius, fill);
+                tone = Some(ink);
+            }
+            look::swapped(symbol, size).color(if let Some(ink) = tone {
+                ink
+            } else if primary && plain {
                 Color::BLACK
             } else if filled || (primary && full.immersive && !layout.metal) {
                 layout.background
@@ -648,6 +706,15 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         if transport == Transport::Desktop {
             control = control.hover_fill(layout.primary.alpha(0.09));
         }
+        if shifts {
+            control = control.on_pressing_change(move |s: &mut State, pressing, _| {
+                if pressing {
+                    s.pressed_key = Some(place);
+                } else if s.pressed_key == Some(place) {
+                    s.pressed_key = None;
+                }
+            });
+        }
         control
             .center()
             .role("button")
@@ -655,7 +722,9 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             .focusable(true)
             .disabled(step == Some(Step::Next) && s.step(Step::Next).is_none())
             .press_fill(layout.accent.alpha(0.17))
-            .press_scale(if expanded && full.immersive {
+            .press_scale(if shifts {
+                1.
+            } else if expanded && full.immersive {
                 0.96
             } else {
                 0.91

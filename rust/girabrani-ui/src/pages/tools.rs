@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 const CATALOG: &str = include_str!("../../autoeq/catalog.tsv");
 const NOTICE: &str = include_str!("../../autoeq/autoeq-NOTICE.txt");
+/// The dictionary behind the pronunciation of Japanese lyrics.
+const DICTIONARY_NOTICE: &str = include_str!("../../../../licenses/ipadic-NOTICE.txt");
 const LICENSE: &str = include_str!("../../autoeq/autoeq-MIT.txt");
 
 fn catalog() -> &'static Vec<(&'static str, &'static str, &'static str)> {
@@ -87,36 +89,47 @@ pub(crate) fn adjust(
 ) -> El {
     let button = |name: &str, delta: i32| {
         el().key(format!("{key}-{delta}"))
-            .size(48., 48.)
-            .radius(24.)
+            .size(40., 40.)
+            .radius(20.)
             .role("button")
             .label(format!("{name} {value}"))
             .focusable(true)
+            .press_on_return()
             .center()
-            .fill(l.accent.alpha(0.10))
-            .press_fill(l.accent.alpha(0.22))
+            .fill(l.primary.alpha(0.07))
+            .hover_fill(l.primary.alpha(0.12))
+            .press_fill(l.accent.alpha(0.26))
+            .press_scale(0.94)
+            .press_scale_snap_reduced_motion(true)
             .on_press(move |s: &mut State| {
                 update(s, delta);
                 s.save_settings();
             })
             .child(crate::label(
                 if delta < 0 { "−" } else { "+" },
-                24.,
-                500.,
-                l.accent,
+                21.,
+                520.,
+                l.primary,
             ))
     };
+    let (name, amount) = value.rsplit_once(" · ").unwrap_or((value, ""));
     row()
         .w_full()
+        .min_h(56.)
         .center_y()
-        .gap(8.)
-        .py(4.)
-        .px(8.)
+        .gap(6.)
+        .py(6.)
+        .pl(16.)
+        .pr(10.)
+        .child(
+            l.preference_label(name, 16., 470., l.primary)
+                .min_w(0.)
+                .grow(1.),
+        )
         .child(button(t.speed_down, -1))
         .child(
-            l.preference_label(value, 15., 580., l.primary)
-                .min_w(0.)
-                .grow(1.)
+            l.preference_label(amount, 15., 600., l.primary)
+                .min_w(58. * l.scale)
                 .align(rune::Align::Center),
         )
         .child(button(t.speed_up, 1))
@@ -180,80 +193,13 @@ pub(crate) fn effects(s: &State, l: Layout, t: &Strings) -> [(&'static str, El);
     ]
 }
 
-fn equalizer(s: &State, l: Layout, t: &Strings) -> El {
-    let mut graph = row()
-        .w_full()
-        .h(140.)
-        .gap(4.)
-        .center_y()
-        .px(12.)
-        .radius(18.)
-        .fill(l.surface());
-    for gain in s.settings.gains {
-        let height = 60. + 4. * f32::from(gain);
-        graph = graph.child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .h(120.)
-                .child(el().h(120. - height))
-                .child(el().h(height).w_full().radius(6.).fill(l.accent)),
-        );
-    }
-    let body = col()
-        .w_full()
-        .gap(8.)
-        .child(graph)
-        .child(l.preference_group(eq_presets(s, l, t), 16.))
-        .child(Route::AutoEq.link("eq-catalog", l, t))
-        .child(section(t.bands, l))
-        .child(band_lock(s, l, t));
-    let mut bands = Vec::new();
-    for (i, hz) in girabrani_platform::BANDS.into_iter().enumerate() {
-        let value = format!("{hz} Hz · {:+} dB", s.settings.gains[i]);
-        if s.settings.eq_locked {
-            bands.push(
-                l.preference_label(&value, 15., 520., l.secondary)
-                    .padding(12.),
-            );
-            continue;
-        }
-        bands.push(adjust(
-            l,
-            t,
-            &format!("band-{i}"),
-            &value,
-            move |s, delta| {
-                s.settings.gains[i] = (s.settings.gains[i] + delta as i8).clamp(-12, 12);
-            },
-        ));
-    }
-    body.child(l.preference_group(bands, 0.))
-}
-
-fn eq_presets(s: &State, l: Layout, t: &Strings) -> Vec<El> {
-    let mut presets = Vec::new();
-    for (key, name, gains) in [
+fn presets(t: &Strings) -> [(&'static str, &'static str, [i8; 10]); 4] {
+    [
         ("flat", t.flat, [0; 10]),
         ("bass", t.bass, [6, 5, 4, 2, 1, 0, 0, 0, 0, 0]),
         ("voice", t.voice, [-3, -2, 0, 1, 2, 3, 4, 2, 0, -2]),
         ("treble", t.treble, [0, 0, 0, 0, 0, 1, 2, 4, 5, 6]),
-    ] {
-        let active = s.settings.gains == gains;
-        presets.push(
-            entry(key, name, l)
-                .role("radio")
-                .checked(active)
-                .press_on_return()
-                .hover_fill(l.primary.alpha(0.055))
-                .child(l.radio(active))
-                .on_press(move |s: &mut State| {
-                    s.settings.gains = gains;
-                    s.save_settings();
-                }),
-        );
-    }
-    presets
+    ]
 }
 
 fn band_lock(s: &State, l: Layout, t: &Strings) -> El {
@@ -263,46 +209,134 @@ fn band_lock(s: &State, l: Layout, t: &Strings) -> El {
     .press_on_return()
 }
 
-pub(super) fn desktop_equalizer(s: &State, l: Layout, t: &Strings, height: f32) -> El {
-    let heading = |text| l.home_label(text, 17., 620., l.primary);
-    let presets = col()
-        .w(242. * l.scale.max(1.))
-        .gap(12.)
-        .child(row().h(48.).center_y().child(heading(t.eq_presets)))
-        .child(l.settings_group(eq_presets(s, l, t), 16.))
-        .child(
-            Route::AutoEq
-                .link("eq-catalog", l, t)
-                .press_on_return()
-                .fill(l.surface())
-                .hover_fill(l.accent.alpha(0.14)),
-        );
+/// Presets above one graph. The curve runs through the bands' handles, on any screen.
+pub(super) fn equalizer(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
+    let narrow = width < 600. * l.scale;
+    let mut chips = row().min_w(0.).gap(8.).center_y();
+    for (key, name, gains) in presets(t) {
+        let active = s.settings.gains == gains;
+        let chip = el()
+            .key(key)
+            .role("radio")
+            .checked(active)
+            .on_press(move |s: &mut State| {
+                s.settings.gains = gains;
+                s.save_settings();
+            });
+        chips = chips.child(l.tool_chip(chip, name, active));
+    }
+    let catalog = el()
+        .key("eq-catalog")
+        .role("button")
+        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::AutoEq, tx));
+    let chips = chips.child(l.tool_chip(catalog, "AutoEQ", false));
+    let lock = band_lock(s, l, t).min_h(48.).py(4.);
+    let travel = (height - 288.).clamp(160., 320.);
+    let mut bands = row().w_full();
+    for (i, hz) in girabrani_platform::BANDS.into_iter().enumerate() {
+        bands = bands.child(band_slider(s, l, i, hz, [width / 10., travel]));
+    }
+    // The curve reads these points, which spring together with the handles.
+    let points = s.settings.gains.iter().enumerate().map(|(i, &gain)| {
+        let x = width * (i as f32 + 0.5) / 10.;
+        let y = VALUE + 8. + travel / 2. - f32::from(gain) * travel / 24.;
+        el().key(format!("eq-point-{i}"))
+            .absolute(x - 1., y - 1.)
+            .size(2., 2.)
+            .inert()
+    });
+    let lines = (0..=4).map(|mark| {
+        el().absolute(0., VALUE + 7.5 + travel * mark as f32 / 4.)
+            .w_full()
+            .h(1.)
+            .fill(l.primary.alpha(if mark == 2 { 0.18 } else { 0.05 }))
+            .inert()
+    });
+    let graph = el()
+        .w_full()
+        .children(lines)
+        .child(curve(l, travel).inert())
+        .children(points)
+        .child(bands);
+    if narrow {
+        let chips = chips
+            .key("eq-presets")
+            .w_full()
+            .scroll_x()
+            .scroll_edge_fade(16.)
+            .scroll_mouse_drag(true);
+        return col()
+            .w_full()
+            .gap(18.)
+            .child(chips)
+            .child(graph)
+            .child(l.preference_group(vec![lock], 16.));
+    }
     let header = row()
         .w_full()
         .center_y()
-        .child(heading(t.bands).grow(1.))
-        .child(
-            band_lock(s, l, t)
-                .w(222. * l.scale.max(1.))
-                .min_h(48.)
-                .py(4.),
-        );
-    let travel = (height - 288.).clamp(160., 252.);
-    let mut graph = row()
-        .w_full()
-        .center_y()
-        .px(14.)
-        .py(18.)
-        .radius(l.tokens().group_radius)
-        .fill(l.surface());
-    for (i, hz) in girabrani_platform::BANDS.into_iter().enumerate() {
-        graph = graph.child(band_slider(s, l, i, hz, travel));
-    }
-    let bands = col().min_w(0.).grow(1.).gap(12.).child(header).child(graph);
-    row().w_full().gap(28.).child(presets).child(bands)
+        .gap(16.)
+        .child(chips.grow(1.))
+        .child(lock.w(214. * l.scale.max(1.)));
+    col().w_full().gap(22.).child(header).child(graph)
 }
 
-fn band_slider(s: &State, l: Layout, i: usize, hz: u32, travel: f32) -> El {
+/// Height of the value above each band, with the gap below it.
+const VALUE: f32 = 30.;
+
+/// The response through all ten handles. It follows them while they move, so a preset
+/// bends the curve instead of swapping it.
+fn curve(l: Layout, travel: f32) -> El {
+    let ink = l.accent;
+    let keys = std::array::from_fn::<_, 10, _>(|i| format!("eq-point-{i}"));
+    let bottom = VALUE + 8. + travel;
+    el().absolute(0., 0.)
+        .w_full()
+        .h(bottom)
+        .shape_between(keys, move |dots, shape| {
+            let Some(dots) = dots else { return shape };
+            let at = dots.map(|[x, y, w, h]| [x + w / 2., y + h / 2.]);
+            let reach = (at[9][0] - at[0][0]) / 18.;
+            let slope = |i: usize| {
+                let (from, to) = (at[i.saturating_sub(1)], at[(i + 1).min(9)]);
+                (to[1] - from[1]) / (to[0] - from[0]).max(1.)
+            };
+            let start = [at[0][0] - reach, at[0][1]];
+            let mut line = rune::Path::new().move_to(start).line_to(at[0]);
+            for i in 0..9 {
+                let third = (at[i + 1][0] - at[i][0]) / 3.;
+                let ends = [0, 9].map(|end| i == end || i + 1 == end);
+                let (a, b) = (
+                    if ends[0] { 0. } else { slope(i) },
+                    if ends[1] { 0. } else { slope(i + 1) },
+                );
+                line = line.cubic_to(
+                    [at[i][0] + third, at[i][1] + third * a],
+                    [at[i + 1][0] - third, at[i + 1][1] - third * b],
+                    at[i + 1],
+                );
+            }
+            let end = at[9][0] + reach;
+            let line = line.line_to([end, at[9][1]]);
+            let area = line
+                .clone()
+                .line_to([end, bottom])
+                .line_to([start[0], bottom])
+                .close();
+            shape
+                .fill_path_gradient(
+                    &area,
+                    rune::ShapeGradient::linear(
+                        [0., VALUE],
+                        [0., bottom],
+                        [(0., ink.alpha(0.34)), (1., ink.alpha(0.02))],
+                    ),
+                )
+                .stroke_path(&line, 3., rune::LineCap::Round, ink)
+        })
+}
+
+fn band_slider(s: &State, l: Layout, i: usize, hz: u32, [room, travel]: [f32; 2]) -> El {
     let gain = s.settings.gains[i];
     let locked = s.settings.eq_locked;
     let frequency = if hz < 1000 {
@@ -315,32 +349,38 @@ fn band_slider(s: &State, l: Layout, i: usize, hz: u32, travel: f32) -> El {
     } else {
         format!("{gain:+} dB")
     };
+    // Ten bands on a phone leave no room for units. The spoken value keeps them.
+    let short = room < 56. * l.scale;
+    let (above, below) = if short {
+        let below = if hz < 1000 {
+            hz.to_string()
+        } else {
+            format!("{}k", hz / 1000)
+        };
+        (format!("{gain:+}"), below)
+    } else {
+        (value.clone(), frequency.clone())
+    };
+    let size = if short { 12. } else { 13. };
     let ink = if locked { l.secondary } else { l.accent };
     let middle = travel / 2.;
     let y = middle - f32::from(gain) * travel / 24.;
     let key = format!("eq-band-{i}");
     let face = el()
-        .radius(8.)
-        .shadow(1., 4., rune::Color::BLACK.alpha(0.22))
-        .fill(ink)
-        .center()
-        .child(el().size(14., 2.).radius(1.).fill(l.surface()));
+        .radius(10.)
+        .shadow(2., 8., rune::Color::BLACK.alpha(0.30))
+        .fill(l.background)
+        .border(3., ink);
     let thumb = l
-        .knob(&key, [28., 16.], [44., 30.], true, face)
-        .absolute(0., y);
+        .knob(&key, [20., 20.], [38., 38.], true, face)
+        .absolute(4., y - 2.);
     let rail = el()
         .size(28., travel + 16.)
         .child(
-            el().absolute(11., 8.)
-                .size(6., travel)
-                .radius(3.)
-                .fill(l.primary.alpha(0.12)),
-        )
-        .child(
-            el().absolute(11., 8. + y.min(middle))
-                .size(6., (y - middle).abs())
-                .radius(3.)
-                .fill(ink),
+            el().absolute(13., 8.)
+                .size(2., travel)
+                .radius(1.)
+                .fill(l.primary.alpha(0.10)),
         )
         .child(thumb);
     let mut slot = l
@@ -391,24 +431,22 @@ fn band_slider(s: &State, l: Layout, i: usize, hz: u32, travel: f32) -> El {
                 }
             });
     }
-    let mut control = slot;
-    for mark in 0..=4 {
-        control = control.child(
-            el().absolute(0., 8. + travel * mark as f32 / 4.)
-                .w_full()
-                .h(1.)
-                .fill(l.primary.alpha(if mark == 2 { 0.16 } else { 0.055 })),
-        );
-    }
     col()
         .w(0.)
         .grow(1.)
         .min_w(0.)
-        .gap(12.)
         .center()
-        .child(l.home_label(&value, 14., 640., if gain == 0 { l.primary } else { ink }))
-        .child(control.child(rail))
-        .child(l.home_label(&frequency, 13., 550., l.secondary))
+        .child(
+            // A flat band needs no number. The room stays, so the graph holds still.
+            l.home_label(&above, size + 1., 650., ink)
+                .h(VALUE)
+                .opacity(if gain == 0 { 0. } else { 1. }),
+        )
+        .child(slot.child(rail))
+        .child(
+            l.home_label(&below, size, 550., l.primary.alpha(0.62))
+                .mt(10.),
+        )
 }
 
 pub(super) enum Envelope {
@@ -1038,7 +1076,6 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
         )),
         Queue => queue(s, l, t, width),
         Backup => backup(s, l, t),
-        Eq => equalizer(s, l, t),
         Visual if s.catalog.tracks().is_empty() => body.child(note(t.empty_library, l)),
         Visual => waveform(s, l, t, width),
         AutoEq => autoeq(s, l, t),
@@ -1196,6 +1233,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             .child(entry("repository", "GitHub", l).href("https://github.com/cmdr-chara/Girabrani"))
             .child(note("Songlass Source-Available License 1.0", l))
             .child(note(NOTICE, l))
+            .child(note(DICTIONARY_NOTICE, l))
             .child(note(LICENSE, l)),
         Online(index) => covers::page(s, index, l, t),
         LastFm => body

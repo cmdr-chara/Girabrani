@@ -82,7 +82,19 @@ impl Style {
         let (background, surface) = if dark { (7, 14) } else { (96, 98) };
         tokens.background = hsl(hue, saturation / 2, background);
         tokens.dock.surface = hsl(hue, saturation * 2 / 5, surface);
-        let steps = if dark { 60..=100 } else { 0..=46 };
+        // Material keeps more color in its dark surfaces and lights them with a pale tone.
+        let material = dark && self == Self::Material;
+        if material {
+            tokens.background = hsl(hue, saturation * 7 / 10, 8);
+            tokens.dock.surface = hsl(hue, saturation * 11 / 20, 15);
+        }
+        let steps = if material {
+            80..=100
+        } else if dark {
+            60..=100
+        } else {
+            0..=46
+        };
         let reads = |&color: &u32| {
             [tokens.background, tokens.dock.surface]
                 .iter()

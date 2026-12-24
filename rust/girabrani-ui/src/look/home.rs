@@ -7,6 +7,9 @@ pub(crate) const SHUFFLE: Icon = Icon {
     body: r#"<path d="M3 7h4l10 10h4M3 17h4L17 7h4M18 4l3 3-3 3M18 14l3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+/// Pictures answer the pointer quickly and settle without a bounce.
+const HOVER: rune::Spring = rune::Spring::new(0.32, 0.);
+
 impl Layout {
     pub fn home_page_title(self, name: &str) -> El {
         let mut font = self.page_font(false);
@@ -286,12 +289,25 @@ impl Layout {
         let radius = self.tokens().cover_radius.min(side * 0.14);
         let art = el()
             .size(side, side)
-            .radius(radius)
+            .clip_rounded(radius)
             .continuous_corners()
-            .pixels(art::tile(id))
-            .border(1., self.primary.alpha(0.08));
+            .child(
+                el().size(side, side)
+                    .absolute(0., 0.)
+                    .pixels(art::tile(id))
+                    .group_scale(1.05)
+                    .group_motion(HOVER, HOVER),
+            )
+            .child(
+                el().size(side, side)
+                    .absolute(0., 0.)
+                    .radius(radius)
+                    .border(1., self.primary.alpha(0.08))
+                    .inert(),
+            );
         col()
             .w(side)
+            .hover_group()
             .gap(3.)
             .role("button")
             .focusable(true)
@@ -533,6 +549,91 @@ impl Layout {
         }
     }
 
+    /// A wide window opens with one song: its cover, its name and one button, on the
+    /// cover's own light.
+    pub fn home_hero(
+        self,
+        [name, artist, context]: [&str; 3],
+        cover: usize,
+        [width, height]: [f32; 2],
+        action: &'static Icon,
+        verb: &str,
+    ) -> El {
+        let tone = self.style.player_colors(art::palette(cover), true);
+        let shade = Color::srgb(0x08080d).mix(Color::srgb(tone.top), 0.55);
+        let side = (height - 44.).min(width * 0.46);
+        let layer = |child: El| child.absolute(0., 0.).size(width, height).inert();
+        let light = layer(
+            el().pixels_fit(art::sleeve(cover), rune::SurfaceFit::Fill)
+                .blur(44.)
+                .opacity(0.72),
+        );
+        let veil = layer(el().linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [
+                (0., shade.alpha(0.20)),
+                (0.55, shade.alpha(0.62)),
+                (1., shade.alpha(0.78)),
+            ],
+        ));
+        let edge = layer(el().radius(26.).border(1., Color::WHITE.alpha(0.12)));
+        let image = el()
+            .size(side, side)
+            .clip_rounded(16.)
+            .continuous_corners()
+            .shadow(10., 30., Color::BLACK.alpha(0.38))
+            .child(
+                el().size(side, side)
+                    .absolute(0., 0.)
+                    .pixels_fit(
+                        art::featured(cover, side * self.pixel_scale),
+                        rune::SurfaceFit::Fill,
+                    )
+                    .group_scale(1.04)
+                    .group_motion(HOVER, HOVER),
+            );
+        let button = row()
+            .h(46.)
+            .px(20.)
+            .gap(9.)
+            .center()
+            .radius(23.)
+            .fill(Color::WHITE)
+            .group_scale(1.03)
+            .group_motion(HOVER, HOVER)
+            .child(icon(action, 20.).color(Color::srgb(0x111116)))
+            .child(self.home_label(verb, 15., 650., Color::srgb(0x111116)));
+        let size = if name.chars().count() > 24 { 25. } else { 33. };
+        let words = col()
+            .grow(1.)
+            .w(0.)
+            .min_w(0.)
+            .gap(4.)
+            .child(self.home_label(context, 14., 560., Color::WHITE.alpha(0.74)))
+            .child(self.home_label(name, size, 740., Color::WHITE).max_lines(3))
+            .child(
+                self.home_label(artist, 16., 480., Color::WHITE.alpha(0.82))
+                    .max_lines(1),
+            )
+            .child(row().pt(16.).child(button));
+        row()
+            .size(width, height)
+            .clip_rounded(26.)
+            .continuous_corners()
+            .fill(shade)
+            .hover_group()
+            .press_scale(0.985)
+            .press_scale_snap_reduced_motion(true)
+            .center_y()
+            .padding(22.)
+            .gap(26.)
+            .child(light)
+            .child(veil)
+            .child(edge)
+            .child(image)
+            .child(words)
+    }
+
     /// Pixel carousels open with a wide item and crop the ones that follow.
     pub fn carousel_cover(self, id: usize, [w, h]: [f32; 2], title: &str, credit: &str) -> El {
         let shade = rune::Color::BLACK;
@@ -650,14 +751,31 @@ impl Layout {
             .w_full()
             .center_y()
             .gap(12.)
-            .py(5.)
+            .padding(5.)
             .radius(radius + 5.)
             .role("button")
             .focusable(true)
             .label(format!("{title}, {credit}"))
             .hover_fill(self.primary.alpha(0.06))
             .press_fill(self.accent.alpha(0.14))
-            .child(el().size(52., 52.).radius(radius).pixels(art::large(id)))
+            .hover_group()
+            .press_scale(0.985)
+            .press_scale_snap_reduced_motion(true)
+            .child(
+                el().size(52., 52.)
+                    .clip_rounded(radius)
+                    .child(el().size(52., 52.).absolute(0., 0.).pixels(art::large(id)))
+                    .child(
+                        el().size(52., 52.)
+                            .absolute(0., 0.)
+                            .center()
+                            .fill(Color::BLACK.alpha(0.46))
+                            .group_opacity(0., 1.)
+                            .group_motion(HOVER, HOVER)
+                            .child(icon(&crate::controls::PLAY, 22.).color(Color::WHITE))
+                            .inert(),
+                    ),
+            )
             .child(self.home_labels(title, credit))
     }
 
@@ -733,8 +851,12 @@ impl Layout {
             .child(icon(&CHEVRON, 16.).color(self.secondary))
     }
 
+    pub fn artist_side(self, width: f32) -> f32 {
+        ((width - 68.) / 4.).clamp(72., 116.) * self.scale.min(1.45)
+    }
+
     pub fn artist_shortcut(self, name: &str, credit: usize, width: f32) -> El {
-        let side = ((width - 68.) / 4.).clamp(72., 116.) * self.scale.min(1.45);
+        let side = self.artist_side(width);
         let radius = if self.style == Style::Material {
             side * 0.32
         } else {
@@ -743,14 +865,19 @@ impl Layout {
         col()
             .w(side)
             .gap(8.)
+            .hover_group()
             .role("button")
             .focusable(true)
             .press_scale(0.97)
             .press_scale_snap_reduced_motion(true)
             .child(
-                el().size(side, side)
-                    .radius(radius)
-                    .pixels(art::portrait(credit)),
+                el().size(side, side).clip_rounded(radius).child(
+                    el().size(side, side)
+                        .absolute(0., 0.)
+                        .pixels(art::portrait(credit))
+                        .group_scale(1.06)
+                        .group_motion(HOVER, HOVER),
+                ),
             )
             .child(
                 self.home_label(name, 14., 550., self.primary)
