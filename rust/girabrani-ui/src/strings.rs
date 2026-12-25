@@ -202,7 +202,6 @@ pub struct Strings {
     pub no_audio: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub music_picker: [&'static str; 5],
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub music_compact: [&'static str; 5],
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub unreadable_track: &'static str,
@@ -743,7 +742,6 @@ pub const IT: Strings = Strings {
         "Brani aggiunti · %1$d",
         "File saltati · %1$d",
     ],
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     music_compact: ["File", "Cartella", "Apri", "Tutti", "Nessuno"],
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     unreadable_track: "Brano %1$d illeggibile",
@@ -1277,7 +1275,6 @@ pub const EN: Strings = Strings {
         "Songs added · %1$d",
         "Files skipped · %1$d",
     ],
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     music_compact: ["Files", "Folder", "Open", "All", "None"],
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     unreadable_track: "Can’t read track %1$d",
