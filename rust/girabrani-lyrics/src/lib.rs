@@ -1,11 +1,13 @@
 //! Timed local lyrics in playback milliseconds. Text ranges are UTF-8 bytes for Rune.
 #![forbid(unsafe_code)]
 
+mod lyricsfile;
 mod parse;
 mod romaji;
 
 use std::{ops::Range, sync::Arc};
 
+pub use lyricsfile::from_lyricsfile;
 pub use parse::{read, read_document};
 pub use romaji::{load as load_readings, unload as unload_readings};
 

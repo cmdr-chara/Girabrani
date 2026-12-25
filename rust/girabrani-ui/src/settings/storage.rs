@@ -338,6 +338,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "end_add",
         "reduce_motion",
         "auto_lyrics",
+        "online_lyrics",
         "center_lyrics",
         "display_remaining",
         "wave_seek",

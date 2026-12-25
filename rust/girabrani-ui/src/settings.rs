@@ -208,6 +208,7 @@ pub(super) struct Settings {
     pub end_add: bool,
     pub reduce_motion: bool,
     pub auto_lyrics: bool,
+    pub online_lyrics: bool,
     pub center_lyrics: bool,
     pub display_remaining: bool,
     pub wave_seek: bool,
@@ -576,6 +577,7 @@ impl State {
             ("end_add".into(), self.settings.end_add as usize),
             ("reduce_motion".into(), self.settings.reduce_motion as usize),
             ("auto_lyrics".into(), self.settings.auto_lyrics as usize),
+            ("online_lyrics".into(), self.settings.online_lyrics as usize),
             ("center_lyrics".into(), self.settings.center_lyrics as usize),
             (
                 "display_remaining".into(),
@@ -758,6 +760,7 @@ impl State {
         self.settings.end_add = get("end_add") == 1;
         self.settings.reduce_motion = get("reduce_motion") == 1;
         self.settings.auto_lyrics = get("auto_lyrics") == 1;
+        self.settings.online_lyrics = get("online_lyrics") == 1;
         self.settings.center_lyrics = get("center_lyrics") == 1;
         self.settings.display_remaining = get("display_remaining") == 1;
         self.settings.wave_seek = get("wave_seek") == 1;
@@ -807,6 +810,7 @@ impl State {
         self.update_pause_after();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.load_sidecar();
+        self.load_online_lyrics();
         self.apply_audio_settings();
         if let Some(writer) = &self.settings.writer
             && writer.send(session::Save::new(self)).is_err()
@@ -905,6 +909,7 @@ impl State {
                     p.lock_screen = false;
                     p.resume_track = false;
                     p.auto_lyrics = false;
+                    p.online_lyrics = false;
                     p.center_lyrics = false;
                     p.display_remaining = false;
                     p.wave_seek = false;
@@ -2146,6 +2151,26 @@ fn sections(
                         ),
                     );
                 }
+                add(
+                    t.online_lyrics,
+                    col()
+                        .key("online-lyrics-setting")
+                        .w_full()
+                        .child(toggle(
+                            "online_lyrics",
+                            t.online_lyrics,
+                            s.settings.online_lyrics,
+                            layout,
+                            |p| p.online_lyrics ^= true,
+                        ))
+                        .child(
+                            layout
+                                .preference_label(t.online_hint, 14., 440., layout.secondary)
+                                .w_full()
+                                .px(16.)
+                                .pb(12.),
+                        ),
+                );
                 add(
                     t.center_lyrics,
                     toggle(

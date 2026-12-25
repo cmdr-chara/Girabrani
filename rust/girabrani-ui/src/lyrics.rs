@@ -4,6 +4,8 @@ use rune::{
     El, FileDialogOptions, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
 };
 
+mod online;
+
 const OPEN: Icon = Icon {
     name: "song-open-lyrics",
     view: 24.0,
@@ -27,8 +29,12 @@ pub(super) struct TrackLyrics {
     imported: Option<Vec<Line>>,
     embedded: Option<Vec<Line>>,
     sidecar: Option<Vec<Line>>,
+    online: online::Found,
+    embedded_pending: bool,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     sidecar_requested: bool,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    sidecar_pending: bool,
     revision: u64,
     pub(super) loading: bool,
     failed: bool,
@@ -36,7 +42,8 @@ pub(super) struct TrackLyrics {
 
 impl TrackLyrics {
     pub(super) fn release_embedded(&mut self) {
-        if self.embedded.take().is_some() {
+        let online = self.online.release();
+        if self.embedded.take().is_some() || online {
             self.revision += 1;
         }
     }
@@ -64,6 +71,7 @@ impl TrackLyrics {
         [&mut self.imported, &mut self.embedded, &mut self.sidecar]
             .into_iter()
             .flatten()
+            .chain(self.online.lines_mut())
     }
 }
 
@@ -129,25 +137,30 @@ impl State {
         };
         let reader = self.lyric_reader.get_or_insert_with(|| {
             crate::track_reader::TrackReader::new(move |index, current| {
-                let Some(lines) = girabrani_library::local_track(index)
-                    .and_then(girabrani_audio::embedded_lyrics)
-                    .filter(|_| current())
-                else {
+                let lines = girabrani_library::local_track(index)
+                    .and_then(girabrani_audio::embedded_lyrics);
+                if !current() {
                     return;
-                };
+                }
                 handle.update(move |s, _| {
                     if s.selected == index
                         && let Some(track) = s.lyrics.get_mut(index)
                     {
-                        track.embedded = Some(lines);
-                        if !track.loading && track.imported.is_none() {
-                            track.revision += 1;
+                        track.embedded_pending = false;
+                        if lines.is_some() {
+                            track.embedded = lines;
+                            if !track.loading && track.imported.is_none() {
+                                track.revision += 1;
+                            }
                         }
+                        s.load_online_lyrics();
                     }
                 });
             })
         });
-        reader.request(index);
+        if reader.request(index) {
+            self.lyrics[index].embedded_pending = true;
+        }
     }
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -165,6 +178,7 @@ impl State {
             return;
         };
         track.sidecar_requested = true;
+        track.sidecar_pending = true;
         std::thread::spawn(move || {
             let lines = ["lrc", "LRC", "txt", "TXT"].iter().find_map(|ext| {
                 let path = file.path.with_extension(ext);
@@ -175,14 +189,17 @@ impl State {
             });
             handle.update(move |s, _| {
                 s.lyrics[index].sidecar = lines;
+                s.lyrics[index].sidecar_pending = false;
                 if !s.lyrics[index].loading && s.lyrics[index].imported.is_none() {
                     s.lyrics[index].revision += 1;
                 }
+                s.load_online_lyrics();
             });
         });
     }
 
-    pub(super) fn lines(&self) -> &[Line] {
+    /// What the listener has: a chosen file, one beside the song, or its tags.
+    fn own_lines(&self) -> Option<&[Line]> {
         let track = &self.lyrics[self.selected];
         track
             .imported
@@ -194,6 +211,20 @@ impl State {
                     .filter(|_| self.settings.auto_lyrics)
             })
             .or(track.embedded.as_deref())
+    }
+
+    pub(super) fn lines(&self) -> &[Line] {
+        let track = &self.lyrics[self.selected];
+        let own = self.own_lines();
+        track
+            .online
+            .lines()
+            .filter(|lines| {
+                self.settings.online_lyrics
+                    && track.imported.is_none()
+                    && online::detail(lines) > own.map_or(0, online::detail)
+            })
+            .or(own)
             .unwrap_or_else(|| {
                 #[cfg(any(test, feature = "capture"))]
                 {
@@ -483,15 +514,20 @@ pub(super) fn panel(
     let lines = s.lines();
     if lines.is_empty() && !track.failed && !track.loading {
         let title = strings.open_lyrics;
+        let online = online::offer(s, layout, strings, width);
         return col()
             .size(width, height)
             .center()
             .gap(12.)
             .child(
-                text(strings.no_lyrics)
-                    .font(TextStyle::new(17. * layout.scale, 560.))
-                    .color(layout.secondary)
-                    .wrap_anywhere(),
+                text(if track.online.searching() {
+                    strings.searching_lyrics
+                } else {
+                    strings.no_lyrics
+                })
+                .font(TextStyle::new(17. * layout.scale, 560.))
+                .color(layout.secondary)
+                .wrap_anywhere(),
             )
             .child(
                 row()
@@ -515,7 +551,8 @@ pub(super) fn panel(
                             .wrap_anywhere(),
                     )
                     .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title)),
-            );
+            )
+            .children(online);
     }
     let position = position.saturating_add_signed(-s.settings.offset_ms);
     let current = girabrani_lyrics::active(lines, position);
