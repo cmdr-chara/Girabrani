@@ -15,6 +15,9 @@ use std::{
 
 use crate::{Effects, dsp};
 mod file;
+#[cfg(target_os = "macos")]
+mod nominal;
+mod resample;
 mod tempo;
 
 pub struct DeviceInfo {
@@ -464,20 +467,53 @@ fn open(
     // CoreAudio can return a placeholder handle with no route. Starting a stream
     // on it succeeds but never delivers a sample callback.
     let config = device.default_output_config()?;
+    let ranges = device.supported_output_configs();
+    let mut configs = supported_rates(&config, ranges.into_iter().flatten());
+    let mut source = decode(index, start_ms)?;
+    let follows = requested.rate.is_none().then(|| Rates {
+        offered: configs.keys().copied().collect(),
+        fallback: config.sample_rate().0,
+    });
+    let wanted = match &follows {
+        Some(rates) => rates.pick(source.sample_rate()),
+        None => requested.rate.unwrap_or_default(),
+    };
     // Revalidate on open. Hot-plug or a mode change can invalidate a saved
     // rate between enumeration and playback, even under the same name.
-    if let Some(rate) = requested.rate
-        && rate != config.sample_rate().0
-        && let Ok(ranges) = device.supported_output_configs()
-        && let Some(preferred) = supported_rates(&config, ranges).remove(&rate)
+    if wanted != config.sample_rate().0
+        && let Some(preferred) = configs.remove(&wanted)
     {
-        let source = decode(index, start_ms)?;
-        if let Ok(stream) = file::open(&device, preferred, index, source, start_ms, settings) {
+        #[cfg(target_os = "macos")]
+        nominal::set(requested.name.as_deref(), wanted);
+        if let Ok(mut stream) = file::open(&device, preferred, index, source, start_ms, settings) {
+            stream.file.follow(follows);
             return Ok(stream);
         }
+        source = decode(index, start_ms)?;
     }
-    let source = decode(index, start_ms)?;
-    file::open(&device, config, index, source, start_ms, settings)
+    // The device may have moved to the wanted rate and still refused the stream.
+    let config = device.default_output_config().unwrap_or(config);
+    let mut stream = file::open(&device, config, index, source, start_ms, settings)?;
+    stream.file.follow(follows);
+    Ok(stream)
+}
+
+/// The rates an output offers to the songs it follows.
+struct Rates {
+    offered: Vec<u32>,
+    fallback: u32,
+}
+
+impl Rates {
+    /// The song's own rate, or one it converts to in whole steps, or the output's current one.
+    fn pick(&self, song: u32) -> u32 {
+        let full = || self.offered.iter().copied().filter(|rate| *rate >= 44_100);
+        full()
+            .find(|rate| *rate == song)
+            .or_else(|| full().find(|rate| rate.is_multiple_of(song)))
+            .or_else(|| full().rev().find(|rate| song.is_multiple_of(*rate)))
+            .unwrap_or(self.fallback)
+    }
 }
 
 fn decode(index: usize, start_ms: u32) -> Result<FileStream, Box<dyn std::error::Error>> {
@@ -493,6 +529,30 @@ fn decode(index: usize, start_ms: u32) -> Result<FileStream, Box<dyn std::error:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_follows_the_song_to_the_closest_rate_it_offers() {
+        let dac = Rates {
+            offered: vec![44_100, 48_000, 88_200, 96_000],
+            fallback: 48_000,
+        };
+        for (song, rate) in [
+            (44_100, 44_100),
+            (96_000, 96_000),
+            (192_000, 96_000),
+            (176_400, 88_200),
+            (22_050, 44_100),
+            (50_000, 48_000),
+        ] {
+            assert_eq!(dac.pick(song), rate);
+        }
+        let headset = Rates {
+            offered: vec![16_000, 48_000],
+            fallback: 48_000,
+        };
+        assert_eq!(headset.pick(16_000), 48_000);
+        assert_eq!(headset.pick(44_100), 48_000);
+    }
 
     #[test]
     fn output_choices_keep_channel_layout_and_prefer_the_native_format() {

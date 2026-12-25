@@ -898,12 +898,15 @@ fn seek_drag(s: &mut State, drag: &mut rune::Drag, tx: &mut rune::Tx, fraction: 
     }
 }
 
-/// What the song is made of: "Lossless" when it is, its format otherwise. Opens the details.
+/// What the song is made of, with a wave when it is lossless. Opens the details.
 fn quality_badge(s: &State, l: Layout, t: &Strings, text: impl FnOnce(&str) -> El) -> El {
     use super::pages::{Route, format};
-    let quality = t.track_quality(s.selected);
+    let mut quality = format::line(s.selected, t);
+    if quality.is_empty() {
+        quality = t.track_quality(s.selected).to_owned();
+    }
     let tier = format::tier(s.selected, t);
-    let detail = tier.map_or_else(|| quality.to_owned(), |tier| format!("{tier} · {quality}"));
+    let detail = tier.map_or_else(|| quality.clone(), |tier| format!("{tier} · {quality}"));
     row()
         .key("audio-format")
         .role("button")
@@ -918,7 +921,7 @@ fn quality_badge(s: &State, l: Layout, t: &Strings, text: impl FnOnce(&str) -> E
                 icon(&format::LOSSLESS, 16. * l.scale.min(1.25)).color(l.player_secondary())
             }),
         )
-        .child(text(tier.unwrap_or(quality)))
+        .child(text(&quality))
 }
 
 fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &DetailMotion) -> El {
@@ -969,7 +972,7 @@ fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &D
     let result = col().w_full().child(slider);
     if s.plain_player() || s.settings.hide_format {
         result.child(times.child(end))
-    } else if width < 266.0 * layout.scale || layout.scale > 1.3 {
+    } else if width < 300.0 * layout.scale || layout.scale > 1.3 {
         result.child(times.child(end)).child(quality.self_center())
     } else {
         result.child(times.child(quality).child(end))

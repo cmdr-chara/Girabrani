@@ -490,6 +490,7 @@ impl State {
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn rate_label(rate: Option<u32>, device: &girabrani_platform::DeviceInfo, t: &Strings) -> String {
     match rate {
+        None if device.rates.len() > 1 => t.song_rate.to_owned(),
         None => format!("{} · {} Hz", t.output_choices[0], device.default_rate),
         Some(hz) if device.rates.contains(&hz) => format!("{hz} Hz"),
         Some(hz) => format!("{hz} Hz · {}", t.not_connected),

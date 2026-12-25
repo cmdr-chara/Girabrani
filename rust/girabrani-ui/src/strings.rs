@@ -284,6 +284,8 @@ pub struct Strings {
     pub eq: &'static str,
     pub output: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    pub song_rate: &'static str,
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub output_choices: [&'static str; 3],
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub output_eq: &'static str,
@@ -875,6 +877,8 @@ pub const IT: Strings = Strings {
     eq: "Equalizzatore",
     output: "Uscita audio",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    song_rate: "Come il brano",
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_choices: [
         "Predefinita di sistema",
         "Aggiorna dispositivi",
@@ -1449,6 +1453,8 @@ pub const EN: Strings = Strings {
     info: "Audio information",
     eq: "Equalizer",
     output: "Audio output",
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    song_rate: "Same as the song",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_choices: ["System default", "Refresh devices", "No available output"],
     visual: "Audio analysis",

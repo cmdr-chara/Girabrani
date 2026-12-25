@@ -39,6 +39,18 @@ impl Quality {
         quality
     }
 
+    /// Resolution first, the way the player spells it out.
+    fn line(&self) -> String {
+        let bits = self.bits.map(|bits| format!("{bits}-bit"));
+        let rate = self.rate.map(|rate| format!("{rate} kHz"));
+        let codec = (!self.codec.is_empty()).then(|| self.codec.to_owned());
+        [bits, rate, codec]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
     fn tier(&self) -> Option<&'static str> {
         let lossless =
             ["FLAC", "ALAC", "WAV", "AIFF"].contains(&self.codec) || self.codec.starts_with("PCM ");
@@ -104,6 +116,11 @@ fn fields(s: &State, i: usize, t: &Strings) -> Vec<(&'static str, String)> {
     }
     fields.push((t.duration, player::time(ms / 1000)));
     fields
+}
+
+/// "24-bit · 96 kHz · FLAC", with whatever the file does not say left out.
+pub(crate) fn line(i: usize, t: &Strings) -> String {
+    Quality::new(i, t).line()
 }
 
 /// The badge a lossless song wears, in the player and on its page.
@@ -178,5 +195,13 @@ mod tests {
         assert_eq!(tier("FLAC", "96"), Some("Hi-Res Lossless"));
         assert_eq!(tier("ALAC", "44.1"), Some("Lossless"));
         assert_eq!(tier("MP3", "48"), None);
+    }
+
+    #[test]
+    fn line_spells_out_what_the_file_says() {
+        let line = |bits, rate, codec| Quality { codec, rate, bits }.line();
+        assert_eq!(line(Some(24), Some("96"), "FLAC"), "24-bit · 96 kHz · FLAC");
+        assert_eq!(line(None, Some("44.1"), "MP3"), "44.1 kHz · MP3");
+        assert_eq!(line(None, None, ""), "");
     }
 }
