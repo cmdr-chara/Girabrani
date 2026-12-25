@@ -205,7 +205,10 @@ impl State {
             self.play_counts[index] = self.play_counts[index].saturating_add(1);
             self.recently_played.retain(|&id| id != index);
             self.recently_played.insert(0, index);
+            self.listening.played();
         }
+        self.listening
+            .tick(status == Status::Playing && !self.settings.private_session);
         if !self.queue.is_empty() && !self.queue.contains(&index) {
             self.additions.clear();
             self.set_queue(Vec::new());
