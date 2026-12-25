@@ -11,3 +11,4 @@ fixtures = []
 [dependencies]
 memchr = "2.8"
 rune-time.workspace = true
+unicode-normalization = "0.1"

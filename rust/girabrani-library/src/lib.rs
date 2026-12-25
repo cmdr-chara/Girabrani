@@ -3,8 +3,10 @@
 
 use std::{path::PathBuf, sync::OnceLock};
 
+mod forgiving;
 pub mod m3u;
 mod text_index;
+pub use forgiving::{Forgiving, fold};
 pub use text_index::TextIndex;
 
 /// Tracks for test fixtures, screenshots and the separate web demo.

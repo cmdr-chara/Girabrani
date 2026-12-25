@@ -1,9 +1,9 @@
-use crate::{Catalog, local_track};
+use crate::{Catalog, Forgiving, fold, local_track};
 
 /// Ends each field, so a match never spans two of them.
 const FIELD_END: char = '\0';
 
-/// Lowercase text of every searchable field, laid out track by track.
+/// Folded text of every searchable field, laid out track by track.
 #[derive(Default)]
 pub struct TextIndex {
     text: String,
@@ -17,7 +17,7 @@ impl TextIndex {
         let mut ends = Vec::with_capacity(catalog.tracks.len());
         for (index, track) in catalog.tracks.iter().enumerate() {
             let mut field = |value: &str| {
-                text.push_str(value);
+                text.push_str(&fold(value));
                 text.push(FIELD_END);
             };
             field(&track.title_key);
@@ -35,7 +35,7 @@ impl TextIndex {
             let year = years.get(index).or(source.and_then(|t| t.year.as_ref()));
             for tag in [composer, year].into_iter().flatten() {
                 if !tag.is_empty() {
-                    field(&tag.to_lowercase());
+                    field(tag);
                 }
             }
             ends.push(text.len());
@@ -44,8 +44,9 @@ impl TextIndex {
     }
 
     /// Whether each track matches, by catalog index. An empty query matches nothing.
+    /// Typos are forgiven only when no track holds the query as written.
     pub fn matches(&self, query: &str) -> Vec<bool> {
-        let needle = query.trim().to_lowercase();
+        let needle = fold(query.trim());
         let mut hits = vec![false; self.ends.len()];
         if needle.is_empty() || needle.contains(FIELD_END) {
             return hits;
@@ -57,6 +58,14 @@ impl TextIndex {
             track += self.ends[track..].partition_point(|&end| end <= position);
             hits[track] = true;
             at = self.ends[track];
+        }
+        if at == 0 {
+            let mut forgiving = Forgiving::new(&needle);
+            let mut start = 0;
+            for (hit, &end) in hits.iter_mut().zip(&self.ends) {
+                *hit = forgiving.matches(&self.text[start..end]);
+                start = end;
+            }
         }
         hits
     }

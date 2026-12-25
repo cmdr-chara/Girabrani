@@ -310,7 +310,7 @@ pub(super) fn groups(
     width: f32,
 ) -> (El, bool) {
     use Filter::*;
-    let query = s.search_query.text.trim().to_lowercase();
+    let query = girabrani_library::fold(s.search_query.text.trim());
     let (entries, found) = s.found(t);
     let positions = |items: &[usize], kind: fn(usize) -> Match| -> Vec<Match> {
         items.iter().map(|&i| kind(i)).collect()
@@ -320,7 +320,7 @@ pub(super) fn groups(
         .lists
         .iter()
         .enumerate()
-        .filter(|(_, list)| list.name.to_lowercase().contains(&query))
+        .filter(|(_, list)| girabrani_library::fold(&list.name).contains(&query))
         .map(|(i, _)| Match::List(i))
         .collect();
     let mut groups = vec![
