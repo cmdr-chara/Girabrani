@@ -216,13 +216,13 @@ fn manifest(prefs: &Prefs) -> io::Result<(Vec<String>, Links)> {
 // or grant access to a document outside the validated manifest.
 mod metadata;
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 struct Restored {
     tracks: Vec<LocalTrack>,
     missing: Vec<usize>,
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 fn read_library(prefs: &Prefs) -> io::Result<Restored> {
     #[cfg(target_os = "android")]
     let document = girabrani_platform::folder::linked_document;
@@ -234,7 +234,7 @@ fn read_library(prefs: &Prefs) -> io::Result<Restored> {
     restore_tracks(prefs, document)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 fn restore_tracks(prefs: &Prefs, document: fn(String) -> LinkedDocument) -> io::Result<Restored> {
     let dir = directory(prefs)?;
     let (names, links) = manifest(prefs)?;
@@ -593,7 +593,7 @@ fn publish(start: usize, batch: Batch) -> Result<Catalog, &'static str> {
     Ok(catalog)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) fn restore(prefs: &Prefs) -> io::Result<Vec<usize>> {
     if local_count() > 0 {
         return Ok(Vec::new());
@@ -605,7 +605,7 @@ pub(crate) fn restore(prefs: &Prefs) -> io::Result<Vec<usize>> {
     Ok(missing)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) use metadata::recover;
 
 impl State {
@@ -863,17 +863,17 @@ fn choose_files(tx: &mut Tx, title: &str, playlist: bool) {
     });
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 impl rune::FileHandleProvider for FolderDocument {
     fn reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
         Ok(Box::new(self.0.open()?))
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 struct FolderDocument(girabrani_platform::folder::Document);
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 fn choose_folder(s: &mut State, tx: &mut Tx, link: bool) {
     if s.pages.import.busy() {
         return;
@@ -881,57 +881,91 @@ fn choose_folder(s: &mut State, tx: &mut Tx, link: bool) {
     let Some(handle) = s.handle.clone() else {
         return;
     };
-    let job = s.pages.import.start(tx);
-    let scan = job.clone();
-    let started = girabrani_platform::folder::choose(
-        link,
-        move || scan.advance(0),
-        move |result| match result {
-            Ok(Some(mut documents)) => {
-                documents.sort_by(|a, b| a.relative.cmp(&b.relative));
-                let files = documents
-                    .into_iter()
-                    .filter_map(|doc| {
-                        let path = doc.relative.clone();
-                        if !valid_name(path.to_str()?) && !playlist_file(&path) {
-                            return None;
-                        }
-                        let name = path.file_name()?.to_str()?.to_owned();
-                        let document = doc.link();
-                        Some((
-                            path,
-                            FileHandle::from_provider(name, FolderDocument(doc)),
-                            document,
-                        ))
-                    })
-                    .collect();
-                run_import(handle, files, job);
-            }
-            other => {
-                handle.update(move |s, _| {
-                    if s.pages.import.owns(&job) {
-                        s.pages.import = if other.is_err() {
-                            Progress::Failed
-                        } else {
-                            Progress::Idle
-                        };
+    #[cfg(not(target_env = "ohos"))]
+    {
+        let job = s.pages.import.start(tx);
+        let scan = job.clone();
+        let started = girabrani_platform::folder::choose(
+            link,
+            move || scan.advance(0),
+            move |result| import_folder(handle, job, result),
+        );
+        if !started {
+            s.pages.import = Progress::Failed;
+        }
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        let _ = link;
+        tx.open_folder(
+            FileDialogOptions::default(),
+            move |s: &mut State, result, tx| {
+                let root = match result {
+                    Ok(Some(root)) if !s.pages.import.busy() => root,
+                    Ok(_) => return,
+                    Err(_) => {
+                        s.pages.import = Progress::Failed;
+                        return;
                     }
+                };
+                let job = s.pages.import.start(tx);
+                std::thread::spawn(move || {
+                    let files = girabrani_platform::folder::scan(root, &|| job.advance(0));
+                    import_folder(handle, job, files);
                 });
-            }
-        },
-    );
-    if !started {
-        s.pages.import = Progress::Failed;
+            },
+        );
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+fn import_folder(
+    handle: rune::AppHandle<State>,
+    job: Arc<Job>,
+    result: girabrani_platform::folder::Selection,
+) {
+    match result {
+        Ok(Some(mut documents)) => {
+            documents.sort_by(|a, b| a.relative.cmp(&b.relative));
+            let files = documents
+                .into_iter()
+                .filter_map(|doc| {
+                    let path = doc.relative.clone();
+                    if !valid_name(path.to_str()?) && !playlist_file(&path) {
+                        return None;
+                    }
+                    let name = path.file_name()?.to_str()?.to_owned();
+                    let document = doc.link();
+                    Some((
+                        path,
+                        FileHandle::from_provider(name, FolderDocument(doc)),
+                        document,
+                    ))
+                })
+                .collect();
+            run_import(handle, files, job);
+        }
+        other => {
+            handle.update(move |s, _| {
+                if s.pages.import.owns(&job) {
+                    s.pages.import = if other.is_err() {
+                        Progress::Failed
+                    } else {
+                        Progress::Idle
+                    };
+                }
+            });
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 fn choose_folder(s: &mut State, tx: &mut Tx, _link: bool) {
     crate::welcome::finish(s, tx);
     s.show(Route::OpenMusic, tx);
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) fn link(l: Layout, t: &Strings) -> El {
     let item = row()
         .key("open-music")

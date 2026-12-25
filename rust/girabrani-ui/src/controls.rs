@@ -157,7 +157,7 @@ impl State {
             self.player.queue_playlist = None;
         }
         self.queue = ids;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         if self.player.has_session {
             super::art::promote(self);
         }

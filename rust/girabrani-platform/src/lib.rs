@@ -104,7 +104,7 @@ mod android;
 #[cfg(target_os = "android")]
 pub use android::{Output, lock_screen, session_artwork, show_output_switcher};
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub mod folder;
 
 #[cfg(target_os = "ios")]
@@ -122,6 +122,8 @@ pub mod music;
 mod artwork;
 mod dictionary;
 mod dsp;
+#[cfg(target_env = "ohos")]
+mod ohaudio;
 mod online_lyrics;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod word_models;

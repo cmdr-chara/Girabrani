@@ -124,7 +124,7 @@ impl State {
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn transfer(
     file: &FileHandle,
     ids: Option<Vec<usize>>,
@@ -136,7 +136,7 @@ fn transfer(
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
 fn transfer(
     file: &FileHandle,
     ids: Option<Vec<usize>>,

@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 const TRACKS: usize = girabrani_library::ALBUM.len();
 #[derive(Default)]
 struct Original {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     requested: std::sync::atomic::AtomicBool,
     thumb: OnceLock<Pixels>,
     full: OnceLock<Pixels>,
@@ -103,9 +103,9 @@ impl super::State {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 mod desktop;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) use desktop::{clear_featured, request_carousel};
 mod landscape;
 
@@ -119,13 +119,13 @@ pub(super) fn preview_covers(count: usize) {
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> {
     load_with(paths, |_, error| Err(error))
 }
 
 /// `unreadable` may supply the details of a file that cannot be opened.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub(super) fn load_with(
     paths: &[std::path::PathBuf],
     unreadable: impl Fn(usize, String) -> Result<girabrani_library::LocalTrack, String> + Sync,
@@ -185,7 +185,7 @@ fn album_mate(index: usize) -> Option<usize> {
 }
 
 /// Gives a file that cannot be opened the cover of its album, if another song still has it.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn install_offline(at: usize) {
     let Some(track) = girabrani_library::local_track(at) else {
         return;
@@ -207,7 +207,7 @@ fn install_offline(at: usize) {
 
 pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
     let index = cover_index(catalog);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let first: Vec<_> = index
         .0
         .values()
@@ -215,7 +215,7 @@ pub(super) fn index_covers(catalog: &girabrani_library::Catalog) {
         .filter_map(|ids| ids.iter().copied().find(|&i| has_local_cover(i)))
         .collect();
     install_index(index);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     for i in first {
         desktop::request_tile(i);
     }
@@ -257,7 +257,7 @@ pub(super) fn install_index((releases, covers): (Releases, Vec<usize>)) {
     *ARTIST_COVERS.write().unwrap_or_else(|e| e.into_inner()) = covers;
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub fn inspect_track(
     index: usize,
     path: &std::path::Path,
@@ -278,13 +278,13 @@ pub(super) struct PreparedCover {
 pub(super) struct CoverCache {
     bytes: Vec<u8>,
     image: Option<Cover>,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     folder: Option<(std::path::PathBuf, Vec<std::path::PathBuf>)>,
 }
 
 impl CoverCache {
     /// Lists each folder once, so a folder of loose tracks isn't read again for every one.
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     fn beside(&mut self, track: &std::path::Path, preview: bool) -> Option<Cover> {
         let folder = track.parent()?.join(".");
         if self.folder.as_ref().is_none_or(|(held, _)| *held != folder) {
@@ -335,7 +335,7 @@ pub(super) fn prepare_file(
             .map_err(|error| error.to_string())?;
     // Mobile storage contains only the copied audio. Scanning the same directory
     // for sidecar images once per track makes a large folder quadratic.
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let decoded = decoded.or_else(|| covers.beside(path, preview));
     let cover = decoded;
     let local = cover.is_some();
@@ -354,11 +354,11 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
     slot.thumb.get_or_init(|| cover.image.thumb);
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 static PREVIEWS: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<usize>>> =
     std::sync::Mutex::new(None);
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
     let (send, receive) = std::sync::mpsc::sync_channel(48);
     *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
@@ -387,14 +387,14 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
                 if s.player.has_session && s.cover_id(s.selected) == i {
                     s.publish_artwork();
                 }
-                #[cfg(target_os = "ios")]
+                #[cfg(not(target_os = "android"))]
                 let _ = s;
             });
         }
     });
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 fn pending_preview(index: usize) -> Option<&'static Pixels> {
     use std::sync::atomic::Ordering;
     if girabrani_library::local_track(index).is_none() || ORIGINALS[index].thumb.get().is_some() {
@@ -418,7 +418,7 @@ fn pending_preview(index: usize) -> Option<&'static Pixels> {
 /// and its overscan, keeping the pixel handle stable while the image arrives.
 pub(super) fn tile(index: usize) -> &'static Pixels {
     let image = large(index);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_tile(index);
     image
 }
@@ -427,12 +427,12 @@ pub(super) fn tile(index: usize) -> &'static Pixels {
 /// size first, ahead of the album and discovery shelves farther down the page.
 pub(super) fn featured(index: usize, _pixels: f32) -> &'static Pixels {
     let image = large(index);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_featured(index, _pixels);
     image
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) fn promote(s: &crate::State) {
     use girabrani_core::Step;
     if girabrani_library::local_count() > TRACKS {
@@ -444,7 +444,7 @@ pub(super) fn promote(s: &crate::State) {
 }
 
 // Keep the smaller, single-cover working set on phones.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(super) fn promote(index: usize) {
     use crate::track_reader::TrackReader;
     static WORKER: OnceLock<TrackReader> = OnceLock::new();
@@ -495,14 +495,17 @@ pub(super) fn promote(index: usize) {
     worker.request(index);
 }
 
-#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+#[cfg(any(
+    test,
+    not(any(target_os = "ios", target_os = "android", target_env = "ohos"))
+))]
 fn folder_cover(track: &std::path::Path, preview: bool) -> Option<Cover> {
     let folder = track.parent()?.join(".");
     let images = folder_images(&folder)?;
     folder_cover_among(track, &images, preview)
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     let entries = std::fs::read_dir(folder).ok()?.flatten();
     let is_image = |path: &std::path::PathBuf| {
@@ -515,7 +518,7 @@ fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     Some(entries.map(|entry| entry.path()).filter(is_image).collect())
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn folder_cover_among(
     track: &std::path::Path,
     images: &[std::path::PathBuf],
@@ -565,7 +568,10 @@ fn folder_cover_among(
     })
 }
 
-#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+    test,
+    not(any(target_os = "ios", target_os = "android", target_env = "ohos"))
+))]
 #[test]
 fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
     use std::fs;
@@ -752,7 +758,7 @@ pub fn palette(index: usize) -> Artwork {
     if index >= girabrani_library::track_count() {
         return overrides::colors(index - girabrani_library::track_count()).0;
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if let Some(placeholder) = pending_preview(index) {
         static COLOR: OnceLock<Artwork> = OnceLock::new();
         return *COLOR.get_or_init(|| extract(placeholder));
@@ -766,7 +772,7 @@ pub fn hero_palette(index: usize) -> Artwork {
     if index >= girabrani_library::track_count() {
         return overrides::colors(index - girabrani_library::track_count()).1;
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if pending_preview(index).is_some() {
         return palette(index);
     }
@@ -793,7 +799,7 @@ pub fn sleeve(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).thumb;
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if let Some(placeholder) = pending_preview(index) {
         return placeholder;
     }
@@ -821,7 +827,7 @@ pub fn large(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).full;
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if let Some(placeholder) = pending_preview(index) {
         return placeholder;
     }

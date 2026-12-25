@@ -9,13 +9,18 @@ pub struct Strings {
     pub continue_setup: &'static str,
     pub setup_step: &'static str,
     pub style_descriptions: [&'static str; 3],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub source_hints: [&'static str; 4],
     pub audio_files: &'static str,
     pub music_source: &'static str,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     pub preview_record: [&'static str; 2],
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     pub music_source_hint: &'static str,
     pub playlist_file: &'static str,
     pub choose_style: &'static str,
@@ -42,7 +47,7 @@ pub struct Strings {
     pub lock_hint: &'static str,
     pub player_view: &'static str,
     pub controls_panel: &'static str,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     pub transparent_titlebar: &'static str,
     #[cfg(target_os = "windows")]
     pub window_actions: [&'static str; 4],
@@ -186,7 +191,7 @@ pub struct Strings {
     pub name: &'static str,
     pub browse: &'static str,
     pub folders: &'static str,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub open_playlist: &'static str,
     pub import_playlist: &'static str,
     pub export_playlist: &'static str,
@@ -194,22 +199,47 @@ pub struct Strings {
     pub playlist_no_match: &'static str,
     pub open_music: &'static str,
     pub local_tracks: &'static str,
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub import_music: [&'static str; 4],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub import_status: [&'static str; 5],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub import_ready: [&'static str; 4],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub choose_folder: &'static str,
     #[cfg(target_os = "android")]
     pub copy_folder: &'static str,
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub no_audio: &'static str,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub music_picker: [&'static str; 5],
     pub music_compact: [&'static str; 5],
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub unreadable_track: &'static str,
     pub years: &'static str,
     pub composers: &'static str,
@@ -253,9 +283,9 @@ pub struct Strings {
     pub info: &'static str,
     pub eq: &'static str,
     pub output: &'static str,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub output_choices: [&'static str; 3],
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub output_eq: &'static str,
     pub sample_rate: &'static str,
     pub visual: &'static str,
@@ -427,7 +457,7 @@ pub struct Strings {
     pub reduce_motion: &'static str,
     pub album_list: &'static str,
     pub clear_plays: &'static str,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub auto_lyrics: &'static str,
     pub online_lyrics: &'static str,
     pub online_hint: &'static str,
@@ -497,7 +527,12 @@ pub const IT: Strings = Strings {
         "Forme e colori decisi",
         "Linee pulite e più spazio",
     ],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     source_hints: [
         if cfg!(target_os = "android") {
             "Copia solo i file che non puoi collegare."
@@ -510,12 +545,12 @@ pub const IT: Strings = Strings {
     ],
     audio_files: "File audio",
     music_source: "Aggiungi musica",
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     preview_record: [
         "Fai girare il disco in anteprima",
         "Ferma il disco in anteprima",
     ],
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     music_source_hint: "I file restano dove sono, sul tuo computer.",
     playlist_file: "Playlist M3U",
     choose_style: "Scegli lo stile",
@@ -536,7 +571,7 @@ pub const IT: Strings = Strings {
     lock_hint: "Compare se spegni lo schermo mentre ascolti. Richiede il permesso «Mostra sopra altre app».",
     player_view: "Vista del player",
     controls_panel: "Riquadro dei controlli",
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     transparent_titlebar: "Barra del titolo trasparente nel lettore",
     #[cfg(target_os = "windows")]
     window_actions: [
@@ -717,14 +752,19 @@ pub const IT: Strings = Strings {
     name: "Nome",
     browse: "Sfoglia",
     folders: "Cartelle",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     open_playlist: "Apri playlist M3U",
     import_playlist: "Importa playlist M3U / M3U8",
     export_playlist: "Esporta playlist M3U8",
     playlist_skipped: "Brani fuori dalla raccolta o non disponibili · %1$d",
     playlist_no_match: "Brani della playlist non trovati. Aggiungi la cartella con i file audio e riprova.",
     open_music: "Aggiungi musica",
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     choose_folder: if cfg!(target_os = "android") {
         "Collega cartella"
     } else {
@@ -732,16 +772,31 @@ pub const IT: Strings = Strings {
     },
     #[cfg(target_os = "android")]
     copy_folder: "Copia cartella",
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     import_ready: [
         "La tua musica è pronta",
         "Avvia la musica",
         "Vai alla Home",
         "Vedi playlist",
     ],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     no_audio: "Nessun file audio trovato. Prova un’altra cartella.",
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     import_status: [
         "Ricerca di brani e playlist…",
         "File %1$d di %2$d",
@@ -749,7 +804,12 @@ pub const IT: Strings = Strings {
         "La lettura si è interrotta. Riprova o scegli un’altra cartella.",
         "Salvataggio della libreria…",
     ],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     import_music: [
         "Scegli file audio",
         if cfg!(target_os = "android") {
@@ -761,10 +821,10 @@ pub const IT: Strings = Strings {
         "File saltati · %1$d",
     ],
     music_compact: ["File", "Cartella", "Apri", "Tutti", "Nessuno"],
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     unreadable_track: "Brano %1$d illeggibile",
     local_tracks: "Brani locali",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     music_picker: [
         "Scegli file audio",
         "Sfoglia una cartella",
@@ -814,7 +874,7 @@ pub const IT: Strings = Strings {
     info: "Informazioni audio",
     eq: "Equalizzatore",
     output: "Uscita audio",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_choices: [
         "Predefinita di sistema",
         "Aggiorna dispositivi",
@@ -841,7 +901,7 @@ pub const IT: Strings = Strings {
     bass: "Bassi",
     voice: "Voce",
     treble: "Alti",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_eq: "Rune ricorda frequenza, EQ e preamplificatore per ogni uscita.",
     sample_rate: "Frequenza di campionamento",
     device: "Dispositivo di sistema",
@@ -1010,7 +1070,7 @@ pub const IT: Strings = Strings {
     reduce_motion: "Riduci movimento",
     album_list: "Album in elenco",
     clear_plays: "Cancella cronologia e conteggi",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     auto_lyrics: "Carica testi accanto al brano",
     online_lyrics: "Cerca i testi online",
     online_hint: "Se un brano non ha un testo parola per parola, Girabrani invia titolo, artista, album e durata a LRCLIB. In una sessione privata non invia nulla.",
@@ -1055,7 +1115,12 @@ pub const EN: Strings = Strings {
         "Bold shapes and colors",
         "Clean lines and more space",
     ],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     source_hints: [
         if cfg!(target_os = "android") {
             "Only files that can’t be linked are copied."
@@ -1068,9 +1133,9 @@ pub const EN: Strings = Strings {
     ],
     audio_files: "Audio files",
     music_source: "Add music",
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     preview_record: ["Spin the preview record", "Stop the preview record"],
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     music_source_hint: "Your files stay where they are on this computer.",
     playlist_file: "M3U playlist",
     choose_style: "Choose your style",
@@ -1091,7 +1156,7 @@ pub const EN: Strings = Strings {
     lock_hint: "Appears when the screen turns off while music plays. Needs the “Display over other apps” permission.",
     player_view: "Player view",
     controls_panel: "Controls panel",
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     transparent_titlebar: "Transparent title bar in player",
     #[cfg(target_os = "windows")]
     window_actions: ["Minimize", "Maximize", "Restore", "Close window"],
@@ -1262,14 +1327,19 @@ pub const EN: Strings = Strings {
     name: "Name",
     browse: "Browse",
     folders: "Folders",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     open_playlist: "Open M3U playlist",
     import_playlist: "Import M3U / M3U8 playlist",
     export_playlist: "Export M3U8 playlist",
     playlist_skipped: "Unavailable songs or songs outside this collection · %1$d",
     playlist_no_match: "Playlist tracks not found. Add the folder containing the audio files and try again.",
     open_music: "Add music",
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     choose_folder: if cfg!(target_os = "android") {
         "Link folder"
     } else {
@@ -1277,16 +1347,31 @@ pub const EN: Strings = Strings {
     },
     #[cfg(target_os = "android")]
     copy_folder: "Copy folder",
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     import_ready: [
         "Your music is ready",
         "Play the first song",
         "Go to Home",
         "View playlists",
     ],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     no_audio: "No audio files found. Try another folder.",
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     import_status: [
         "Looking for songs and playlists…",
         "File %1$d of %2$d",
@@ -1294,7 +1379,12 @@ pub const EN: Strings = Strings {
         "Reading stalled. Try again or choose another folder.",
         "Saving library…",
     ],
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     import_music: [
         "Choose audio files",
         if cfg!(target_os = "android") {
@@ -1306,10 +1396,10 @@ pub const EN: Strings = Strings {
         "Files skipped · %1$d",
     ],
     music_compact: ["Files", "Folder", "Open", "All", "None"],
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     unreadable_track: "Can’t read track %1$d",
     local_tracks: "Local tracks",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     music_picker: [
         "Choose audio files",
         "Browse a folder",
@@ -1359,7 +1449,7 @@ pub const EN: Strings = Strings {
     info: "Audio information",
     eq: "Equalizer",
     output: "Audio output",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_choices: ["System default", "Refresh devices", "No available output"],
     visual: "Audio analysis",
     peak: "Peak",
@@ -1382,7 +1472,7 @@ pub const EN: Strings = Strings {
     bass: "Bass",
     voice: "Voice",
     treble: "Treble",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_eq: "Rune remembers the sample rate, EQ and preamp for each output.",
     sample_rate: "Sample rate",
     device: "System device",
@@ -1551,7 +1641,7 @@ pub const EN: Strings = Strings {
     reduce_motion: "Reduce motion",
     album_list: "List albums",
     clear_plays: "Clear play history and counts",
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     auto_lyrics: "Load lyrics alongside songs",
     online_lyrics: "Find lyrics online",
     online_hint: "When a song has no word-by-word lyrics, Girabrani sends its title, artist, album and duration to LRCLIB. It sends nothing in a private session.",

@@ -133,9 +133,9 @@ impl State {
             return;
         };
         let track = &self.lyrics[index];
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         let pending = track.embedded_pending || track.sidecar_pending;
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         let pending = track.embedded_pending;
         if pending
             || track.loading
@@ -183,7 +183,7 @@ impl State {
                     None => Found::Failed,
                 };
                 track.revision += 1;
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
                 if current {
                     s.load_synced_words();
                 }

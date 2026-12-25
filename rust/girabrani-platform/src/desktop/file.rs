@@ -1,5 +1,9 @@
 use super::{TrackStream, dsp, tempo::Tempo};
-use cpal::{FromSample, SampleFormat, SizedSample, traits::DeviceTrait};
+#[cfg(target_env = "ohos")]
+use crate::ohaudio as cpal;
+#[cfg(not(target_env = "ohos"))]
+use cpal::traits::DeviceTrait;
+use cpal::{FromSample, SampleFormat, SizedSample};
 use girabrani_audio::FileStream;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{

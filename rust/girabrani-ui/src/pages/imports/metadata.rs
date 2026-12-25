@@ -66,7 +66,7 @@ pub(super) fn save<'a>(dir: &Path, tracks: impl Iterator<Item = (usize, &'a Loca
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 pub(super) fn load(dir: &Path, tracks: &mut [LocalTrack], missing: &mut Vec<usize>) {
     for (number, chunk) in tracks.chunks_mut(PAGE).enumerate() {
         let entries: Vec<Option<Tags>> = page(dir, number).get("tags-v1").unwrap_or_default();
@@ -94,7 +94,7 @@ pub(super) fn load(dir: &Path, tracks: &mut [LocalTrack], missing: &mut Vec<usiz
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) fn recover(handle: rune::AppHandle<State>, mut missing: Vec<usize>) {
     use girabrani_library::local_track;
     if missing.is_empty() {
@@ -129,7 +129,7 @@ pub(crate) fn recover(handle: rune::AppHandle<State>, mut missing: Vec<usize>) {
     publish_tags(&handle, &dir, pending);
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 fn publish_tags(handle: &rune::AppHandle<State>, dir: &Path, tracks: Vec<(usize, LocalTrack)>) {
     if tracks.is_empty() {
         return;

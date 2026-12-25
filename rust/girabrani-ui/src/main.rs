@@ -5,7 +5,7 @@
 )]
 
 fn main() {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open"))
         && let Err(error) = open_files()
     {
@@ -23,7 +23,7 @@ fn main() {
     girabrani_ui::start();
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 fn open_files() -> Result<(), String> {
     let paths: Vec<_> = if girabrani_platform::music::launched_window() {
         girabrani_platform::music::read_selection(std::io::stdin().lock())
