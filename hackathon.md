@@ -24,8 +24,8 @@
 
 ### Before Build Break
 
-I originally planned to keep working on Songlass, my existing music player
-built with Kotlin and Compose.
+I originally planned to keep working on my existing music player, built with
+Kotlin and Compose.
 
 ### 2026-12-19 - local development
 
@@ -38,7 +38,7 @@ The date comes from local file timestamps
 
 I made the first commit under the working name Ondivetro. Its timestamp is
 the start date above. The new player reused the AutoEQ catalog and license
-notices from Songlass. I also adapted the liquid metal shader for Rune
+notices from my earlier player. I also adapted the liquid metal shader for Rune
 (`rust/girabrani-ui/autoeq/`, `rust/girabrani-ui/src/look/metal.wgsl`).
 
 Listeners could browse eight demo tracks, preview three styles and start

@@ -1,11 +1,11 @@
-# Songlass Source-Available License 1.0
+# Girabrani Source-Available License 1.0
 
 Effective date: 1 November 2026.
-Copyright (c) 2026 Commander Chara and Songlass contributors.
+Copyright (c) 2026 Commander Chara and Girabrani contributors.
 
 ## 1. Scope
 
-This license covers original Songlass source code, documentation and artwork
+This license covers original Girabrani source code, documentation and artwork
 that a copyright holder offers under these terms (the "Software"). Each holder
 grants permissions only for material they have the right to license. Ownership
 remains with the respective copyright holders.
@@ -29,7 +29,7 @@ by section 3 or by written permission under section 4.
 ## 3. Contributions and review
 
 You may create and share working source forks, patches and pull requests solely
-to prepare, discuss, evaluate or contribute changes to Songlass. You may compile
+to prepare, discuss, evaluate or contribute changes to Girabrani. You may compile
 and run the Software in development and continuous-integration environments and
 share development or review builds for that contribution workflow.
 
@@ -39,12 +39,12 @@ copyright notices, and make its source available to its reviewers. Do not
 present it as an official release or market it as a separate player. Receiving
 payment for development or review work does not remove these permissions.
 
-You may use the Songlass name, project identifiers and original artwork as
+You may use the Girabrani name, project identifiers and original artwork as
 needed to identify and test that contribution, including changes needed to
 install a development build alongside the official app. This is not permission
 to imply endorsement or use the branding for a separate product.
 
-By intentionally submitting original material for inclusion in Songlass, you
+By intentionally submitting original material for inclusion in Girabrani, you
 offer the material you have the right to license under this license, unless the
 maintainers accept separate written terms. You retain copyright. Submission
 does not assign ownership or grant an unrestricted right to relicense your work.

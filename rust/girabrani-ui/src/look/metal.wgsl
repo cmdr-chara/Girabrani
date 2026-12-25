@@ -1,7 +1,7 @@
 // Portions adapted from Paper Shaders by Paper Design, Apache License 2.0.
 // https://github.com/paper-design/shaders/tree/1923e9f536ea079e2a95d23291cbfacfd69d37f6
 // packages/shaders/src/shaders/liquid-metal.ts and shader-utils.ts (simplexNoise).
-// Modified for Songlass in 2026: port the Kotlin NavigationMetalFunctions and
+// Modified for Girabrani in 2026: port the Kotlin NavigationMetalFunctions and
 // MetalSurfaceProgram to Rune WGSL with periodic motion and a transparent face.
 // https://www.apache.org/licenses/LICENSE-2.0
 

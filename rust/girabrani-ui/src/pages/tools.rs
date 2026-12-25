@@ -1205,7 +1205,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                 },
             ))
             .child(entry("repository", "GitHub", l).href("https://github.com/cmdr-chara/Girabrani"))
-            .child(note("Songlass Source-Available License 1.0", l))
+            .child(note("Girabrani Source-Available License 1.0", l))
             .child(note(NOTICE, l))
             .child(note(DICTIONARY_NOTICE, l))
             .child(note(LICENSE, l)),
