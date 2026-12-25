@@ -853,11 +853,15 @@ fn page(
         return page.child(viewport.child(list));
     }
     s.schedule_progress(cx, show_queue && s.desktop_lyrics && !s.player.open);
-    let browser = s.pages.current().filter(|route| {
-        route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
-    });
-    let desktop_collection = desktop && browser.is_some();
     let tool = desktop::tool(s, cx);
+    // A panel floats over the page it was opened from.
+    let mut pages = s.pages.stack.iter().rev().map(|(route, _)| *route);
+    let browser = pages
+        .find(|route| tool.is_none() || !route.desktop_tool())
+        .filter(|route| {
+            route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
+        });
+    let desktop_collection = desktop && browser.is_some();
     let dock_layout = if let Some(route) = browser {
         let palette = route.palette(s, layout);
         if desktop

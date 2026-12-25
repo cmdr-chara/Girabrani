@@ -7,6 +7,9 @@ use crate::held::{Holds, Target};
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row};
 use std::sync::Arc;
 
+/// The page under a panel.
+pub(super) const BELOW: &str = "page-below";
+
 pub(crate) fn desktop_tool(
     s: &State,
     route: Route,
@@ -377,8 +380,13 @@ pub(crate) fn desktop_collection(
             .truncate(),
         );
     let panel = col().key("desktop-collection").pb(reserved + 6.);
+    // One body at a time answers to the key that pages restore their scroll by.
     let scroll = col()
-        .key("page-body")
+        .key(if s.pages.current() == Some(route) {
+            "page-body"
+        } else {
+            BELOW
+        })
         .w_full()
         .min_h(0.)
         .grow(1.)
