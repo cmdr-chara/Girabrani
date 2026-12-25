@@ -1,5 +1,6 @@
 //! The app's own accent color, and how clear its glass is.
 use super::*;
+use crate::knob::Press;
 use crate::{navigation::DockLayout, settings::GLASS};
 use girabrani_themes::{Seed, hsl};
 
@@ -70,7 +71,7 @@ fn swatches(s: &State, l: Layout, t: &Strings) -> El {
             .checked(selected)
             .label(name)
             .focusable(true)
-            .press_scale(0.9)
+            .pressed(l, 0.9)
             .press_scale_snap_reduced_motion(true)
             .border(2., l.accent.alpha(if selected { 1. } else { 0. }))
             .on_press(move |s: &mut State| {

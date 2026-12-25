@@ -3,6 +3,7 @@
 use super::{
     Color, Cx, El, Icon, Layout, Panel, ScrollSpec, State, Status, Strings, col, el, icon, row,
 };
+use crate::knob::Press;
 use crate::settings::{self, Snapshot, VIDEO_MODES, VideoMode};
 use rune::{
     PlayerState, SurfaceFit, Tx,
@@ -374,7 +375,7 @@ pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<Sta
                 .label(name)
                 .hover_fill(l.primary.alpha(0.08))
                 .radius(24.)
-                .press_scale(0.94)
+                .pressed(l, 0.94)
                 .press_scale_snap_reduced_motion(true)
                 .child(face)
         };

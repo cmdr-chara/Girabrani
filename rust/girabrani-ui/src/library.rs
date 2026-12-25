@@ -8,6 +8,7 @@ use super::{
     track_row,
 };
 use crate::held::{Holds, Target};
+use crate::knob::Press;
 use girabrani_library::{Sort, duration_ms};
 use rune::{El, Icon, TextStyle, Tx, col, el, icon, row, text};
 use std::sync::Arc;
@@ -1290,7 +1291,7 @@ pub(super) fn content(
                             .role("button")
                             .focusable(true)
                             .label(format!("{title}, {}", s.playback_credit(i)))
-                            .press_scale(0.97)
+                            .pressed(layout, 0.97)
                             .press_scale_snap_reduced_motion(true)
                             .on_press(move |s: &mut State| s.select_track(i, None))
                             .holds(Some(Target::Track(i)))

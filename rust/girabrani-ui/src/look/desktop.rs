@@ -1,4 +1,5 @@
 use super::*;
+use crate::knob::Press;
 
 impl Layout {
     pub fn desktop_panel(self, panel: El) -> El {
@@ -113,7 +114,7 @@ impl Layout {
             } else {
                 self.primary.alpha(0.12)
             })
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(super::swapped(symbol, 25.).color(ink))
             .child(
@@ -199,7 +200,7 @@ impl Layout {
             } else {
                 self.primary.alpha(0.14)
             })
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(self.home_label(
                 name,

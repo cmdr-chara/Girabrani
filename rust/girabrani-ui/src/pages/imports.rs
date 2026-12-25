@@ -1,6 +1,7 @@
 //! Keep durable, seekable Android documents in place. Stage private copies
 //! for transient handles and publish only validated tracks.
 use super::*;
+use crate::knob::Press;
 use girabrani_library::{Catalog, LinkedDocument, LocalTrack, local_count};
 use rune::{FileDialogOptions, FileHandle, prefs::Prefs};
 use std::{
@@ -1074,7 +1075,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
                 .center_y()
                 .radius(l.tokens().group_radius)
                 .fill(l.surface())
-                .press_scale(0.98)
+                .pressed(l, 0.98)
                 .press_scale_snap_reduced_motion(true)
                 .child(rune::icon(icon, 23.).color(l.accent))
                 .child(

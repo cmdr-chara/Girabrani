@@ -1,4 +1,5 @@
 use super::*;
+use crate::knob::Press;
 use crate::{art, library::CHEVRON, navigation::SETTINGS, pages::STATS};
 
 pub(crate) const SHUFFLE: Icon = Icon {
@@ -231,7 +232,7 @@ impl Layout {
             .continuous_corners()
             .role("button")
             .focusable(true)
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true);
         let (card, primary, secondary) = if let Some(id) = cover {
             let colors = art::hero_palette(id).collection_colors(self.dark);
@@ -312,7 +313,7 @@ impl Layout {
             .role("button")
             .focusable(true)
             .label(format!("{title}, {credit}"))
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(art)
             .child(
@@ -399,7 +400,7 @@ impl Layout {
         let base = col()
             .w(width)
             .min_h(height)
-            .press_scale(0.98)
+            .pressed(self, 0.98)
             .press_scale_snap_reduced_motion(true);
         let play = |side: f32, radius: f32, fill: Color, tint: Color| {
             el().size(side, side)
@@ -622,7 +623,7 @@ impl Layout {
             .continuous_corners()
             .fill(shade)
             .hover_group()
-            .press_scale(0.985)
+            .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
             .center_y()
             .padding(22.)
@@ -642,7 +643,7 @@ impl Layout {
             .role("button")
             .focusable(true)
             .label(format!("{title}, {credit}"))
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(
                 el().size(w, h)
@@ -702,7 +703,7 @@ impl Layout {
             .continuous_corners()
             .fill(self.home_surface())
             .hover_fill(self.primary.alpha(0.05))
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(
                 el().size(46., 46.)
@@ -759,7 +760,7 @@ impl Layout {
             .hover_fill(self.primary.alpha(0.06))
             .press_fill(self.accent.alpha(0.14))
             .hover_group()
-            .press_scale(0.985)
+            .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
             .child(
                 el().size(52., 52.)
@@ -816,7 +817,7 @@ impl Layout {
             .role("button")
             .focusable(true)
             .clip_rounded(corner)
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(image)
             .child(
@@ -868,7 +869,7 @@ impl Layout {
             .hover_group()
             .role("button")
             .focusable(true)
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(
                 el().size(side, side).clip_rounded(radius).child(

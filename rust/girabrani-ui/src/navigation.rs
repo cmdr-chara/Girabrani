@@ -1,6 +1,7 @@
 use super::home_order::Section;
 use super::{Layout, State, art, strings::Strings, track_row};
 use crate::held::{Holds, Target};
+use crate::knob::Press;
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, Spring, Tx, col, el, icon, row};
 
@@ -303,7 +304,7 @@ fn arrows(l: Layout, t: &Strings, shelf: &'static str, stride: f32) -> El {
             .fill(l.primary.alpha(0.08))
             .hover_fill(l.primary.alpha(0.16))
             .press_fill(l.accent.alpha(0.2))
-            .press_scale(0.92)
+            .pressed(l, 0.92)
             .press_scale_snap_reduced_motion(true)
             .child(
                 icon(&super::library::CHEVRON, 17.)
@@ -754,7 +755,7 @@ pub(super) fn artists(s: &State, layout: Layout, strings: &Strings, width: f32) 
             .scroll_edge_fade(12.)
             .scroll_mouse_drag(true);
         for (i, term) in s.pages.searches.iter().enumerate() {
-            let query = search_suggestion(format!("history-{i}"), term);
+            let query = search_suggestion(format!("history-{i}"), term, layout);
             recent = recent.child(layout.recent_query(query, term, width));
         }
         rows = col()
@@ -775,7 +776,7 @@ pub(super) fn artists(s: &State, layout: Layout, strings: &Strings, width: f32) 
         let credit = s.catalog.artist_index(index);
         let artist = s.catalog.artist(index);
         let name = strings.artist_name(artist);
-        let button = search_suggestion(format!("artist-{index}"), name);
+        let button = search_suggestion(format!("artist-{index}"), name, layout);
         credits.push(layout.artist_suggestion(button, name, credit, width));
     }
     let songs = s
@@ -784,7 +785,7 @@ pub(super) fn artists(s: &State, layout: Layout, strings: &Strings, width: f32) 
         .map(|i| {
             let title = &s.catalog.tracks()[i].title;
             let artist = s.playback_credit(i);
-            let button = search_suggestion(format!("suggest-song-{i}"), title)
+            let button = search_suggestion(format!("suggest-song-{i}"), title, layout)
                 .label(format!("{title}, {artist}"));
             layout.song_suggestion(button, title, artist, art::sleeve(s.cover_id(i)))
         })
@@ -823,14 +824,14 @@ pub(super) fn artists(s: &State, layout: Layout, strings: &Strings, width: f32) 
         .child(layout.song_suggestions(songs, width))
 }
 
-fn search_suggestion(key: String, value: &str) -> El {
+fn search_suggestion(key: String, value: &str, layout: Layout) -> El {
     let query = value.to_owned();
     row()
         .key(key)
         .role("button")
         .focusable(true)
         .label(value)
-        .press_scale(0.97)
+        .pressed(layout, 0.97)
         .press_scale_snap_reduced_motion(true)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.search_filter = super::search::Filter::All;
@@ -1024,11 +1025,19 @@ impl DockLayout {
         self.liquid_glass() || self.layout.tonal && self.blur > 0. && self.glass < 1.
     }
 
+    /// HyperOS frosts the page that runs on under its dock, without bending it.
+    pub fn frosted(self) -> bool {
+        self.layout.style == Style::Miuix && self.blur > 0. && self.glass < 1.
+    }
+
     /// Dark glass turns pale over bright covers, so labels softer than white need more light.
     pub fn ink(self, color: Color) -> Color {
-        if self.layout.dark && self.floats() {
+        if self.layout.dark && (self.floats() || self.frosted()) {
             // Material's accents are pale already.
             color.mix(Color::WHITE, if self.layout.tonal { 0.2 } else { 0.55 })
+        } else if self.frosted() {
+            // Covers show through light frost, which eats into the accent's contrast.
+            color.mix(Color::BLACK, 0.25)
         } else {
             color
         }
@@ -1183,7 +1192,7 @@ impl DockLayout {
                 .continuous_corners()
                 .border(
                     1.0,
-                    Color::WHITE.alpha(if self.layout.dark { 0.12 } else { 0.86 }),
+                    Color::WHITE.alpha(if self.layout.dark { 0.12 } else { 0.6 }),
                 )
                 .shadow(5.0, 12.0, Color::BLACK.alpha(0.18)),
         }
@@ -1413,10 +1422,11 @@ impl DockLayout {
             .size(width, height)
             .radius(height / 2.0)
             .absolute(4.0, 4.0)
-            .scale(if drag.is_some() && self.motion != Spring::NONE {
-                1.22
-            } else {
-                1.0
+            .scale(match drag {
+                Some(_) if self.motion == Spring::NONE => 1.,
+                Some(_) if layout.style == Style::Miuix => 1.06,
+                Some(_) => 1.22,
+                None => 1.,
             })
             .scale_motion(self.motion)
             .inert();
@@ -1429,7 +1439,7 @@ impl DockLayout {
         let indicator = if drag.is_some() && self.floats() {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))
-        } else if drag.is_some() && self.blur > 0.0 {
+        } else if drag.is_some() && self.blur > 0.0 && layout.style != Style::Miuix {
             let surface = Color::srgb(layout.tokens().dock.surface);
             lens.gradient(surface.alpha(0.9), surface.alpha(0.58))
                 .border_gradient(1.0, Color::WHITE.alpha(0.85), layout.primary.alpha(0.18))

@@ -1,4 +1,5 @@
 use super::*;
+use crate::knob::Press;
 use crate::{
     State, art,
     library::CHEVRON,
@@ -536,7 +537,7 @@ impl Layout {
             .checked(selected)
             .focusable(true)
             .label(tokens.name)
-            .press_scale(0.96)
+            .pressed(self, 0.96)
             .press_scale_snap_reduced_motion(true)
             .child(screen)
             .child(
@@ -756,7 +757,7 @@ impl Layout {
                 .fill(fill)
                 .hover_fill(fill.mix(self.primary, 0.10))
                 .press_fill(fill.mix(self.primary, 0.18))
-                .press_scale(0.96)
+                .pressed(self, 0.96)
                 .press_scale_snap_reduced_motion(true)
                 .child(label(if chosen { 660. } else { 540. }, ink));
         }
@@ -1125,7 +1126,7 @@ impl Layout {
             .checked(selected)
             .label(title)
             .focusable(true)
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(
                 el().padding(4.)
@@ -1213,13 +1214,28 @@ impl Layout {
         if self.style == Style::Material && !active {
             rail = rail.border(2., self.secondary);
         }
+        // A held HyperOS thumb stretches towards the middle.
+        let soft = self.style == Style::Miuix;
+        let long = if soft && self.held(key) {
+            diameter + 6.
+        } else {
+            diameter
+        };
         let face = el().radius(diameter / 2.).fill(thumb).center().children(
             (self.style == Style::Material && active).then(|| icon(&CHECK, 15.).color(self.accent)),
         );
         rail.child(
-            self.knob(key, [diameter; 2], [50., 42.], false, face)
-                .absolute(if active { w - diameter - inset } else { inset }, inset)
-                .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT)),
+            if soft {
+                face.size(long, diameter).inert()
+            } else {
+                self.knob(key, [diameter; 2], [50., 42.], false, face)
+            }
+            .absolute(if active { w - long - inset } else { inset }, inset)
+            .frame_motion(if soft {
+                rune::Anim::from(crate::knob::SOFT)
+            } else {
+                rune::Curve::tween(0.18, rune::Easing::EASE_OUT).into()
+            }),
         )
     }
 

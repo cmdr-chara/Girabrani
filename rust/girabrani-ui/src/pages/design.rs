@@ -1,5 +1,6 @@
 //! How a single album, artist or playlist page looks: its color, title font, logo and alignment.
 use super::{fonts::Use, *};
+use crate::knob::Press;
 use crate::{look::Heading, settings::Snapshot};
 use rune::prefs::{FromPrefsValue, ToPrefsValue};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -416,7 +417,7 @@ fn colors(l: Layout, t: &Strings, tint: Option<Tint>) -> El {
             .role("radio")
             .checked(selected)
             .focusable(true)
-            .press_scale(0.9)
+            .pressed(l, 0.9)
             .press_scale_snap_reduced_motion(true)
             .border(2., l.accent.alpha(if selected { 1. } else { 0. }))
             .child(dot.size(38., 38.).radius(19.))

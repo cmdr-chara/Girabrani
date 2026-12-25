@@ -970,7 +970,7 @@ fn page(
         keyboard - bottom + 8.
     } else if (mobile_album || mobile_library) && dock.stacked {
         reserved + 8.
-    } else if dock.floats() {
+    } else if dock.floats() || dock.frosted() {
         list = list.pb(reserved + 16.);
         // Start the blur just above the mini-player so the next row's
         // timestamps do not compete with the transport buttons.

@@ -1,5 +1,6 @@
 //! First-run visuals, shared by the welcome flow and the empty library.
 use super::{Color, El, Icon, Layout, Style, TextStyle, col, el, icon, row};
+use crate::knob::Press;
 use crate::{controls, library, player};
 use rune::{Beat, Sequence};
 use std::f32::consts::PI;
@@ -210,7 +211,7 @@ impl Layout {
             .center_y()
             .radius(radius)
             .fill(bg)
-            .press_scale(0.98)
+            .pressed(self, 0.98)
             .press_scale_snap_reduced_motion(true)
             .child(
                 self.preference_label(label, 18., 660., ink)
@@ -327,7 +328,7 @@ impl Layout {
                 .continuous_corners()
                 .fill(ink.alpha(if selected { 0.17 } else { 0. }))
                 .border(1.6, ink.alpha(if selected { 1. } else { 0. }))
-                .press_scale(0.97)
+                .pressed(self, 0.97)
                 .press_scale_snap_reduced_motion(true)
                 .child(
                     el().size(28., 28.)
@@ -372,7 +373,7 @@ impl Layout {
             .continuous_corners()
             .fill(if selected { fill.mix(ink, 0.09) } else { fill })
             .border(1.5, ink.alpha(if selected { 1. } else { 0. }))
-            .press_scale(0.98)
+            .pressed(self, 0.98)
             .press_scale_snap_reduced_motion(true)
             .children((self.scale <= 1.45).then(|| self.style_sample(style, false)))
             .child(text)
@@ -602,7 +603,7 @@ impl Layout {
             .continuous_corners()
             .focus_ring(2., 4., self.primary)
             .cursor(rune::Cursor::Pointer)
-            .press_scale(0.978)
+            .pressed(self, 0.978)
             .press_scale_snap_reduced_motion(true);
         let label = |text, size, weight, tint| {
             Self::panel_text(
@@ -699,7 +700,7 @@ impl Layout {
             .radius(radius)
             .continuous_corners()
             .fill(bg)
-            .press_scale(0.98)
+            .pressed(self, 0.98)
             .press_scale_snap_reduced_motion(true);
         if tiled {
             return line
