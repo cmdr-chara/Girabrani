@@ -1073,7 +1073,13 @@ impl DockLayout {
         }
         // Darken bright art under the desktop timeline while respecting glass density.
         let blur_scale = self.blur / tokens.blur * self.density(1.);
-        let panel = super::lens::surface(base, self.layout.dark, radius, self.stacked, blur_scale);
+        let panel = super::lens::surface(
+            base,
+            self.layout.dark,
+            radius,
+            [self.stacked, self.layout.phone],
+            blur_scale,
+        );
         let opacity = self.density(if self.tab_height == 0. {
             0.42
         } else if self.layout.theme.is_some() {

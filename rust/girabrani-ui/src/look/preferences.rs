@@ -577,14 +577,12 @@ impl Layout {
     fn pane(self, base: El, radius: f32) -> El {
         let base = base.radius(radius);
         let base = match (self.dark, self.metal) {
-            (false, _) => base
+            (false, true) => base
                 .fill(Color::WHITE)
                 .shadow(1., 5., Color::BLACK.alpha(0.14)),
             (true, true) => base.gradient(Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.11)),
-            (true, false) => {
-                base.fill(Color::WHITE.alpha(0.22))
-                    .shadow(1., 5., Color::BLACK.alpha(0.20))
-            }
+            (false, false) => base.fill(Color::WHITE),
+            (true, false) => base.fill(Color::WHITE.alpha(0.22)),
         };
         if self.metal {
             super::metal::rim(base, radius)
@@ -713,9 +711,9 @@ impl Layout {
         match self.style {
             Style::Material => line.gap(3.),
             Style::Liquid => line
-                .padding(3.)
+                .padding(2.)
                 .gap(2.)
-                .radius(20.)
+                .radius(16.)
                 .fill(self.primary.alpha(0.08)),
             Style::Miuix => line
                 .padding(3.)
@@ -762,10 +760,11 @@ impl Layout {
                 .press_scale_snap_reduced_motion(true)
                 .child(label(if chosen { 660. } else { 540. }, ink));
         }
-        let radius = if self.style == Style::Liquid {
-            17.
+        // As high as in iOS.
+        let (height, radius) = if self.style == Style::Liquid {
+            (28., 14.)
         } else {
-            10.
+            (34., 10.)
         };
         let mark = chosen.then(|| {
             let mark = el()
@@ -790,7 +789,7 @@ impl Layout {
             (_, true) => self.primary,
             _ => self.primary.alpha(0.70),
         };
-        base.h(34.)
+        base.h(height)
             .px(14.)
             .radius(radius)
             .hover_fill(self.primary.alpha(if chosen { 0. } else { 0.06 }))
