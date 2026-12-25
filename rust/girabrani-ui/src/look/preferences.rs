@@ -112,6 +112,60 @@ impl Layout {
             .wrap_anywhere()
     }
 
+    /// Settings rows are lower with a pointer, as in macOS.
+    pub fn row_height(self) -> f32 {
+        if self.dense { 44. } else { 56. }
+    }
+
+    pub fn row_font(self, size: f32) -> f32 {
+        if self.dense { size - 2. } else { size }
+    }
+
+    /// The name above a card, and the explanation below it.
+    pub fn settings_heading(self, title: &str) -> El {
+        if self.style != Style::Liquid {
+            return self.preference_section(title);
+        }
+        let (size, tint) = if self.dense {
+            (14., self.primary)
+        } else {
+            (15., self.secondary)
+        };
+        self.preference_label(title, size, 620., tint)
+            .pt(12.)
+            .px(16.)
+    }
+
+    pub fn footnote(self, note: &str) -> El {
+        self.preference_label(note, 13., 420., self.secondary)
+            .w_full()
+            .px(16.)
+            .pb(4.)
+    }
+
+    /// The card that opens a section on the phone, as in iOS.
+    pub fn section_intro(self, symbol: &'static Icon, color: u32, title: &str, about: &str) -> El {
+        let solid = Color::srgb(color);
+        col()
+            .w_full()
+            .px(16.)
+            .py(16.)
+            .gap(4.)
+            .radius(self.tokens().group_radius)
+            .continuous_corners()
+            .fill(self.group_surface())
+            .child(
+                el().size(56., 56.)
+                    .radius(14.)
+                    .continuous_corners()
+                    .gradient(solid.mix(Color::WHITE, 0.16), solid)
+                    .center()
+                    .child(icon(symbol, 34.).color(Color::WHITE)),
+            )
+            .child(self.preference_label(title, 22., 680., self.primary).pt(6.))
+            .child(self.preference_label(about, 15., 420., self.secondary))
+    }
+
     /// What rows lie on. Liquid lets the page's light through.
     fn group_surface(self) -> Color {
         match self.style {
@@ -158,8 +212,16 @@ impl Layout {
         group
     }
 
+    /// Rows of Settings. Liquid keeps them on one card here, as iOS and macOS do.
     pub fn settings_group(self, items: Vec<El>, inset: f32) -> El {
-        self.preference_group(items, inset)
+        let group = self.preference_group(items, inset);
+        if self.style != Style::Liquid {
+            return group;
+        }
+        group
+            .radius(self.tokens().group_radius)
+            .continuous_corners()
+            .fill(self.group_surface())
     }
 
     pub fn settings_destinations(self, links: Vec<El>) -> El {
@@ -215,11 +277,11 @@ impl Layout {
         };
         let mut line = row()
             .w_full()
-            .min_h(56.)
+            .min_h(self.row_height())
             .center_y()
             .gap(14.)
             .px(16.)
-            .py(9.)
+            .py(if self.dense { 6. } else { 9. })
             .focusable(true)
             .role("button")
             .label(if value.is_empty() {
@@ -253,7 +315,7 @@ impl Layout {
         }
         let label = self.preference_label(
             title,
-            if destination { 17. } else { 16. },
+            self.row_font(if destination { 17. } else { 16. }),
             470.,
             self.primary,
         );
@@ -291,7 +353,12 @@ impl Layout {
                 let tint = if main { self.accent } else { self.secondary };
                 let stack = width < 350. * self.scale
                     || (destination && title.chars().count() + value.chars().count() > 24);
-                let value = self.preference_label(value, 15., if main { 550. } else { 430. }, tint);
+                let value = self.preference_label(
+                    value,
+                    self.row_font(15.),
+                    if main { 550. } else { 430. },
+                    tint,
+                );
                 if stack {
                     labels = labels.child(label).child(value);
                 } else {
@@ -506,25 +573,21 @@ impl Layout {
         self.home_label(title, size, weight, self.primary)
     }
 
-    /// The glass that marks a choice, or its metal rim when that finish is on.
+    /// The plain capsule that marks a choice, as in iOS, or its metal rim when that finish is on.
     fn pane(self, base: El, radius: f32) -> El {
         let base = base.radius(radius);
-        if !self.dark {
-            let base = base
+        let base = match (self.dark, self.metal) {
+            (false, true) => base
                 .fill(Color::WHITE)
-                .shadow(1., 5., Color::BLACK.alpha(0.14));
-            return if self.metal {
-                super::metal::rim(base, radius)
-            } else {
-                base
-            };
-        }
-        let base = base.gradient(Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.11));
+                .shadow(1., 5., Color::BLACK.alpha(0.14)),
+            (true, true) => base.gradient(Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.11)),
+            (false, false) => base.fill(Color::WHITE),
+            (true, false) => base.fill(Color::WHITE.alpha(0.22)),
+        };
         if self.metal {
             super::metal::rim(base, radius)
         } else {
-            base.border_gradient(1., Color::WHITE.alpha(0.42), Color::WHITE.alpha(0.06))
-                .shadow(2., 8., Color::BLACK.alpha(0.20))
+            base
         }
     }
 
@@ -538,7 +601,7 @@ impl Layout {
         works: bool,
     ) -> El {
         let (height, radius) = match self.style {
-            Style::Liquid => (42., 13.),
+            Style::Liquid => (36., 10.),
             Style::Material => (50., 25.),
             Style::Miuix => (48., 14.),
         };
@@ -550,7 +613,7 @@ impl Layout {
                 .h_full()
                 .radius(radius);
             let mark = match self.style {
-                Style::Liquid => self.pane(mark, radius),
+                Style::Liquid => mark.continuous_corners().fill(self.accent),
                 Style::Material => mark.fill(self.container()),
                 Style::Miuix => mark
                     .continuous_corners()
@@ -564,12 +627,12 @@ impl Layout {
         let solid = Color::srgb(color);
         let tile = match self.style {
             Style::Liquid => el()
-                .size(27., 27.)
-                .radius(7.5)
+                .size(24., 24.)
+                .radius(6.5)
                 .continuous_corners()
                 .gradient(solid.mix(Color::WHITE, 0.16), solid)
                 .center()
-                .child(icon(symbol, 17.).color(Color::WHITE)),
+                .child(icon(symbol, 15.).color(Color::WHITE)),
             // Tonal circles. The open one lights up and turns into a rounded square.
             Style::Material => {
                 let (fill, ink) = if open {
@@ -592,7 +655,9 @@ impl Layout {
                 .center()
                 .child(icon(symbol, 17.).color(Color::WHITE)),
         };
-        let ink = if open && self.style != Style::Liquid {
+        let ink = if open && self.style == Style::Liquid {
+            self.on_accent()
+        } else if open {
             self.accent
         } else {
             self.primary
@@ -600,6 +665,7 @@ impl Layout {
         let weight = match (self.style, open) {
             (Style::Miuix, false) => 420.,
             (Style::Miuix, true) => 540.,
+            (Style::Liquid, _) => 510.,
             (_, false) => 510.,
             (_, true) => 650.,
         };
@@ -645,9 +711,9 @@ impl Layout {
         match self.style {
             Style::Material => line.gap(3.),
             Style::Liquid => line
-                .padding(3.)
+                .padding(2.)
                 .gap(2.)
-                .radius(20.)
+                .radius(16.)
                 .fill(self.primary.alpha(0.08)),
             Style::Miuix => line
                 .padding(3.)
@@ -694,10 +760,11 @@ impl Layout {
                 .press_scale_snap_reduced_motion(true)
                 .child(label(if chosen { 660. } else { 540. }, ink));
         }
-        let radius = if self.style == Style::Liquid {
-            17.
+        // As high as in iOS.
+        let (height, radius) = if self.style == Style::Liquid {
+            (28., 14.)
         } else {
-            10.
+            (34., 10.)
         };
         let mark = chosen.then(|| {
             let mark = el()
@@ -722,7 +789,7 @@ impl Layout {
             (_, true) => self.primary,
             _ => self.primary.alpha(0.70),
         };
-        base.h(34.)
+        base.h(height)
             .px(14.)
             .radius(radius)
             .hover_fill(self.primary.alpha(if chosen { 0. } else { 0.06 }))

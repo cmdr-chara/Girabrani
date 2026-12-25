@@ -689,8 +689,6 @@ pub(super) fn preview(state: &mut State, route: &str) {
         }
         "about" => Route::About,
         "library-data" => Route::Library,
-        "lastfm" => Route::LastFm,
-        "cast" => Route::Cast,
         "smart" | "smart-search" | "smart-rules" => Route::Editor(Some(1)),
         "select-tracks" => {
             state.pages.select_tracks(&[1, 6, 4, 2]);

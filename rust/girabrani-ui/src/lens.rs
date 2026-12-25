@@ -24,6 +24,7 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
 }
 
 /// `dense` glass hides more of the page. Use it when large text shares the surface.
+/// Its edge, shadow and tone are those of iOS.
 pub(super) fn surface(
     element: rune::El,
     dark: bool,
@@ -468,6 +469,11 @@ impl Renderer {
         } else {
             2.5
         };
+        // `shifting` leaves the radius to the element and keeps the edge of macOS.
+        let ios = site.mark == SURFACE && site.data[1] >= 0.;
+        if ios && material == Material::Light {
+            measures.shadow = optics::IOS_SHADOW;
+        }
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
         let data: Uniform = [
@@ -497,7 +503,12 @@ impl Renderer {
                 site.data[0],
                 site.opacity,
             ],
-            [site.origin[0], site.origin[1], site.data[2], 0.],
+            [
+                site.origin[0],
+                site.origin[1],
+                site.data[2],
+                f32::from(u8::from(ios)),
+            ],
             [measures.push, measures.reach, room, pill],
             [measures.share, 0., measures.shade, measures.sharp],
             [softness, shadow, measures.outline, measures.deepen],

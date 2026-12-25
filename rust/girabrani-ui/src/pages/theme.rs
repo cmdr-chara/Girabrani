@@ -192,6 +192,8 @@ mod tests {
             });
             rt.frame(0.016);
             tap(&mut rt, "pane-appearance");
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "app-theme"));
+            rt.frame(0.016);
             tap(&mut rt, "app-theme");
             assert_eq!(rt.state.pages.current(), Some(Route::Theme));
             tap(&mut rt, "theme-3");
