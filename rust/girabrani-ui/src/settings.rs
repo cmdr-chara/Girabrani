@@ -374,6 +374,7 @@ pub(super) struct Loaded {
     dictionary: crate::readings::Dictionary,
     designs: crate::pages::design::Designs,
     fonts: crate::pages::fonts::Fonts,
+    listener: crate::pages::listener::Listener,
     data: Snapshot,
     baseline: mpsc::Sender<session::Save>,
     writer: Writer,
@@ -389,6 +390,7 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
     let designs = crate::pages::design::Designs::load(artwork.directory(), &data);
     let fonts = crate::pages::fonts::Fonts::load(artwork.directory(), &data);
+    let listener = crate::pages::listener::Listener::load(artwork.directory(), &data);
     let failed = !prefs.is_persistent();
     let (baseline, initial) = mpsc::channel::<session::Save>();
     let (wake, rx) = mpsc::channel();
@@ -422,6 +424,7 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         dictionary,
         designs,
         fonts,
+        listener,
         data,
         lyrics,
         baseline,
@@ -446,6 +449,7 @@ impl Loaded {
             s.pages.designs.center(id);
         }
         s.pages.fonts = self.fonts;
+        s.pages.listener = self.listener;
         s.pages.fonts.apply();
         #[cfg(target_os = "android")]
         s.publish_artwork();

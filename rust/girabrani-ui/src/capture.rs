@@ -668,7 +668,9 @@ pub(super) fn preview(state: &mut State, route: &str) {
             return;
         }
         "ratings" => Route::Ratings,
-        "stats" => Route::Stats,
+        "stats" | "stats-empty" => Route::Stats,
+        "listener" => Route::Listener,
+        "card" => Route::Card,
         "duplicates" => Route::Duplicates,
         "artwork" => Route::Artwork(Some(1)),
         "online" => Route::Online(Some(1)),
@@ -779,6 +781,9 @@ pub(super) fn preview(state: &mut State, route: &str) {
     if page == Route::ReviewTags {
         state.prepare_page(Route::Tags(None));
         state.pages.preview_tags();
+    }
+    if matches!(route, "stats" | "listener" | "card") {
+        super::pages::listener::preview(state);
     }
     state.prepare_page(page);
     if matches!(route, "styled-list" | "logo-list") {
