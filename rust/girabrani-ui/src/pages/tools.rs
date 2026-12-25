@@ -583,7 +583,7 @@ pub(crate) fn samples(s: &State) -> Option<&[f32; 64]> {
     }
 }
 
-fn measurements(s: &State, l: Layout, t: &Strings) -> El {
+fn measurements(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let timestamp = |ms| format!("{}.{:03}", player::time(ms / 1000), ms % 1000);
     let db = |value: f32| {
         if value == 0. {
@@ -599,13 +599,7 @@ fn measurements(s: &State, l: Layout, t: &Strings) -> El {
         } else {
             l.primary
         };
-        let mut item = col()
-            .w_full()
-            .px(16.)
-            .py(10.)
-            .gap(3.)
-            .child(l.preference_label(name, 13., 500., l.secondary))
-            .child(l.preference_label(&value, 16., 580., color));
+        let mut item = fact(name, &value, color, l);
         if let Some((key, ms)) = target {
             let index = s.selected;
             item = item
@@ -650,8 +644,7 @@ fn measurements(s: &State, l: Layout, t: &Strings) -> El {
             } else {
                 t.loading
             };
-            rows.push(note(message, l));
-            return l.preference_group(rows, 16.);
+            return facts(rows, l, width).child(note(message, l));
         }
     };
     metric(
@@ -692,7 +685,7 @@ fn measurements(s: &State, l: Layout, t: &Strings) -> El {
             Some(("seek-outro", span.0)),
         );
     }
-    l.preference_group(rows, 16.)
+    facts(rows, l, width)
 }
 
 fn analysis_graph(s: &State, l: Layout, t: &Strings, elapsed: u32) -> El {
@@ -728,31 +721,26 @@ fn waveform(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .preview
         .unwrap_or_else(|| s.player.elapsed())
         .min(duration_ms(i));
-    let side = (width - 64.).clamp(64., 88.);
-    col()
-        .w_full()
-        .gap(12.)
-        .child(
-            el().size(side, side)
-                .radius(20.)
-                .pixels(art::large(s.cover_id(i)))
-                .self_center(),
-        )
-        .child(section(&s.catalog.tracks()[i].title, l))
-        .child(analysis_graph(s, l, t, elapsed))
-        .child(note(
-            &format!(
-                "{} · {} / {}",
-                t.waveform,
-                player::time(elapsed / 1000),
-                player::time(duration_ms(i) / 1000)
-            ),
-            l,
-        ))
-        .child(
-            crate::controls::buttons(s, l, t, crate::controls::Transport::Expanded).self_center(),
-        )
-        .child(measurements(s, l, t))
+    about_song(s, i, l, width, None, |width| {
+        col()
+            .w_full()
+            .gap(12.)
+            .child(analysis_graph(s, l, t, elapsed))
+            .child(note(
+                &format!(
+                    "{} · {} / {}",
+                    t.waveform,
+                    player::time(elapsed / 1000),
+                    player::time(duration_ms(i) / 1000)
+                ),
+                l,
+            ))
+            .child(
+                crate::controls::buttons(s, l, t, crate::controls::Transport::Expanded)
+                    .self_center(),
+            )
+            .child(measurements(s, l, t, width))
+    })
 }
 
 fn backup(s: &State, l: Layout, t: &Strings) -> El {
@@ -964,34 +952,23 @@ fn profile_controls(s: &State, i: usize, revision: &'static str, l: Layout, t: &
     }
 }
 
-fn file_details(s: &State, i: usize, l: Layout, t: &Strings, summary: bool) -> El {
+fn file_details(s: &State, i: usize, l: Layout, t: &Strings, summary: bool, width: f32) -> El {
     let mut rows = Vec::new();
     let mut field = |name: &str, value: &str, route: Option<Route>| {
         if value.is_empty() {
             return;
         }
-        let text = col()
-            .min_w(0.)
-            .grow(1.)
-            .gap(3.)
-            .child(l.preference_label(name, 13., 500., l.secondary))
-            .child(l.preference_label(value, 17., 560., l.primary));
-        let mut item = row()
-            .w_full()
-            .center_y()
-            .px(16.)
-            .py(10.)
-            .gap(10.)
-            .child(text);
+        let ink = if route.is_some() { l.accent } else { l.primary };
+        let mut item = fact(name, value, ink, l);
         if let Some(route) = route {
             item = item
                 .key(format!("file-{route:?}"))
                 .role("button")
                 .focusable(true)
                 .label(format!("{name}, {value}"))
+                .hover_fill(l.primary.alpha(0.06))
                 .press_fill(l.accent.alpha(0.12))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
-                .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary));
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx));
         }
         rows.push(item);
     };
@@ -1005,7 +982,7 @@ fn file_details(s: &State, i: usize, l: Layout, t: &Strings, summary: bool) -> E
     );
     field(t.album, library::track_album(i), Some(Route::Release(i)));
     if summary {
-        return l.preference_group(rows, 16.);
+        return facts(rows, l, width);
     }
     let local = girabrani_library::local_track(i);
     if let Some(track) = local {
@@ -1041,7 +1018,7 @@ fn file_details(s: &State, i: usize, l: Layout, t: &Strings, summary: bool) -> E
         field(t.channel_mode, &t.channel_info(track), None);
     }
     field(t.duration, &player::time(duration_ms(i) / 1000), None);
-    l.preference_group(rows, 16.)
+    facts(rows, l, width)
 }
 
 pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -> El {
@@ -1096,29 +1073,17 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
         Info(i) => {
             let duration = player::time(duration_ms(i) / 1000);
             let details = format!("{} · {duration}", t.track_quality(i));
-            let header = col()
-                .w_full()
-                .gap(5.)
-                .py(8.)
-                .child(crate::artwork(s, i, l).size(112., 112.).self_center())
-                .child(
-                    l.preference_label(&s.catalog.tracks()[i].title, 22., 680., l.primary)
-                        .w_full()
-                        .align(rune::Align::Center)
-                        .pt(8.),
-                )
-                .child(
-                    l.preference_label(&details, 14., 450., l.secondary)
-                        .w_full()
-                        .align(rune::Align::Center),
-                );
-            body.child(header)
-                .child(file_details(s, i, l, t, true))
-                .child(routes(l, t, &[AudioFile(i), Processing, Output]))
+            about_song(s, i, l, width, None, |width| {
+                body.child(note(&details, l))
+                    .child(file_details(s, i, l, t, true, width))
+                    .child(routes(l, t, &[AudioFile(i), Processing, Output]))
+            })
         }
-        AudioFile(i) => body
-            .child(file_details(s, i, l, t, false))
-            .child(Tags(Some(i)).link("edit-file-tags", l, t)),
+        AudioFile(i) => about_song(s, i, l, width, None, |width| {
+            let edit = link(Tags(Some(i)), l, t).key("edit-file-tags");
+            body.child(file_details(s, i, l, t, false, width))
+                .child(commands(vec![edit], l))
+        }),
         Processing => {
             let body = body.child(section("PCM 2.0", l));
             let body = body.child(l.preference_group(

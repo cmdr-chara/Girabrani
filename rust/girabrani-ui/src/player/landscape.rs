@@ -347,17 +347,7 @@ impl Stage {
             .gap(12.)
             .child(clock(layout, &format!("{from} · {to}")));
         if !s.settings.hide_format {
-            let quality = t.track_quality(s.selected);
-            times = times.child(
-                clock(layout, quality)
-                    .key("audio-format")
-                    .role("button")
-                    .label(format!("{} · {quality}", t.audio_format))
-                    .focusable(true)
-                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                        s.show(crate::pages::Route::Format(s.selected), tx);
-                    }),
-            );
+            times = times.child(quality_badge(s, layout, t, |value| clock(layout, value)));
         }
         let mut column = col().w(width).child(heading).child(times.mt(12.));
         if s.player.rating_open {
