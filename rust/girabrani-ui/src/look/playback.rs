@@ -240,7 +240,7 @@ impl Layout {
         match self.style {
             Style::Liquid if self.glass => {
                 let dark = self.primary.luminance() > 0.4;
-                crate::lens::surface(rail, dark, 27., false, 1.)
+                crate::lens::surface(rail, dark, 27., [false, self.phone], 1.)
             }
             Style::Liquid => {
                 let rail = rail.radius(27.).fill(self.primary.alpha(0.07));

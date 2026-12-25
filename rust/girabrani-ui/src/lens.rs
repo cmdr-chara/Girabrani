@@ -24,11 +24,12 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
 }
 
 /// `dense` glass hides more of the page. Use it when large text shares the surface.
+/// `phone` glass has the edge, shadow and tone of iOS instead of macOS.
 pub(super) fn surface(
     element: rune::El,
     dark: bool,
     radius: f32,
-    dense: bool,
+    [dense, phone]: [bool; 2],
     blur_scale: f32,
 ) -> rune::El {
     let solid = if dark { 0x26262c } else { 0xffffff };
@@ -38,7 +39,7 @@ pub(super) fn surface(
         .effect_data([
             if dark { -1. } else { 1. },
             radius,
-            f32::from(u8::from(dense)),
+            f32::from(u8::from(dense) + 2 * u8::from(phone)),
             blur_scale,
         ])
         .effect_fallback(rune::Color::srgb(solid).alpha(0.94))
@@ -468,6 +469,15 @@ impl Renderer {
         } else {
             2.5
         };
+        let phone = site.mark == SURFACE && site.data[2] >= 2.;
+        if phone && material == Material::Light {
+            measures.shadow = optics::PHONE_SHADOW;
+        }
+        let dense = if phone {
+            site.data[2] - 2.
+        } else {
+            site.data[2]
+        };
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
         let data: Uniform = [
@@ -497,7 +507,12 @@ impl Renderer {
                 site.data[0],
                 site.opacity,
             ],
-            [site.origin[0], site.origin[1], site.data[2], 0.],
+            [
+                site.origin[0],
+                site.origin[1],
+                dense,
+                f32::from(u8::from(phone)),
+            ],
             [measures.push, measures.reach, room, pill],
             [measures.share, 0., measures.shade, measures.sharp],
             [softness, shadow, measures.outline, measures.deepen],

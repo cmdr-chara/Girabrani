@@ -10,7 +10,7 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, unused
+    extra: vec4f,    // target origin, density, whether the glass is that of iOS
     lens: vec4f,     // push and reach in points, how wide the corners turn, how much of a pill
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
@@ -175,12 +175,18 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // An edge that crosses pixels at a slant fades over more of them.
     let slant = max(abs(facing.x) + abs(facing.y), 1.0);
     let cover = clamp(0.5 - distance / slant, 0.0, 1.0);
-    let edge = turned(facing.y);
+    let phone = u.extra.w > 0.5;
+    var edge = turned(facing.y);
+    if (phone) {
+        // iOS lights the whole rim as brightly as the top.
+        edge.y = t[8].z;
+    }
 
     // A dark line one pixel outside the glass: soft on the sides, a sharp copy of the page on top.
     var under = vec3f(0.0);
     var under_alpha = shade;
-    if (cover < 1.0) {
+    // iOS draws none.
+    if (cover < 1.0 && !phone) {
         let line = clamp(0.5 - (distance - 1.0) / slant, 0.0, 1.0);
         let sharp = sharp_at(pos.xy) * (1.0 - shade);
         let soft = around(pos.xy, u.edge.z * scale) * (1.0 - shade);
@@ -246,6 +252,9 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         glass += 0.2 * min(1.5 - points, 1.0) * (beyond - luma(beyond));
     }
     glass = clamp(glass, vec3f(0.0), vec3f(1.0));
+    if (phone && tone > 0.0) {
+        glass = mix(glass, vec3f(1.0), 0.24);
+    }
 
     // Dense glass sits behind large text, so the page moves its brightness less.
     let level = luma(glass);
