@@ -515,8 +515,9 @@ pub(super) fn panel(
     if lines.is_empty() && !track.failed && !track.loading {
         let title = strings.open_lyrics;
         let online = online::offer(s, layout, strings, width);
-        return col()
-            .size(width, height)
+        let body = col()
+            .w_full()
+            .min_h(height)
             .center()
             .gap(12.)
             .child(
@@ -553,6 +554,13 @@ pub(super) fn panel(
                     .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title)),
             )
             .children(online);
+        // A short window scrolls to what the search sends.
+        return col()
+            .size(width, height)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(body);
     }
     let position = position.saturating_add_signed(-s.settings.offset_ms);
     let current = girabrani_lyrics::active(lines, position);
