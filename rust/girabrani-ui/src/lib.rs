@@ -195,8 +195,6 @@ struct Layout {
     metal: bool,
     /// Lower rows, for lists read with a pointer.
     dense: bool,
-    /// Glass has the edge of iOS here, and the edge of macOS in a wide window.
-    phone: bool,
     dark: bool,
     /// Physical pixels per layout point, independent of the text size setting.
     pixel_scale: f32,
@@ -396,7 +394,6 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             && navigation::translucent(cx, &s.settings),
         pressed_knob: s.pressed_knob,
         dense: false,
-        phone: !desktop::wide(s, cx),
         pressed_key: s.pressed_key,
         metal: s.settings.metal && s.style.offers_finish(),
         dark,
@@ -1825,14 +1822,13 @@ mod tests {
                 .map(|slot| (slot.data[2], slot.data[3]))
         };
         rt.frame(0.016);
-        // Phone glass adds 2 to the density mark.
-        assert_eq!(surface(&rt), Some((2., 1.)));
+        assert_eq!(surface(&rt), Some((0., 1.)));
         rt.update(|s, _| s.settings.glass = Some(0));
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((2., 0.4)));
+        assert_eq!(surface(&rt), Some((0., 0.4)));
         rt.set_viewport((320., 800.), 1.);
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((3., 1.)));
+        assert_eq!(surface(&rt), Some((1., 1.)));
         rt.update(|s, _| s.settings.glass = Some(100));
         rt.frame(0.016);
         assert_eq!(surface(&rt), None);

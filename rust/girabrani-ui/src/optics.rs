@@ -204,7 +204,7 @@ const DEEPEN: [f32; 12] = [
 ];
 
 /// Softness and amount of the shadow below light glass, from iOS 26.3 screenshots.
-pub(super) const PHONE_SHADOW: [f32; 2] = [15., 0.18];
+pub(super) const IOS_SHADOW: [f32; 2] = [15., 0.18];
 
 impl Material {
     pub const ALL: [Self; 3] = [Self::Clear, Self::Light, Self::Dark];
