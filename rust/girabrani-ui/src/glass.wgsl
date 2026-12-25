@@ -175,9 +175,9 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // An edge that crosses pixels at a slant fades over more of them.
     let slant = max(abs(facing.x) + abs(facing.y), 1.0);
     let cover = clamp(0.5 - distance / slant, 0.0, 1.0);
-    let phone = u.extra.w > 0.5;
+    let ios = u.extra.w > 0.5;
     var edge = turned(facing.y);
-    if (phone) {
+    if (ios) {
         // iOS lights the whole rim as brightly as the top.
         edge.y = t[8].z;
     }
@@ -186,7 +186,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     var under = vec3f(0.0);
     var under_alpha = shade;
     // iOS draws none.
-    if (cover < 1.0 && !phone) {
+    if (cover < 1.0 && !ios) {
         let line = clamp(0.5 - (distance - 1.0) / slant, 0.0, 1.0);
         let sharp = sharp_at(pos.xy) * (1.0 - shade);
         let soft = around(pos.xy, u.edge.z * scale) * (1.0 - shade);
@@ -252,7 +252,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         glass += 0.2 * min(1.5 - points, 1.0) * (beyond - luma(beyond));
     }
     glass = clamp(glass, vec3f(0.0), vec3f(1.0));
-    if (phone && tone > 0.0) {
+    if (ios && tone > 0.0) {
         glass = mix(glass, vec3f(1.0), 0.24);
     }
 

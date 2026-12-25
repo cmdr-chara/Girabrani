@@ -697,7 +697,6 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             glass: false,
             pressed_knob: None,
             dense: false,
-            phone: true,
             pressed_key: None,
             tonal: false,
             metal: false,
