@@ -1322,6 +1322,10 @@ pub fn start() {
                 album_scene(state, Style::Liquid);
             }
             if state.library_ready {
+                // The restored song could not read its lyrics before the window existed.
+                state.load_embedded_lyrics();
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                state.load_sidecar();
                 boot::opened(state, tx);
                 return;
             }
