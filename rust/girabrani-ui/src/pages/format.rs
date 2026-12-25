@@ -131,6 +131,17 @@ pub(super) fn page(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> E
         (t.copy, &COPY)
     };
     about_song(s, i, l, width, badge, |width| {
+        let copy = command(
+            row()
+                .key("copy-format")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.copy(text.clone());
+                    s.pages.format.copied = true;
+                }),
+            symbol,
+            copy,
+            l,
+        );
         let details = fields
             .iter()
             .map(|(name, value)| fact(name, value, l.primary, l))
@@ -139,19 +150,14 @@ pub(super) fn page(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> E
             .w_full()
             .gap(16.)
             .child(facts(details, l, width))
-            .child(
-                routes(l, t, &[Route::Visual, Route::AudioFile(i)]).child(command(
-                    row()
-                        .key("copy-format")
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            tx.copy(text.clone());
-                            s.pages.format.copied = true;
-                        }),
-                    symbol,
+            .child(commands(
+                vec![
+                    link(Route::Visual, l, t),
+                    link(Route::AudioFile(i), l, t),
                     copy,
-                    l,
-                )),
-            )
+                ],
+                l,
+            ))
     })
 }
 

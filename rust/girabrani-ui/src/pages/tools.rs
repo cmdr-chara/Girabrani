@@ -1082,7 +1082,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
         AudioFile(i) => about_song(s, i, l, width, None, |width| {
             let edit = link(Tags(Some(i)), l, t).key("edit-file-tags");
             body.child(file_details(s, i, l, t, false, width))
-                .child(edit)
+                .child(commands(vec![edit], l))
         }),
         Processing => {
             let body = body.child(section("PCM 2.0", l));

@@ -668,12 +668,35 @@ impl Layout {
     }
 
     pub fn queue_commands(self, save: El, shuffle: El, restore: Option<El>, width: f32) -> El {
-        let commands = [save, shuffle].into_iter().chain(restore);
-        if width >= 520. * self.scale {
-            row().w_full().center().gap(8.).children(commands)
-        } else {
-            col().w_full().gap(8.).children(commands)
-        }
+        let save = match self.style {
+            Style::Liquid => {
+                let commands = [save, shuffle].into_iter().chain(restore);
+                return if width >= 520. * self.scale {
+                    row().w_full().center().gap(8.).children(commands)
+                } else {
+                    col().w_full().gap(8.).children(commands)
+                };
+            }
+            Style::Material => save.radius(28.).fill(self.container()),
+            Style::Miuix => save.radius(16.).fill(self.surface()),
+        };
+        let mut commands = col().w_full().gap(8.);
+        let Some(restore) = restore else {
+            if width < 520. * self.scale {
+                return commands.child(save).child(shuffle);
+            }
+            return row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(el().min_w(0.).grow(1.).child(save))
+                .child(el().w(200. * self.scale).child(shuffle));
+        };
+        commands = commands.child(save);
+        commands.child(super::search::columns(
+            vec![shuffle, restore],
+            width >= 375. * self.scale,
+        ))
     }
 
     pub fn panel_info(self, art: El, title: El, artist: El, favorite: El, lift: f32) -> El {
