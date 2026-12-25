@@ -298,6 +298,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
                     |s: &mut State| {
                         s.recently_played.clear();
                         s.play_counts.fill(0);
+                        s.listening.clear();
                         s.pages.clear_history = false;
                         s.save_settings();
                     },
