@@ -118,6 +118,10 @@ pub(crate) fn desktop_tool(
             }
             true
         });
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    {
+        panel = crate::dropped::target(panel);
+    }
     let opener = match route {
         Route::Eq => Some("player-eq"),
         Route::Track(_) => Some("player-actions"),

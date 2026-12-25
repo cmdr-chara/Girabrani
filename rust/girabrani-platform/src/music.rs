@@ -15,6 +15,38 @@ fn supported(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|s| ext.eq_ignore_ascii_case(s)))
 }
 
+fn playlist(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("m3u"))
+}
+
+/// Whether [`expand`] can find music in `path`.
+pub fn openable(path: &Path) -> bool {
+    supported(path) || playlist(path) || path.is_dir()
+}
+
+/// The tracks in any mix of files, folders and playlists, and how many entries were left out.
+pub fn expand(sources: &[PathBuf]) -> io::Result<(Vec<PathBuf>, usize)> {
+    let mut paths = Vec::new();
+    let mut skipped = 0;
+    for source in sources {
+        if source.is_dir() {
+            paths.extend(folder_tracks(source)?);
+        } else if playlist(source) {
+            let (tracks, missing) = read_playlist(source)?;
+            paths.extend(tracks);
+            skipped += missing;
+        } else if supported(source) {
+            paths.push(source.clone());
+        } else {
+            skipped += 1;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
+    Ok((paths, skipped))
+}
+
 pub fn folder_tracks(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut pending = vec![folder.to_owned()];
@@ -114,10 +146,7 @@ pub fn export_playlist(file: &Path, ids: &[usize]) -> io::Result<()> {
     use std::io::ErrorKind::InvalidInput;
     let file = std::path::absolute(file)?;
     let folder = file.parent().ok_or(InvalidInput)?.canonicalize()?;
-    if !file
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("m3u"))
-    {
+    if !playlist(&file) {
         return Err(InvalidInput.into());
     }
     let mut text = String::from("#EXTM3U\n");
@@ -264,4 +293,32 @@ pub fn open_window(files: &[PathBuf]) -> Result<(), OpenError> {
     }
     child.wait()?;
     Err(OpenError::Failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn expand_mixes_files_folders_and_playlists_without_repeats() {
+        let root = std::env::temp_dir().join(format!("girabrani-expand-{}", std::process::id()));
+        let album = root.join("Album");
+        fs::create_dir_all(album.join("Disc 2")).unwrap();
+        let [first, second, single, cover, list] = [
+            album.join("1.flac"),
+            album.join("Disc 2/2.MP3"),
+            root.join("Single.opus"),
+            root.join("Cover.jpg"),
+            root.join("List.M3U8"),
+        ];
+        for file in [&first, &second, &single, &cover] {
+            fs::write(file, "").unwrap();
+        }
+        fs::write(&list, "Album/1.flac\nMissing.flac\n").unwrap();
+        assert!(openable(&album) && openable(&list) && openable(&single) && !openable(&cover));
+        let result = expand(&[single.clone(), album, list, cover]).unwrap();
+        assert_eq!(result, (vec![single, first, second], 2));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
