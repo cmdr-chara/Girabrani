@@ -337,8 +337,6 @@ impl Route {
     pub(crate) fn desktop_tool(self) -> bool {
         match self {
             Self::Design | Self::Motion => false,
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
-            Self::OpenMusic => false,
             #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
             Self::ImportMusic => false,
             _ => !self.desktop_collection(),
@@ -622,6 +620,25 @@ fn about_song(
             .grow(1.)
             .child(body(width - side - 24.)),
     )
+}
+
+/// A place music can come from, as one of a row of tiles.
+fn source(key: &str, name: &str, short: &str, symbol: &'static rune::Icon, l: Layout) -> El {
+    let main = key == "pick-folder";
+    let tile = l.tool_tile(col().key(key), symbol, short, main).label(name);
+    if main || l.style == crate::Style::Liquid {
+        tile
+    } else {
+        tile.fill(l.surface())
+    }
+}
+
+/// The blank record that stands for music still to come.
+fn blank_record(side: f32, l: Layout) -> El {
+    player::blank_record(side)
+        .center()
+        .child(l.blank_label(side * 0.346, None).radius(side * 0.173))
+        .inert()
 }
 
 fn field(
@@ -1054,7 +1071,7 @@ pub(super) fn page(
     use Route::*;
     let [top, right, bottom, left] = crate::safe_area(cx);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if r == OpenMusic && s.pages.music.is_pristine() {
+    if r == OpenMusic && s.catalog.tracks().is_empty() && s.pages.music.is_pristine() {
         let back = l
             .back_button(t)
             .key("page-back")

@@ -1,6 +1,6 @@
 //! Desktop collections and tools opened over the active page.
 use super::{
-    Layout, Route, State, Strings, art, collections, design, library, more, motion, player,
+    Layout, Route, State, Strings, art, collections, design, library, more, motion, music, player,
     playlists, tools,
 };
 use crate::held::{Holds, Target};
@@ -20,6 +20,7 @@ pub(crate) fn desktop_tool(
     let limit = match route {
         Route::Track(_) => 1040.,
         Route::Eq => 1120.,
+        Route::OpenMusic => 920.,
         _ if track.is_some() => 920.,
         _ => 640.,
     };
@@ -63,11 +64,14 @@ pub(crate) fn desktop_tool(
                 .grow(1.)
                 .min_w(0.),
         );
+    let footer = (route == Route::OpenMusic && !s.pages.music.files.is_empty())
+        .then(|| music::footer(s, l, t, width));
+    let reserved = if footer.is_some() { 84. * l.scale } else { 0. };
     let body = col()
         .key("page-body")
         .w_full()
         .min_h(0.)
-        .max_h((height - 72.).max(100.))
+        .max_h((height - 72. - reserved).max(100.))
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -97,6 +101,7 @@ pub(crate) fn desktop_tool(
     let mut panel = panel
         .child(header)
         .child(body)
+        .children(footer)
         .modal_tx(true, State::leave)
         .on_back_gesture(|s: &mut State, event, tx| {
             if event == rune::BackGestureEvent::Committed {

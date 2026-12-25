@@ -36,6 +36,8 @@ pub(super) fn tool(s: &State, cx: &Cx<State>) -> Option<Route> {
         .current()
         .filter(|route| route.desktop_tool() && wide(s, cx))
         .filter(|_| !in_settings(s, cx))
+        // An empty library gets the turntable, on a page of its own.
+        .filter(|route| *route != Route::OpenMusic || !s.catalog.tracks().is_empty())
 }
 
 /// The page on top belongs to the Settings column, so it covers nothing else.

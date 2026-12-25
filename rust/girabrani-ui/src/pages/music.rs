@@ -157,7 +157,6 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
     let p = &s.pages.music;
     let unit = (width / 492.).clamp(0.73, 1.1) * l.scale;
     let tiled = width >= 390. * unit;
-    let compact = width < 300. * l.scale;
     let [files, folder, ..] = t.music_picker;
     let show_picker = |s: &mut State, tx: &mut Tx| {
         s.turntable = Default::default();
@@ -173,24 +172,23 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
         }
     };
     let choose = |key: &str, name: &'static str, short, symbol| {
+        if !setup {
+            return source(key, name, short, symbol, l).disabled(p.busy);
+        }
         let main = key == "pick-folder";
-        let link = if !setup {
-            l.library_link(symbol, if compact { short } else { name }, None)
-        } else {
-            l.desktop_source(
-                if main { name } else { short },
-                main.then_some(t.music_picker[3]),
-                symbol,
-                unit,
-                tiled,
-            )
-        };
-        link.key(key)
-            .role("button")
-            .label(name)
-            .focusable(true)
-            .press_on_return()
-            .disabled(p.busy)
+        l.desktop_source(
+            if main { name } else { short },
+            main.then_some(t.music_picker[3]),
+            symbol,
+            unit,
+            tiled,
+        )
+        .key(key)
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .press_on_return()
+        .disabled(p.busy)
     };
     let playlist = t.open_playlist;
     let [music, folder, playlist] = [
@@ -247,7 +245,12 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
         }),
     ];
     if !setup {
-        return l.library_links(vec![music, folder, playlist]);
+        return row()
+            .w_full()
+            .gap(10.)
+            .child(folder)
+            .child(music)
+            .child(playlist);
     }
     let files = if tiled { row() } else { col() };
     col()
@@ -257,7 +260,38 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
         .child(files.w_full().gap(18. * unit).child(music).child(playlist))
 }
 
+/// The places to look in, then what they hold. A wide panel keeps the record beside them.
 pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    if width < 600. * l.scale {
+        return files(s, l, t, width, true);
+    }
+    let side = (width * 0.3).clamp(220., 280.);
+    row()
+        .w_full()
+        .gap(32.)
+        .pt(8.)
+        .child(
+            col()
+                .w(side)
+                .gap(18.)
+                .child(blank_record(side, l))
+                .children(s.pages.music.folder.as_ref().map(|folder| {
+                    l.home_label(folder, 22., 700., l.primary)
+                        .w_full()
+                        .align(rune::Align::Center)
+                        .max_lines(2)
+                })),
+        )
+        .child(
+            col()
+                .w(0.)
+                .min_w(0.)
+                .grow(1.)
+                .child(files(s, l, t, width - side - 32., false)),
+        )
+}
+
+fn files(s: &State, l: Layout, t: &Strings, width: f32, record: bool) -> El {
     let p = &s.pages.music;
     let compact = width < 300. * l.scale;
     let [_, _, _, hint, empty] = t.music_picker;
@@ -278,7 +312,15 @@ pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         } else {
             hint
         };
-        return body.child(note(message, l));
+        let message = note(message, l);
+        if !record {
+            let place = (!p.busy && p.error.is_none()).then(|| note(t.music_source_hint, l));
+            return body.child(col().w_full().mt(12.).children(place).child(message));
+        }
+        let side = (width * 0.62).min(260.);
+        return body
+            .child(blank_record(side, l).self_center().mt(44.))
+            .child(message.align(rune::Align::Center).mt(24.));
     }
     if p.files.len() > 8 {
         let input = rune::text_input(&p.query, l.search_font())
@@ -295,7 +337,7 @@ pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         body = body.child(l.input_field(input, false).w_full().mt(12.));
     }
     let ids = p.matches();
-    if let Some(folder) = &p.folder {
+    if let Some(folder) = p.folder.as_ref().filter(|_| record) {
         body = body.child(
             l.preference_label(folder, 14., 450., l.secondary)
                 .w_full()
