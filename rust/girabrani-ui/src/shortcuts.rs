@@ -13,10 +13,10 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = event.mods == Mods::default();
     let command = event.mods.cmd && !event.mods.shift && !event.mods.alt;
     match &event.key {
-        // A click also leaves focus on the button, which would take the next Space.
-        // Only focus moved from the keyboard keeps it.
+        // A control reached from the keyboard keeps Space, focus left by a click does not.
         Key::Text(text) if text == " " && plain => {
-            if tx.text_focused() || tx.focus_visible() || s.catalog.tracks().is_empty() {
+            let on_control = tx.focused().is_some() && tx.focus_visible();
+            if tx.text_focused() || on_control || s.catalog.tracks().is_empty() {
                 return false;
             }
             if first {
@@ -27,6 +27,7 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             if tx.text_focused() || s.catalog.tracks().is_empty() {
                 return false;
             }
+            drop_pointer_focus(tx);
             if first {
                 s.press_skip(if event.key == Key::Left {
                     Step::Previous
@@ -39,6 +40,8 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             if first {
                 s.player.open = false;
                 Tab::Search.select(s, tx);
+                // Coming back from Settings only blurs.
+                tx.focus("search", false);
             }
         }
         _ if command && event.is_command(',') => {
@@ -68,7 +71,15 @@ pub(super) fn fallback(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => now.saturating_add(SEEK_MS),
         _ => return false,
     });
+    drop_pointer_focus(tx);
     true
+}
+
+// An arrow turns focus left by a click into keyboard focus, which would keep the next Space.
+fn drop_pointer_focus(tx: &mut Tx) {
+    if !tx.focus_visible() {
+        tx.blur();
+    }
 }
 
 #[cfg(test)]
@@ -76,29 +87,34 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use girabrani_platform::{Output, Status};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     fn runtime() -> rune::Runtime<State> {
         let mut rt = album_runtime(1360., 820., 1.);
         rt.state.output = Some(Output::new(Arc::new(|_, _, _| {})));
+        rt.on_key = Some(fallback);
         rt.update(|s, _| s.sync_playback(1, Status::Paused, 8_000));
         rt.frame(0.016);
         rt
     }
 
-    fn press(rt: &mut rune::Runtime<State>, key: Key, cmd: bool) -> bool {
-        let taken = Arc::new(Mutex::new(false));
-        let result = taken.clone();
-        rt.update(move |s, tx| {
-            let mods = Mods {
-                cmd,
-                ..Mods::default()
-            };
-            let event = KeyEvent { key, mods };
-            *result.lock().unwrap() = capture(s, &event, tx) || fallback(s, &event, tx);
-        });
+    fn press(rt: &mut rune::Runtime<State>, key: Key, cmd: bool) {
+        let mods = Mods {
+            cmd,
+            ..Mods::default()
+        };
+        let event = KeyEvent { key, mods };
+        let taken = Arc::new(AtomicBool::new(false));
+        let (result, heard) = (taken.clone(), event.clone());
+        // The test runtime has no capture hook of its own.
+        rt.update(move |s, tx| result.store(capture(s, &heard, tx), Ordering::Relaxed));
+        if !taken.load(Ordering::Relaxed) {
+            rt.key(event);
+        }
         rt.frame(0.016);
-        *taken.lock().unwrap()
     }
 
     #[test]
@@ -107,9 +123,10 @@ mod tests {
         tap(&mut rt, "next");
         let selected = rt.state.selected;
         assert_eq!(selected, 2);
-        assert!(press(&mut rt, Key::Text(" ".into()), false));
+        press(&mut rt, Key::Right, false);
+        press(&mut rt, Key::Text(" ".into()), false);
         assert!(rt.state.status.active());
-        assert!(press(&mut rt, Key::Text(" ".into()), false));
+        press(&mut rt, Key::Text(" ".into()), false);
         assert!(!rt.state.status.active());
         assert_eq!(rt.state.selected, selected);
     }
@@ -117,15 +134,30 @@ mod tests {
     #[test]
     fn typing_in_search_never_moves_playback() {
         let mut rt = runtime();
-        assert!(press(&mut rt, Key::Command('f'), true));
+        press(&mut rt, Key::Command('f'), true);
         rt.frame(0.5);
         assert!(rt.state.tab == Tab::Search);
-        assert!(!press(&mut rt, Key::Text(" ".into()), false));
-        assert!(!press(&mut rt, Key::Left, true));
-        assert!(!press(&mut rt, Key::Right, false));
+        press(&mut rt, Key::Text(" ".into()), false);
+        press(&mut rt, Key::Left, true);
+        press(&mut rt, Key::Right, false);
         assert_eq!(rt.state.selected, 1);
         assert_eq!(rt.state.player.elapsed(), 8_000);
         assert!(!rt.state.status.active());
+    }
+
+    #[test]
+    fn search_takes_focus_from_settings_opened_over_it() {
+        let mut rt = runtime();
+        for _ in 0..2 {
+            press(&mut rt, Key::Command('f'), true);
+            rt.frame(0.5);
+            assert!(!rt.state.settings.open);
+            press(&mut rt, Key::Text(" ".into()), false);
+            assert!(!rt.state.status.active());
+            press(&mut rt, Key::Command(','), true);
+            rt.frame(0.5);
+            assert!(rt.state.settings.open);
+        }
     }
 
     #[test]
@@ -137,12 +169,12 @@ mod tests {
             (Key::Left, 3_000),
             (Key::Left, 0),
         ] {
-            assert!(press(&mut rt, key, false));
+            press(&mut rt, key, false);
             assert_eq!(rt.state.player.elapsed(), position);
         }
-        assert!(press(&mut rt, Key::Right, true));
+        press(&mut rt, Key::Right, true);
         assert_eq!(rt.state.selected, 2);
-        assert!(press(&mut rt, Key::Left, true));
+        press(&mut rt, Key::Left, true);
         assert_eq!(rt.state.selected, 1);
     }
 
@@ -151,9 +183,8 @@ mod tests {
         let mut rt = runtime();
         rt.update(|_, tx| tx.focus("next", true));
         rt.frame(0.016);
-        assert!(!press(&mut rt, Key::Text(" ".into()), false));
-        assert_eq!(rt.state.selected, 1);
-        assert_eq!(rt.state.player.elapsed(), 8_000);
+        press(&mut rt, Key::Text(" ".into()), false);
+        assert_eq!(rt.state.selected, 2);
         assert!(!rt.state.status.active());
     }
 }

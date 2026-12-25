@@ -333,6 +333,8 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    cx.keyboard_focus_only();
     if s.settings.reduce_motion {
         cx.reduced_motion(true);
     }
