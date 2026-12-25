@@ -1351,11 +1351,19 @@ impl DockLayout {
             .role("button")
             .label(name)
             .focusable(true)
-            .press_scale(1.08)
+            .press_scale(self.button_press(size))
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.small = false)
             .child(icon(symbol, 26.).color(tint));
         self.surface(button, size / 2.)
+    }
+
+    fn button_press(self, size: f32) -> f32 {
+        if self.liquid_glass() && self.glass < 1. {
+            self.layout.glass_press(size)
+        } else {
+            1.08
+        }
     }
 
     fn search_button(self, strings: &Strings, selected: bool, highlighted: bool) -> El {
@@ -1377,7 +1385,7 @@ impl DockLayout {
             .a11y_selected(selected)
             .label(strings.search_short)
             .focusable(true)
-            .press_scale(1.08)
+            .press_scale(self.button_press(size))
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
             .child(

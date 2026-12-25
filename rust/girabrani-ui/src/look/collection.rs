@@ -323,7 +323,11 @@ impl Layout {
             .label(name)
             .size(48., 48.)
             .center()
-            .press_scale(0.9)
+            .press_scale(if self.glass {
+                self.glass_press(40.)
+            } else {
+                0.9
+            })
             .press_scale_snap_reduced_motion(true)
             .child(
                 self.cover_face(if self.glass { 40. } else { 36. })

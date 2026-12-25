@@ -320,7 +320,7 @@ impl Layout {
         let button = button.size(48., 48.).radius(24.).center();
         if self.glass {
             return button
-                .press_scale(0.9)
+                .press_scale(self.glass_press(40.))
                 .press_scale_snap_reduced_motion(true)
                 .child(self.cover_face(40.).child(mark));
         }
