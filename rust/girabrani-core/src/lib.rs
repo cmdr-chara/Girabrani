@@ -9,7 +9,7 @@ pub enum Repeat {
     One,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Step {
     Previous,
     Next,

@@ -119,6 +119,9 @@ pub use desktop::{DeviceInfo, Output, output_devices, output_info};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod music;
 
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+pub mod now_playing;
+
 mod artwork;
 mod dictionary;
 mod dsp;

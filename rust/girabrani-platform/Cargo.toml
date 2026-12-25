@@ -28,3 +28,14 @@ girabrani-audio.workspace = true
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))'.dependencies]
 cpal = "0.16.0"
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos", target_env = "ohos")))'.dependencies]
+tempfile = "3"
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))'.dependencies]
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_WinRT"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
