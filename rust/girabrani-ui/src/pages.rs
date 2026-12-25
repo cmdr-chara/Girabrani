@@ -210,9 +210,10 @@ impl State {
         self.pages.swapped = !self.pages.stack.is_empty();
         if self.pages.swapped {
             let parent = self.pages.stack.len() - 1;
-            tx.read_scroll_offset("page-body", move |s: &mut State, pos, _| {
+            tx.read_scroll_offset("page-body", move |s: &mut State, pos, tx| {
                 if let (Some(entry), Some(pos)) = (s.pages.stack.get_mut(parent), pos) {
                     entry.1 = pos.offset[1];
+                    tx.scroll_to_instant(desktop::BELOW, 0., entry.1);
                 }
             });
         }
@@ -1229,6 +1230,35 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use girabrani_platform::Status;
+
+    #[test]
+    fn a_panel_floats_over_the_page_it_was_opened_from() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(1440., 620., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.play_counts.fill(3);
+                s.show(Route::Stats, tx);
+            });
+            rt.frame(0.016);
+            rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 90.));
+            rt.frame(0.016);
+            rt.update(|s, tx| s.show(Route::Track(2), tx));
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            assert!(rt.find("desktop-tool").is_some());
+            assert_eq!(rt.scroll_offset_f64(desktop::BELOW).unwrap().1, 90.);
+            tap(&mut rt, "page-back");
+            rt.frame(0.016);
+            assert_eq!(rt.state.pages.current(), Some(Route::Stats));
+            assert_eq!(rt.scroll_offset_f64("page-body").unwrap().1, 90.);
+        }
+    }
 
     #[test]
     fn playlist_end_scrolls_clear_of_transport() {
