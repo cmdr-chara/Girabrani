@@ -1,6 +1,12 @@
 //! What the song on screen is made of: codec, resolution, bitrate and size.
 use super::*;
 
+pub(crate) const LOSSLESS: rune::Icon = rune::Icon {
+    name: "lossless-wave",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M2 12c2.5-9 4-9 6.5 0s4.5 9 7 0 4-9 6.5 0"/>"#,
+};
+
 #[derive(Default)]
 pub(super) struct Details {
     size: Option<(usize, u64)>,
@@ -100,72 +106,53 @@ fn fields(s: &State, i: usize, t: &Strings) -> Vec<(&'static str, String)> {
     fields
 }
 
-pub(super) fn page(s: &State, i: usize, l: Layout, t: &Strings) -> El {
-    let track = &s.catalog.tracks()[i];
-    let center = |value: &str, size, weight, tint| {
-        l.preference_label(value, size, weight, tint)
-            .w_full()
-            .align(rune::Align::Center)
-    };
-    let mut header = col()
-        .w_full()
-        .gap(5.)
-        .py(8.)
-        .child(crate::artwork(s, i, l).size(112., 112.).self_center())
-        .child(center(&track.title, 22., 680., l.primary).pt(8.))
-        .child(center(&s.track_credit(i), 14., 450., l.secondary));
-    if let Some(tier) = Quality::new(i, t).tier() {
-        header = header.child(
-            l.preference_label(tier, 13., 620., l.accent)
-                .key("format-tier")
-                .self_center()
-                .px(12.)
-                .py(5.)
-                .radius(14.)
-                .fill(l.accent.alpha(0.12)),
-        );
-    }
+/// The badge a lossless song wears, in the player and on its page.
+pub(crate) fn tier(i: usize, t: &Strings) -> Option<&'static str> {
+    Quality::new(i, t).tier()
+}
+
+pub(super) fn page(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> El {
+    let badge = tier(i, t).map(|tier| {
+        row()
+            .key("format-tier")
+            .center_y()
+            .gap(6.)
+            .child(rune::icon(&LOSSLESS, 18. * l.scale).color(l.accent))
+            .child(l.preference_label(tier, 14., 620., l.accent))
+    });
     let fields = fields(s, i, t);
-    let rows = fields
-        .iter()
-        .map(|(name, value)| {
-            row()
-                .w_full()
-                .center_y()
-                .px(16.)
-                .py(13.)
-                .gap(12.)
-                .child(
-                    l.preference_label(name, 15., 450., l.secondary)
-                        .grow(1.)
-                        .min_w(0.),
-                )
-                .child(l.preference_label(value, 16., 580., l.primary))
-        })
-        .collect();
-    let mut text = format!("{} · {}", track.title, s.track_credit(i));
+    let mut text = format!("{} · {}", s.catalog.tracks()[i].title, s.track_credit(i));
     for (name, value) in &fields {
         text.push_str(&format!("\n{name}: {value}"));
     }
     let (copy, symbol) = if s.pages.format.copied {
-        (t.copied, " ✓")
+        (t.copied, &crate::look::CHECK)
     } else {
-        (t.copy, "")
+        (t.copy, &COPY)
     };
-    col()
-        .w_full()
-        .gap(12.)
-        .child(header)
-        .child(l.preference_group(rows, 16.))
-        .child(
-            action("copy-format", &format!("{copy}{symbol}"), l).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    tx.copy(text.clone());
-                    s.pages.format.copied = true;
-                },
-            ),
-        )
-        .child(routes(l, t, &[Route::Visual, Route::AudioFile(i)]))
+    about_song(s, i, l, width, badge, |width| {
+        let details = fields
+            .iter()
+            .map(|(name, value)| fact(name, value, l.primary, l))
+            .collect();
+        col()
+            .w_full()
+            .gap(16.)
+            .child(facts(details, l, width))
+            .child(
+                routes(l, t, &[Route::Visual, Route::AudioFile(i)]).child(command(
+                    row()
+                        .key("copy-format")
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            tx.copy(text.clone());
+                            s.pages.format.copied = true;
+                        }),
+                    symbol,
+                    copy,
+                    l,
+                )),
+            )
+    })
 }
 
 #[cfg(test)]

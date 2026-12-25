@@ -891,6 +891,29 @@ fn seek_drag(s: &mut State, drag: &mut rune::Drag, tx: &mut rune::Tx, fraction: 
     }
 }
 
+/// What the song is made of: "Lossless" when it is, its format otherwise. Opens the details.
+fn quality_badge(s: &State, l: Layout, t: &Strings, text: impl FnOnce(&str) -> El) -> El {
+    use super::pages::{Route, format};
+    let quality = t.track_quality(s.selected);
+    let tier = format::tier(s.selected, t);
+    let detail = tier.map_or_else(|| quality.to_owned(), |tier| format!("{tier} · {quality}"));
+    row()
+        .key("audio-format")
+        .role("button")
+        .label(format!("{} · {detail}", t.audio_format))
+        .focusable(true)
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(Route::Format(s.selected), tx))
+        .min_w(0.)
+        .center_y()
+        .gap(5.)
+        .children(
+            tier.map(|_| {
+                icon(&format::LOSSLESS, 16. * l.scale.min(1.25)).color(l.player_secondary())
+            }),
+        )
+        .child(text(tier.unwrap_or(quality)))
+}
+
 fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &DetailMotion) -> El {
     let total = girabrani_library::duration_ms(s.selected);
     let value = s
@@ -929,18 +952,7 @@ fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &D
             .truncate()
             .min_h(18. * layout.scale)
     };
-    let quality = small(strings.track_quality(s.selected))
-        .key("audio-format")
-        .role("button")
-        .label(format!(
-            "{} · {}",
-            strings.audio_format,
-            strings.track_quality(s.selected)
-        ))
-        .focusable(true)
-        .on_press(|s: &mut State, tx: &mut rune::Tx| {
-            s.show(super::pages::Route::Format(s.selected), tx);
-        });
+    let quality = quality_badge(s, layout, strings, small);
     let times = row()
         .w_full()
         .center_y()

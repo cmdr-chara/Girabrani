@@ -16,7 +16,7 @@ const DOWN: Icon = Icon {
     view: 24.,
     body: r#"<path d="m5 9 7 7 7-7" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>"#,
 };
-pub(super) const CHECK: Icon = Icon {
+pub(crate) const CHECK: Icon = Icon {
     name: "song-check",
     view: 24.,
     body: r#"<path d="m4 12 5 5 11-11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"/>"#,
@@ -126,15 +126,15 @@ impl Layout {
         }
     }
 
-    /// Liquid and HyperOS keep rows on one card. Material gives each its own, joined
-    /// by tight corners.
+    /// Liquid lists rows on the page itself. HyperOS keeps them on one card. Material
+    /// gives each its own, joined by tight corners.
     pub fn preference_group(self, items: Vec<El>, inset: f32) -> El {
         let radius = self.tokens().group_radius;
         let count = items.len();
         let mut group = col().w_full();
         group = match self.style {
             Style::Material => group.gap(3.),
-            Style::Liquid => group.radius(radius).fill(self.group_surface()),
+            Style::Liquid => group,
             Style::Miuix => group
                 .radius(radius)
                 .continuous_corners()
