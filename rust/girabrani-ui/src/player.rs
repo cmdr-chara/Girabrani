@@ -1319,7 +1319,7 @@ pub(super) fn sheet(
         player_glass: tokens.player.immersive
             && dock.blur > 0.
             && !cx.system_increased_contrast()
-            && !s.pages.covers_player(),
+            && (!s.pages.covers_player() || crate::desktop::behind_player(s)),
         background: Color::srgb(colors.base),
         primary: Color::srgb(colors.primary),
         secondary: Color::srgb(colors.secondary),
