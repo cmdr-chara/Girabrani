@@ -32,10 +32,13 @@ impl TrackReader {
         Self { target, wake }
     }
 
-    pub fn request(&self, index: usize) {
-        if self.target.swap(index, Ordering::AcqRel) != index {
+    /// Whether this starts a read, rather than the one already running for the same track.
+    pub fn request(&self, index: usize) -> bool {
+        let starts = self.target.swap(index, Ordering::AcqRel) != index;
+        if starts {
             let _ = self.wake.try_send(());
         }
+        starts
     }
 
     pub fn cancel(&self) {

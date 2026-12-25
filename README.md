@@ -20,7 +20,7 @@
 - Both mobile apps scan subfolders, import matching M3U and M3U8 playlists and let you pick individual files.
 - On desktop, use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
 - Seek on the waveform. Tap the album name below the controls to open the queue.
-- Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing.
+- Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing. Lyrics can also come from LRCLIB, if you turn the search on.
 - Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
 
 ### About the demo
