@@ -10,7 +10,7 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, whether the glass is that of iOS
+    extra: vec4f,    // target origin, density, whose glass it is (0 Material's, 1 that of macOS, 2 that of iOS)
     lens: vec4f,     // push and reach in points, how wide the corners turn, how much of a pill
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
@@ -28,6 +28,11 @@ fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
     let p = u.rect.xy - u.shape.z + corner * (u.rect.zw + 2.0 * u.shape.z);
     let local = (p - u.extra.xy) / u.viewport.xy;
     return vec4f(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 0.0, 1.0);
+}
+
+// Pixels per point for the details measured on sharp screens. Material keeps the coarse ones.
+fn detail() -> f32 {
+    return select(1.0, u.viewport.z, u.extra.w > 0.5);
 }
 
 fn decode(c: vec3f) -> vec3f {
@@ -55,8 +60,17 @@ fn sharp_at(p: vec2f) -> vec3f {
     return clamp(rgb + ground * (1.0 - c.a), vec3f(0.0), vec3f(1.0));
 }
 
-// The mean of four looks, `off` pixels out to each corner.
+// The mean of four looks, `off` pixels out to each corner. Looks further apart
+// than a pixel draw every edge twice, so sharp screens fill them in.
 fn around(p: vec2f, off: f32) -> vec3f {
+    if (detail() > 1.5) {
+        let o = off * 1.41421;
+        let sides = sharp_at(p + vec2f(o, 0.0)) + sharp_at(p - vec2f(o, 0.0))
+            + sharp_at(p + vec2f(0.0, o)) + sharp_at(p - vec2f(0.0, o));
+        let corners = sharp_at(p + vec2f(o, o)) + sharp_at(p + vec2f(-o, o))
+            + sharp_at(p + vec2f(o, -o)) + sharp_at(p - vec2f(o, o));
+        return 0.25 * sharp_at(p) + 0.125 * sides + 0.0625 * corners;
+    }
     return 0.25 * (sharp_at(p + vec2f(off, off)) + sharp_at(p + vec2f(-off, off))
         + sharp_at(p + vec2f(off, -off)) + sharp_at(p - vec2f(off, off)));
 }
@@ -75,8 +89,17 @@ fn grain(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) - 0.5;
 }
 
+// On iOS, long pills end in half circles that ease into their straight sides like a continuous corner.
 fn outline_at(p: vec2f, half_size: vec2f) -> f32 {
-    return sd_rounded(p, half_size, vec4f(u.shape.x));
+    let circle = sd_rounded(p, half_size, vec4f(u.shape.x));
+    if (u.lens.w <= 0.0 || u.extra.w < 1.5) { return circle; }
+    let r = min(half_size.x, half_size.y);
+    let upright = half_size.y > half_size.x;
+    let along = select(half_size.x - abs(p.x), half_size.y - abs(p.y), upright) / r;
+    let ease = smoothstep(0.5, 0.8, along) * u.lens.w
+        * clamp((max(half_size.x, half_size.y) / r - 1.0) / 0.528665, 0.0, 1.0);
+    if (ease <= 0.0) { return circle; }
+    return mix(circle, sd_rounded(p, half_size, vec4f(-r)), ease);
 }
 
 // How an edge facing `ny` looks: its outline turned from side to top, and the rim light it catches.
@@ -129,6 +152,16 @@ fn rim_line(nx: f32, depth: f32) -> f32 {
     return mix(mix(rim(at), rim(at + 1u), down), mix(rim(at + 16u), rim(at + 17u), down), across);
 }
 
+// The same light where a point covers several pixels: a bright band one point deep that dims
+// inwards and towards the sides, then a faint tail below the edges that face up or down.
+fn crisp_rim(ny: f32, depth: f32, scale: f32) -> f32 {
+    let n = min(abs(ny), 1.0);
+    let upright = pow(n, 16.0);
+    let band = clamp((1.0 - depth) * scale + 0.5, 0.0, 1.0);
+    let tail = 0.31 * exp(-max(depth - 1.17, 0.0) / 1.8);
+    return mix(upright * tail, (0.75 * n * n + 0.25 * upright) * max(1.85 - 1.35 * depth, 0.0), band);
+}
+
 fn side_knot(i: u32) -> f32 { return t[9u + i / 4u][i % 4u]; }
 fn depth_knot(i: u32) -> f32 { return t[14u + i / 4u][i % 4u]; }
 fn rim(i: u32) -> f32 { return t[18u + i / 4u][i % 4u]; }
@@ -175,19 +208,17 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // An edge that crosses pixels at a slant fades over more of them.
     let slant = max(abs(facing.x) + abs(facing.y), 1.0);
     let cover = clamp(0.5 - distance / slant, 0.0, 1.0);
-    let ios = u.extra.w > 0.5;
-    var edge = turned(facing.y);
-    if (ios) {
-        // iOS lights the whole rim as brightly as the top.
-        edge.y = t[8].z;
-    }
+    let edge = turned(facing.y);
+    let fine_screen = clamp(detail() - 1.0, 0.0, 1.0);
+    let glow = crisp_rim(facing.y, points, scale);
 
-    // A dark line one pixel outside the glass: soft on the sides, a sharp copy of the page on top.
+    // A dark line outside the glass, half a point wide but at least a pixel: soft on the sides,
+    // a sharp copy of the page on top. The finest screens draw it a little darker.
     var under = vec3f(0.0);
     var under_alpha = shade;
-    // iOS draws none.
-    if (cover < 1.0 && !ios) {
-        let line = clamp(0.5 - (distance - 1.0) / slant, 0.0, 1.0);
+    if (cover < 1.0) {
+        let line = clamp(0.5 - (distance - max(0.5 * detail(), 1.0)) / slant, 0.0, 1.0);
+        let finest = clamp(detail() - 2.0, 0.0, 1.0);
         let sharp = sharp_at(pos.xy) * (1.0 - shade);
         let soft = around(pos.xy, u.edge.z * scale) * (1.0 - shade);
         var dim = 1.0;
@@ -196,17 +227,21 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             let i = 9u + u32(x);
             dim = 1.0 - u.edge.w * (1.0 - mix(t[i].x, t[i + 1u].x, fract(x)));
         }
-        let cap = select(vec3f(1.0), 0.77 + 0.14 * sharp, tone > 0.0);
-        under = mix(soft * (0.25 + 0.5 * soft) * dim, sharp * cap, edge.x) * line;
+        let cap = select(vec3f(1.0), 0.77 - 0.05 * finest + (0.14 + 0.05 * finest) * sharp, tone > 0.0);
+        under = mix(soft * (0.25 - 0.12 * finest + (0.5 + 0.06 * finest) * soft) * dim, sharp * cap, edge.x) * line;
         under_alpha = 1.0 - (1.0 - shade) * (1.0 - line);
     }
 
     // The lens: a quarter-round edge that looks inward along wider corners than the outline.
     let radius = u.shape.y;
     let around_corner = p - clamp(p, -half_size + radius, half_size - radius);
-    let outward = around_corner / max(length(around_corner), 0.0001);
+    let normal = around_corner / max(length(around_corner), 0.0001);
+    // Taller regular glass on iOS also fans out from its middle.
+    let fans = u.extra.w > 1.5 && tone != 0.0 && u.shape.w > 64.0;
+    let fan = normal + p / half_size;
+    let outward = select(normal, fan / max(length(fan), 0.0001), fans);
     let corner = abs(u.shape.x) / scale;
-    let turn = 2.0 * abs(outward.x * outward.y);
+    let turn = 2.0 * abs(normal.x * normal.y);
     let past = max(points - 0.194 * corner, 0.0);
     let slack = u.lens.z * (0.0009 * corner * (min(turn * 4.0, 1.0) + 8.0 * turn * (1.0 - turn))
         + 0.15 * past * clamp((20.0 - points) / 4.0, 0.0, 1.0) * turn * turn * turn) + u.lens.w * 0.04 * past;
@@ -224,7 +259,8 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let alpha = 1.0 - (1.0 - under_alpha) * (1.0 - cover);
         var out = mix(under, clear, cover);
         let behind = out + sharp_at(pos.xy) * (1.0 - alpha);
-        out += rim_line(facing.x, 0.1 - distance / scale - 0.1 * slant) * (0.2176 + 0.385 * behind);
+        let coarse = rim_line(facing.x, 0.1 - distance / scale - 0.1 * slant) * (0.2176 + 0.385 * behind);
+        out += mix(coarse, glow * cover * (0.2525 + 0.2225 * behind), fine_screen);
         return finish(clamp(out, vec3f(0.0), vec3f(1.0)), alpha) * visible;
     }
 
@@ -252,9 +288,6 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         glass += 0.2 * min(1.5 - points, 1.0) * (beyond - luma(beyond));
     }
     glass = clamp(glass, vec3f(0.0), vec3f(1.0));
-    if (ios && tone > 0.0) {
-        glass = mix(glass, vec3f(1.0), 0.24);
-    }
 
     // Dense glass sits behind large text, so the page moves its brightness less.
     let level = luma(glass);
@@ -263,7 +296,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 
     if (points < 7.0) {
         let light = max(vec3f(50.0 / 255.0 - 0.338 * luma(glass)) + 0.24 * glass, vec3f(0.0));
-        glass += edge.y * t[u32(points)].w * light;
+        glass += mix(edge.y * t[u32(points)].w, t[8].z * glow, fine_screen) * light;
     }
     if (tone > 0.0) {
         let low = min(glass.r, min(glass.g, glass.b));
