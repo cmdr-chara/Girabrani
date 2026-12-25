@@ -10,7 +10,7 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, whose glass it is (0 Material's, 1 Apple's)
+    extra: vec4f,    // target origin, density, unused
     lens: vec4f,     // push and reach in points, how wide the corners turn, how much of a pill
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
@@ -28,11 +28,6 @@ fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
     let p = u.rect.xy - u.shape.z + corner * (u.rect.zw + 2.0 * u.shape.z);
     let local = (p - u.extra.xy) / u.viewport.xy;
     return vec4f(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 0.0, 1.0);
-}
-
-// Pixels per point for the details measured on sharp screens. Material keeps the coarse ones.
-fn detail() -> f32 {
-    return select(1.0, u.viewport.z, u.extra.w > 0.5);
 }
 
 fn decode(c: vec3f) -> vec3f {
@@ -63,7 +58,7 @@ fn sharp_at(p: vec2f) -> vec3f {
 // The mean of four looks, `off` pixels out to each corner. Looks further apart
 // than a pixel draw every edge twice, so sharp screens fill them in.
 fn around(p: vec2f, off: f32) -> vec3f {
-    if (detail() > 1.5) {
+    if (u.viewport.z > 1.5) {
         let o = off * 1.41421;
         let sides = sharp_at(p + vec2f(o, 0.0)) + sharp_at(p - vec2f(o, 0.0))
             + sharp_at(p + vec2f(0.0, o)) + sharp_at(p - vec2f(0.0, o));
@@ -92,7 +87,7 @@ fn grain(p: vec2f) -> f32 {
 // Apple's long pills end in half circles that ease into their straight sides like a continuous corner.
 fn outline_at(p: vec2f, half_size: vec2f) -> f32 {
     let circle = sd_rounded(p, half_size, vec4f(u.shape.x));
-    if (u.lens.w <= 0.0 || u.extra.w < 0.5) { return circle; }
+    if (u.lens.w <= 0.0) { return circle; }
     let r = min(half_size.x, half_size.y);
     let upright = half_size.y > half_size.x;
     let along = select(half_size.x - abs(p.x), half_size.y - abs(p.y), upright) / r;
@@ -209,7 +204,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let slant = max(abs(facing.x) + abs(facing.y), 1.0);
     let cover = clamp(0.5 - distance / slant, 0.0, 1.0);
     let edge = turned(facing.y);
-    let fine_screen = clamp(detail() - 1.0, 0.0, 1.0);
+    let fine_screen = clamp(u.viewport.z - 1.0, 0.0, 1.0);
     let glow = crisp_rim(facing.y, points, scale);
 
     // A dark line outside the glass, half a point wide but at least a pixel: soft on the sides,
@@ -217,8 +212,8 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     var under = vec3f(0.0);
     var under_alpha = shade;
     if (cover < 1.0) {
-        let line = clamp(0.5 - (distance - max(0.5 * detail(), 1.0)) / slant, 0.0, 1.0);
-        let finest = clamp(detail() - 2.0, 0.0, 1.0);
+        let line = clamp(0.5 - (distance - max(0.5 * u.viewport.z, 1.0)) / slant, 0.0, 1.0);
+        let finest = clamp(u.viewport.z - 2.0, 0.0, 1.0);
         let sharp = sharp_at(pos.xy) * (1.0 - shade);
         let soft = around(pos.xy, u.edge.z * scale) * (1.0 - shade);
         var dim = 1.0;
@@ -237,7 +232,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let around_corner = p - clamp(p, -half_size + radius, half_size - radius);
     let normal = around_corner / max(length(around_corner), 0.0001);
     // Apple's taller regular glass also fans out from its middle.
-    let fans = u.extra.w > 0.5 && tone != 0.0 && u.shape.w > 64.0;
+    let fans = tone != 0.0 && u.shape.w > 64.0;
     let fan = normal + p / half_size;
     let outward = select(normal, fan / max(length(fan), 0.0001), fans);
     let corner = abs(u.shape.x) / scale;

@@ -12,25 +12,34 @@ fn id(key: &str) -> u64 {
 }
 
 impl Layout {
+    /// Whether held thumbs turn into glass.
+    fn lenses(self) -> bool {
+        self.glass || self.tonal
+    }
+
     /// Lets the thumb inside `control` know when it is held. `key` is the control's own key.
     pub fn holds_knob(self, control: El, key: &str) -> El {
-        if !self.glass {
+        if !self.lenses() {
             return control;
         }
         let id = id(key);
-        // The lens answers the finger, so its row stays still.
-        control.press_fill(Color::TRANSPARENT).on_pressing_change(
-            move |s: &mut State, pressing, _| {
-                s.pressed_knob = pressing.then_some(id);
-            },
-        )
+        // The lens answers the finger, so its row stays still. Material's rows are cards that
+        // would lose their own fill.
+        let control = if self.tonal {
+            control
+        } else {
+            control.press_fill(Color::TRANSPARENT)
+        };
+        control.on_pressing_change(move |s: &mut State, pressing, _| {
+            s.pressed_knob = pressing.then_some(id);
+        })
     }
 
     /// A thumb of `size` that grows into a lens of `lens` while the control named `key` is held.
     /// `face` is what the resting thumb looks like.
     pub fn knob(self, key: &str, size: [f32; 2], lens: [f32; 2], slider: bool, face: El) -> El {
         let [w, h] = size;
-        let held = self.glass && self.pressed_knob == Some(id(key));
+        let held = self.lenses() && self.pressed_knob == Some(id(key));
         let face = face
             .size(w, h)
             .absolute(0., 0.)
@@ -79,11 +88,13 @@ mod tests {
     use rune::TouchPhase;
 
     #[test]
-    fn held_switch_becomes_a_lens_only_in_liquid_glass() {
+    fn held_switch_becomes_a_lens_where_there_is_glass() {
         for (style, opaque, bubbles) in [
             (Style::Liquid, false, 1),
             (Style::Liquid, true, 0),
-            (Style::Material, false, 0),
+            (Style::Material, false, 1),
+            (Style::Material, true, 0),
+            (Style::Miuix, false, 0),
         ] {
             let mut state = State {
                 style,

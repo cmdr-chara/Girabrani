@@ -31,20 +31,19 @@ impl Layout {
             .child(super::swapped(symbol, 24.).color(ink))
     }
 
-    /// Material's glass: the page bends behind it and it keeps the tone of its content.
+    /// Material's glass: the same as Liquid's, with a wash of the content's tone.
     pub fn tonal_glass(self, base: El, radius: f32, tone: Color) -> El {
         if !self.tonal {
             return base.radius(radius).fill(tone);
         }
         let dark = tone.luminance() < 0.35;
-        crate::lens::shifting(base, dark, 0.7).radius(radius).child(
+        crate::lens::shifting(base, dark, 1.).radius(radius).child(
             el().key("tone")
                 .absolute(0., 0.)
                 .w_full()
                 .h_full()
                 .radius(radius)
                 .fill(tone)
-                .border_gradient(1., Color::WHITE.alpha(0.34), Color::WHITE.alpha(0.05))
                 .paint_order(-1)
                 .inert(),
         )
@@ -55,14 +54,11 @@ impl Layout {
         if self.dark {
             // Over artwork the background can stay pale, so the ink comes from the accent.
             (
-                self.accent.alpha(0.58),
+                self.accent.alpha(0.42),
                 self.accent.mix(Color::BLACK, 0.975),
             )
         } else {
-            (
-                self.accent.mix(Color::WHITE, 0.74).alpha(0.62),
-                self.primary,
-            )
+            (self.accent.mix(Color::WHITE, 0.6).alpha(0.36), self.primary)
         }
     }
 
