@@ -1,6 +1,6 @@
 //! Search results kept between frames. Each part is rebuilt only when what it reads changes.
 use crate::{State, library, strings::Strings};
-use girabrani_library::{AlbumKey, LibraryFilter, Sort, TextIndex};
+use girabrani_library::{AlbumKey, Forgiving, LibraryFilter, Sort, TextIndex, fold};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -100,7 +100,7 @@ impl Entries {
             .map(|(index, tracks)| {
                 let name = s.catalog.artist(tracks[0]);
                 ArtistEntry {
-                    key: t.artist_name(name).to_lowercase(),
+                    key: fold(t.artist_name(name)),
                     index,
                     name,
                     tracks,
@@ -110,8 +110,8 @@ impl Entries {
         let albums = library::releases(s.library_ids())
             .into_iter()
             .map(|(AlbumKey { title, artist, .. }, tracks)| AlbumEntry {
-                title: title.to_lowercase(),
-                artist: artist.map(str::to_lowercase),
+                title: fold(title),
+                artist: artist.map(fold),
                 tracks,
             })
             .collect();
@@ -119,7 +119,7 @@ impl Entries {
         let mut metadata = Vec::new();
         let mut add = |name: &str, kind, track| {
             metadata.push(MetadataEntry {
-                key: name.to_lowercase(),
+                key: fold(name),
                 name: name.into(),
                 kind,
                 track,
@@ -159,16 +159,26 @@ impl Entries {
         }
     }
 
+    /// Typos are forgiven only when nothing holds the needle as written.
     fn find(&self, needle: &str) -> Found {
-        fn positions<T>(items: &[T], hit: impl Fn(&T) -> bool) -> Vec<usize> {
+        let found = self.find_by(|text| text.contains(needle));
+        if found.artists.is_empty() && found.albums.is_empty() && found.metadata.is_empty() {
+            let mut forgiving = Forgiving::new(needle);
+            return self.find_by(|text| forgiving.matches(text));
+        }
+        found
+    }
+
+    fn find_by<'a>(&'a self, mut hit: impl FnMut(&'a str) -> bool) -> Found {
+        fn positions<'a, T>(items: &'a [T], mut hit: impl FnMut(&'a T) -> bool) -> Vec<usize> {
             (0..items.len()).filter(|&i| hit(&items[i])).collect()
         }
         Found {
-            artists: positions(&self.artists, |a| a.key.contains(needle)),
+            artists: positions(&self.artists, |a| hit(&a.key)),
             albums: positions(&self.albums, |a| {
-                a.title.contains(needle) || a.artist.as_ref().is_some_and(|a| a.contains(needle))
+                hit(&a.title) || a.artist.as_deref().is_some_and(&mut hit)
             }),
-            metadata: positions(&self.metadata, |m| m.key.contains(needle)),
+            metadata: positions(&self.metadata, |m| hit(&m.key)),
         }
     }
 }
@@ -326,7 +336,7 @@ impl State {
                 entries
             }
         };
-        let needle = self.search_query.text.trim().to_lowercase();
+        let needle = fold(self.search_query.text.trim());
         let found = match &parts.found {
             Some((held, found)) if *held == needle => found.clone(),
             _ => {
