@@ -1026,6 +1026,9 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
             let tile = tiled && index >= 2;
             l.welcome_source(name, hint, icon, index == 0, tile)
                 .label(format!("{name}. {hint}"))
+        } else if index != 1 {
+            let short = [t.music_compact[1], "", t.audio_files, t.playlist_file][index];
+            return source(key, name, short, icon, l);
         } else {
             row()
                 .label(name)
@@ -1036,11 +1039,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
                 .gap(14.)
                 .center_y()
                 .radius(l.tokens().group_radius)
-                .fill(if index == 0 {
-                    l.accent.alpha(0.16)
-                } else {
-                    l.surface()
-                })
+                .fill(l.surface())
                 .press_scale(0.98)
                 .press_scale_snap_reduced_motion(true)
                 .child(rune::icon(icon, 23.).color(l.accent))
@@ -1056,30 +1055,38 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
     let folder = button("pick-folder", t.choose_folder, &FOLDER, 0)
         .on_press(|s: &mut State, tx: &mut Tx| choose_folder(s, tx, cfg!(target_os = "android")));
     #[cfg(target_os = "android")]
-    let folder = col().w_full().gap(10.).child(folder).child(
+    let copy = Some(
         button("copy-folder", t.copy_folder, &COPY_FOLDER, 1)
             .on_press(|s: &mut State, tx: &mut Tx| choose_folder(s, tx, false)),
     );
-    let files = pair()
-        .child(
-            button(
-                "pick-music",
-                if tiled { t.audio_files } else { choose },
-                &library::NOTE,
-                2,
-            )
-            .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
+    #[cfg(not(target_os = "android"))]
+    let copy = None::<El>;
+    let [music, playlist] = [
+        button(
+            "pick-music",
+            if tiled { t.audio_files } else { choose },
+            &library::NOTE,
+            2,
         )
-        .child(
-            button(
-                "pick-playlist",
-                if tiled { t.playlist_file } else { playlist },
-                &crate::player::LIST,
-                3,
-            )
-            .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, playlist, true)),
-        );
-    let mut body = col().w_full().gap(10.).child(folder).child(files);
+        .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
+        button(
+            "pick-playlist",
+            if tiled { t.playlist_file } else { playlist },
+            &crate::player::LIST,
+            3,
+        )
+        .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, playlist, true)),
+    ];
+    let mut body = col().w_full().gap(10.);
+    body = if setup_width.is_some() {
+        body.child(folder)
+            .children(copy)
+            .child(pair().child(music).child(playlist))
+    } else {
+        let tiles = row().w_full().gap(10.);
+        body.child(tiles.child(folder).child(music).child(playlist))
+            .children(copy)
+    };
     if let Some(message) = s.pages.import.message(t) {
         body = body.child(note(&message, l).key("result"));
     }
@@ -1087,17 +1094,17 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
 }
 
 pub(super) fn page(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
-    let mut body = col()
-        .w_full()
-        .gap(12.)
-        .child(actions(s, l, t, None))
-        .child(note(t.import_music[1], l));
-    if local_count() > 0 {
-        body = body
-            .child(section(t.local_tracks, l).key("local-heading"))
-            .child(collections::browser(s, Route::LocalTracks, l, t, width).key("local-files"));
+    let body = col().w_full().gap(12.).child(actions(s, l, t, None));
+    let hint = note(t.import_music[1], l);
+    if local_count() == 0 {
+        let side = (width * 0.62).min(260.);
+        return body
+            .child(blank_record(side, l).self_center().mt(32.))
+            .child(hint.align(rune::Align::Center).mt(12.));
     }
-    body
+    body.child(hint)
+        .child(section(t.local_tracks, l).key("local-heading"))
+        .child(collections::browser(s, Route::LocalTracks, l, t, width).key("local-files"))
 }
 
 #[cfg(feature = "capture")]

@@ -1,4 +1,6 @@
 //! Desktop collections and tools opened over the active page.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use super::music;
 use super::{
     Layout, Route, State, Strings, art, collections, design, library, more, motion, player,
     playlists, tools,
@@ -6,6 +8,9 @@ use super::{
 use crate::held::{Holds, Target};
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row};
 use std::sync::Arc;
+
+/// The page under a panel.
+pub(super) const BELOW: &str = "page-below";
 
 pub(crate) fn desktop_tool(
     s: &State,
@@ -20,6 +25,8 @@ pub(crate) fn desktop_tool(
     let limit = match route {
         Route::Track(_) => 1040.,
         Route::Eq => 1120.,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Route::OpenMusic => 920.,
         _ if track.is_some() => 920.,
         _ => 640.,
     };
@@ -63,11 +70,17 @@ pub(crate) fn desktop_tool(
                 .grow(1.)
                 .min_w(0.),
         );
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let footer = (route == Route::OpenMusic && !s.pages.music.files.is_empty())
+        .then(|| music::footer(s, l, t, width));
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let footer = None::<El>;
+    let reserved = if footer.is_some() { 84. * l.scale } else { 0. };
     let body = col()
         .key("page-body")
         .w_full()
         .min_h(0.)
-        .max_h((height - 72.).max(100.))
+        .max_h((height - 72. - reserved).max(100.))
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -97,6 +110,7 @@ pub(crate) fn desktop_tool(
     let mut panel = panel
         .child(header)
         .child(body)
+        .children(footer)
         .modal_tx(true, State::leave)
         .on_back_gesture(|s: &mut State, event, tx| {
             if event == rune::BackGestureEvent::Committed {
@@ -372,8 +386,13 @@ pub(crate) fn desktop_collection(
             .truncate(),
         );
     let panel = col().key("desktop-collection").pb(reserved + 6.);
+    // One body at a time answers to the key that pages restore their scroll by.
     let scroll = col()
-        .key("page-body")
+        .key(if s.pages.current() == Some(route) {
+            "page-body"
+        } else {
+            BELOW
+        })
         .w_full()
         .min_h(0.)
         .grow(1.)
