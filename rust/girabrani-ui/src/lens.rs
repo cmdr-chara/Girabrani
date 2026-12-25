@@ -13,6 +13,10 @@ pub(super) const BUBBLE: u32 = 4;
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
 
+/// Phones show the glass of iOS, computers that of macOS. They differ in how the lens and
+/// the ends of a pill curve.
+const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+
 pub(super) fn overlay(element: rune::El) -> rune::El {
     element
         .transition(rune::Transition::none())
@@ -24,7 +28,6 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
 }
 
 /// `dense` glass hides more of the page. Use it when large text shares the surface.
-/// Its edge, shadow and tone are those of iOS.
 pub(super) fn surface(
     element: rune::El,
     dark: bool,
@@ -469,11 +472,12 @@ impl Renderer {
         } else {
             2.5
         };
-        // `shifting` leaves the radius to the element and keeps the edge of macOS.
-        let ios = site.mark == SURFACE && site.data[1] >= 0.;
-        if ios && material == Material::Light {
-            measures.shadow = optics::IOS_SHADOW;
-        }
+        // `shifting` leaves the radius to the element: that is Material's own glass.
+        let native = match site.mark {
+            SURFACE if site.data[1] < 0. => 0.,
+            _ if PHONE => 2.,
+            _ => 1.,
+        };
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
         let data: Uniform = [
@@ -503,12 +507,7 @@ impl Renderer {
                 site.data[0],
                 site.opacity,
             ],
-            [
-                site.origin[0],
-                site.origin[1],
-                site.data[2],
-                f32::from(u8::from(ios)),
-            ],
+            [site.origin[0], site.origin[1], site.data[2], native],
             [measures.push, measures.reach, room, pill],
             [measures.share, 0., measures.shade, measures.sharp],
             [softness, shadow, measures.outline, measures.deepen],
