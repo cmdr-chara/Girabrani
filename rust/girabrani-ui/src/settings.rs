@@ -373,6 +373,8 @@ pub(super) struct Loaded {
     system_device: Option<String>,
     artwork: crate::pages::covers::Picker,
     dictionary: crate::readings::Dictionary,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    word_sync: crate::lyrics::WordSync,
     designs: crate::pages::design::Designs,
     fonts: crate::pages::fonts::Fonts,
     listener: crate::pages::listener::Listener,
@@ -387,6 +389,8 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let key = catalog_key();
     // Saved lyrics get their readings while they are parsed.
     let dictionary = crate::readings::Dictionary::open(prefs.path());
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let word_sync = crate::lyrics::WordSync::open(prefs.path());
     let (data, lyrics) = session::load(&prefs, &key);
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
     let designs = crate::pages::design::Designs::load(artwork.directory(), &data);
@@ -423,6 +427,8 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         system_device: girabrani_platform::Output::default_device(),
         artwork,
         dictionary,
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        word_sync,
         designs,
         fonts,
         listener,
@@ -443,6 +449,10 @@ impl Loaded {
         s.restore(&self.data);
         s.pages.artwork = self.artwork;
         s.dictionary = self.dictionary;
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            s.word_sync = self.word_sync;
+        }
         s.pages.motion.load(&self.data);
         s.player.video.load(&self.data);
         s.pages.designs = self.designs;
@@ -2248,6 +2258,14 @@ fn sections(
                         |p| p.line_only ^= true,
                     ),
                 );
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                if s.word_sync.models == Status::Ready {
+                    add(
+                        t.remove_word_models,
+                        entry("remove-word-models", t.remove_word_models, layout)
+                            .on_press(State::remove_word_models),
+                    );
+                }
                 if s.dictionary.status == Status::Ready {
                     add(
                         t.romaji,

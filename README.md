@@ -21,6 +21,7 @@
 - On desktop, use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
 - Seek on the waveform. Tap the album name below the controls to open the queue.
 - Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing. Lyrics can also come from LRCLIB, if you turn the search on.
+- On desktop, **Sync the words** finds when each word is sung in songs whose lyrics lack it. It works on your computer, after a 441 MB download.
 - Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
 
 ### About the demo
@@ -143,5 +144,6 @@ the production backend URL during the build.
 Girabrani is source-available. See the [license](LICENSE) for personal use,
 contribution and distribution terms. Third-party components retain their own
 licenses, including the [AutoEQ catalog](rust/girabrani-ui/autoeq/autoeq-NOTICE.txt),
-[Paper Shaders](licenses/paper-shaders-LICENSE.txt) and the optional
-[IPADIC dictionary](licenses/ipadic-NOTICE.txt).
+[Paper Shaders](licenses/paper-shaders-LICENSE.txt), the optional
+[IPADIC dictionary](licenses/ipadic-NOTICE.txt) and the optional
+[word sync models](licenses/word-sync-NOTICE.txt), which are for noncommercial use only.
