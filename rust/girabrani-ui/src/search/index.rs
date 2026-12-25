@@ -18,7 +18,7 @@ struct TextStamp {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct RowStamp {
+pub(super) struct RowStamp {
     text: TextStamp,
     ratings: u64,
     order: Sort,
@@ -192,7 +192,7 @@ impl State {
         }
     }
 
-    fn row_stamp(&self) -> RowStamp {
+    pub(super) fn row_stamp(&self) -> RowStamp {
         RowStamp {
             text: self.text_stamp(),
             ratings: self.ratings.revision(),

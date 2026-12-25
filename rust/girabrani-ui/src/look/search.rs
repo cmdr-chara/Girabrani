@@ -330,7 +330,18 @@ impl Layout {
             Style::Miuix => (36., 14., 12.),
         };
         let tile = el().size(side, side).radius(10.).center();
+        let mut subtitle = self.preference_label(kind, 14., 440., self.secondary);
         let leading = match image {
+            Image::Song(i, highlight) => {
+                if let Some(range) = highlight {
+                    subtitle = subtitle.spans(vec![
+                        rune::Span::new(range.start, range.end)
+                            .bold()
+                            .color(self.accent),
+                    ]);
+                }
+                tile.pixels(art::sleeve(i))
+            }
             Image::Playlist(Some(i)) => tile.pixels(art::sleeve(i)),
             other => {
                 let (symbol, tint) = if matches!(other, Image::Playlist(_)) {
@@ -346,7 +357,6 @@ impl Layout {
             }
         };
         let title = self.preference_label(name, 16., 540., self.primary);
-        let subtitle = self.preference_label(kind, 14., 440., self.secondary);
         let mut line = button
             .center_y()
             .gap(gap)

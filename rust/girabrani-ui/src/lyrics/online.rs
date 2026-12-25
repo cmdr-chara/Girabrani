@@ -1,5 +1,6 @@
 //! Lyrics from LRCLIB for songs that lack them, or lack the time of each word.
 use super::{Layout, Line, State, Strings};
+use girabrani_library::LocalTrack;
 use girabrani_platform::{LyricsAnswer, LyricsQuery, online_lyrics};
 use rune::{El, TextStyle, col, icon, row, text};
 use std::{
@@ -74,7 +75,24 @@ fn choose(record: &str) -> Option<String> {
         .or_else(|| text("plainLyrics").map(str::to_owned))
 }
 
-fn cached(folder: &Path, query: &LyricsQuery) -> PathBuf {
+pub(super) fn query_for(title: &str, artist: &str, local: &LocalTrack) -> Option<LyricsQuery> {
+    // Without tags the title is a file name, which would find the wrong song.
+    (artist != "—").then(|| LyricsQuery {
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        album: local.album.clone(),
+        duration_ms: local.duration_ms,
+    })
+}
+
+pub(super) fn cache_folder(s: &State) -> Option<PathBuf> {
+    s.pages
+        .artwork
+        .directory()
+        .map(|covers| covers.with_file_name("lyrics"))
+}
+
+pub(super) fn cached(folder: &Path, query: &LyricsQuery) -> PathBuf {
     let mut hash = DefaultHasher::new();
     for part in [
         &query.title,
@@ -86,6 +104,10 @@ fn cached(folder: &Path, query: &LyricsQuery) -> PathBuf {
     }
     hash.write_u32(query.duration_ms / 1000);
     folder.join(format!("{:016x}.lrc", hash.finish()))
+}
+
+pub(super) fn read_cached(file: &Path) -> Option<Vec<Line>> {
+    girabrani_lyrics::read(fs::File::open(file).ok()?)
 }
 
 pub(super) fn keep(file: &Path, lyrics: &str) -> Option<()> {
@@ -102,10 +124,7 @@ fn find(
     ask: impl FnOnce(&LyricsQuery) -> LyricsAnswer,
 ) -> Option<Option<Vec<Line>>> {
     let file = folder.map(|folder| cached(folder, query));
-    if let Some(lines) = file
-        .as_ref()
-        .and_then(|file| girabrani_lyrics::read(fs::File::open(file).ok()?))
-    {
+    if let Some(lines) = file.as_deref().and_then(read_cached) {
         return Some(Some(lines));
     }
     match ask(query) {
@@ -145,25 +164,14 @@ impl State {
         {
             return;
         }
-        let artist = self.catalog.artist(index);
-        // Without tags the title is a file name, which would find the wrong song.
-        if artist == "—" {
-            return;
-        }
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let query = LyricsQuery {
-            title: self.catalog.tracks()[index].title.to_string(),
-            artist: artist.to_owned(),
-            album: local.album.clone(),
-            duration_ms: local.duration_ms,
+        let title = &self.catalog.tracks()[index].title;
+        let Some(query) = query_for(title, self.catalog.artist(index), local) else {
+            return;
         };
-        let folder = self
-            .pages
-            .artwork
-            .directory()
-            .map(|covers| covers.with_file_name("lyrics"));
+        let folder = cache_folder(self);
         self.lyrics[index].online = Found::Searching;
         std::thread::spawn(move || {
             let found = find(&query, folder.as_deref(), online_lyrics);

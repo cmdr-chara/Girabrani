@@ -4,7 +4,9 @@ use rune::{
     El, FileDialogOptions, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
 };
 
+mod offline;
 mod online;
+pub(crate) use offline::OfflineLyrics;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod words;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -27,6 +29,35 @@ const VIEW: Icon = Icon {
     body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M8 6h8M4 12h16M8 18h8"/>"#,
 };
 
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+fn read_sidecar(audio: &std::path::Path) -> Option<Vec<Line>> {
+    ["lrc", "LRC", "txt", "TXT"].iter().find_map(|ext| {
+        let path = audio.with_extension(ext);
+        if !path.is_file() {
+            return None;
+        }
+        girabrani_lyrics::read(std::fs::File::open(path).ok()?)
+    })
+}
+
+pub(super) fn demo_lines(index: usize) -> &'static [Line] {
+    #[cfg(any(test, feature = "capture"))]
+    {
+        use girabrani_library::{ALBUM, VERSES, duration_ms};
+        use std::sync::OnceLock;
+        static DEMOS: [OnceLock<Vec<Line>>; ALBUM.len()] = [const { OnceLock::new() }; ALBUM.len()];
+        if let Some(demo) = DEMOS.get(index)
+            && girabrani_library::local_track(index).is_none()
+        {
+            return demo
+                .get_or_init(|| girabrani_lyrics::by_bar(&VERSES[index], duration_ms(index)));
+        }
+    }
+    #[cfg(not(any(test, feature = "capture")))]
+    let _ = index;
+    &[]
+}
+
 #[derive(Default)]
 pub(super) struct TrackLyrics {
     pub(super) source: Option<std::sync::Arc<str>>,
@@ -42,7 +73,7 @@ pub(super) struct TrackLyrics {
     sidecar_requested: bool,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     sidecar_pending: bool,
-    revision: u64,
+    pub(super) revision: u64,
     pub(super) loading: bool,
     failed: bool,
 }
@@ -193,13 +224,7 @@ impl State {
         track.sidecar_requested = true;
         track.sidecar_pending = true;
         std::thread::spawn(move || {
-            let lines = ["lrc", "LRC", "txt", "TXT"].iter().find_map(|ext| {
-                let path = file.path.with_extension(ext);
-                if !path.is_file() {
-                    return None;
-                }
-                girabrani_lyrics::read(std::fs::File::open(path).ok()?)
-            });
+            let lines = read_sidecar(&file.path);
             handle.update(move |s, _| {
                 s.lyrics[index].sidecar = lines;
                 s.lyrics[index].sidecar_pending = false;
@@ -241,23 +266,7 @@ impl State {
                     && online::detail(lines) > own.map_or(0, online::detail)
             })
             .or(own)
-            .unwrap_or_else(|| {
-                #[cfg(any(test, feature = "capture"))]
-                {
-                    use girabrani_library::{ALBUM, VERSES, duration_ms};
-                    use std::sync::OnceLock;
-                    static DEMOS: [OnceLock<Vec<Line>>; ALBUM.len()] =
-                        [const { OnceLock::new() }; ALBUM.len()];
-                    if girabrani_library::local_track(self.selected).is_some() {
-                        return &[];
-                    }
-                    DEMOS[self.selected].get_or_init(|| {
-                        girabrani_lyrics::by_bar(&VERSES[self.selected], duration_ms(self.selected))
-                    })
-                }
-                #[cfg(not(any(test, feature = "capture")))]
-                &[]
-            })
+            .unwrap_or_else(|| demo_lines(self.selected))
     }
 
     fn pick_lyrics(&mut self, tx: &mut Tx, title: &str) {

@@ -9,13 +9,17 @@ use rune::{El, Tx, col, row};
 use std::sync::Arc;
 
 mod index;
+mod lyrics;
+mod phrase;
 pub(super) use index::Cache;
+pub(super) use lyrics::LyricSearch;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Filter {
     #[default]
     All,
     Songs,
+    Lyrics,
     Albums,
     Artists,
     Playlists,
@@ -45,6 +49,7 @@ pub(super) enum CollectionArt {
 
 pub(super) enum Image {
     Playlist(Option<usize>),
+    Song(usize, Option<std::ops::Range<usize>>),
     Credit,
 }
 
@@ -231,6 +236,7 @@ enum Match {
     Album(usize),
     List(usize),
     Metadata(usize),
+    Lyric { search: usize, at: usize },
 }
 
 /// Rows of one shape. Only those near the viewport are built.
@@ -258,6 +264,29 @@ impl Matches {
     pub fn row(&self, s: &State, at: usize) -> Option<El> {
         let (l, t) = (self.layout, self.strings);
         Some(match self.items[at] {
+            Match::Lyric { search, at } => {
+                if search != s.lyric_search.id {
+                    return None;
+                }
+                let (index, snippet) = s.lyric_search.hits.get(at)?;
+                let i = *index;
+                let title = &s.catalog.tracks()[i].title;
+                result(
+                    &format!("found-lyric-{i}"),
+                    &format!("{title} · {}", s.playback_credit(i)),
+                    &snippet.text,
+                    Image::Song(s.cover_id(i), snippet.highlight.clone()),
+                    l,
+                    Some(Target::Track(i)),
+                    move |s, tx| {
+                        if s.lyric_search.id == search {
+                            tx.blur();
+                            let ids = s.lyric_search.hits.iter().map(|hit| hit.0).collect();
+                            s.select_track(i, Some(ids));
+                        }
+                    },
+                )
+            }
             Match::Artist(i) => {
                 let entry = &self.entries.artists[i];
                 let artist = Some((entry.index, entry.name));
@@ -338,6 +367,7 @@ pub(super) fn groups(
     if songs {
         filters.push((Songs, t.tracks));
     }
+    filters.push((Lyrics, t.lyric_filter));
     filters.extend(groups.iter().map(|(kind, title, _)| (*kind, *title)));
     let active = if filters.iter().any(|(kind, _)| *kind == s.search_filter) {
         s.search_filter
@@ -345,32 +375,46 @@ pub(super) fn groups(
         All
     };
     let mut body = col().w_full().gap(12.);
-    if filters.len() > 2 {
-        let mut strip = row()
-            .key("search-filters")
-            .w_full()
-            .gap(4.)
-            .px(6.)
-            .scroll_x()
-            .scroll_mouse_drag(true);
-        for (kind, title) in filters {
-            let selected = kind == active;
-            let chip = row()
-                .key(format!("filter-{kind:?}"))
-                .role("radio")
-                .checked(selected)
-                .label(title)
-                .focusable(true)
-                .min_h(48.)
-                .center()
-                .on_press(move |s: &mut State| s.search_filter = kind);
-            strip = strip.child(l.search_filter(chip, title, selected));
-        }
-        body = body.child(strip);
+    let mut strip = row()
+        .key("search-filters")
+        .w_full()
+        .gap(4.)
+        .px(6.)
+        .scroll_x()
+        .scroll_mouse_drag(true);
+    for (kind, title) in filters {
+        let selected = kind == active;
+        let chip = row()
+            .key(format!("filter-{kind:?}"))
+            .role("radio")
+            .checked(selected)
+            .label(title)
+            .focusable(true)
+            .min_h(48.)
+            .center()
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.search_filter = kind;
+                tx.scroll_to_instant("viewport", 0., 0.);
+            });
+        strip = strip.child(l.search_filter(chip, title, selected));
     }
-    let empty = groups.is_empty() && !songs;
+    body = body.child(strip);
+    let empty = groups.is_empty() && !songs && active == All;
     let mut highlights = Vec::new();
     let mut details = Vec::new();
+    if active == Lyrics {
+        let search = &s.lyric_search;
+        if search.scanning {
+            body = body.child(crate::navigation::section(t.scanning_lyrics, l));
+        } else if search.hits.is_empty() {
+            body =
+                body.child(l.empty_state(&crate::navigation::SEARCH, t.empty, t.lyric_search_hint));
+        }
+        details.extend((0..search.hits.len()).map(|at| Match::Lyric {
+            search: search.id,
+            at,
+        }));
+    }
     for (kind, _, rows) in groups {
         if active != All && active != kind {
             continue;

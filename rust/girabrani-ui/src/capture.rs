@@ -631,6 +631,10 @@ pub(super) fn preview(state: &mut State, route: &str) {
             .collect();
             return;
         }
+        "search-lyrics" => {
+            state.preview_lyric_search("dorme sotto");
+            return;
+        }
         "search" => {
             state.tab = Tab::Search;
             state.search_query = rune::TextEdit::new("Luce");

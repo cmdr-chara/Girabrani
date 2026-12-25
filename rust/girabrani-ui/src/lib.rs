@@ -126,6 +126,7 @@ struct State {
     search_query: rune::TextEdit,
     search_filter: search::Filter,
     search_cache: search::Cache,
+    lyric_search: search::LyricSearch,
     tab: Tab,
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
@@ -833,7 +834,9 @@ fn page(
                 )
                 .on_edit(move |s: &mut State| {
                     if searching {
-                        s.search_filter = search::Filter::All;
+                        if s.search_filter != search::Filter::Lyrics {
+                            s.search_filter = search::Filter::All;
+                        }
                         &mut s.search_query
                     } else {
                         &mut s.query
@@ -1241,7 +1244,8 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = player::video::poll(s, now, tx)
+    let redraw = s.poll_lyric_search()
+        | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);

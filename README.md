@@ -21,6 +21,7 @@
 - On desktop, drag files, folders and playlists into the window, or use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
 - Seek on the waveform. Tap the album name below the controls to open the queue.
 - Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing. Lyrics can also come from LRCLIB, if you turn the search on.
+- In **Search**, type a phrase and choose **Lyrics**. Girabrani searches imported lyrics, embedded tags, enabled desktop sidecar files and previously cached lyrics when allowed. It never sends the phrase online. Select a match to play from the results.
 - On desktop, **Sync the words** finds when each word is sung in songs whose lyrics lack it. It works on your computer, after a 441 MB download.
 - Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
 
