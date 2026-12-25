@@ -34,7 +34,7 @@ pub(super) fn wide(s: &State, cx: &Cx<State>) -> bool {
 pub(super) fn tool(s: &State, cx: &Cx<State>) -> Option<Route> {
     s.pages
         .current()
-        .filter(|route| matches!(route, Route::Eq | Route::Track(_)) && wide(s, cx))
+        .filter(|route| route.desktop_tool() && wide(s, cx))
         .filter(|_| !in_settings(s, cx))
 }
 

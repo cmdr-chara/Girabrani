@@ -1,7 +1,5 @@
 //! Secondary routes keep the originating tab, settings pane or player mounted.
-use super::{
-    Layout, State, art, library, navigation::section, player, settings::entry, strings::Strings,
-};
+use super::{Layout, State, art, library, player, settings::entry, strings::Strings};
 use crate::held::{Holds, Target};
 use girabrani_library::{Playlist, Rule, duration_ms};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
@@ -11,7 +9,7 @@ mod desktop;
 pub(super) use desktop::{desktop_collection, desktop_tool};
 pub(super) mod design;
 pub(super) mod fonts;
-mod format;
+pub(crate) mod format;
 pub(super) mod motion;
 pub(crate) mod theme;
 pub(super) const FOLDER: rune::Icon = rune::Icon {
@@ -326,7 +324,47 @@ impl Route {
                 | Self::Group(..)
                 | Self::Facets(_)
                 | Self::Folders
+                | Self::Browse
+                | Self::Lists
+                | Self::Ratings
+                | Self::Stats
+                | Self::Marks
         )
+    }
+
+    /// Pages that open in a panel over a wide window, instead of taking all of it.
+    pub(crate) fn desktop_tool(self) -> bool {
+        match self {
+            Self::List(_) | Self::Design | Self::Motion => false,
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::OpenMusic => false,
+            #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+            Self::ImportMusic => false,
+            _ => !self.desktop_collection(),
+        }
+    }
+
+    fn symbol(self) -> &'static rune::Icon {
+        use super::{held, look, navigation, settings};
+        match self {
+            Self::Folders | Self::Facets(3) => &FOLDER,
+            Self::Facets(0 | 2 | 5) => &library::ARTIST,
+            Self::Facets(1) | Self::Queue => &player::LIST,
+            Self::Stats | Self::LastFm => &STATS,
+            Self::Duplicates | Self::Online(_) => &navigation::SEARCH,
+            Self::Tags(_) => &look::EDIT,
+            Self::Artwork(_) => &PICTURE,
+            Self::Backup => &ARCHIVE,
+            Self::Visual => &WAVE,
+            Self::Info(_) | Self::AudioFile(_) | Self::About => &INFO,
+            Self::Processing | Self::Eq => &settings::TUNE,
+            Self::Output => &SPEAKER,
+            Self::Cast => &CAST,
+            Self::AutoEq => &HEADPHONES,
+            Self::Home => &navigation::HOME,
+            Self::Delete(_) => &held::TRASH,
+            _ => &library::NOTE,
+        }
     }
 
     fn cover(self, s: &State) -> Option<usize> {
@@ -344,7 +382,8 @@ impl Route {
     /// The song whose colors these tools wear.
     fn song(self, s: &State) -> Option<usize> {
         match self {
-            Self::Track(id) => Some(id),
+            Self::Track(id) | Self::Info(id) | Self::AudioFile(id) | Self::Format(id) => Some(id),
+            Self::Visual => (!s.catalog.tracks().is_empty()).then_some(s.selected),
             Self::Eq => s.player.has_session.then_some(s.selected),
             _ => None,
         }
@@ -479,12 +518,94 @@ impl Route {
 fn note(value: &str, l: Layout) -> El {
     l.preference_label(value, 15., 460., l.secondary)
         .w_full()
-        .px(10.)
+        .px(16.)
         .py(8.)
 }
 
+fn section(title: &str, l: Layout) -> El {
+    super::navigation::section(title, l).px(16.)
+}
+
 fn action(key: &str, name: &str, l: Layout) -> El {
-    super::settings::button(key, name, l, rune::Align::Center).fill(l.accent.alpha(0.12))
+    l.pill(key, name)
+}
+
+/// One detail: its name over its value.
+fn fact(name: &str, value: &str, ink: rune::Color, l: Layout) -> El {
+    col()
+        .w_full()
+        .pl(16.)
+        .pr(4.)
+        .py(8.)
+        .gap(3.)
+        .radius(12.)
+        .child(l.preference_label(name, 13., 500., l.secondary))
+        .child(l.preference_label(value, 17., 600., ink))
+}
+
+/// Details side by side, in as many columns as the width allows.
+fn facts(items: Vec<El>, l: Layout, width: f32) -> El {
+    let columns = ((width / (180. * l.scale)) as usize).clamp(1, 2);
+    let mut grid = col().w_full().gap(6.);
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        let mut line = row().w_full();
+        for _ in 0..columns {
+            line = line.child(col().w(0.).min_w(0.).grow(1.).children(items.next()));
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
+/// A page about one song. A wide panel keeps the cover beside it, a phone above it.
+fn about_song(
+    s: &State,
+    i: usize,
+    l: Layout,
+    width: f32,
+    badge: Option<El>,
+    body: impl FnOnce(f32) -> El,
+) -> El {
+    let title = &s.catalog.tracks()[i].title;
+    let credit = s.track_credit(i);
+    if width < 600. * l.scale {
+        let header = l.track_header(s.cover_id(i), title, &credit, width);
+        let badge = badge.map(|badge| {
+            if l.style == crate::Style::Liquid {
+                badge.self_center()
+            } else {
+                row().px(16.).child(badge)
+            }
+        });
+        let header = col().w_full().gap(6.).child(header).children(badge);
+        return col().w_full().gap(18.).child(header).child(body(width));
+    }
+    let side = (width * 0.3).clamp(220., 280.);
+    let song = col()
+        .w(side)
+        .gap(4.)
+        .child(
+            el().size(side, side)
+                .clip_rounded(22.)
+                .continuous_corners()
+                .shadow(8., 26., rune::Color::BLACK.alpha(0.30))
+                .pixels(art::tile(s.cover_id(i))),
+        )
+        .child(
+            l.home_label(title, 25., 720., l.primary)
+                .max_lines(2)
+                .pt(16.),
+        )
+        .child(l.home_label(&credit, 16., 490., l.primary.alpha(0.68)))
+        .children(badge.map(|badge| row().mt(6.).child(badge)));
+    row().w_full().gap(24.).child(song).child(
+        col()
+            .w(0.)
+            .min_w(0.)
+            .grow(1.)
+            .child(body(width - side - 24.)),
+    )
 }
 
 fn field(
@@ -509,13 +630,20 @@ fn field(
 }
 
 pub(super) fn routes(l: Layout, t: &Strings, items: &[Route]) -> El {
-    l.preference_group(
-        items
-            .iter()
-            .map(|&r| r.link(&format!("page-{r:?}"), l, t))
-            .collect(),
-        16.,
-    )
+    col()
+        .w_full()
+        .children(items.iter().map(|&r| link(r, l, t)))
+}
+
+fn link(r: Route, l: Layout, t: &Strings) -> El {
+    let button = row()
+        .key(format!("page-{r:?}"))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.show(r, tx));
+    command(button, r.symbol(), r.title(t), l)
+}
+
+fn command(button: El, symbol: &'static rune::Icon, name: &str, l: Layout) -> El {
+    l.tool_row(button, symbol, name, "").min_h(52.).px(16.)
 }
 
 pub(super) const STATS: rune::Icon = rune::Icon {
@@ -524,6 +652,11 @@ pub(super) const STATS: rune::Icon = rune::Icon {
     body: r#"<path fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" d="M5 13v7M12 5v15M19 10v10"/>"#,
 };
 
+const COPY: rune::Icon = rune::Icon {
+    name: "copy-details",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="9" y="9" width="12" height="12" rx="3"/><path d="M5 15a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3h7a2 2 0 0 1 2 2"/></g>"#,
+};
 const WAVE: rune::Icon = rune::Icon {
     name: "audio-wave",
     view: 24.,
@@ -832,7 +965,7 @@ fn content(
         }
         Track(i) => desktop::track_actions(s, i, l, t, width),
         Eq => tools::equalizer(s, l, t, width, cx.window_height() - 120.),
-        Format(i) => format::page(s, i, l, t),
+        Format(i) => format::page(s, i, l, t, width),
         SelectTracks => collections::track_selection(s, l, t),
         Tags(index) => collections::tags(s, index, l, t),
         ReviewTags => collections::review_tags(s, l, t),

@@ -15,24 +15,28 @@ pub(crate) fn desktop_tool(
 ) -> El {
     let [top, right, bottom, left] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 48.).max(180.);
-    let (track, limit) = match route {
-        Route::Track(i) => (Some(i), 1040.),
-        Route::Eq => (s.player.has_session.then_some(s.selected), 1120.),
-        _ => unreachable!(),
+    let track = route.song(s);
+    let limit = match route {
+        Route::Track(_) => 1040.,
+        Route::Eq => 1120.,
+        _ if track.is_some() => 920.,
+        _ => 640.,
     };
     let width = (cx.window_width() - left - right - 64.).min(limit * l.scale.max(1.));
     let cover = track.map(|i| s.cover_id(i));
     let l = match cover {
         Some(id) => l.song_sheet(id),
-        None => Layout {
-            background: l.surface(),
-            ..l
-        },
+        None => {
+            let l = route.palette(s, l);
+            Layout {
+                background: l.surface(),
+                ..l
+            }
+        }
     };
     let content = match route {
-        Route::Track(i) => track_actions(s, i, l, t, width - 56.),
         Route::Eq => tools::equalizer(s, l, t, width - 56., height),
-        _ => unreachable!(),
+        _ => super::content(s, route, cx, l, t, width - 56.),
     };
     // Going from one tool to another keeps the panel and replaces what it holds.
     let part = col().key(format!("tool-{route:?}")).w_full().child(content);
@@ -96,12 +100,14 @@ pub(crate) fn desktop_tool(
             }
             true
         });
-    if s.player.open && s.pages.stack.len() == 1 {
-        panel = panel.focus_return(if route == Route::Eq {
-            "player-eq"
-        } else {
-            "player-actions"
-        });
+    let opener = match route {
+        Route::Eq => Some("player-eq"),
+        Route::Track(_) => Some("player-actions"),
+        Route::Format(_) => Some("audio-format"),
+        _ => None,
+    };
+    if let Some(opener) = opener.filter(|_| s.player.open && s.pages.stack.len() == 1) {
+        panel = panel.focus_return(opener);
     }
     let reduced = cx.is_reduced_motion();
     let appears = |layer: El, effect: rune::Transition| {
@@ -324,7 +330,16 @@ pub(crate) fn desktop_collection(
         .clamp(146., 238.)
         .min((cx.window_height() * 0.27).max(116.));
     let radius = l.tokens().player.radius.clamp(10., 22.);
-    let index_page = matches!(route, Route::Facets(_) | Route::Folders);
+    let index_page = matches!(
+        route,
+        Route::Facets(_)
+            | Route::Folders
+            | Route::Browse
+            | Route::Lists
+            | Route::Ratings
+            | Route::Stats
+            | Route::Marks
+    );
     let mut bar = row()
         .w_full()
         .center_y()
@@ -368,7 +383,7 @@ pub(crate) fn desktop_collection(
         let body = if route == Route::Facets(4) {
             collections::desktop_genres(s, l, t, room)
         } else {
-            collections::browser(s, route, l, t, room)
+            super::content(s, route, cx, l, t, room)
         };
         return panel.child(bar).child(scroll.child(body));
     }

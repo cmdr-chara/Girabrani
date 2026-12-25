@@ -535,4 +535,4 @@ impl Layout {
 }
 
 mod preferences;
-pub(super) use preferences::{Field, PALETTE};
+pub(super) use preferences::{CHECK, Field, PALETTE};

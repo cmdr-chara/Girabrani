@@ -156,6 +156,29 @@ impl Layout {
             }))
     }
 
+    /// A command as wide as its name.
+    pub fn pill(self, key: &str, name: &str) -> El {
+        row()
+            .key(key)
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(name)
+            .min_h(48.)
+            .px(24.)
+            .py(10.)
+            .center()
+            .self_center()
+            .radius(24.)
+            .fill(self.accent.alpha(0.16))
+            .hover_fill(self.accent.alpha(0.24))
+            .press_fill(self.accent.alpha(0.30))
+            .child(
+                self.preference_label(name, 16., 620., self.accent)
+                    .align(rune::Align::Center),
+            )
+    }
+
     /// A pill for one of a few exclusive choices.
     pub fn tool_chip(self, button: El, name: &str, active: bool) -> El {
         button

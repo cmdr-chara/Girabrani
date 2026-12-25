@@ -183,8 +183,12 @@ impl Layout {
                 .child(labels.grow(1.))
                 .child(marker),
         };
+        let tile = if self.style == Style::Liquid {
+            tile.hover_fill(self.primary.alpha(0.06))
+        } else {
+            tile.fill(self.surface())
+        };
         tile.radius(self.tokens().group_radius)
-            .fill(self.surface())
             .press_fill(self.accent.alpha(0.12))
             .focusable(true)
             .label(format!("{title}, {detail}"))
