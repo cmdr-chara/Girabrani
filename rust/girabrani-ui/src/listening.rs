@@ -16,12 +16,22 @@ pub(crate) struct Listening {
     since: Option<Instant>,
 }
 
-pub(crate) fn today() -> i32 {
+const DAY: u32 = 86_400_000;
+
+/// Milliseconds since 1970 as the listener's clock shows them.
+fn clock() -> i64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_millis() as i64);
-    let offset = i64::from(rune::LocalTime::at(now).offset);
-    (now.div_euclid(1000) + offset).div_euclid(86_400) as i32
+    now + i64::from(rune::LocalTime::at(now).offset) * 1000
+}
+
+pub(crate) fn today() -> i32 {
+    clock().div_euclid(i64::from(DAY)) as i32
+}
+
+fn since_midnight() -> u32 {
+    clock().rem_euclid(i64::from(DAY)) as u32
 }
 
 impl Listening {
@@ -53,14 +63,30 @@ impl Listening {
 
     /// Adds the time heard since the last call, then keeps counting only while a song plays.
     pub fn tick(&mut self, playing: bool) {
-        if let Some(since) = self.since.take() {
-            let heard = since.elapsed().as_millis() as u32;
-            if heard > 0 {
-                let day = self.day(today());
-                day.millis = day.millis.saturating_add(heard).min(86_400_000);
-            }
-        }
+        self.days = self.settled();
         self.since = playing.then(Instant::now);
+    }
+
+    /// The days with the song that is playing now counted up to this moment.
+    fn settled(&self) -> Vec<Day> {
+        let mut settled = Self {
+            days: self.days.clone(),
+            since: None,
+        };
+        let heard = self.since.map_or(0, |since| since.elapsed().as_millis());
+        let (mut date, mut room) = (today(), since_midnight());
+        let mut left = heard.min(u128::from(u32::MAX)) as u32;
+        // A song can start before midnight.
+        while left > 0 {
+            let part = left.min(room);
+            if part > 0 {
+                let day = settled.day(date);
+                day.millis = day.millis.saturating_add(part).min(DAY);
+            }
+            left -= part;
+            (date, room) = (date - 1, DAY);
+        }
+        settled.days
     }
 
     pub fn clear(&mut self) {
@@ -69,7 +95,7 @@ impl Listening {
     }
 
     pub fn save(&self) -> Vec<(i32, u32, u32)> {
-        self.days
+        self.settled()
             .iter()
             .map(|day| (day.date, day.plays, day.millis))
             .collect()
@@ -93,7 +119,9 @@ impl Listening {
     }
 
     pub fn millis(&self) -> u64 {
-        self.days.iter().map(|day| u64::from(day.millis)).sum()
+        let playing = self.since.map_or(0, |since| since.elapsed().as_millis());
+        let settled: u64 = self.days.iter().map(|day| u64::from(day.millis)).sum();
+        settled + playing as u64
     }
 
     /// The current and the longest run of days with music. Today may still be silent.
@@ -138,10 +166,29 @@ mod tests {
         heard.played();
         heard.tick(true);
         std::thread::sleep(std::time::Duration::from_millis(5));
+        // The song still playing already counts, on screen and when saved.
+        assert!(heard.millis() >= 5);
+        assert!(heard.save().iter().map(|day| day.2).sum::<u32>() >= 5);
         heard.tick(false);
         heard.tick(false);
         let day = heard.best().unwrap();
-        assert_eq!((day.date, day.plays), (today(), 2));
+        assert_eq!(day.plays, 2);
         assert!((5..5000).contains(&heard.millis()));
+    }
+
+    #[test]
+    fn a_song_across_midnight_counts_on_both_days() {
+        let elapsed = u64::from(since_midnight()) + 60_000;
+        let Some(since) = Instant::now().checked_sub(std::time::Duration::from_millis(elapsed))
+        else {
+            return;
+        };
+        let mut heard = Listening {
+            since: Some(since),
+            ..Listening::default()
+        };
+        heard.tick(false);
+        assert_eq!(heard.days().len(), 2);
+        assert!((59_000..61_000).contains(&heard.days()[0].millis));
     }
 }
