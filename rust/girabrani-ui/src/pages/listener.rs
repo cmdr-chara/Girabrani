@@ -704,6 +704,7 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
     let remove = listener.photo.is_some().then(|| {
         chip("remove-photo", &crate::held::TRASH, t.remove, l).on_press(|s: &mut State| {
             s.pages.listener.photo = None;
+            s.pages.listener.photo_failed = false;
             s.save_settings();
         })
     });
