@@ -808,7 +808,8 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                     library::track_list(s, l, t, ids.into(), false, 0.).key("playlist-tracks"),
                 );
             }
-            body = body.child(Route::Delete(i).link("delete-list", l, t));
+            let delete = link(Route::Delete(i), l, t).key("delete-list");
+            body = body.child(commands(vec![delete], l));
         }
         Route::Delete(i) => {
             body = body.child(section(&s.pages.lists[i].name, l)).child(

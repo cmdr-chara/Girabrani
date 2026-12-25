@@ -326,6 +326,7 @@ impl Route {
                 | Self::Folders
                 | Self::Browse
                 | Self::Lists
+                | Self::List(_)
                 | Self::Ratings
                 | Self::Stats
                 | Self::Marks
@@ -335,7 +336,7 @@ impl Route {
     /// Pages that open in a panel over a wide window, instead of taking all of it.
     pub(crate) fn desktop_tool(self) -> bool {
         match self {
-            Self::List(_) | Self::Design | Self::Motion => false,
+            Self::Design | Self::Motion => false,
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::OpenMusic => false,
             #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
@@ -389,12 +390,19 @@ impl Route {
         }
     }
 
+    /// Material and HyperOS keep their own background under the cards of a full page.
+    fn wears_song(self, s: &State, l: Layout) -> Option<usize> {
+        self.song(s).filter(|_| {
+            l.style == crate::Style::Liquid || matches!(self, Self::Track(_) | Self::Eq)
+        })
+    }
+
     pub(super) fn palette(self, s: &State, l: Layout) -> Layout {
         if let Some(color) = design::tint(s, self) {
             l.tinted(color)
         } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
-        } else if let Some(id) = self.song(s) {
+        } else if let Some(id) = self.wears_song(s, l) {
             l.song_sheet(s.cover_id(id))
         } else if self.shows_dock() {
             Layout {
@@ -527,7 +535,11 @@ fn section(title: &str, l: Layout) -> El {
 }
 
 fn action(key: &str, name: &str, l: Layout) -> El {
-    l.pill(key, name)
+    if l.style == crate::Style::Liquid {
+        l.pill(key, name)
+    } else {
+        super::settings::button(key, name, l, rune::Align::Center).fill(l.accent.alpha(0.12))
+    }
 }
 
 /// One detail: its name over its value.
@@ -543,8 +555,12 @@ fn fact(name: &str, value: &str, ink: rune::Color, l: Layout) -> El {
         .child(l.preference_label(value, 17., 600., ink))
 }
 
-/// Details side by side, in as many columns as the width allows.
+/// Details side by side, in as many columns as the width allows. Material and HyperOS
+/// list them on their cards.
 fn facts(items: Vec<El>, l: Layout, width: f32) -> El {
+    if l.style != crate::Style::Liquid {
+        return l.preference_group(items, 16.);
+    }
     let columns = ((width / (180. * l.scale)) as usize).clamp(1, 2);
     let mut grid = col().w_full().gap(6.);
     let mut items = items.into_iter().peekable();
@@ -630,9 +646,16 @@ fn field(
 }
 
 pub(super) fn routes(l: Layout, t: &Strings, items: &[Route]) -> El {
-    col()
-        .w_full()
-        .children(items.iter().map(|&r| link(r, l, t)))
+    commands(items.iter().map(|&r| link(r, l, t)).collect(), l)
+}
+
+/// Icons set rows apart, so Liquid draws no lines between them.
+fn commands(rows: Vec<El>, l: Layout) -> El {
+    if l.style == crate::Style::Liquid {
+        col().w_full().children(rows)
+    } else {
+        l.preference_group(rows, 51.)
+    }
 }
 
 fn link(r: Route, l: Layout, t: &Strings) -> El {
@@ -1112,7 +1135,7 @@ pub(super) fn page(
         .pr(right + margin)
         .key("secondary-page")
         .transition(l.page_transition(cx.is_reduced_motion()))
-        .fill(if r.shows_dock() || r.song(s).is_some() {
+        .fill(if r.shows_dock() || r.wears_song(s, l).is_some() {
             l.background
         } else {
             rune::Color::srgb(l.tokens().background)
@@ -1661,6 +1684,55 @@ mod tests {
             assert!(rt.state.pages.lists.is_empty());
             tap(&mut rt, "page-back");
             assert_eq!(rt.state.pages.current(), None);
+            assert_eq!(rt.state.player.elapsed(), 8500);
+        }
+    }
+
+    #[test]
+    fn a_desktop_playlist_keeps_the_queue_and_can_be_edited_and_deleted() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(1440., 820., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.pages.lists = vec![
+                    Playlist {
+                        name: "Sera".into(),
+                        tracks: vec![1, 6],
+                        ..Default::default()
+                    },
+                    Playlist {
+                        name: "Vuota".into(),
+                        ..Default::default()
+                    },
+                ];
+                s.sync_playback(1, Status::Paused, 8500);
+                s.show(Route::Lists, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "playlist-0");
+            assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+            assert!(rt.find("desktop-collection").is_some());
+            assert!(rt.find("desktop-queue").is_some());
+            assert!(rt.find("detail-6").is_some());
+            tap(&mut rt, "edit-list");
+            assert!(rt.find("desktop-tool").is_some());
+            rt.update(|s, _| s.pages.name = TextEdit::new("Notte"));
+            rt.frame(0.016);
+            tap(&mut rt, "save-list");
+            assert_eq!(rt.state.pages.lists[0].name, "Notte");
+            assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+            tap(&mut rt, "delete-list");
+            tap(&mut rt, "confirm-delete");
+            assert_eq!(rt.state.pages.current(), Some(Route::Lists));
+            tap(&mut rt, "playlist-0");
+            assert!(rt.find("desktop-collection").is_some());
+            tap(&mut rt, "delete-list");
+            tap(&mut rt, "confirm-delete");
+            assert!(rt.state.pages.lists.is_empty());
             assert_eq!(rt.state.player.elapsed(), 8500);
         }
     }

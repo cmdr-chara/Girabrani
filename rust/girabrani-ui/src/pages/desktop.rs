@@ -1,6 +1,7 @@
 //! Desktop collections and tools opened over the active page.
 use super::{
-    Layout, Route, State, Strings, art, collections, design, library, more, motion, player, tools,
+    Layout, Route, State, Strings, art, collections, design, library, more, motion, player,
+    playlists, tools,
 };
 use crate::held::{Holds, Target};
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row};
@@ -23,15 +24,18 @@ pub(crate) fn desktop_tool(
         _ => 640.,
     };
     let width = (cx.window_width() - left - right - 64.).min(limit * l.scale.max(1.));
-    let cover = track.map(|i| s.cover_id(i));
+    let cover = route.wears_song(s, l).map(|i| s.cover_id(i));
     let l = match cover {
         Some(id) => l.song_sheet(id),
         None => {
             let l = route.palette(s, l);
-            Layout {
-                background: l.surface(),
-                ..l
-            }
+            let background = if l.style == crate::Style::Liquid || l.own_color() {
+                l.surface()
+            } else {
+                // The cards of Material and HyperOS stand out from what is under them.
+                Color::srgb(l.tokens().background)
+            };
+            Layout { background, ..l }
         }
     };
     let content = match route {
@@ -387,67 +391,105 @@ pub(crate) fn desktop_collection(
         };
         return panel.child(bar).child(scroll.child(body));
     }
-    let (ids, title, credit, cover) =
-        match route {
-            Route::Group(_, index) | Route::Release(index) => {
-                let (title, credit, ids) = collections::detail(s, route, t);
-                if !ids.is_empty() {
-                    let scope = ids.clone();
-                    bar = bar.child(l.bulk_action(t).on_press(
-                        move |s: &mut State, tx: &mut Tx| s.edit_collection_tags(&scope, tx),
-                    ));
-                }
-                let image = el().size(side, side).clip_rounded(radius);
-                let cover = if matches!(route, Route::Release(_)) {
-                    if let Some(&first) = art::release_tracks(index).first() {
-                        let page = library::Page::Release(first);
-                        bar = bar.child(
-                            l.collection_pin(t, s.pages.pinned_collections.contains(&page))
-                                .on_press(move |s: &mut State| library::toggle_pin(s, page)),
-                        );
-                    }
-                    bar = bar.child(design::button(l, t));
-                    l.release_image(image, s.release_cover(index), Some(index))
-                        .child(motion::layer(s, cx))
-                } else {
-                    l.release_image(image, s.cover_id(index), None)
-                };
-                (ids, title, credit, cover)
+    let (ids, title, credit, cover) = match route {
+        Route::Group(_, index) | Route::Release(index) => {
+            let (title, credit, ids) = collections::detail(s, route, t);
+            if !ids.is_empty() {
+                let scope = ids.clone();
+                bar = bar.child(
+                    l.bulk_action(t)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.edit_collection_tags(&scope, tx)
+                        }),
+                );
             }
-            Route::LocalTracks => {
-                let count = girabrani_library::local_count();
-                #[cfg(any(test, feature = "capture"))]
-                let count = if count == 0 {
-                    s.catalog.tracks().len()
-                } else {
-                    count
-                };
-                let ids: Vec<_> = (0..count).collect();
-                // Choose four different albums, even when the files are grouped by release.
-                let mut albums = Vec::new();
-                let mut covers = Vec::new();
-                for &i in &ids {
-                    let album = library::album_key(i);
-                    if !albums.contains(&album) {
-                        albums.push(album);
-                        covers.push(s.release_cover(i));
-                        if covers.len() == 4 {
-                            break;
-                        }
+            let image = el().size(side, side).clip_rounded(radius);
+            let cover = if matches!(route, Route::Release(_)) {
+                if let Some(&first) = art::release_tracks(index).first() {
+                    let page = library::Page::Release(first);
+                    bar = bar.child(
+                        l.collection_pin(t, s.pages.pinned_collections.contains(&page))
+                            .on_press(move |s: &mut State| library::toggle_pin(s, page)),
+                    );
+                }
+                bar = bar.child(design::button(l, t));
+                l.release_image(image, s.release_cover(index), Some(index))
+                    .child(motion::layer(s, cx))
+            } else {
+                l.release_image(image, s.cover_id(index), None)
+            };
+            (ids, title, credit, cover)
+        }
+        Route::List(index) => {
+            let list = &s.pages.lists[index];
+            let ids = s.playlist_ids(list);
+            if !ids.is_empty() && ids.iter().all(|&id| id < girabrani_library::local_count()) {
+                bar = bar.child(playlists::playlist_action(s, l, t, Some(index)));
+            }
+            let command = |key: &str, label: &str, route| {
+                row()
+                    .key(key)
+                    .role("button")
+                    .focusable(true)
+                    .label(label)
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
+            };
+            bar = bar
+                .child(design::button(l, t))
+                .child(l.collection_edit(command("edit-list", t.edit, Route::Editor(Some(index)))))
+                .child(l.action(
+                    command("delete-list", t.delete, Route::Delete(index)),
+                    &crate::held::TRASH,
+                ));
+            let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
+            let cover = el()
+                .size(side, side)
+                .clip_rounded(radius)
+                .child(l.playlist_art(&covers, side, radius))
+                .child(motion::layer(s, cx));
+            (ids, list.name.as_str(), None, cover)
+        }
+        Route::LocalTracks => {
+            let count = girabrani_library::local_count();
+            #[cfg(any(test, feature = "capture"))]
+            let count = if count == 0 {
+                s.catalog.tracks().len()
+            } else {
+                count
+            };
+            let ids: Vec<_> = (0..count).collect();
+            // Choose four different albums, even when the files are grouped by release.
+            let mut albums = Vec::new();
+            let mut covers = Vec::new();
+            for &i in &ids {
+                let album = library::album_key(i);
+                if !albums.contains(&album) {
+                    albums.push(album);
+                    covers.push(s.release_cover(i));
+                    if covers.len() == 4 {
+                        break;
                     }
                 }
-                (
-                    ids,
-                    t.local_tracks,
-                    None,
-                    l.playlist_art(&covers, side, radius),
-                )
             }
-            _ => unreachable!(),
-        };
+            (
+                ids,
+                t.local_tracks,
+                None,
+                l.playlist_art(&covers, side, radius),
+            )
+        }
+        _ => unreachable!(),
+    };
     let panel = panel.child(bar);
     if ids.is_empty() {
-        return panel.child(l.home_label(t.empty, 16., 500., l.secondary).px(pad));
+        return panel
+            .child(
+                l.home_label(title, 34., 730., l.primary)
+                    .px(pad)
+                    .pt(6.)
+                    .pb(10.),
+            )
+            .child(l.home_label(t.empty, 16., 500., l.secondary).px(pad));
     }
     let heading = design::heading(s, route, title);
     let title_size = (room * 0.052).clamp(28., 44.) * l.scale;
@@ -462,6 +504,9 @@ pub(crate) fn desktop_collection(
     details = details
         .child(l.home_label(&library::collection_meta(&ids, t), 14., 490., l.secondary))
         .child(actions.mt(12.));
+    if let Some(message) = s.pages.playlist_transfer.message(t) {
+        details = details.child(l.home_label(&message, 14., 490., l.secondary));
+    }
     if heading.centered {
         details = details.center();
     }
