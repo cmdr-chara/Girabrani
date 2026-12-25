@@ -368,7 +368,7 @@ pub(super) fn slider_between(
             l.knob(
                 key,
                 [32.; 2],
-                [46., 38.],
+                [if crate::optics::PHONE { 58.5 } else { 46. }, 38.],
                 true,
                 el().radius(16.)
                     .fill(rune::Color::WHITE)
