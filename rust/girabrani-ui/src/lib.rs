@@ -940,7 +940,9 @@ fn page(
         // Freeze reflections during the handoff, then resume on the visible
         // controls with the same phase as the mini-player.
         let settled = if s.player.open {
-            progress == 1. && !s.pages.covers_player() && !s.player.video.watching(s.selected)
+            progress == 1.
+                && (!s.pages.covers_player() || desktop::behind_player(s))
+                && !s.player.video.watching(s.selected)
         } else {
             progress == 0.
         };
@@ -1124,12 +1126,34 @@ fn page(
     } else {
         root = root.child(bar);
     }
+    let cover = |cx: &mut Cx<State>, route: pages::Route| {
+        pages::page(
+            s,
+            route,
+            cx,
+            route.palette(s, layout),
+            strings,
+            available.min(760.),
+            None,
+        )
+    };
+    let mut over = s
+        .pages
+        .current()
+        .filter(|_| tool.is_none() && browser.is_none() && !desktop::in_settings(s, cx));
+    // It stays below while the player closes too.
+    let root = if progress > 0. && s.pages.all_in_settings() || desktop::behind_player(s) {
+        root.children(over.take().map(|route| cover(cx, route)))
+    } else {
+        root
+    };
     let root = if s.player.open || progress > 0.0 {
         let (sheet, header) = player::sheet(s, cx, dock, strings, margin, travel, progress);
         if s.pages.current().is_none()
             || browser.is_some()
             || tool.is_some()
             || desktop::in_settings(s, cx)
+            || desktop::behind_player(s)
         {
             *player_bar = Some(header);
         }
@@ -1149,22 +1173,8 @@ fn page(
     };
     let root = if let Some(route) = tool {
         root.child(pages::desktop_tool(s, route, cx, layout, strings))
-    } else if let Some(route) = s
-        .pages
-        .current()
-        .filter(|_| browser.is_none() && !desktop::in_settings(s, cx))
-    {
-        root.child(pages::page(
-            s,
-            route,
-            cx,
-            route.palette(s, layout),
-            strings,
-            available.min(760.),
-            None,
-        ))
     } else {
-        root
+        root.children(over.map(|route| cover(cx, route)))
     };
     let root = settings::with_picker(root, s, cx, layout, strings, width);
     held::layer(root, s, cx, layout, strings)
@@ -1191,7 +1201,9 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     {
         use rune::ColorScheme;
         #[cfg(target_os = "android")]
-        let immersive = s.player.open && s.pages.current().is_none() && s.player.dark_header.get();
+        let immersive = s.player.open
+            && (s.pages.current().is_none() || desktop::behind_player(s))
+            && s.player.dark_header.get();
         #[cfg(not(target_os = "android"))]
         let immersive = false;
         let scheme = if s.welcome == Some(welcome::Step::Intro) || immersive {

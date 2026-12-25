@@ -48,6 +48,11 @@ pub(super) fn in_settings(s: &State, cx: &Cx<State>) -> bool {
     settings_page(s, cx).is_some() && s.pages.in_settings == s.pages.stack.len()
 }
 
+/// The page on top was opened in Settings before the player, so the player lies over it.
+pub(super) fn behind_player(s: &State) -> bool {
+    s.player.open && s.pages.all_in_settings()
+}
+
 pub(super) fn settings_page(s: &State, cx: &Cx<State>) -> Option<Route> {
     let at = s.pages.in_settings.checked_sub(1)?;
     (s.settings.open && wide(s, cx)).then(|| s.pages.stack[at].0)
@@ -55,7 +60,7 @@ pub(super) fn settings_page(s: &State, cx: &Cx<State>) -> Option<Route> {
 
 /// A page hides the player. A floating tool leaves it visible around its edges.
 pub(super) fn hides_player(s: &State, cx: &Cx<State>) -> bool {
-    s.pages.covers_player() && tool(s, cx).is_none() && !in_settings(s, cx)
+    s.pages.covers_player() && !behind_player(s) && tool(s, cx).is_none() && !in_settings(s, cx)
 }
 
 pub(super) fn bar_height(cx: &Cx<State>) -> f32 {
@@ -856,6 +861,54 @@ mod tests {
         assert_eq!(rt.state.ratings[1], 3);
         assert_eq!(rt.state.settings.gains[0], -3);
         assert_eq!(rt.state.player.elapsed(), 8500);
+    }
+
+    #[test]
+    fn narrowing_the_window_keeps_settings_pages_behind_the_player() {
+        use crate::Style;
+        use rune::{Key, KeyEvent, Mods};
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(1360., 820., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+                crate::settings::show_overview(s, tx);
+                s.show(Route::Processing, tx);
+                s.show(Route::Eq, tx);
+                s.player.open = true;
+            });
+            rt.frame(0.016);
+            rt.update(|s, tx| s.show(Route::Format(1), tx));
+            rt.frame(0.016);
+            rt.set_viewport((430., 820.), 1.);
+            rt.frame(0.016);
+            let escape = |rt: &mut rune::Runtime<State>| {
+                rt.key(KeyEvent {
+                    key: Key::Escape,
+                    mods: Mods::default(),
+                });
+                rt.frame(0.016);
+            };
+            let order = |rt: &rune::Runtime<State>, key: &str| {
+                rt.elements()
+                    .iter()
+                    .position(|e| e.key.as_deref() == Some(key))
+            };
+            escape(&mut rt);
+            assert!(rt.state.player.open);
+            assert_eq!(rt.state.pages.current(), Some(Route::Eq));
+            // The player is drawn after the page, so it covers it.
+            assert!(order(&rt, "player-play") > order(&rt, "secondary-page"));
+            tap(&mut rt, "player-play");
+            assert_eq!(rt.state.pages.current(), Some(Route::Eq));
+            escape(&mut rt);
+            assert!(!rt.state.player.open);
+            rt.frame(1.);
+            assert_eq!(rt.state.pages.current(), Some(Route::Eq));
+            assert!(rt.find("eq-band-0").is_some());
+            escape(&mut rt);
+            assert_eq!(rt.state.pages.current(), Some(Route::Processing));
+        }
     }
 
     #[test]

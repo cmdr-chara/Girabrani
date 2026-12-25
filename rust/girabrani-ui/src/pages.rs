@@ -183,6 +183,10 @@ impl Pages {
     pub fn current(&self) -> Option<Route> {
         self.stack.last().map(|v| v.0)
     }
+    /// Every open page was opened in Settings.
+    pub(super) fn all_in_settings(&self) -> bool {
+        self.in_settings > 0 && self.in_settings == self.stack.len()
+    }
     pub(crate) fn covers_player(&self) -> bool {
         self.current().is_some_and(|route| !route.shows_dock())
     }
