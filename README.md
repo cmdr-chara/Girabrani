@@ -93,6 +93,22 @@ The debug APK is in `android/build/outputs/apk/debug/`. Run `ANDROID_ASSEMBLE_TA
 
 </details>
 
+### HarmonyOS
+
+<details>
+<summary>Build the experimental app for the OpenHarmony emulator (x86-64)</summary>
+
+Install the OpenHarmony SDK, API 23, and [`oniro-app`](https://www.npmjs.com/package/@oniroproject/oniro-app). Start the [Oniro emulator](https://docs.oniroproject.org/device-development/developer-boards/emulator/), then run from `rust/`
+
+```sh
+rustup target add x86_64-unknown-linux-ohos
+OHOS_SDK=~/setup-ohos-sdk/linux/23 bash bench/harmony.sh
+```
+
+The script applies `harmony/rune.patch` to a copy of Rune, because Rune has no HarmonyOS host yet. The HAP is in `harmony/entry/build/default/outputs/default/`. Emulators refuse unsigned apps: run `oniro-app sign harmony` once, without committing its changes to `harmony/build-profile.json5`, then build again. The keyboard, background playback and system media controls are not connected yet.
+
+</details>
+
 ### iOS simulator
 
 <details>

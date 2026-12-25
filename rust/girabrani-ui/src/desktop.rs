@@ -12,7 +12,7 @@ use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, icon, row};
 #[cfg(target_os = "windows")]
 mod caption;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
     .own_frame(true)
     .controls(!cfg!(target_os = "windows"));
@@ -32,12 +32,15 @@ pub(super) fn wide(s: &State, cx: &Cx<State>) -> bool {
 }
 
 pub(super) fn tool(s: &State, cx: &Cx<State>) -> Option<Route> {
-    s.pages
+    let tool = s
+        .pages
         .current()
         .filter(|route| route.desktop_tool() && wide(s, cx))
-        .filter(|_| !in_settings(s, cx))
-        // An empty library gets the turntable, on a page of its own.
-        .filter(|route| *route != Route::OpenMusic || !s.catalog.tracks().is_empty())
+        .filter(|_| !in_settings(s, cx));
+    // An empty library gets the turntable, on a page of its own.
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    let tool = tool.filter(|route| *route != Route::OpenMusic || !s.catalog.tracks().is_empty());
+    tool
 }
 
 /// The page on top belongs to the Settings column, so it covers nothing else.
@@ -347,7 +350,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                 }),
         );
     }
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     {
         links = links.child(pages::music::link(l, t, true, active_route));
     }
@@ -663,7 +666,10 @@ fn queue_track(s: &State, l: Layout, t: &Strings, i: usize) -> El {
     l.queue_row(item, selected)
 }
 
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(all(
+    test,
+    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+))]
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};

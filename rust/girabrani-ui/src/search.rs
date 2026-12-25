@@ -405,7 +405,7 @@ mod tests {
     use rune::TextEdit;
 
     #[test]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn search_play_keeps_the_results_and_clear_keeps_the_queue() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = album_runtime(430., 840., 1.);

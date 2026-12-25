@@ -1,4 +1,7 @@
 use super::{Notify, Order, Status};
+#[cfg(target_env = "ohos")]
+use crate::ohaudio as cpal;
+#[cfg(not(target_env = "ohos"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use girabrani_audio::FileStream;
 use std::{

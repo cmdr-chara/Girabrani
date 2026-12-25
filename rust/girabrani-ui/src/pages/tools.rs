@@ -454,7 +454,7 @@ pub(super) enum Envelope {
     Failed,
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 impl State {
     fn selected_output(&self) -> Option<&girabrani_platform::DeviceInfo> {
         let name = self
@@ -487,7 +487,7 @@ impl State {
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn rate_label(rate: Option<u32>, device: &girabrani_platform::DeviceInfo, t: &Strings) -> String {
     match rate {
         None => format!("{} · {} Hz", t.output_choices[0], device.default_rate),
@@ -496,7 +496,7 @@ fn rate_label(rate: Option<u32>, device: &girabrani_platform::DeviceInfo, t: &St
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn rate_picker(s: &State, l: Layout, t: &Strings) -> El {
     let Some(device) = s.selected_output() else {
         return note(
@@ -616,7 +616,7 @@ fn measurements(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         }
         rows.push(item);
     };
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     {
         let route = s.output.as_ref().and_then(|output| output.active_route());
         metric(
@@ -626,7 +626,11 @@ fn measurements(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         );
     }
     if girabrani_library::local_track(s.selected).is_some()
-        || cfg!(not(any(target_os = "ios", target_os = "android")))
+        || cfg!(not(any(
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos"
+        )))
     {
         let mode = s.settings.replay_gain;
         let gain = girabrani_platform::replay_factor(s.selected, mode);
@@ -1092,7 +1096,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             ));
             body.child(routes(l, t, &[Eq, AutoEq, Visual]))
         }
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         OutputRate => rate_picker(s, l, t),
         Output => {
             let backend = if cfg!(target_os = "android") {
@@ -1115,7 +1119,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                     l,
                 ))
                 .child(section(&format!("{} · {backend}", t.device), l));
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             let body = {
                 let devices = s.pages.devices.as_deref().unwrap_or_default();
                 let mut body = body;
@@ -1169,7 +1173,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                         .on_press(State::refresh_outputs),
                 )
             };
-            #[cfg(any(target_os = "ios", target_os = "android"))]
+            #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
             let body = body.child(note(&format!("USB · {}", t.unavailable), l));
             body.child(routes(l, t, &[Cast, Eq]))
         }
@@ -1188,7 +1192,12 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                 |s: &mut State, tx: &mut Tx| {
                     tx.instant();
                     tx.blur();
-                    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+                    #[cfg(any(
+                        target_os = "ios",
+                        target_os = "android",
+                        target_env = "ohos",
+                        feature = "capture"
+                    ))]
                     if !s.pages.import.busy() {
                         s.pages.import = super::imports::Progress::Idle;
                     }

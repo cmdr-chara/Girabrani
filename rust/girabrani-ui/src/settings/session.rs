@@ -19,11 +19,11 @@ type Session = (
 );
 
 pub(crate) fn catalog_key() -> String {
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if let Some(key) = crate::remember::session() {
         return key;
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     if girabrani_library::local_count() > 0 {
         return "mobile-library-v1".to_owned();
     }
@@ -77,7 +77,7 @@ fn publish_changes(prefs: &mut Prefs, previous: &Snapshot, current: &Snapshot) -
     if previous == current && prefs.contains(SHARED) {
         return true;
     }
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let _guard = if let Some(path) = prefs.path() {
         // Rune locks individual keys. Serialize the entire read/merge/write here.
         if let Some(parent) = path.parent()
@@ -146,7 +146,7 @@ pub(super) fn take_lyrics(data: &mut Snapshot) -> crate::PerTrack<TrackLyrics> {
 
 // Text conversion and disk I/O happen only after coalescing pending writes.
 pub(super) struct Save {
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     local: bool,
     data: Snapshot,
     lyrics: Vec<Option<Arc<str>>>,
@@ -166,7 +166,7 @@ impl Save {
         s.pages.designs.save(&mut data);
         s.pages.fonts.save(&mut data);
         s.pages.listener.save(&mut data);
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         s.save_outputs(&mut data);
         let current = s.player.has_session.then(|| {
             let length = duration_ms(s.selected);
@@ -211,7 +211,7 @@ impl Save {
                 .unwrap(),
         );
         Self {
-            #[cfg(any(target_os = "ios", target_os = "android"))]
+            #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
             local: girabrani_library::local_count() > 0,
             data,
             lyrics: s.lyrics.iter().map(|t| t.source.clone()).collect(),
@@ -228,7 +228,7 @@ impl Save {
     }
 
     pub(super) fn write(self, prefs: &mut Prefs, key: &str, previous: &mut Snapshot) -> bool {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         let key = if self.local { "mobile-library-v1" } else { key };
         let data = self.into_snapshot();
         let common = common_settings(&data);

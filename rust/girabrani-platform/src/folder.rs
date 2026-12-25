@@ -1,6 +1,8 @@
 //! Scoped folder access. Both hosts invoke the importer on a worker thread
 //! while the selected directory is readable. Only Android trees can grant persistent access.
-use std::{fs::File, io, path::PathBuf, sync::Mutex};
+#[cfg(not(target_env = "ohos"))]
+use std::sync::Mutex;
+use std::{fs::File, io, path::PathBuf};
 
 pub struct Document {
     pub relative: PathBuf,
@@ -29,28 +31,33 @@ impl Document {
     pub fn open(&self) -> io::Result<File> {
         #[cfg(target_os = "android")]
         return super::android::open_document(&self.location);
-        #[cfg(target_os = "ios")]
+        #[cfg(not(target_os = "android"))]
         File::open(&self.location)
     }
 }
 
-type Selection = io::Result<Option<Vec<Document>>>;
+pub type Selection = io::Result<Option<Vec<Document>>>;
+#[cfg(not(target_env = "ohos"))]
 struct Request {
     id: i32,
     active: Box<dyn Fn() -> bool + Send>,
     import: Box<dyn FnOnce(Selection) + Send>,
 }
 
+#[cfg(not(target_env = "ohos"))]
 static PENDING: Mutex<Option<Request>> = Mutex::new(None);
 
+#[cfg(not(target_env = "ohos"))]
 fn take(id: i32) -> Option<Request> {
     PENDING.lock().unwrap().take_if(|request| request.id == id)
 }
 
+#[cfg(not(target_env = "ohos"))]
 pub fn cancel() {
     PENDING.lock().unwrap().take();
 }
 
+#[cfg(not(target_env = "ohos"))]
 pub fn choose(
     _link: bool,
     active: impl Fn() -> bool + Send + 'static,
@@ -165,28 +172,31 @@ extern "C" fn ios_result(id: i32, path: *const std::ffi::c_char, failed: bool) {
     // Swift keeps the security scope and C string alive until this call returns.
     let path = unsafe { std::ffi::CStr::from_ptr(path) };
     let root = PathBuf::from(path.to_string_lossy().as_ref());
-    let scan = || -> Selection {
-        let mut pending = vec![root.clone()];
-        let mut files = Vec::new();
-        while let Some(folder) = pending.pop() {
-            if !active() {
-                return Ok(None);
-            }
-            for entry in folder.read_dir()? {
-                let entry = entry?;
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    pending.push(entry.path());
-                } else if kind.is_file() {
-                    let path = entry.path();
-                    files.push(Document {
-                        relative: path.strip_prefix(&root).unwrap().to_owned(),
-                        location: path.to_string_lossy().into_owned(),
-                    });
-                }
+    finish(scan(root, &active));
+}
+
+/// Every file under `root`, or `None` when the import was cancelled meanwhile.
+#[cfg(not(target_os = "android"))]
+pub fn scan(root: PathBuf, active: &dyn Fn() -> bool) -> Selection {
+    let mut pending = vec![root.clone()];
+    let mut files = Vec::new();
+    while let Some(folder) = pending.pop() {
+        if !active() {
+            return Ok(None);
+        }
+        for entry in folder.read_dir()? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                let path = entry.path();
+                files.push(Document {
+                    relative: path.strip_prefix(&root).unwrap().to_owned(),
+                    location: path.to_string_lossy().into_owned(),
+                });
             }
         }
-        Ok(Some(files))
-    };
-    finish(scan());
+    }
+    Ok(Some(files))
 }

@@ -19,9 +19,14 @@ pub(super) const FOLDER: rune::Icon = rune::Icon {
     body: r#"<path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 9h20" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none"/>"#,
 };
 pub(crate) mod covers;
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 pub(crate) mod imports;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub(super) mod music;
 mod playlists;
 pub(super) mod tools;
@@ -35,10 +40,15 @@ pub(super) enum Route {
     ArtistInfo(&'static str),
     Browse,
     Folders,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     OpenMusic,
     LocalTracks,
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     ImportMusic,
     Facets(usize),
     Group(usize, usize),
@@ -73,7 +83,7 @@ pub(super) enum Route {
     Backup,
     About,
     Output,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     OutputRate,
     Eq,
     Visual,
@@ -90,14 +100,19 @@ pub(super) struct Pages {
     pub(super) fonts: fonts::Fonts,
     pub(super) listener: listener::Listener,
     format: format::Details,
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub(crate) import: imports::Progress,
     tools_open: bool,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     devices: Option<Vec<girabrani_platform::DeviceInfo>>,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     device_request: u64,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     music: music::Picker,
     playlist_transfer: playlists::Transfer,
     pub(super) stack: Vec<(Route, f32)>,
@@ -149,7 +164,7 @@ impl Pages {
 
     #[cfg(all(
         any(test, feature = "capture"),
-        not(any(target_os = "ios", target_os = "android"))
+        not(any(target_os = "ios", target_os = "android", target_env = "ohos"))
     ))]
     pub(super) fn preview_output(&mut self) {
         self.devices = Some(vec![girabrani_platform::DeviceInfo {
@@ -249,7 +264,7 @@ impl State {
                     .ok()
                     .map(|data| tools::Envelope::Ready(Box::new(data)));
             }
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             Route::Output => self.refresh_outputs(),
             Route::Tags(track) => {
                 self.pages.tag_scope =
@@ -296,7 +311,7 @@ impl State {
 
     pub(super) fn leave(&mut self, tx: &mut Tx) {
         match self.pages.current() {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
             Some(Route::OpenMusic) => self.turntable = Default::default(),
             Some(Route::Motion) => self.pages.motion.cancel(),
             Some(Route::Design) => self.pages.designs.cancel(),
@@ -344,7 +359,12 @@ impl Route {
     pub(crate) fn desktop_tool(self) -> bool {
         match self {
             Self::Design | Self::Motion => false,
-            #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+            #[cfg(any(
+                target_os = "ios",
+                target_os = "android",
+                target_env = "ohos",
+                feature = "capture"
+            ))]
             Self::ImportMusic => false,
             _ => !self.desktop_collection(),
         }
@@ -429,14 +449,14 @@ impl Route {
             | Self::List(_)
             | Self::Design
             | Self::Motion => false,
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             Self::OpenMusic | Self::LocalTracks => false,
             _ => true,
         }
     }
 
     pub(super) fn shows_dock(self) -> bool {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if self == Self::LocalTracks {
             return true;
         }
@@ -464,10 +484,15 @@ impl Route {
             Self::ArtistInfo(_) => t.artist_info,
             Self::Browse => t.browse,
             Self::Folders => t.folders,
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             Self::OpenMusic => t.open_music,
             Self::LocalTracks => t.local_tracks,
-            #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+            #[cfg(any(
+                target_os = "ios",
+                target_os = "android",
+                target_env = "ohos",
+                feature = "capture"
+            ))]
             Self::ImportMusic => t.open_music,
             Self::Release(_) => t.album,
             Self::Facets(k) | Self::Group(k, _) => [
@@ -508,7 +533,7 @@ impl Route {
             Self::Backup => t.backup,
             Self::About => t.about,
             Self::Output => t.output,
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             Self::OutputRate => t.sample_rate,
             Self::Eq => t.eq,
             Self::Visual => t.visual,
@@ -994,10 +1019,15 @@ fn content(
         Theme => theme::page(s, cx, l, t, width),
         Motion => motion::editor(s, l, t, cx),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         OpenMusic => music::picker(s, l, t, width),
         LocalTracks => collections::browser(s, r, l, t, width),
-        #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+        #[cfg(any(
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos",
+            feature = "capture"
+        ))]
         ImportMusic => imports::page(s, l, t, width),
         Browse => {
             let mut destinations = vec![Folders, Facets(0), Facets(1), Facets(2)];
@@ -1082,7 +1112,7 @@ pub(super) fn page(
 ) -> El {
     use Route::*;
     let [top, right, bottom, left] = crate::safe_area(cx);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if r == OpenMusic && s.catalog.tracks().is_empty() && s.pages.music.is_pristine() {
         let back = l
             .back_button(t)
@@ -1229,7 +1259,7 @@ pub(super) fn page(
         true,
     ));
     let page = page.child(scroll.child(body));
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if r == OpenMusic && !s.pages.music.files.is_empty() {
         return page.child(music::footer(s, l, t, width));
     }
@@ -1622,7 +1652,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn bookmark_seek_and_lyric_offset_keep_playback_paused() {
         use std::{
             sync::{Arc, mpsc},
@@ -1653,7 +1683,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     #[test]
     fn rate_picker_preserves_playback_and_returns_to_output() {
         for style in [

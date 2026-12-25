@@ -7,7 +7,7 @@ use super::{
 };
 use rune::{Align, Anim, Color, Curve, Cx, Easing, El, ScrollSpec, Transition, Tx, col, el, row};
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod music;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,7 +83,7 @@ fn rise(item: El, order: usize) -> El {
 }
 
 fn navigate(s: &mut State, tx: &mut Tx, step: Step) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         s.turntable = Default::default();
     }
@@ -94,7 +94,7 @@ fn navigate(s: &mut State, tx: &mut Tx, step: Step) {
 }
 
 pub(super) fn finish(s: &mut State, tx: &mut Tx) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         s.turntable = Default::default();
     }
@@ -108,7 +108,12 @@ pub(super) fn finish(s: &mut State, tx: &mut Tx) {
 
 fn back(s: &mut State, tx: &mut Tx) {
     if importing(s) {
-        #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+        #[cfg(any(
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos",
+            feature = "capture"
+        ))]
         s.pages.import.cancel();
         return;
     }
@@ -670,11 +675,11 @@ fn waiting(s: &State, l: Layout, _t: &Strings, f: Frame, room: f32) -> El {
     if !s.catalog.tracks().is_empty() {
         let id = s.cover_id(track(s));
         let sleeve = sleeve(id, side * SLEEVE, l);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         return s
             .turntable
             .album(&deck, l, _t, id, sleeve, s.welcome_still.get());
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         return deck.draw(
             l,
             Some(sleeve),
@@ -684,9 +689,19 @@ fn waiting(s: &State, l: Layout, _t: &Strings, f: Frame, room: f32) -> El {
             false,
         );
     }
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     let count = s.pages.import.copied();
-    #[cfg(not(any(target_os = "ios", target_os = "android", feature = "capture")))]
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    )))]
     let count: Option<(usize, usize)> = None;
     let done = count.map(|(done, total)| done as f32 / total as f32);
     let small = side * 0.35;
@@ -713,11 +728,21 @@ fn sleeve(id: usize, side: f32, l: Layout) -> El {
 
 const SLEEVE: f32 = 0.42;
 const NEEDLE_REST: f32 = -0.07;
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 const NEEDLE_PLAY: f32 = 0.31;
 
 /// Plays what was just imported. The player opens once the needle has landed.
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 fn drop_needle(s: &mut State, tx: &mut Tx, summary: crate::pages::imports::Summary) {
     s.welcome_pull = 0.;
     tx.animated();
@@ -740,7 +765,12 @@ fn drop_needle(s: &mut State, tx: &mut Tx, summary: crate::pages::imports::Summa
     tx.haptic(rune::Haptic::Impact(rune::ImpactStrength::Medium));
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     match s.needle {
         Some(due) if now >= due => {
@@ -757,7 +787,12 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 /// The first imported album on a turntable. Drag or tap the arm to play it.
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 fn turntable(
     s: &State,
     l: Layout,
@@ -814,7 +849,12 @@ fn turntable(
         )
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 fn open_import(s: &mut State, tx: &mut Tx, playlists: bool) {
     s.pages.import = crate::pages::imports::Progress::Idle;
     s.needle = None;
@@ -827,7 +867,12 @@ fn open_import(s: &mut State, tx: &mut Tx, playlists: bool) {
     tx.animated();
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 pub(super) fn ready(
     s: &State,
     cx: &Cx<State>,
@@ -951,22 +996,32 @@ pub(super) fn ready(
 }
 
 fn importing(_s: &State) -> bool {
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     if matches!(_s.welcome, None | Some(Step::Music)) {
         return _s.pages.import.busy();
     }
     false
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_env = "ohos",
+    feature = "capture"
+))]
 fn mobile_picker(s: &State, l: Layout, t: &Strings, width: f32) -> (&'static str, El) {
     ("", crate::pages::imports::actions(s, l, t, Some(width)))
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
 use mobile_picker as music_picker;
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn music_picker(s: &State, l: Layout, t: &Strings, width: f32) -> (&'static str, El) {
     #[cfg(feature = "capture")]
     if s.pages.current() == Some(Route::ImportMusic) {
@@ -1089,7 +1144,7 @@ pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings
     let f = Frame::new(cx, l);
     let bar = header(s, step, l, t, top, f).w(f.width).self_center();
     let page = scene(step, s, cx, l, t, Some(bar));
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let page = if !s.catalog.tracks().is_empty() {
         // Request the front first, then both directions in order of distance.
         // The player may have a completely different queue, including shuffle.
@@ -1117,7 +1172,7 @@ pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings
 
 /// Artwork lights the whole window. The page scrolls over it when text is large.
 fn scene(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Option<El>) -> El {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if step == Step::Music && s.pages.current().is_none() {
         return music::screen(s, cx, l, t, bar);
     }

@@ -699,7 +699,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> 
         shelves = Some(run.children(piece));
     }
     let feed = feed.children(shelves);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let feed = feed.on_unmount(|_: &mut State, _| art::clear_featured());
     feed.child(super::pages::routes(layout, strings, &[Route::Home]))
 }

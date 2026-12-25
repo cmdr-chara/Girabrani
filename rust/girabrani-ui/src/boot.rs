@@ -12,10 +12,10 @@ const FIRST_FRAME: Duration = Duration::from_millis(150);
 static PENDING: Mutex<Option<(mpsc::Receiver<Boot>, Instant)>> = Mutex::new(None);
 
 pub(super) struct Boot {
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     restored: Option<Vec<usize>>,
     /// The remembered music became the library after the state was built.
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     remembered: bool,
     local: bool,
     needs_catalog: bool,
@@ -23,7 +23,7 @@ pub(super) struct Boot {
     prefs: Option<Result<settings::Loaded, ()>>,
     catalog: Option<Catalog>,
     output: Option<Output>,
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     recovery: rune::AppHandle<State>,
 }
 
@@ -67,7 +67,7 @@ pub(super) fn pending() -> Option<mpsc::Receiver<Boot>> {
 fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) -> Boot {
     let store = (needs_catalog && !benchmark)
         .then(|| std::panic::catch_unwind(|| rune::prefs::Prefs::open("dev.cmdrchara.girabrani")));
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     let restored = match &store {
         Some(Ok(prefs)) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pages::imports::restore(prefs)
@@ -77,7 +77,7 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         Some(Err(_)) => None,
         None => Some(Vec::new()),
     };
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let remembered = match &store {
         Some(Ok(prefs)) if plain_launch() && girabrani_library::local_count() == 0 => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -88,9 +88,9 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         _ => false,
     };
     let local = girabrani_library::local_track(0).is_some();
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let new_window = local && girabrani_platform::music::launched_window();
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if new_window && let Some(Ok(prefs)) = &store {
         let prefs = prefs.path().map(rune::prefs::Prefs::at);
         std::thread::spawn(move || {
@@ -99,7 +99,7 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
             }
         });
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     let new_window = false;
     let prefs = store.map(|store| {
         store.map_err(|_| ()).and_then(|store| {
@@ -115,7 +115,7 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
             return Catalog::fixture(50_000);
         }
         let catalog = Catalog::album();
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if local {
             crate::art::index_covers(&catalog);
             crate::art::start_previews(worker.clone());
@@ -137,9 +137,9 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         }))
     });
     Boot {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         restored,
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         remembered,
         local,
         needs_catalog,
@@ -147,7 +147,7 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         prefs,
         catalog,
         output,
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         recovery: worker,
     }
 }
@@ -163,7 +163,7 @@ impl Boot {
             new_window,
             ..
         } = self;
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if local && needs_catalog {
             *s = State {
                 handle: s.handle.take(),
@@ -172,9 +172,9 @@ impl Boot {
         } else if self.restored.is_none() {
             s.pages.import = pages::imports::Progress::Failed;
         }
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         let _ = needs_catalog;
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if self.remembered {
             *s = State {
                 handle: s.handle.take(),
@@ -197,7 +197,7 @@ impl Boot {
             s.sync_playback(0, Status::Paused, 0);
         }
         s.opened_files = new_window;
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if let Some(missing) = self.restored.filter(|ids| !ids.is_empty()) {
             let recovery = self.recovery;
             std::thread::spawn(move || pages::imports::recover(recovery, missing));
@@ -207,11 +207,11 @@ impl Boot {
 
 /// Finishes what needs a transaction once the library is in place.
 pub(super) fn opened(s: &mut State, tx: &mut rune::Tx) {
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if std::mem::take(&mut s.opened_files) {
         s.show(pages::Route::LocalTracks, tx);
         girabrani_platform::music::ready();
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     let _ = (s, tx);
 }

@@ -26,7 +26,11 @@ impl State {
             return artist.into();
         };
         if artist == "—"
-            || (cfg!(any(target_os = "android", target_os = "ios")) && track.album.is_none())
+            || (cfg!(any(
+                target_os = "android",
+                target_os = "ios",
+                target_env = "ohos"
+            )) && track.album.is_none())
         {
             let credit = track.playback_credit();
             return match track.album.as_deref() {
@@ -556,9 +560,9 @@ pub(super) fn empty_library(l: Layout, t: &Strings, width: f32, height: f32) -> 
         .center()
         .child(l.blank_label(side * 0.35, None).radius(side * 0.175))
         .inert();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let route = crate::pages::Route::OpenMusic;
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     let route = crate::pages::Route::ImportMusic;
     let add = l
         .welcome_action(t.open_music, crate::look::welcome::Tone::Accent)
@@ -1245,12 +1249,12 @@ pub(super) fn content(
                     rows = rows.child(pinned(s, layout, strings, width));
                 }
                 rows = rows.child(categories(s, layout, strings, width).key("library-categories"));
-                #[cfg(any(target_os = "android", target_os = "ios"))]
+                #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
                 {
                     let add = super::pages::imports::link(layout, strings);
                     rows = rows.child(layout.add_music(add));
                 }
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
                 if !desktop {
                     let add = super::pages::music::link(layout, strings, false, None);
                     rows = rows.child(layout.add_music(add));

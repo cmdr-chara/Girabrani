@@ -650,11 +650,11 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "edit-list" => Route::Editor(Some(0)),
         "import-music" => Route::ImportMusic,
         "folders" => Route::Folders,
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         "open-music" => Route::OpenMusic,
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         "local-tracks" => Route::LocalTracks,
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         "open-selection" => {
             super::pages::music::preview(state);
             Route::OpenMusic
@@ -676,7 +676,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "online" => Route::Online(Some(1)),
         "profile" => Route::Profile(0),
         "output" => Route::Output,
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         "output-device" | "output-rates" => {
             state.system_device = Some("Studio DAC".into());
             state.pages.preview_output();

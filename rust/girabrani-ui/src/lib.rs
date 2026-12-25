@@ -4,9 +4,9 @@
 mod art;
 mod boot;
 mod readings;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod remember;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
@@ -52,7 +52,12 @@ impl<T> PerTrack<T> {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_env = "ohos",
+    feature = "capture"
+))]
 impl<T: Default> PerTrack<T> {
     fn grow(&mut self) {
         self.revision = girabrani_library::next_revision();
@@ -130,22 +135,27 @@ struct State {
     welcome_still: std::cell::Cell<bool>,
     /// How far a finger has pulled the sleeves, the players or the tonearm.
     welcome_pull: f32,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     turntable: welcome::music::Preview,
     /// When the player opens after the needle lands on the first record.
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     needle: Option<f64>,
     welcome_track: Option<usize>,
     selected: usize,
     output: Option<Output>,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     system_device: Option<String>,
     status: Status,
     player: player::Player,
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
     lyric_reader: Option<track_reader::TrackReader>,
     dictionary: readings::Dictionary,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     word_sync: lyrics::WordSync,
     waveform_reader: Option<track_reader::TrackReader>,
     handle: Option<rune::AppHandle<State>>,
@@ -426,13 +436,18 @@ fn page(
     if let Some(step) = s.welcome {
         return welcome::page(step, s, cx, layout, strings);
     }
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     if let pages::imports::Progress::Ready(summary) = s.pages.import {
         return welcome::ready(s, cx, layout, strings, summary);
     }
     let empty = s.catalog.tracks().is_empty();
     if empty && !s.music_deferred {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if s.pages.current() == Some(pages::Route::OpenMusic) {
             return pages::page(
                 s,
@@ -729,7 +744,7 @@ fn page(
                 .on_press(State::shuffle_library);
             actions = actions.child(home_layout.action(shuffle, &look::SHUFFLE));
         }
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if home && !empty {
             let open = el()
                 .key("open-music")
@@ -1193,15 +1208,24 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let redraw = s.turntable.poll(now, tx) | redraw;
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     let redraw = s.pages.import.poll(tx) | welcome::poll(s, now, tx) | redraw;
     redraw
 }
 
 pub fn start() {
-    let initial_size = if cfg!(any(target_os = "android", target_os = "ios")) {
+    let initial_size = if cfg!(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos"
+    )) {
         (430., 840.)
     } else {
         (1280., 820.)
@@ -1292,7 +1316,7 @@ pub fn start() {
         ],
         ..AppSpec::new("Girabrani", initial_size, initial_state, view)
     };
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if let Err(error) = rune::set_app_icon(art::ICON_PNG) {
         eprintln!("Girabrani: {error}");
     }
@@ -1303,7 +1327,7 @@ pub fn start() {
             full_size_content: false,
             ..rune::Chrome::DEFAULT
         });
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let app = if cfg!(feature = "capture") && std::env::var_os("GIRABRANI_PHONE").is_some() {
         app
     } else {
@@ -1326,7 +1350,7 @@ pub fn start() {
             if state.library_ready {
                 // The restored song could not read its lyrics before the window existed.
                 state.load_embedded_lyrics();
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 state.load_sidecar();
                 boot::opened(state, tx);
                 return;
@@ -1354,6 +1378,8 @@ pub fn start() {
 }
 
 rune::android_main!(start);
+#[cfg(target_env = "ohos")]
+rune::ohos_main!(start);
 
 fn initial_state() -> State {
     let mut state = State {
@@ -2726,7 +2752,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn dragging_seek_while_paused_commits_once_on_release() {
         use rune::TouchPhase;
         use std::{
@@ -2781,7 +2807,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn lyrics_follow_seeks_and_preserve_transport_across_panels() {
         use std::{
             sync::{Arc, mpsc},
@@ -2841,7 +2867,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn lyrics_import_tracks_original_selection_and_preserves_last_good_document() {
         use std::{
             sync::{Arc, mpsc},
