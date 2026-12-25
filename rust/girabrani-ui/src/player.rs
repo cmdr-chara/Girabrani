@@ -130,7 +130,7 @@ impl State {
             Some((a, None)) if ms >= a.saturating_add(250) => Some((a, Some(ms))),
             _ => None,
         };
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if let Some(output) = &self.output {
             output.set_loop(
                 self.player
@@ -171,7 +171,7 @@ impl State {
         if self.status != Status::Playing || self.player.preview.is_some() {
             return;
         }
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if let Some((a, Some(b))) = self.player.segment
             && self.player.elapsed() >= b
         {
@@ -223,8 +223,11 @@ impl State {
             let elapsed = self.player.elapsed();
             // Manual skips update the selection while buffering. A playing-to-playing
             // transition comes from the desktop decoder, including a natural fade.
-            let completed = cfg!(not(any(target_os = "ios", target_os = "android")))
-                && self.status == Status::Playing
+            let completed = cfg!(not(any(
+                target_os = "ios",
+                target_os = "android",
+                target_env = "ohos"
+            ))) && self.status == Status::Playing
                 && status == Status::Playing;
             let length = girabrani_library::duration_ms(self.selected);
             self.resume[self.selected] =
@@ -237,7 +240,7 @@ impl State {
             self.additions.retain(|&id| id != index);
             self.player.stop_after_song = false;
             self.player.segment = None;
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             if let Some(output) = &self.output {
                 output.set_loop(None);
             }
@@ -250,9 +253,9 @@ impl State {
         }
         self.selected = index;
         self.load_embedded_lyrics();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         art::promote(self);
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         art::promote(index);
         self.prepare_waveform();
         self.status = status;
@@ -2104,7 +2107,7 @@ mod lyric_view_tests {
     }
 
     #[test]
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     fn every_arrangement_keeps_the_song_its_verse_and_the_tools_on_screen() {
         use crate::settings::LYRIC_VIEWS;
         for size in [(920., 620.), (1280., 820.), (1920., 1080.)] {

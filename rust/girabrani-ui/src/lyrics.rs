@@ -5,9 +5,9 @@ use rune::{
 };
 
 mod online;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod words;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub(crate) use words::WordSync;
 
 const OPEN: Icon = Icon {
@@ -36,11 +36,11 @@ pub(super) struct TrackLyrics {
     online: online::Found,
     embedded_pending: bool,
     /// The lyrics as they were before their words were found in the audio.
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     unsynced: Vec<Vec<Line>>,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     sidecar_requested: bool,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     sidecar_pending: bool,
     revision: u64,
     pub(super) loading: bool,
@@ -161,7 +161,11 @@ impl State {
                             }
                         }
                         s.load_online_lyrics();
-                        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                        #[cfg(not(any(
+                            target_os = "ios",
+                            target_os = "android",
+                            target_env = "ohos"
+                        )))]
                         s.load_synced_words();
                     }
                 });
@@ -172,7 +176,7 @@ impl State {
         }
     }
 
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub(super) fn load_sidecar(&mut self) {
         let index = self.selected;
         let Some(track) = self.lyrics.get_mut(index) else {
@@ -300,7 +304,11 @@ impl State {
                     if let Some(lines) = lines {
                         track.replace(Some(lines));
                         s.save_settings();
-                        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                        #[cfg(not(any(
+                            target_os = "ios",
+                            target_os = "android",
+                            target_env = "ohos"
+                        )))]
                         if s.selected == index {
                             s.load_synced_words();
                         }
@@ -361,7 +369,7 @@ pub(super) fn actions(s: &State, layout: Layout, strings: &Strings, railed: bool
             text("あA").font(TextStyle::new(14., 700.)).color(ink),
         )
     });
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let sync = words::action(s, strings).map(|(button, synced)| {
         let ink = if synced {
             layout.accent
@@ -370,7 +378,7 @@ pub(super) fn actions(s: &State, layout: Layout, strings: &Strings, railed: bool
         };
         layout.player_header_face(button, icon(&words::SYNC, 22.).color(ink))
     });
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     let sync: Option<El> = None;
     let mut actions = row()
         .gap(6.0)
@@ -538,7 +546,7 @@ pub(super) fn panel(
     position: u32,
     effects: bool,
 ) -> El {
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if let Some(notice) = words::notice(s, layout, strings) {
         const NOTICE: f32 = 80.;
         let room = (height - NOTICE).max(0.);

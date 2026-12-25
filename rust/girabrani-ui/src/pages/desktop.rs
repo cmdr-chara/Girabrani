@@ -1,5 +1,5 @@
 //! Desktop collections and tools opened over the active page.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 use super::music;
 use super::{
     Layout, Route, State, Strings, art, collections, design, library, more, motion, player,
@@ -25,7 +25,7 @@ pub(crate) fn desktop_tool(
     let limit = match route {
         Route::Track(_) => 1040.,
         Route::Eq => 1120.,
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         Route::OpenMusic => 920.,
         _ if track.is_some() => 920.,
         _ => 640.,
@@ -70,10 +70,10 @@ pub(crate) fn desktop_tool(
                 .grow(1.)
                 .min_w(0.),
         );
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let footer = (route == Route::OpenMusic && !s.pages.music.files.is_empty())
         .then(|| music::footer(s, l, t, width));
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     let footer = None::<El>;
     let reserved = if footer.is_some() { 84. * l.scale } else { 0. };
     let body = col()

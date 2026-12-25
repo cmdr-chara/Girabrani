@@ -20,7 +20,12 @@ pub(crate) const MARK: Icon = Icon {
 pub(crate) enum Tone {
     Cream,
     Accent,
-    #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     Ink,
 }
 
@@ -182,7 +187,12 @@ impl Layout {
     pub fn welcome_action(self, label: &str, tone: Tone) -> El {
         let (bg, ink) = match tone {
             Tone::Cream => (Color::srgb(0xfff8ed), Color::srgb(0x251310)),
-            #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+            #[cfg(any(
+                target_os = "android",
+                target_os = "ios",
+                target_env = "ohos",
+                feature = "capture"
+            ))]
             Tone::Ink => (self.primary, self.background),
             Tone::Accent => (self.accent, self.on_accent()),
         };
@@ -208,7 +218,12 @@ impl Layout {
                     .min_w(0.),
             )
             .child(match tone {
-                #[cfg(any(target_os = "android", target_os = "ios", feature = "capture"))]
+                #[cfg(any(
+                    target_os = "android",
+                    target_os = "ios",
+                    target_env = "ohos",
+                    feature = "capture"
+                ))]
                 Tone::Ink => icon(&controls::PLAYER_PLAY, 24.).color(ink),
                 _ => icon(&NEXT, 24.).color(ink),
             })
@@ -565,7 +580,7 @@ impl Layout {
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     pub fn desktop_source(
         self,
         name: &str,
@@ -644,7 +659,12 @@ impl Layout {
     }
 
     /// The first source leads with a full row. Tiles hold the two smaller choices.
-    #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
     pub fn welcome_source(
         self,
         name: &str,

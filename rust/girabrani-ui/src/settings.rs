@@ -28,7 +28,7 @@ use rune::{
     rune_json::Value,
 };
 pub(super) type Snapshot = BTreeMap<String, Value>;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod outputs;
 mod session;
 pub(super) use session::catalog_key;
@@ -87,13 +87,13 @@ pub(super) const LYRIC_VIEWS: &[LyricView] = &[
     LyricView::Cover,
     LyricView::Verses,
     LyricView::Cinema,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Panorama,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Center,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Card,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Backdrop,
 ];
 
@@ -176,11 +176,11 @@ pub(super) struct Settings {
     pub gains: [i8; 10],
     pub preamp: i8,
     pub tempo_delta: i8,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub device: Option<String>,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_eq: outputs::Profiles,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     output_rates: BTreeMap<String, u32>,
     pub shuffle_mode: usize,
     pub channel_mode: usize,
@@ -369,11 +369,11 @@ impl Writer {
 }
 
 pub(super) struct Loaded {
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     system_device: Option<String>,
     artwork: crate::pages::covers::Picker,
     dictionary: crate::readings::Dictionary,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     word_sync: crate::lyrics::WordSync,
     designs: crate::pages::design::Designs,
     fonts: crate::pages::fonts::Fonts,
@@ -389,7 +389,7 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let key = catalog_key();
     // Saved lyrics get their readings while they are parsed.
     let dictionary = crate::readings::Dictionary::open(prefs.path());
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let word_sync = crate::lyrics::WordSync::open(prefs.path());
     let (data, lyrics) = session::load(&prefs, &key);
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
@@ -423,11 +423,11 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         }
     });
     Loaded {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         system_device: girabrani_platform::Output::default_device(),
         artwork,
         dictionary,
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         word_sync,
         designs,
         fonts,
@@ -449,7 +449,7 @@ impl Loaded {
         s.restore(&self.data);
         s.pages.artwork = self.artwork;
         s.dictionary = self.dictionary;
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         {
             s.word_sync = self.word_sync;
         }
@@ -466,11 +466,11 @@ impl Loaded {
         s.publish_artwork();
         s.lyrics = self.lyrics;
         s.restore_session(&self.data);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         if s.player.has_session {
             crate::art::promote(s);
         }
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         s.restore_outputs(&self.data, self.system_device);
         if s.player.has_session
             && !s.status.active()
@@ -482,7 +482,7 @@ impl Loaded {
             output.request_in_order(s.selected, false, Some(s.player.elapsed()), &s.queue);
         }
         s.load_embedded_lyrics();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         s.load_sidecar();
         s.apply_audio_settings();
         let _ = self.baseline.send(session::Save::new(s));
@@ -789,7 +789,7 @@ impl State {
         }
         if let Some(output) = &self.output {
             let p = &self.settings;
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             output.set_crossfade(
                 FADES[p.auto_fade].0,
                 FADES[p.manual_fade].0,
@@ -818,7 +818,7 @@ impl State {
             self.status == girabrani_platform::Status::Playing && !self.settings.private_session,
         );
         self.update_pause_after();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         self.load_sidecar();
         self.load_online_lyrics();
         self.apply_audio_settings();
@@ -840,7 +840,7 @@ impl State {
     }
 
     fn reset_settings(&mut self) {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if matches!(self.settings.pane, None | Some(Pane::Sound))
             && (self.settings.device.is_some() || !self.settings.output_rates.is_empty())
         {
@@ -882,7 +882,11 @@ impl State {
                     p.home = Default::default();
                 }
                 Pane::Sound => {
-                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                    #[cfg(not(any(
+                        target_os = "ios",
+                        target_os = "android",
+                        target_env = "ohos"
+                    )))]
                     p.output_eq.clear();
                     p.pause_on_select = false;
                     p.hide_format = false;
@@ -2027,13 +2031,21 @@ fn sections(
                     ),
                 );
                 if girabrani_library::local_count() > 0
-                    || !cfg!(any(target_os = "ios", target_os = "android"))
+                    || !cfg!(any(
+                        target_os = "ios",
+                        target_os = "android",
+                        target_env = "ohos"
+                    ))
                 {
                     let replay = format!("ReplayGain {}", t.replay_modes.join(" "));
                     add(&replay, Picker::ReplayGain.field(s, layout, t, width));
                 }
                 under.set(1);
-                if !cfg!(any(target_os = "ios", target_os = "android")) {
+                if !cfg!(any(
+                    target_os = "ios",
+                    target_os = "android",
+                    target_env = "ohos"
+                )) {
                     let auto = format!(
                         "{} {} {} crossfade gapless",
                         t.auto_fade, t.gapless, t.fade_between_albums
@@ -2092,7 +2104,7 @@ fn sections(
                         add(&title, button);
                     }
                 }
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 add(
                     t.transparent_titlebar,
                     toggle(
@@ -2184,7 +2196,7 @@ fn sections(
                     ),
                 );
                 under.set(2);
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 if girabrani_library::local_track(0).is_some() {
                     add(
                         t.auto_lyrics,
@@ -2285,7 +2297,7 @@ fn sections(
                         |p| p.line_only ^= true,
                     ),
                 );
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
                 if s.word_sync.models == Status::Ready {
                     add(
                         t.remove_word_models,
@@ -2403,9 +2415,9 @@ fn sections(
             let terms: &[&str] = match route {
                 super::pages::Route::Eq => &[t.bass, t.voice, t.treble, t.bands, t.flat, t.eq_lock],
                 super::pages::Route::Home => &[t.frequent, t.favorites, t.explore, t.playlists],
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
                 super::pages::Route::Output => &[t.device, "USB", t.sample_rate, "Hz", "Hi-Res"],
-                #[cfg(any(target_os = "ios", target_os = "android"))]
+                #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
                 super::pages::Route::Output => &[t.device, "USB"],
                 super::pages::Route::Artwork(_) => {
                     &[t.online, "iTunes", t.pick_art, t.missing_covers]

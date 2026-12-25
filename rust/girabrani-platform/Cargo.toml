@@ -24,5 +24,7 @@ jni = "0.21.1"
 rune = { workspace = true, features = ["desktop-shell"] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
-cpal = "0.16.0"
 girabrani-audio.workspace = true
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))'.dependencies]
+cpal = "0.16.0"

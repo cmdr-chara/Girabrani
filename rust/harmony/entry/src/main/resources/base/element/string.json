@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Girabrani"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Music player"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Girabrani"
+    }
+  ]
+}
