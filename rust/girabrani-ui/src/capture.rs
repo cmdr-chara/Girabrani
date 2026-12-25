@@ -784,6 +784,9 @@ pub(super) fn preview(state: &mut State, route: &str) {
     }
     if matches!(route, "stats" | "listener" | "card") {
         super::pages::listener::preview(state);
+        if page != Route::Stats {
+            state.prepare_page(Route::Stats);
+        }
     }
     state.prepare_page(page);
     if matches!(route, "styled-list" | "logo-list") {
