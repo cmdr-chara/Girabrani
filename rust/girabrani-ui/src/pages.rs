@@ -10,6 +10,7 @@ pub(super) use desktop::{desktop_collection, desktop_tool};
 pub(super) mod design;
 pub(super) mod fonts;
 pub(crate) mod format;
+pub(crate) mod listener;
 pub(super) mod motion;
 pub(crate) mod theme;
 pub(super) const FOLDER: rune::Icon = rune::Icon {
@@ -46,6 +47,8 @@ pub(super) enum Route {
     Marks,
     TrackMarks(usize),
     Stats,
+    Listener,
+    Card,
     Duplicates,
     Lists,
     List(usize),
@@ -85,6 +88,7 @@ pub(super) struct Pages {
     pub(super) motion: motion::Covers,
     pub(super) designs: design::Designs,
     pub(super) fonts: fonts::Fonts,
+    pub(super) listener: listener::Listener,
     format: format::Details,
     #[cfg(any(target_os = "ios", target_os = "android", feature = "capture"))]
     pub(crate) import: imports::Progress,
@@ -233,6 +237,7 @@ impl State {
             Route::Artwork(_) => self.prepare_cover_grid(),
             Route::Fonts(_) => self.prepare_fonts(),
             Route::Format(i) => self.prepare_format(i),
+            Route::Stats | Route::Listener | Route::Card => self.pages.listener.open(route),
             Route::Online(index) => self.prepare_artwork(index),
             #[cfg(any(test, feature = "capture"))]
             Route::Visual
@@ -295,6 +300,7 @@ impl State {
             Some(Route::OpenMusic) => self.turntable = Default::default(),
             Some(Route::Motion) => self.pages.motion.cancel(),
             Some(Route::Design) => self.pages.designs.cancel(),
+            Some(Route::Listener | Route::Card) => self.pages.listener.cancel(),
             Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
             _ => {}
         }
@@ -475,6 +481,8 @@ impl Route {
             Self::Ratings => t.ratings,
             Self::Marks | Self::TrackMarks(_) => t.marks,
             Self::Stats => t.stats,
+            Self::Listener => t.edit_profile,
+            Self::Card => t.card,
             Self::Duplicates => t.duplicates,
             Self::Lists => t.playlists,
             Self::List(_) => t.playlist,
@@ -999,8 +1007,11 @@ fn content(
             destinations.extend([Stats, Duplicates, Tags(None)]);
             routes(l, t, &destinations)
         }
-        Folders | Facets(_) | Group(..) | Release(_) | Ratings | Marks | TrackMarks(_) | Stats
+        Folders | Facets(_) | Group(..) | Release(_) | Ratings | Marks | TrackMarks(_)
         | Duplicates => collections::browser(s, r, l, t, width),
+        Stats => listener::page(s, l, t, width),
+        Listener => listener::editor(s, l, t),
+        Card => listener::card_page(s, l, t, width),
         Lists | List(_) | Editor(_) | ListRule | Delete(_) | Add(_) | AddSelection => {
             collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
         }

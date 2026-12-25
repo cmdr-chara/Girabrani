@@ -165,6 +165,7 @@ impl Save {
         s.player.video.save(&mut data);
         s.pages.designs.save(&mut data);
         s.pages.fonts.save(&mut data);
+        s.pages.listener.save(&mut data);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         s.save_outputs(&mut data);
         let current = s.player.has_session.then(|| {

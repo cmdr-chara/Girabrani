@@ -39,6 +39,7 @@ fn backup_data(save: session::Save) -> Snapshot {
     data.remove(crate::player::video::STORE);
     data.remove("page-designs-v1");
     data.remove("fonts-v1");
+    data.remove(crate::pages::listener::STORE);
     data.insert("media-v1".into(), media_ids());
     data
 }

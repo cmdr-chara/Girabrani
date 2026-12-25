@@ -1,0 +1,1096 @@
+//! The listener's profile: what was heard, day by day, and a card of it to share.
+use super::*;
+use crate::{
+    Style,
+    listening::{Day, today},
+    look::EDIT,
+    settings::Snapshot,
+};
+use rune::{
+    Color, Pixels,
+    prefs::{FromPrefsValue, ToPrefsValue},
+};
+use std::{fs, path::Path};
+
+pub(crate) const STORE: &str = "listener-v1";
+const TOP: usize = 5;
+const PHOTO: u32 = 256;
+/// The card is drawn on this width and exported at 1080 pixels.
+const CARD: [f32; 2] = [480., 600.];
+
+const SHARE: rune::Icon = rune::Icon {
+    name: "share-card",
+    view: 24.,
+    body: r#"<path d="M12 15V3m-4.500 4.500L12 3l4.500 4.500M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+const SAVE: rune::Icon = rune::Icon {
+    name: "save-card",
+    view: 24.,
+    body: r#"<path d="M12 3v12m-4.500-4.500L12 15l4.500-4.500M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Chart {
+    #[default]
+    Days,
+    Weeks,
+    Total,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Export {
+    Save,
+    Copy,
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
+    Share,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    Saved,
+    Copied,
+    Failed,
+}
+
+#[derive(Default)]
+pub(crate) struct Listener {
+    name: String,
+    photo: Option<(String, Pixels)>,
+    draft: TextEdit,
+    chart: Chart,
+    all: bool,
+    busy: bool,
+    photo_failed: bool,
+    outcome: Option<Outcome>,
+    revision: u64,
+}
+
+impl Listener {
+    pub(crate) fn save(&self, data: &mut Snapshot) {
+        let photo = self.photo.as_ref().map(|(name, _)| name);
+        data.insert(STORE.into(), (&self.name, photo).to_prefs_value().unwrap());
+    }
+
+    /// Decodes the saved photo, so call it off the UI thread.
+    pub(crate) fn load(directory: Option<&Path>, data: &Snapshot) -> Self {
+        let (name, photo) = data
+            .get(STORE)
+            .and_then(<(String, Option<String>)>::from_prefs_value)
+            .unwrap_or_default();
+        let photo = photo.and_then(|name| {
+            if name.len() != 16 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let bytes = covers::read(fs::File::open(directory?.join(&name)).ok()?)?;
+            Some((name, decode(&bytes)?))
+        });
+        Self {
+            name,
+            photo,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn open(&mut self, route: Route) {
+        self.cancel();
+        self.all = false;
+        if route == Route::Listener {
+            self.draft = TextEdit::new(&self.name);
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.revision += 1;
+        self.busy = false;
+        self.photo_failed = false;
+        self.outcome = None;
+    }
+
+    fn name<'a>(&'a self, t: &'a Strings) -> &'a str {
+        if self.name.is_empty() {
+            t.listening
+        } else {
+            &self.name
+        }
+    }
+
+    fn avatar(&self, side: f32, tint: Color) -> El {
+        let circle = el().size(side, side).clip_rounded(side / 2.);
+        match &self.photo {
+            Some((_, photo)) => circle.pixels(photo),
+            None => circle
+                .center()
+                .fill(tint.alpha(0.16))
+                .child(rune::icon(&library::ARTIST, side * 0.5).color(tint)),
+        }
+    }
+}
+
+fn decode(bytes: &[u8]) -> Option<Pixels> {
+    let limits = rune::image::ImageLimits::new()
+        .with_max_encoded_bytes(8 * 1024 * 1024)
+        .with_max_source_side(12_288)
+        .with_max_source_pixels(50_331_648)
+        .with_max_source_alloc(256 * 1024 * 1024);
+    let rgba = rune::image::raster_rgba_cover(bytes, PHOTO, limits).ok()?;
+    Some(Pixels::from_rgba(PHOTO, PHOTO, rgba))
+}
+
+/// Songs heard at least once, the most played first.
+fn songs(s: &State) -> Vec<usize> {
+    let mut ids: Vec<_> = (0..girabrani_library::track_count())
+        .filter(|&i| s.play_counts[i] > 0)
+        .collect();
+    ids.sort_by_key(|&i| std::cmp::Reverse(s.play_counts[i]));
+    ids
+}
+
+/// Known artists with their plays, the most played first.
+fn artists(s: &State, songs: &[usize]) -> Vec<(usize, &'static str, u64)> {
+    let mut artists: Vec<(usize, &str, u64)> = Vec::new();
+    for &i in songs {
+        let (credit, plays) = (s.catalog.artist_index(i), u64::from(s.play_counts[i]));
+        match artists.iter_mut().find(|artist| artist.0 == credit) {
+            Some(artist) => artist.2 += plays,
+            None if s.catalog.artist(i) != "—" => {
+                artists.push((credit, s.catalog.artist(i), plays));
+            }
+            None => {}
+        }
+    }
+    artists.sort_by_key(|artist| std::cmp::Reverse(artist.2));
+    artists
+}
+
+fn total(s: &State) -> u64 {
+    s.play_counts.iter().copied().map(u64::from).sum()
+}
+
+fn time(millis: u64) -> String {
+    let minutes = millis / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+fn days(count: u32, t: &Strings) -> String {
+    format!("{count} {}", t.day_count[usize::from(count != 1)])
+}
+
+/// Monday starts the week. 1 January 1970 was a Thursday.
+fn weekday(date: i32) -> usize {
+    (date + 3).rem_euclid(7) as usize
+}
+
+fn calendar(date: i32) -> rune::LocalTime {
+    rune::LocalTime::at_offset(i64::from(date) * 86_400_000, 0)
+}
+
+fn figures(s: &State, t: &Strings) -> [(String, &'static str); 5] {
+    let (current, longest) = s.listening.streaks(today());
+    [
+        (total(s).to_string(), t.total_plays),
+        (
+            s.listening.best().map_or(0, |day| day.plays).to_string(),
+            t.peak_day,
+        ),
+        (time(s.listening.millis()), t.time_heard),
+        (days(current, t), t.current_streak),
+        (days(longest, t), t.longest_streak),
+    ]
+}
+
+/// The figures side by side, or in two lines on a phone.
+fn metrics(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let figure = |(value, name): &(String, &'static str)| {
+        col()
+            .w(0.)
+            .grow(1.)
+            .min_w(0.)
+            .center()
+            .gap(2.)
+            .px(6.)
+            .py(12.)
+            .label(format!("{name}, {value}"))
+            .child(
+                l.home_label(value, 17., 620., l.primary)
+                    .align(rune::Align::Center),
+            )
+            .child(
+                l.home_label(name, 13., 440., l.secondary)
+                    .align(rune::Align::Center),
+            )
+    };
+    let figures = figures(s, t);
+    let lines: Vec<_> = if width < 560. * l.scale {
+        vec![&figures[..2], &figures[2..]]
+    } else {
+        vec![&figures[..]]
+    };
+    let mut body = col().w_full();
+    if l.style == Style::Material {
+        body = body.gap(6.);
+    } else {
+        body = body.radius(l.tokens().group_radius).continuous_corners();
+        body = if l.style == Style::Miuix {
+            body.fill(l.surface())
+        } else {
+            body.border(1., l.primary.alpha(0.10))
+        };
+    }
+    for (index, line) in lines.into_iter().enumerate() {
+        let mut cells = row().w_full();
+        if l.style == Style::Material {
+            cells = cells
+                .gap(6.)
+                .children(line.iter().map(|f| figure(f).radius(20.).fill(l.surface())));
+        } else {
+            if index > 0 {
+                body = body.child(el().w_full().h(1.).fill(l.primary.alpha(0.08)));
+            }
+            cells = cells.center_y();
+            for (at, f) in line.iter().enumerate() {
+                if at > 0 {
+                    cells = cells.child(el().size(1., 30.).fill(l.primary.alpha(0.10)));
+                }
+                cells = cells.child(figure(f));
+            }
+        }
+        body = body.child(cells);
+    }
+    body
+}
+
+/// The last weeks as squares, one per day, on a grid of `columns` weeks.
+fn squares(
+    heard: &[Day],
+    today: i32,
+    columns: usize,
+    [side, gap]: [f32; 2],
+    [quiet, tint]: [Color; 2],
+) -> El {
+    let start = today - weekday(today) as i32 - 7 * (columns as i32 - 1);
+    let most = heard
+        .iter()
+        .filter(|day| day.date >= start)
+        .map(|day| day.plays)
+        .max()
+        .unwrap_or(0);
+    let mut grid = row().gap(gap);
+    for week in 0..columns as i32 {
+        let mut line = col().gap(gap);
+        for day in 0..7 {
+            let date = start + week * 7 + day;
+            let plays = heard
+                .binary_search_by_key(&date, |day| day.date)
+                .map_or(0, |at| heard[at].plays);
+            let fill = if date > today {
+                Color::TRANSPARENT
+            } else if plays == 0 {
+                quiet
+            } else {
+                // Four steps read apart better than a continuous shade.
+                let step = (plays * 4).div_ceil(most).clamp(1, 4);
+                tint.alpha([0.32, 0.54, 0.77, 1.][step as usize - 1])
+            };
+            line = line.child(el().size(side, side).radius(side * 0.28).fill(fill));
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
+fn activity(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let chart = s.pages.listener.chart;
+    let today = today();
+    let heard = s.listening.days();
+    let gap = 3.;
+    let columns = (((width + gap) / (12. + gap)) as usize).clamp(12, 53);
+    let side = ((width + gap) / columns as f32 - gap).min(18.);
+    let start = today - weekday(today) as i32 - 7 * (columns as i32 - 1);
+    let week = |date: i32| (date - start).div_euclid(7);
+    let quiet = l.primary.alpha(0.07);
+    let picture = if chart == Chart::Days {
+        squares(heard, today, columns, [side, gap], [quiet, l.accent])
+    } else {
+        let mut bars = vec![0_u64; columns];
+        for day in heard.iter().filter(|day| day.date >= start) {
+            bars[week(day.date) as usize] += u64::from(day.plays);
+        }
+        if chart == Chart::Total {
+            let mut sum = heard
+                .iter()
+                .filter(|day| day.date < start)
+                .map(|day| u64::from(day.plays))
+                .sum();
+            for bar in &mut bars {
+                sum += *bar;
+                *bar = sum;
+            }
+        }
+        let most = bars.iter().copied().max().unwrap_or(0).max(1);
+        let height = 7. * side + 6. * gap;
+        row()
+            .gap(gap)
+            .h(height)
+            .children(bars.into_iter().map(|plays| {
+                let (tall, fill) = if plays == 0 {
+                    (3., quiet)
+                } else {
+                    ((plays as f32 / most as f32 * height).max(5.), l.accent)
+                };
+                el().size(side, tall)
+                    .self_end()
+                    .radius((side * 0.28).min(tall / 2.))
+                    .fill(fill)
+            }))
+    };
+    let mut months = el().w_full().h(18. * l.scale);
+    let mut free = 0.;
+    for column in 0..columns as i32 {
+        let first = calendar(start + column * 7);
+        let x = column as f32 * (side + gap);
+        // A month is named over the week of its first days, if its name fits.
+        if first.day <= 7 && x >= free && x + 28. * l.scale <= width {
+            let name = t.months[first.month as usize - 1];
+            months = months.child(l.home_label(name, 12., 440., l.secondary).absolute(x, 0.));
+            free = x + 34. * l.scale;
+        }
+    }
+    let choices = [Chart::Days, Chart::Weeks, Chart::Total]
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            l.segment("activity", t.activity_views[i], [i, 3], chart == value)
+                .key(format!("activity-{i}"))
+                .on_press(move |s: &mut State| s.pages.listener.chart = value)
+        });
+    let title = l.home_label(t.activity, 17., 620., l.primary);
+    let choices = l.segments(choices.collect());
+    let header = if width < 480. * l.scale {
+        col()
+            .w_full()
+            .gap(10.)
+            .child(title)
+            .child(row().child(choices))
+    } else {
+        row()
+            .w_full()
+            .center_y()
+            .child(title.grow(1.).min_w(0.))
+            .child(choices)
+    };
+    col()
+        .w_full()
+        .gap(14.)
+        .child(header)
+        .child(
+            col()
+                .key("activity-chart")
+                .w_full()
+                .gap(8.)
+                .role("img")
+                .label(format!("{}, {} {}", t.activity, t.active_days, heard.len()))
+                .child(picture)
+                .child(months)
+                .inert(),
+        )
+        .children(heard.is_empty().then(|| {
+            l.preference_label(t.activity_starts, 14., 440., l.secondary)
+                .w_full()
+        }))
+}
+
+fn insights(s: &State, l: Layout, t: &Strings, songs: usize, artists: usize) -> El {
+    let heard = s.listening.days();
+    let mut facts = vec![
+        (
+            t.songs_heard,
+            format!("{songs} / {}", girabrani_library::track_count()),
+        ),
+        (t.artists_heard, artists.to_string()),
+    ];
+    if let Some(best) = s.listening.best() {
+        let plays: u64 = heard.iter().map(|day| u64::from(day.plays)).sum();
+        let mut week = [0_u64; 7];
+        for day in heard {
+            week[weekday(day.date)] += u64::from(day.plays);
+        }
+        let most = week.iter().copied().max().unwrap_or(0);
+        let favorite = week.iter().position(|&plays| plays == most).unwrap_or(0);
+        let date = calendar(best.date);
+        facts.extend([
+            (t.active_days, heard.len().to_string()),
+            (
+                t.daily_average,
+                plays.div_ceil(heard.len() as u64).to_string(),
+            ),
+            (t.favorite_weekday, t.weekdays[favorite].to_owned()),
+            (
+                t.best_date,
+                format!("{} {}", date.day, t.months[date.month as usize - 1]),
+            ),
+        ]);
+    }
+    let inset = if l.style == Style::Liquid { 0. } else { 16. };
+    let rows = facts
+        .into_iter()
+        .map(|(name, value)| {
+            row()
+                .w_full()
+                .min_h(48.)
+                .px(inset)
+                .py(8.)
+                .gap(12.)
+                .center_y()
+                .label(format!("{name}, {value}"))
+                .child(
+                    l.home_label(name, 15., 440., l.secondary)
+                        .grow(1.)
+                        .min_w(0.),
+                )
+                .child(l.home_label(&value, 15., 580., l.primary))
+        })
+        .collect();
+    col()
+        .w_full()
+        .gap(8.)
+        .child(l.home_label(t.insights, 17., 620., l.primary))
+        .child(l.preference_group(rows, inset))
+}
+
+/// One ranked line: position, picture, names and plays.
+fn ranked(l: Layout, position: usize, picture: El, [title, detail]: [&str; 2], plays: u64) -> El {
+    let inset = if l.style == Style::Liquid { 0. } else { 14. };
+    let mut names = col()
+        .grow(1.)
+        .min_w(0.)
+        .child(l.home_label(title, 15.5, 540., l.primary).truncate());
+    if !detail.is_empty() {
+        names = names.child(l.home_label(detail, 13.5, 420., l.secondary).truncate());
+    }
+    row()
+        .w_full()
+        .min_h(58.)
+        .px(inset)
+        .py(7.)
+        .gap(12.)
+        .center_y()
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .hover_fill(l.primary.alpha(0.05))
+        .press_fill(l.accent.alpha(0.12))
+        .child(
+            l.home_label(&(position + 1).to_string(), 14., 560., l.secondary)
+                .w(20. * l.scale)
+                .align(rune::Align::Center),
+        )
+        .child(picture)
+        .child(names)
+        .child(l.home_label(&plays.to_string(), 15., 580., l.accent))
+}
+
+fn top_songs(s: &State, l: Layout, t: &Strings, songs: &[usize]) -> El {
+    let all = s.pages.listener.all;
+    let shown = if all { songs.len() } else { TOP };
+    let rows = songs
+        .iter()
+        .take(shown)
+        .enumerate()
+        .map(|(position, &i)| {
+            let title = &s.catalog.tracks()[i].title;
+            let artist = s.playback_credit(i);
+            let plays = u64::from(s.play_counts[i]);
+            let cover = el()
+                .size(42., 42.)
+                .radius(8.)
+                .pixels(art::sleeve(s.cover_id(i)));
+            ranked(l, position, cover, [title, artist], plays)
+                .key(format!("stat-{i}"))
+                .label(format!(
+                    "{}, {title}, {artist}, {} {plays}",
+                    position + 1,
+                    t.played
+                ))
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+                .holds(Some(Target::Track(i)))
+        })
+        .collect();
+    let more = (songs.len() > TOP).then(|| {
+        let name = if all { t.show_less } else { t.show_all };
+        row().w_full().center().child(
+            action("stats-all", name, l)
+                .on_press(|s: &mut State| s.pages.listener.all = !s.pages.listener.all),
+        )
+    });
+    col()
+        .w_full()
+        .gap(8.)
+        .child(l.home_label(t.most_songs, 17., 620., l.primary))
+        .child(l.preference_group(rows, 0.))
+        .children(more)
+}
+
+fn top_artists(l: Layout, t: &Strings, artists: &[(usize, &'static str, u64)]) -> El {
+    let rows = artists
+        .iter()
+        .take(TOP)
+        .enumerate()
+        .map(|(position, &(credit, name, plays))| {
+            let portrait = el()
+                .size(42., 42.)
+                .clip_rounded(21.)
+                .pixels(art::portrait(credit));
+            ranked(l, position, portrait, [name, ""], plays)
+                .key(format!("stat-artist-{position}"))
+                .label(format!("{}, {name}, {} {plays}", position + 1, t.played))
+                .on_press(move |s: &mut State, tx: &mut Tx| library::Page::Artist(name).open(s, tx))
+                .holds(Some(Target::Artist(name)))
+        })
+        .collect();
+    col()
+        .w_full()
+        .gap(8.)
+        .child(l.home_label(t.most_artists, 17., 620., l.primary))
+        .child(l.preference_group(rows, 0.))
+}
+
+/// A command with its icon, for the few that belong together under a heading.
+fn chip(key: &str, symbol: &'static rune::Icon, name: &str, l: Layout) -> El {
+    let radius = if l.style == Style::Miuix { 14. } else { 21. };
+    row()
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(name)
+        .min_h(42.)
+        .px(18.)
+        .py(8.)
+        .gap(8.)
+        .center()
+        .radius(radius)
+        .fill(l.accent.alpha(0.14))
+        .hover_fill(l.accent.alpha(0.22))
+        .press_fill(l.accent.alpha(0.28))
+        .child(rune::icon(symbol, 18.).color(l.accent))
+        .child(l.home_label(name, 15., 600., l.accent))
+}
+
+pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let listener = &s.pages.listener;
+    let width = width.min(860. * l.scale.max(1.));
+    let songs = songs(s);
+    let artists = artists(s, &songs);
+    let identity = col()
+        .w_full()
+        .center()
+        .gap(12.)
+        .pt(8.)
+        .child(listener.avatar(92., l.accent))
+        .child(
+            l.home_label(listener.name(t), 25., 680., l.primary)
+                .align(rune::Align::Center),
+        )
+        .child(
+            row()
+                .gap(10.)
+                .center()
+                .child(
+                    chip("share-listening", &SHARE, t.share, l)
+                        .disabled(songs.is_empty())
+                        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Card, tx)),
+                )
+                .child(
+                    chip("edit-listener", &EDIT, t.edit, l)
+                        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Listener, tx)),
+                ),
+        );
+    let mut body = col()
+        .w(width)
+        .gap(26.)
+        .child(identity)
+        .child(metrics(s, l, t, width))
+        .child(activity(s, l, t, width));
+    if songs.is_empty() {
+        body = body.child(note(t.no_history, l));
+    } else {
+        let left = col()
+            .gap(26.)
+            .child(insights(s, l, t, songs.len(), artists.len()));
+        let left_artists = (!artists.is_empty()).then(|| top_artists(l, t, &artists));
+        let right = top_songs(s, l, t, &songs);
+        body = body.child(if width < 620. * l.scale {
+            left.w_full().child(right).children(left_artists)
+        } else {
+            row()
+                .w_full()
+                .gap(36.)
+                .child(left.w(0.).grow(1.).min_w(0.).children(left_artists))
+                .child(col().w(0.).grow(1.).min_w(0.).child(right))
+        });
+        body = body.child(clear(s, l, t));
+    }
+    row().w_full().center().child(body)
+}
+
+fn clear(s: &State, l: Layout, t: &Strings) -> El {
+    let body = col().w_full().pt(6.);
+    if !s.pages.clear_history {
+        return body.child(
+            entry("clear-plays", t.clear_plays, l)
+                .on_press(|s: &mut State| s.pages.clear_history = true),
+        );
+    }
+    body.child(
+        entry("confirm-clear-plays", t.clear_plays, l).on_press(|s: &mut State| {
+            s.recently_played.clear();
+            s.play_counts.fill(0);
+            s.listening.clear();
+            s.pages.clear_history = false;
+            s.save_settings();
+        }),
+    )
+    .child(
+        entry("cancel-clear-plays", t.close, l)
+            .on_press(|s: &mut State| s.pages.clear_history = false),
+    )
+}
+
+fn choose_photo(s: &mut State, tx: &mut Tx) {
+    let Some((handle, directory)) = s.handle.clone().zip(s.pages.artwork.directory.clone()) else {
+        s.pages.listener.photo_failed = true;
+        return;
+    };
+    s.pages.listener.cancel();
+    s.pages.listener.busy = true;
+    let revision = s.pages.listener.revision;
+    let options = rune::FileDialogOptions::default().filter("PNG / JPEG", &["png", "jpg", "jpeg"]);
+    tx.pick_file(options, move |s: &mut State, result, _| {
+        if s.pages.listener.revision != revision {
+            return;
+        }
+        let Ok(Some(file)) = result else {
+            s.pages.listener.busy = false;
+            s.pages.listener.photo_failed = result.is_err();
+            return;
+        };
+        std::thread::spawn(move || {
+            let photo = file.reader().ok().and_then(covers::read).and_then(|bytes| {
+                let pixels = decode(&bytes)?;
+                Some((covers::store(&directory, &bytes)?, pixels))
+            });
+            handle.update(move |s, _| {
+                let listener = &mut s.pages.listener;
+                if listener.revision != revision {
+                    return;
+                }
+                listener.busy = false;
+                listener.photo_failed = photo.is_none();
+                if photo.is_some() {
+                    listener.photo = photo;
+                    s.save_settings();
+                }
+            });
+        });
+    });
+}
+
+pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
+    let listener = &s.pages.listener;
+    let remove = listener.photo.is_some().then(|| {
+        chip("remove-photo", &crate::held::TRASH, t.remove, l).on_press(|s: &mut State| {
+            s.pages.listener.photo = None;
+            s.save_settings();
+        })
+    });
+    let save = |s: &mut State, tx: &mut Tx| {
+        let name = s.pages.listener.draft.text.trim();
+        s.pages.listener.name = name.chars().take(40).collect();
+        s.save_settings();
+        s.leave(tx);
+    };
+    col()
+        .w_full()
+        .gap(16.)
+        .child(
+            col()
+                .w_full()
+                .center()
+                .gap(14.)
+                .child(listener.avatar(104., l.accent))
+                .child(
+                    row()
+                        .gap(10.)
+                        .center()
+                        .child(
+                            chip("choose-photo", &PICTURE, t.choose_photo, l)
+                                .disabled(listener.busy)
+                                .on_press(choose_photo),
+                        )
+                        .children(remove),
+                ),
+        )
+        .children(
+            listener
+                .photo_failed
+                .then(|| note(t.logo_error, l).align(rune::Align::Center)),
+        )
+        .child(field("listener-name", t.name, &listener.draft, l, |s| {
+            &mut s.pages.listener.draft
+        }))
+        .child(action("save-listener", t.save, l).on_press(save))
+}
+
+fn export(s: &mut State, tx: &mut Tx, width: f32, export: Export) {
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.pages.listener.cancel();
+    s.pages.listener.busy = true;
+    let revision = s.pages.listener.revision;
+    let options = rune::SubtreeCaptureOptions::new().scale(1080. / width);
+    tx.capture_subtree_with("share-card", options, move |s: &mut State, card, tx| {
+        if s.pages.listener.revision != revision {
+            return;
+        }
+        let finish = move |s: &mut State, outcome: Option<Outcome>| {
+            if s.pages.listener.revision == revision {
+                s.pages.listener.busy = false;
+                s.pages.listener.outcome = outcome;
+            }
+        };
+        let Ok(card) = card else {
+            return finish(s, Some(Outcome::Failed));
+        };
+        match export {
+            Export::Save => {
+                let mut options = rune::FileDialogOptions::default().filter("PNG", &["png"]);
+                options.file_name = Some("Girabrani.png".into());
+                tx.pick_save_file(options, move |s: &mut State, result, _| {
+                    let Ok(Some(file)) = result else {
+                        return finish(s, result.is_err().then_some(Outcome::Failed));
+                    };
+                    std::thread::spawn(move || {
+                        use std::io::Write;
+                        let saved = card.to_png().ok().and_then(|png| {
+                            let mut writer = file.writer().ok()?;
+                            writer.write_all(&png).ok()?;
+                            writer.flush().ok()
+                        });
+                        let outcome = saved.map_or(Outcome::Failed, |_| Outcome::Saved);
+                        handle.update(move |s, _| finish(s, Some(outcome)));
+                    });
+                });
+            }
+            Export::Copy => {
+                std::thread::spawn(move || {
+                    let image = card.to_png().ok().and_then(rune::ClipboardImage::from_png);
+                    handle.update(move |s, tx| {
+                        let Some(image) = image else {
+                            return finish(s, Some(Outcome::Failed));
+                        };
+                        let content = rune::ClipboardContent::default().with_image(image);
+                        tx.copy_rich_then(content, move |s: &mut State, result, _| {
+                            let outcome = result.map_or(Outcome::Failed, |_| Outcome::Copied);
+                            finish(s, Some(outcome));
+                        });
+                    });
+                });
+            }
+            #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
+            Export::Share => {
+                std::thread::spawn(move || {
+                    let path = std::env::temp_dir().join("Girabrani.png");
+                    let written = card.to_png().is_ok_and(|png| fs::write(&path, png).is_ok());
+                    handle.update(move |s, tx| {
+                        if !written {
+                            return finish(s, Some(Outcome::Failed));
+                        }
+                        let share = rune::Share::new().file(path);
+                        tx.share(share, "card-share", move |s: &mut State, result, _| {
+                            finish(s, result.is_err().then_some(Outcome::Failed));
+                        });
+                    });
+                });
+            }
+        }
+    });
+}
+
+pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let side = width.min(CARD[0]);
+    let button = |key, symbol, name, kind| {
+        chip(key, symbol, name, l)
+            .disabled(s.pages.listener.busy)
+            .on_press(move |s: &mut State, tx: &mut Tx| export(s, tx, side, kind))
+    };
+    let buttons = row().w_full().center().gap(10.).flex_wrap();
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
+    let buttons = buttons.child(button("card-share", &SHARE, t.share, Export::Share));
+    let result = s.pages.listener.outcome.map(|outcome| match outcome {
+        Outcome::Saved => t.image_saved,
+        Outcome::Copied => t.copied,
+        Outcome::Failed => t.image_failed,
+    });
+    col()
+        .w_full()
+        .center()
+        .gap(18.)
+        .child(card(s, l, t, side))
+        .child(
+            buttons
+                .child(button("card-save", &SAVE, t.save_image, Export::Save))
+                .child(button("card-copy", &COPY, t.copy_image, Export::Copy)),
+        )
+        .children(result.map(|text| note(text, l).align(rune::Align::Center)))
+}
+
+/// Always light and at its own type size, so the picture is the same from any window.
+fn card(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let k = width / CARD[0];
+    let l = Layout { scale: 1., ..l };
+    let songs = songs(s);
+    let artists = artists(s, &songs);
+    let (ink, quiet) = (Color::srgb(0x16161a), Color::srgb(0x74747c));
+    let label = |value: &str, size: f32, weight: f32, tint: Color| {
+        l.home_label(value, size * k, weight, tint).truncate()
+    };
+    let cover = songs.first().map(|&i| s.cover_id(i));
+    let palette = cover.map(art::palette);
+    let mut tint = palette.map_or(l.accent, |palette| {
+        Color::srgb(Style::Miuix.player_colors(palette, false).accent)
+    });
+    // The card is white whatever the cover, so a pale color would not show on it.
+    while tint.luminance() > 0.24 {
+        tint = tint.mix(Color::BLACK, 0.1);
+    }
+    let line = |picture: El, title: &str, detail: &str| {
+        let mut names = col()
+            .w(0.)
+            .grow(1.)
+            .min_w(0.)
+            .child(label(title, 13., 600., ink));
+        if !detail.is_empty() {
+            names = names.child(label(detail, 11., 440., quiet));
+        }
+        row()
+            .w_full()
+            .h(38. * k)
+            .gap(9. * k)
+            .center_y()
+            .child(picture)
+            .child(names)
+    };
+    let picture = |round: bool| {
+        el().size(32. * k, 32. * k)
+            .clip_rounded(if round { 16. * k } else { 6. * k })
+    };
+    let column = |title: &str, lines: Vec<El>| {
+        col()
+            .w(0.)
+            .grow(1.)
+            .min_w(0.)
+            .gap(5. * k)
+            .child(label(title, 12., 560., quiet))
+            .children(lines)
+    };
+    let top = row()
+        .w_full()
+        .gap(20. * k)
+        .child(column(
+            t.top_songs_card,
+            songs
+                .iter()
+                .take(TOP)
+                .map(|&i| {
+                    line(
+                        picture(false).pixels(art::sleeve(s.cover_id(i))),
+                        &s.catalog.tracks()[i].title,
+                        s.playback_credit(i),
+                    )
+                })
+                .collect(),
+        ))
+        .child(column(
+            t.top_artists_card,
+            artists
+                .iter()
+                .take(TOP)
+                .map(|&(credit, name, plays)| {
+                    line(
+                        picture(true).pixels(art::portrait(credit)),
+                        name,
+                        &format!("{plays} {}", t.plays_count[usize::from(plays != 1)]),
+                    )
+                })
+                .collect(),
+        ));
+    let heard = s.listening.days();
+    let grid = (!heard.is_empty()).then(|| {
+        let (columns, gap) = (26, 3. * k);
+        let side = (376. * k + gap) / columns as f32 - gap;
+        let quiet = Color::srgb(0xe9e9ee);
+        squares(heard, today(), columns, [side, gap], [quiet, tint])
+    });
+    let mut footer = row().w_full().center_y();
+    for (at, (value, name)) in figures(s, t).iter().enumerate() {
+        // Without days yet, only the plays say something.
+        if at > 0 && heard.is_empty() || at == 1 {
+            continue;
+        }
+        if at > 0 {
+            footer = footer.child(el().size(1., 24. * k).fill(ink.alpha(0.10)));
+        }
+        footer = footer.child(
+            col()
+                .w(0.)
+                .grow(1.)
+                .min_w(0.)
+                .center()
+                .child(label(value, 14., 640., ink))
+                .child(label(name, 10., 440., quiet)),
+        );
+    }
+    let brand = row()
+        .gap(6. * k)
+        .center_y()
+        .child(rune::icon(&crate::look::welcome::MARK, 20. * k).color(quiet))
+        .child(label("Girabrani", 14., 680., quiet));
+    let sheet = col()
+        .w(424. * k)
+        .padding(24. * k)
+        .gap(20. * k)
+        .radius(30. * k)
+        .continuous_corners()
+        .fill(Color::WHITE)
+        .shadow(14. * k, 44. * k, Color::BLACK.alpha(0.24))
+        .child(
+            row()
+                .w_full()
+                .gap(12. * k)
+                .center_y()
+                .child(s.pages.listener.avatar(40. * k, tint))
+                .child(
+                    label(s.pages.listener.name(t), 18., 640., ink)
+                        .grow(1.)
+                        .w(0.)
+                        .min_w(0.),
+                )
+                .child(brand),
+        )
+        .children(grid)
+        .child(top)
+        .child(footer);
+    let mut backdrop = el()
+        .key("share-card")
+        .role("img")
+        .label(t.card)
+        .size(width, CARD[1] * k)
+        .center()
+        .clip_rounded(24. * k)
+        .fill(tint);
+    if let Some(cover) = cover {
+        backdrop = backdrop.child(
+            el().absolute(-40. * k, -40. * k)
+                .size(width + 80. * k, (CARD[1] + 80.) * k)
+                .pixels_fit(art::sleeve(cover), rune::SurfaceFit::Fill)
+                .blur(48. * k)
+                .inert(),
+        );
+    }
+    backdrop.child(sheet)
+}
+
+#[cfg(feature = "capture")]
+pub(crate) fn preview(s: &mut State) {
+    s.pages.listener.name = "Commander Chara".into();
+    for (i, plays) in [41, 96, 28, 73, 12, 60, 35, 9].into_iter().enumerate() {
+        s.play_counts[i] = plays;
+    }
+    let today = today();
+    let days = (0..360).rev().filter_map(|ago: i32| {
+        let noise = (ago as u32 + 7).wrapping_mul(2_654_435_761) >> 27;
+        let heavy = weekday(today - ago) > 3;
+        (ago < 12 || noise > if heavy { 9 } else { 17 })
+            .then_some(1 + noise / 12 + u32::from(heavy))
+            .map(|plays| (today - ago, plays, plays * 214_000))
+    });
+    s.listening.restore(days.collect());
+    // Every dated play is also one of the total.
+    let dated: u32 = s.listening.days().iter().map(|day| day.plays).sum();
+    s.play_counts[1] += dated.saturating_sub(354);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn the_profile_ranks_songs_and_artists_and_opens_the_card_and_the_editor() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for width in [390., 1280.] {
+                let mut rt = album_runtime(width, 900., 1.);
+                rt.update(move |s, tx| {
+                    s.style = style;
+                    s.play_counts[2] = 9;
+                    s.play_counts[4] = 3;
+                    s.listening.played();
+                    s.show(Route::Stats, tx);
+                });
+                rt.frame(0.016);
+                assert_eq!(songs(&rt.state), [2, 4]);
+                let ranked = artists(&rt.state, &[2, 4]);
+                assert_eq!(ranked[0].1, rt.state.catalog.artist(2));
+                assert_eq!(ranked.iter().map(|artist| artist.2).sum::<u64>(), 12);
+                tap(&mut rt, "share-listening");
+                assert!(rt.find("share-card").is_some());
+                tap(&mut rt, "page-back");
+                tap(&mut rt, "edit-listener");
+                rt.update(|s, _| s.pages.listener.draft = TextEdit::new("  Chara "));
+                rt.frame(0.016);
+                tap(&mut rt, "save-listener");
+                assert_eq!(rt.state.pages.current(), Some(Route::Stats));
+                let mut data = Snapshot::default();
+                rt.state.pages.listener.save(&mut data);
+                assert_eq!(Listener::load(None, &data).name, "Chara");
+                rt.update(|_, tx| tx.scroll_center_in("page-body", "activity-2"));
+                rt.frame(0.016);
+                tap(&mut rt, "activity-2");
+                assert!(rt.state.pages.listener.chart == Chart::Total);
+            }
+        }
+    }
+
+    #[test]
+    fn clearing_the_history_empties_the_profile() {
+        let mut rt = album_runtime(1280., 900., 1.);
+        rt.update(|s, tx| {
+            s.play_counts[2] = 9;
+            s.listening.played();
+            s.show(Route::Stats, tx);
+        });
+        rt.frame(0.016);
+        for key in ["clear-plays", "confirm-clear-plays"] {
+            rt.update(move |_, tx| tx.scroll_center_in("page-body", key));
+            rt.frame(0.016);
+            tap(&mut rt, key);
+        }
+        assert_eq!(total(&rt.state), 0);
+        assert!(rt.state.listening.days().is_empty());
+        assert!(rt.find("clear-plays").is_none());
+    }
+
+    #[test]
+    fn weeks_start_on_monday() {
+        // 25 December 2026 is a Friday.
+        let date = 20_812;
+        let day = calendar(date);
+        assert_eq!((day.year, day.month, day.day), (2026, 12, 25));
+        assert_eq!(weekday(date), 4);
+    }
+}
