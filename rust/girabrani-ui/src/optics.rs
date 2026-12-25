@@ -300,12 +300,17 @@ impl Material {
     }
 }
 
+/// Phones hold the switches and buttons of iOS, computers those of macOS.
+pub(super) const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+
 /// The table of `bubble.wgsl`: how the lens of a held switch or slider bends and lights the
 /// page, by depth in points.
 #[expect(clippy::approx_constant, reason = "a measured width, not pi")]
 pub(super) fn bubble(slider: bool) -> Table {
     let mut table = [[0.; 4]; 88];
-    let (depths, push, shine, rest) = if slider {
+    let (depths, push, shine, rest) = if PHONE {
+        phone_bubble(slider)
+    } else if slider {
         (
             [
                 0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 13.5, 14.5, 15.5, 16.5, 17.5, 18.5,
@@ -324,6 +329,7 @@ pub(super) fn bubble(slider: bool) -> Table {
                 [0.132, 0.12, 0.189, 2.14],
                 // Shadow in light and dark, the height this was measured at, color split.
                 [0.073, 0.201, 27., 0.],
+                [0.; 4],
             ],
         )
     } else {
@@ -343,14 +349,59 @@ pub(super) fn bubble(slider: bool) -> Table {
                 [1., 3.14, 5.92, 0.73],
                 [0.313, 0.115, 0.169, 2.075],
                 [0.041, 0.042, 48., 1.],
+                [0.; 4],
             ],
         )
     };
     pack(&mut table[..4], depths);
     pack(&mut table[4..8], push);
     pack(&mut table[8..10], shine);
-    table[10..14].copy_from_slice(&rest);
+    table[10..15].copy_from_slice(&rest);
     table
+}
+
+/// The same lens on iOS 27.3, where it splits no colors and its outline is softer.
+fn phone_bubble(slider: bool) -> ([f32; 16], [f32; 16], [f32; 8], [[f32; 4]; 5]) {
+    if slider {
+        (
+            [
+                0., 1., 2., 3., 4., 5., 6., 7., 8., 10., 13.5, 14.5, 15.5, 16.5, 17.5, 18.5,
+            ],
+            [
+                0., -3.89, -1.89, -0.82, -0.22, 0., 0., 0., 0., 0., 0., 0.82, 0.82, 0.82, 0.82,
+                0.82,
+            ],
+            [0.0321, 0.0129, 0.0045, 0.0002, -0.0043, -0.0012, 0., 0.],
+            [
+                [-0.284, 0.575, 0.898, 0.096],
+                [1.115, 3.339, 7.879, 2.671],
+                [0.12, 0.318, 0.413, 2.008],
+                [0.081, 0.202, 27., 0.],
+                // How far the outline fades in, then the glint inside it: amount, width, depth.
+                [0.461, 0.182, 0.411, 1.049],
+            ],
+        )
+    } else {
+        (
+            [
+                0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 12., 14., 17., 20., 24.,
+            ],
+            [
+                0., 0.09, -0.04, 0.87, 1.94, 2.97, 3.82, 3.96, 4.17, 4.11, 4.05, 3.71, 3.12, 2.42,
+                2.32, 0.42,
+            ],
+            [
+                -0.1231, 0.0402, 0.0228, 0.0163, 0.01, 0.0043, 0.0008, -0.0021,
+            ],
+            [
+                [-0.571, 0.732, 0.899, 0.097],
+                [1.11, 3.221, 6.34, 1.231],
+                [0.437, 0.185, 0.424, 2.024],
+                [0.076, 0.19, 48., 0.],
+                [0.635, 0.359, 0.51, 1.076],
+            ],
+        )
+    }
 }
 
 pub(super) struct Measures {

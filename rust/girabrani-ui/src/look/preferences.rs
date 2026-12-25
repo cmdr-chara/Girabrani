@@ -1174,16 +1174,16 @@ impl Layout {
             let track = if active {
                 Color::srgb(0x34c759)
             } else {
-                self.secondary.alpha(0.42)
+                Color::srgb(if self.dark { 0xebebf5 } else { 0x3c3c43 }).alpha(0.3)
             };
-            let knob = self.white_knob(key, [39., 24.], [60., 40.], false);
+            let knob = self.white_knob(key, [37., 24.], [59., 39.], false);
             return row()
-                .size(64., 28.)
+                .size(63., 28.)
                 .radius(14.)
                 .fill(track)
                 .motion(rune::Spring::new(0.21, 0.))
                 .child(
-                    knob.absolute(if active { 23. } else { 2. }, 2.)
+                    knob.absolute(if active { 24. } else { 2. }, 2.)
                         .frame_motion(rune::Spring::new(0.3, 0.)),
                 );
         }

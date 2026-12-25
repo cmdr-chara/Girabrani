@@ -84,7 +84,8 @@ fn lensed(p: vec2f) -> vec3f {
     let px = u.viewport.z;
     let under = page(p);
     if (edge.x >= 1.5) { return under; }
-    let cover = clamp(-0.5 - edge.x * px, 0.0, 1.0);
+    let fine = t[14].x > 0.0;
+    let cover = clamp(select(-0.5, 0.5, fine) - edge.x * px, 0.0, 1.0);
     var out = under;
     if (cover > 0.0) {
         let size = 2.0 * half_box().y / t[13].z;
@@ -97,10 +98,17 @@ fn lensed(p: vec2f) -> vec3f {
         var lit = mix(t[8u + j / 4u][j % 4u], t[8u + k / 4u][k % 4u], fract(i));
         lit *= (t[10].x + (1.0 - t[10].x) * edge.z * edge.z) * step(depth, 8.5);
         var c = (m + (s - m) * t[11].x) * t[10].z + t[10].w;
+        if (fine) {
+            let glint = (edge.x + t[14].w) / t[14].z;
+            lit += t[14].y * exp(-glint * glint) * edge.z * edge.z;
+        }
         c += lit * (1.0 - t[10].y * c);
         out = mix(under, clamp(c, vec3f(0.0), vec3f(1.0)), cover);
     }
-    let line = clamp(1.0 - abs(edge.x * px - 0.5), 0.0, 1.0) * mix(t[12].y, t[12].z, edge.y * edge.y);
+    // On phones the outline fades into the lens; on computers it is one pixel wide.
+    let outline = select(clamp(1.0 - abs(edge.x * px - 0.5), 0.0, 1.0),
+        clamp(0.5 - edge.x * px, 0.0, 1.0) * exp(min(edge.x, 0.0) / max(t[14].x, 0.01)), fine);
+    let line = outline * mix(t[12].y, t[12].z, edge.y * edge.y);
     return max(out - line, vec3f(0.0));
 }
 

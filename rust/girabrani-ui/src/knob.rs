@@ -57,6 +57,13 @@ impl Layout {
         knob.child(face)
     }
 
+    /// How much a glass button `side` points wide grows while pressed: as much as on iOS and
+    /// macOS 27.3, where small and wide ones gain the same width.
+    pub fn glass_press(self, side: f32) -> f32 {
+        let gain = if crate::optics::PHONE { 16.7 } else { 3. };
+        (side + gain) / side
+    }
+
     pub fn white_knob(self, key: &str, size: [f32; 2], lens: [f32; 2], slider: bool) -> El {
         let face = el()
             .radius(size[0].min(size[1]) / 2.)

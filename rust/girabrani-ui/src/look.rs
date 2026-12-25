@@ -162,7 +162,7 @@ impl Layout {
                 .fill(self.surface())
                 .border(0.8, self.primary.alpha(0.13))
                 .shadow(1., 5., Color::BLACK.alpha(0.06))
-                .press_scale(0.94),
+                .press_scale(self.glass_press(48.)),
             Style::Material => button
                 .radius(24.)
                 .fill(self.primary.alpha(0.))
