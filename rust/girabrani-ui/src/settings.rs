@@ -800,6 +800,10 @@ impl State {
     }
 
     pub(super) fn save_settings(&mut self) {
+        // A private session can start or end in the middle of a song.
+        self.listening.tick(
+            self.status == girabrani_platform::Status::Playing && !self.settings.private_session,
+        );
         self.update_pause_after();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.load_sidecar();
@@ -2987,11 +2991,15 @@ mod tests {
         rt.update(|_, tx| tx.scroll_center_in("preferences-list", "private-session"));
         rt.frame(0.016);
         tap(&mut rt, "private-session");
+        let heard = rt.state.listening.millis();
         rt.update(|s, _| {
             s.sync_playback(1, Status::Playing, 0);
+            std::thread::sleep(std::time::Duration::from_millis(3));
             s.sync_playback(2, Status::Playing, 0);
             s.sync_playback(2, Status::Paused, 3400);
         });
+        assert_eq!(rt.state.listening.millis(), heard);
+        assert_eq!(rt.state.listening.best().unwrap().plays, 1);
         assert_eq!(rt.state.recently_played, [0]);
         assert_eq!(rt.state.play_counts[1], 0);
         assert_eq!(rt.state.play_counts[2], 0);
