@@ -32,12 +32,15 @@ pub(super) fn wide(s: &State, cx: &Cx<State>) -> bool {
 }
 
 pub(super) fn tool(s: &State, cx: &Cx<State>) -> Option<Route> {
-    s.pages
+    let tool = s
+        .pages
         .current()
         .filter(|route| route.desktop_tool() && wide(s, cx))
-        .filter(|_| !in_settings(s, cx))
-        // An empty library gets the turntable, on a page of its own.
-        .filter(|route| *route != Route::OpenMusic || !s.catalog.tracks().is_empty())
+        .filter(|_| !in_settings(s, cx));
+    // An empty library gets the turntable, on a page of its own.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let tool = tool.filter(|route| *route != Route::OpenMusic || !s.catalog.tracks().is_empty());
+    tool
 }
 
 /// The page on top belongs to the Settings column, so it covers nothing else.
