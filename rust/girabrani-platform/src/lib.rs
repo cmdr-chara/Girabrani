@@ -123,12 +123,16 @@ mod artwork;
 mod dictionary;
 mod dsp;
 mod online_lyrics;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod word_models;
 pub use dictionary::download_dictionary;
 mod profiles;
 pub use artwork::{artwork_image, artwork_search};
 pub use dsp::{Effects, replay_factor};
 pub use online_lyrics::{LyricsAnswer, LyricsQuery, online_lyrics};
 pub use profiles::{BANDS, autoeq};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use word_models::{download_word_models, has_word_models};
 
 #[cfg(not(target_os = "android"))]
 impl Output {

@@ -28,6 +28,24 @@ pub fn analyze_while(index: usize, current: impl Fn() -> bool) -> Result<Analysi
     measure(super::RATE, duration, || Ok(samples.next()))
 }
 
+/// Every frame of a file and its sample rate, before any player effects.
+pub fn samples_while(
+    track: &girabrani_library::LocalTrack,
+    current: impl Fn() -> bool,
+) -> Result<(Vec<[f32; 2]>, u32)> {
+    let mut decoder = super::FileStream::from_track(track)?;
+    let rate = decoder.sample_rate();
+    let mut samples =
+        Vec::with_capacity((u64::from(track.duration_ms) * u64::from(rate) / 1000) as usize);
+    while let Some(frame) = decoder.next_frame()? {
+        if samples.len().is_multiple_of(4096) && !current() {
+            return Err(Error::IoError(std::io::ErrorKind::Interrupted.into()));
+        }
+        samples.push(frame);
+    }
+    Ok((samples, rate))
+}
+
 pub(super) fn analyze_file(
     track: &girabrani_library::LocalTrack,
     current: impl Fn() -> bool,

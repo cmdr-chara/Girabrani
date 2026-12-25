@@ -88,7 +88,7 @@ fn cached(folder: &Path, query: &LyricsQuery) -> PathBuf {
     folder.join(format!("{:016x}.lrc", hash.finish()))
 }
 
-fn keep(file: &Path, lyrics: &str) -> Option<()> {
+pub(super) fn keep(file: &Path, lyrics: &str) -> Option<()> {
     fs::create_dir_all(file.parent()?).ok()?;
     let partial = file.with_extension("partial");
     fs::write(&partial, lyrics).ok()?;
@@ -183,6 +183,10 @@ impl State {
                     None => Found::Failed,
                 };
                 track.revision += 1;
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                if current {
+                    s.load_synced_words();
+                }
             });
         });
     }

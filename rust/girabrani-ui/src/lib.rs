@@ -145,6 +145,8 @@ struct State {
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
     lyric_reader: Option<track_reader::TrackReader>,
     dictionary: readings::Dictionary,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    word_sync: lyrics::WordSync,
     waveform_reader: Option<track_reader::TrackReader>,
     handle: Option<rune::AppHandle<State>>,
     favorites: crate::PerTrack<bool>,
