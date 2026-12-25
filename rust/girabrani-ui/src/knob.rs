@@ -1,9 +1,11 @@
 //! The white thumbs of switches and sliders. In Liquid glass a held one becomes a larger lens.
-use super::{Layout, State};
+use super::{Layout, State, Style};
 use rune::{Color, El, Spring, el};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const GROW: Spring = Spring::new(0.26, 0.12);
+/// How HyperOS controls give way under the finger and bounce back.
+pub(super) const SOFT: Spring = Spring::new(0.32, 0.28);
 
 fn id(key: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -19,13 +21,13 @@ impl Layout {
 
     /// Lets the thumb inside `control` know when it is held. `key` is the control's own key.
     pub fn holds_knob(self, control: El, key: &str) -> El {
-        if !self.lenses() {
+        if !self.lenses() && self.style != Style::Miuix {
             return control;
         }
         let id = id(key);
-        // The lens answers the finger, so its row stays still. Material's rows are cards that
+        // The lens answers the finger, so its row stays still. Other rows are cards that
         // would lose their own fill.
-        let control = if self.tonal {
+        let control = if !self.glass {
             control
         } else {
             control.press_fill(Color::TRANSPARENT)
@@ -35,11 +37,17 @@ impl Layout {
         })
     }
 
+    pub fn held(self, key: &str) -> bool {
+        self.pressed_knob == Some(id(key))
+    }
+
     /// A thumb of `size` that grows into a lens of `lens` while the control named `key` is held.
     /// `face` is what the resting thumb looks like.
     pub fn knob(self, key: &str, size: [f32; 2], lens: [f32; 2], slider: bool, face: El) -> El {
         let [w, h] = size;
-        let held = self.lenses() && self.pressed_knob == Some(id(key));
+        let held = self.lenses() && self.held(key);
+        // HyperOS has no lens: its thumb swells a little instead.
+        let swollen = self.style == Style::Miuix && self.held(key);
         let face = face
             .size(w, h)
             .absolute(0., 0.)
@@ -52,8 +60,18 @@ impl Layout {
         // A key keeps the face the same element while the lens comes and goes below it.
         let face = face
             .key(format!("{key}-knob"))
-            .scale(if held { lens[0] / w } else { 1. })
-            .scale_motion(GROW);
+            .scale(if held {
+                lens[0] / w
+            } else if swollen {
+                1.12
+            } else {
+                1.
+            })
+            .scale_motion(if self.style == Style::Miuix {
+                SOFT
+            } else {
+                GROW
+            });
         let mut knob = el().size(w, h).inert();
         if held {
             // No transition here: it would isolate the lens from the page it bends.
@@ -79,6 +97,23 @@ impl Layout {
             .fill(Color::WHITE)
             .shadow(1., 6., Color::BLACK.alpha(0.12));
         self.knob(key, size, lens, slider, face)
+    }
+}
+
+/// Shrinks an element while it is pressed.
+pub(super) trait Press {
+    /// `scale` is for Liquid and Material. HyperOS gives everything one scale and one spring.
+    fn pressed(self, layout: Layout, scale: f32) -> Self;
+}
+
+impl Press for El {
+    fn pressed(self, layout: Layout, scale: f32) -> Self {
+        if layout.style == Style::Miuix {
+            self.press_scale(0.95)
+                .press_motion(Spring::new(0.18, 0.), SOFT)
+        } else {
+            self.press_scale(scale)
+        }
     }
 }
 
@@ -118,6 +153,7 @@ mod tests {
             rt.touch(1, TouchPhase::Started, x, y, 0.);
             rt.frame(0.016);
             assert_eq!(count(&rt), bubbles);
+            assert_eq!(rt.state.pressed_knob.is_some(), !opaque);
             rt.touch(1, TouchPhase::Ended, x, y, 0.1);
             for _ in 0..60 {
                 rt.frame(0.016);

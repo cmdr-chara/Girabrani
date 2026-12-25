@@ -1,4 +1,5 @@
 use super::*;
+use crate::knob::Press;
 use crate::label;
 
 const REORDER: Icon = Icon {
@@ -206,7 +207,7 @@ impl Layout {
             .h(50.)
             .center()
             .press_fill(self.accent.alpha(0.2))
-            .press_scale(0.95)
+            .pressed(self, 0.95)
             .press_scale_snap_reduced_motion(true);
         match self.style {
             Style::Liquid => button
@@ -701,7 +702,7 @@ impl Layout {
         let side = dock.art_size + (side - dock.art_size) * lift;
         let art = art
             .size(side, side)
-            .press_scale(0.96)
+            .pressed(self, 0.96)
             .press_scale_snap_reduced_motion(true);
         let corners = match self.style {
             Style::Liquid => [12.; 4],

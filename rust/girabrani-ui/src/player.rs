@@ -1,6 +1,7 @@
 use super::navigation::DockLayout;
 use super::settings::{LyricView, PlayerView};
 use super::{Layout, State, art, label, strings::Strings, track_row};
+use crate::knob::Press;
 use girabrani_core::Step;
 use girabrani_platform::Status;
 use rune::{BackGestureEvent, Color, Cx, El, Icon, Phase, ScrollSpec, col, el, icon, row};
@@ -401,7 +402,7 @@ fn mark(key: &str, name: &str, saved: bool, layout: Layout, symbol: &'static Ico
         .focusable(true)
         .label(name)
         .checked(saved)
-        .press_scale(0.94)
+        .pressed(layout, 0.94)
         .press_scale_snap_reduced_motion(true)
         .press_fill(layout.accent.alpha(0.16))
         .mount_whole()

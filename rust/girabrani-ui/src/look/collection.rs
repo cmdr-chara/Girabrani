@@ -1,4 +1,5 @@
 use super::*;
+use crate::knob::Press;
 use crate::{art, library::CHEVRON, player::LIST, settings::ArtworkStyle};
 
 pub(crate) const PIN: Icon = Icon {
@@ -83,7 +84,7 @@ impl Layout {
             .role("button")
             .focusable(true)
             .label(title)
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(image)
             .child(self.preference_label(title, 16., 540., self.primary));
@@ -596,7 +597,7 @@ impl Layout {
             })
             .size(48., 48.)
             .center()
-            .press_scale(0.9)
+            .pressed(self, 0.9)
             .press_scale_snap_reduced_motion(true)
             .child(
                 el().size(36., 36.)
@@ -819,7 +820,7 @@ impl Layout {
                 .role("button")
                 .focusable(true)
                 .center()
-                .press_scale(0.94)
+                .pressed(self, 0.94)
                 .press_scale_snap_reduced_motion(true)
         };
         let play = button(play, t.play);

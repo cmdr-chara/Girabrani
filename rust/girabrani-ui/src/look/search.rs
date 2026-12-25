@@ -1,4 +1,5 @@
 use super::*;
+use crate::knob::Press;
 use crate::{
     State, art, label, library, player,
     search::{CollectionArt, Image, Matches},
@@ -303,7 +304,7 @@ impl Layout {
             } else {
                 accent
             })
-            .press_scale(0.94)
+            .pressed(self, 0.94)
             .press_scale_snap_reduced_motion(true)
             .child(icon(&crate::controls::PLAY, 24.).color(if miuix { accent } else { bg }));
         let inset = if compact { 8. } else { 12. };
@@ -484,7 +485,7 @@ impl Layout {
             .focusable(true)
             .press_on_return()
             .label(name)
-            .press_scale(0.97)
+            .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .fill(ink)
             .child(

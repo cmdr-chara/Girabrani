@@ -1,5 +1,6 @@
 //! Rune counterparts of the three Compose component families.
 use super::{Layout, navigation::SEARCH, strings::Strings};
+use crate::knob::Press;
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row};
 
@@ -171,7 +172,7 @@ impl Layout {
                 .radius(16.)
                 .continuous_corners()
                 .fill(self.secondary.alpha(0.09))
-                .press_scale(0.91),
+                .pressed(self, 0.91),
         };
         let button = if self.metal {
             metal::rim(button, 24.)
@@ -302,7 +303,7 @@ impl Layout {
                     .padding(16.)
                     .corners(place.corners(34., 10.))
                     .fill(fill)
-                    .press_scale(0.97)
+                    .pressed(self, 0.97)
                     .press_scale_snap_reduced_motion(true)
                     .child(
                         row()
@@ -317,7 +318,7 @@ impl Layout {
                 .center()
                 .gap(7.)
                 .py(4.)
-                .press_scale(0.95)
+                .pressed(self, 0.95)
                 .press_scale_snap_reduced_motion(true)
                 .child(
                     el().size(48., 48.)
@@ -344,7 +345,7 @@ impl Layout {
                 .radius(18.)
                 .fill(self.home_surface())
                 .hover_fill(self.primary.alpha(0.06))
-                .press_scale(0.97)
+                .pressed(self, 0.97)
                 .press_scale_snap_reduced_motion(true)
                 .child(icon(symbol, 23.).color(self.accent))
                 .child(

@@ -1,4 +1,5 @@
 use super::{LYRICS, Panel};
+use crate::knob::Press;
 use crate::{
     Layout, State, controls, label, look,
     pages::{MORE, Route},
@@ -182,7 +183,7 @@ pub(super) fn rail(s: &State, l: Layout, t: &Strings) -> El {
             .fill(l.primary.alpha(if active { 0.17 } else { 0. }))
             .hover_fill(l.primary.alpha(if active { 0.22 } else { 0.09 }))
             .press_fill(l.accent.alpha(0.24))
-            .press_scale(0.92)
+            .pressed(l, 0.92)
             .press_scale_snap_reduced_motion(true)
     };
     let ink = |active: bool| if active { l.accent } else { l.primary };

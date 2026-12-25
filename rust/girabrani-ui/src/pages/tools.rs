@@ -1,4 +1,5 @@
 use super::*;
+use crate::knob::Press;
 use crate::settings::toggle;
 use std::sync::OnceLock;
 
@@ -99,7 +100,7 @@ pub(crate) fn adjust(
             .fill(l.primary.alpha(0.07))
             .hover_fill(l.primary.alpha(0.12))
             .press_fill(l.accent.alpha(0.26))
-            .press_scale(0.94)
+            .pressed(l, 0.94)
             .press_scale_snap_reduced_motion(true)
             .on_press(move |s: &mut State| {
                 update(s, delta);
