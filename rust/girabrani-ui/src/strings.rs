@@ -424,6 +424,9 @@ pub struct Strings {
     pub clear_plays: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub auto_lyrics: &'static str,
+    pub online_lyrics: &'static str,
+    pub online_hint: &'static str,
+    pub searching_lyrics: &'static str,
     pub center_lyrics: &'static str,
     pub display_remaining: &'static str,
     pub actions_song: [&'static str; 3],
@@ -992,6 +995,9 @@ pub const IT: Strings = Strings {
     clear_plays: "Cancella cronologia e conteggi",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     auto_lyrics: "Carica testi accanto al brano",
+    online_lyrics: "Cerca i testi online",
+    online_hint: "Se un brano non ha un testo parola per parola, Girabrani invia titolo, artista, album e durata a LRCLIB. In una sessione privata non invia nulla.",
+    searching_lyrics: "Cerco il testo…",
     center_lyrics: "Centra il testo",
     display_remaining: "Mostra durata totale",
     actions_song: ["Riproduci", "Apri il player", "Aggiungi alla coda"],
@@ -1518,6 +1524,9 @@ pub const EN: Strings = Strings {
     clear_plays: "Clear play history and counts",
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     auto_lyrics: "Load lyrics alongside songs",
+    online_lyrics: "Find lyrics online",
+    online_hint: "When a song has no word-by-word lyrics, Girabrani sends its title, artist, album and duration to LRCLIB. It sends nothing in a private session.",
+    searching_lyrics: "Looking for lyrics…",
     center_lyrics: "Center lyrics",
     display_remaining: "Show total duration",
     actions_song: ["Play", "Open player", "Add to queue"],

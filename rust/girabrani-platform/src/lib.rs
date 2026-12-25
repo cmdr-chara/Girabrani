@@ -122,10 +122,12 @@ pub mod music;
 mod artwork;
 mod dictionary;
 mod dsp;
+mod online_lyrics;
 pub use dictionary::download_dictionary;
 mod profiles;
 pub use artwork::{artwork_image, artwork_search};
 pub use dsp::{Effects, replay_factor};
+pub use online_lyrics::{LyricsAnswer, LyricsQuery, online_lyrics};
 pub use profiles::{BANDS, autoeq};
 
 #[cfg(not(target_os = "android"))]
