@@ -24,8 +24,8 @@
 
 ### Before Build Break
 
-I originally planned to keep working on Girabrani, my existing music player
-built with Kotlin and Compose.
+I originally planned to keep working on my existing music player, built with
+Kotlin and Compose.
 
 ### 2026-12-19 - local development
 
