@@ -10,7 +10,7 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, whose glass it is (0 Material's, 1 that of macOS, 2 that of iOS)
+    extra: vec4f,    // target origin, density, whose glass it is (0 Material's, 1 Apple's)
     lens: vec4f,     // push and reach in points, how wide the corners turn, how much of a pill
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
@@ -89,10 +89,10 @@ fn grain(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) - 0.5;
 }
 
-// On iOS, long pills end in half circles that ease into their straight sides like a continuous corner.
+// Apple's long pills end in half circles that ease into their straight sides like a continuous corner.
 fn outline_at(p: vec2f, half_size: vec2f) -> f32 {
     let circle = sd_rounded(p, half_size, vec4f(u.shape.x));
-    if (u.lens.w <= 0.0 || u.extra.w < 1.5) { return circle; }
+    if (u.lens.w <= 0.0 || u.extra.w < 0.5) { return circle; }
     let r = min(half_size.x, half_size.y);
     let upright = half_size.y > half_size.x;
     let along = select(half_size.x - abs(p.x), half_size.y - abs(p.y), upright) / r;
@@ -236,8 +236,8 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let radius = u.shape.y;
     let around_corner = p - clamp(p, -half_size + radius, half_size - radius);
     let normal = around_corner / max(length(around_corner), 0.0001);
-    // Taller regular glass on iOS also fans out from its middle.
-    let fans = u.extra.w > 1.5 && tone != 0.0 && u.shape.w > 64.0;
+    // Apple's taller regular glass also fans out from its middle.
+    let fans = u.extra.w > 0.5 && tone != 0.0 && u.shape.w > 64.0;
     let fan = normal + p / half_size;
     let outward = select(normal, fan / max(length(fan), 0.0001), fans);
     let corner = abs(u.shape.x) / scale;

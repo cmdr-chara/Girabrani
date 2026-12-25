@@ -13,10 +13,6 @@ pub(super) const BUBBLE: u32 = 4;
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
 
-/// Phones show the glass of iOS, computers that of macOS. They differ in how the lens and
-/// the ends of a pill curve.
-const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
-
 pub(super) fn overlay(element: rune::El) -> rune::El {
     element
         .transition(rune::Transition::none())
@@ -473,10 +469,10 @@ impl Renderer {
             2.5
         };
         // `shifting` leaves the radius to the element: that is Material's own glass.
-        let native = match site.mark {
-            SURFACE if site.data[1] < 0. => 0.,
-            _ if PHONE => 2.,
-            _ => 1.,
+        let native = if site.mark == SURFACE && site.data[1] < 0. {
+            0.
+        } else {
+            1.
         };
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
