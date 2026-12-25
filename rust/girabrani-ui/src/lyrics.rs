@@ -5,6 +5,10 @@ use rune::{
 };
 
 mod online;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod words;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(crate) use words::WordSync;
 
 const OPEN: Icon = Icon {
     name: "song-open-lyrics",
@@ -31,6 +35,9 @@ pub(super) struct TrackLyrics {
     sidecar: Option<Vec<Line>>,
     online: online::Found,
     embedded_pending: bool,
+    /// The lyrics as they were before their words were found in the audio.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    unsynced: Vec<Vec<Line>>,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     sidecar_requested: bool,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -68,7 +75,7 @@ impl TrackLyrics {
 
 impl TrackLyrics {
     fn sources(&mut self) -> impl Iterator<Item = &mut Vec<Line>> {
-        [&mut self.imported, &mut self.embedded, &mut self.sidecar]
+        [&mut self.imported, &mut self.sidecar, &mut self.embedded]
             .into_iter()
             .flatten()
             .chain(self.online.lines_mut())
@@ -154,6 +161,8 @@ impl State {
                             }
                         }
                         s.load_online_lyrics();
+                        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                        s.load_synced_words();
                     }
                 });
             })
@@ -194,6 +203,9 @@ impl State {
                     s.lyrics[index].revision += 1;
                 }
                 s.load_online_lyrics();
+                if s.selected == index {
+                    s.load_synced_words();
+                }
             });
         });
     }
@@ -288,6 +300,10 @@ impl State {
                     if let Some(lines) = lines {
                         track.replace(Some(lines));
                         s.save_settings();
+                        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                        if s.selected == index {
+                            s.load_synced_words();
+                        }
                     } else {
                         track.loading = false;
                         track.failed = true;
@@ -345,8 +361,20 @@ pub(super) fn actions(s: &State, layout: Layout, strings: &Strings, railed: bool
             text("あA").font(TextStyle::new(14., 700.)).color(ink),
         )
     });
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let sync = words::action(s, strings).map(|(button, synced)| {
+        let ink = if synced {
+            layout.accent
+        } else {
+            layout.primary
+        };
+        layout.player_header_face(button, icon(&words::SYNC, 22.).color(ink))
+    });
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let sync: Option<El> = None;
     let mut actions = row()
         .gap(6.0)
+        .children(sync)
         .children((!railed).then_some(reading).flatten())
         .children((!railed).then_some(arrange))
         .child(open);
@@ -502,6 +530,27 @@ fn single(
 }
 
 pub(super) fn panel(
+    s: &State,
+    layout: Layout,
+    strings: &Strings,
+    width: f32,
+    height: f32,
+    position: u32,
+    effects: bool,
+) -> El {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Some(notice) = words::notice(s, layout, strings) {
+        const NOTICE: f32 = 80.;
+        let room = (height - NOTICE).max(0.);
+        return col()
+            .size(width, height)
+            .child(row().w_full().h(NOTICE).center_y().child(notice))
+            .child(verses(s, layout, strings, width, room, position, effects));
+    }
+    verses(s, layout, strings, width, height, position, effects)
+}
+
+fn verses(
     s: &State,
     layout: Layout,
     strings: &Strings,
