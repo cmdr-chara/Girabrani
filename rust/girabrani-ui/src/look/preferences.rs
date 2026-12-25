@@ -1213,15 +1213,11 @@ impl Layout {
         if self.style == Style::Material && !active {
             rail = rail.border(2., self.secondary);
         }
+        let face = el().radius(diameter / 2.).fill(thumb).center().children(
+            (self.style == Style::Material && active).then(|| icon(&CHECK, 15.).color(self.accent)),
+        );
         rail.child(
-            el().size(diameter, diameter)
-                .radius(diameter / 2.)
-                .fill(thumb)
-                .center()
-                .children(
-                    (self.style == Style::Material && active)
-                        .then(|| icon(&CHECK, 15.).color(self.accent)),
-                )
+            self.knob(key, [diameter; 2], [50., 42.], false, face)
                 .absolute(if active { w - diameter - inset } else { inset }, inset)
                 .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT)),
         )

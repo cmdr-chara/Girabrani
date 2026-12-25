@@ -455,6 +455,7 @@ impl Renderer {
             measures.push *= 0.3;
         }
         let radius = match site.mark {
+            // `shifting` leaves the radius to the element.
             SURFACE if site.data[1] < 0. => half.min(site.instance.radii[0] / site.scale),
             SURFACE => half.min(site.data[1]),
             _ => half,
@@ -467,12 +468,6 @@ impl Renderer {
             1.528665
         } else {
             2.5
-        };
-        // `shifting` leaves the radius to the element: that is Material's own glass.
-        let native = if site.mark == SURFACE && site.data[1] < 0. {
-            0.
-        } else {
-            1.
         };
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
@@ -503,7 +498,7 @@ impl Renderer {
                 site.data[0],
                 site.opacity,
             ],
-            [site.origin[0], site.origin[1], site.data[2], native],
+            [site.origin[0], site.origin[1], site.data[2], 0.],
             [measures.push, measures.reach, room, pill],
             [measures.share, 0., measures.shade, measures.sharp],
             [softness, shadow, measures.outline, measures.deepen],

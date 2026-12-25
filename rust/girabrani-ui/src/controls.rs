@@ -640,14 +640,14 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                         Color::WHITE
                     };
                     let quiet = layout.accent.mix(away, 0.62);
-                    (quiet.alpha(0.70), layout.primary)
+                    (quiet.alpha(0.5), layout.primary)
                 } else {
                     let ink = if layout.dark {
                         layout.key_tone().1
                     } else {
                         layout.background
                     };
-                    (layout.accent.alpha(0.90), ink)
+                    (layout.accent.alpha(0.8), ink)
                 };
                 control = el()
                     .key(format!("player-{key}"))

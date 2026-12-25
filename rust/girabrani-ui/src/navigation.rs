@@ -1026,8 +1026,9 @@ impl DockLayout {
 
     /// Dark glass turns pale over bright covers, so labels softer than white need more light.
     pub fn ink(self, color: Color) -> Color {
-        if self.layout.dark && self.liquid_glass() {
-            color.mix(Color::WHITE, 0.55)
+        if self.layout.dark && self.floats() {
+            // Material's accents are pale already.
+            color.mix(Color::WHITE, if self.layout.tonal { 0.2 } else { 0.55 })
         } else {
             color
         }
@@ -1152,9 +1153,11 @@ impl DockLayout {
             let tone = surface
                 .mix(self.layout.background, 0.45)
                 .mix(self.layout.accent, 0.10);
-            return self
-                .layout
-                .tonal_glass(base, radius, tone.alpha(self.density(0.74).max(0.56)));
+            return self.layout.tonal_glass(
+                base,
+                radius,
+                tone.alpha(self.density(if self.stacked { 0.5 } else { 0.3 })),
+            );
         }
         let mut panel = base.radius(radius);
         if self.blur > 0.0 {
@@ -1213,7 +1216,7 @@ impl DockLayout {
         let drag = s.dock_preview.as_ref();
         let preview = drag.map_or(selected, |d| d.index);
         let magnify = drag.is_some() && self.motion != Spring::NONE;
-        let refract = layout.style == Style::Liquid && self.blur > 0. && magnify;
+        let refract = magnify && self.blur > 0. && (layout.style == Style::Liquid || self.floats());
         let elastic = self.motion != Spring::NONE;
         let mut bar = row()
             .key("nav-bar")
@@ -1423,7 +1426,7 @@ impl DockLayout {
                 .offset(selected as f32 * width, 0.)
                 .offset_motion(self.motion),
         };
-        let indicator = if drag.is_some() && self.liquid_glass() {
+        let indicator = if drag.is_some() && self.floats() {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))
         } else if drag.is_some() && self.blur > 0.0 {
