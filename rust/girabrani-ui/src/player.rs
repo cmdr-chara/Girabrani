@@ -264,6 +264,8 @@ impl State {
         self.player.started = (status == Status::Playing).then(Instant::now);
         self.sync_video();
         self.player.last_saved = self.player.started;
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+        self.publish_playback();
         // Persist the last confirmed position even if the output disappeared.
         if status != Status::Buffering {
             self.save_settings();

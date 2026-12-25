@@ -67,6 +67,11 @@ cargo run --locked --release -p girabrani-ui
 ```
 
 To open an audio file directly, run `cargo run --locked --release -p girabrani-ui -- --open "track.flac"`.
+
+Start a song to enable media keys and system playback controls, even with the window in the background.
+Girabrani shares the title, artist, album, cover and playback position with Now Playing on macOS,
+System Media Transport Controls on Windows and MPRIS on Linux (requires a session bus).
+
 Run `cargo test --locked --workspace` from the same directory to check all seven crates.
 
 To measure Settings scrolling, pane changes and search at a simulated 200 Hz, run

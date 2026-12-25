@@ -23,6 +23,8 @@ mod listening;
 mod look;
 mod lyrics;
 mod navigation;
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+mod now_playing;
 mod optics;
 mod pages;
 mod player;
@@ -150,6 +152,8 @@ struct State {
     output: Option<Output>,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     system_device: Option<String>,
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    now_playing: now_playing::Link,
     status: Status,
     player: player::Player,
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
