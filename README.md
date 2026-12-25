@@ -24,6 +24,18 @@
 - On desktop, **Sync the words** finds when each word is sung in songs whose lyrics lack it. It works on your computer, after a 441 MB download.
 - Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
 
+### Keyboard shortcuts
+
+On Windows and Linux, use Ctrl instead of ⌘.
+
+| Keys | Action |
+| :--- | :--- |
+| Space | Play or pause |
+| ← and → | Move 5 seconds back or forward |
+| ⌘← and ⌘→ | Previous or next song |
+| ⌘F | Search |
+| ⌘, | Settings |
+
 ### About the demo
 
 The native app starts with an empty library. The screenshots and the web player use fictional artists and releases.

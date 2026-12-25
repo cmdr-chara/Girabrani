@@ -28,6 +28,8 @@ mod pages;
 mod player;
 mod search;
 mod settings;
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+mod shortcuts;
 mod strings;
 mod track_reader;
 mod welcome;
@@ -331,6 +333,8 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    cx.keyboard_focus_only();
     if s.settings.reduce_motion {
         cx.reduced_motion(true);
     }
@@ -1256,6 +1260,8 @@ pub fn start() {
     let started = std::time::Instant::now();
     let spec = AppSpec::<State> {
         poll: Some(poll),
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+        on_key: Some(shortcuts::fallback),
         min_size: Some((320.0, 440.0)),
         scenes: &[
             #[cfg(feature = "capture")]
@@ -1355,6 +1361,8 @@ pub fn start() {
     } else {
         app.titlebar(desktop::TITLEBAR)
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    let app = app.on_key_capture(shortcuts::capture);
     #[cfg(feature = "capture")]
     let app = capture::instrument(app, started);
     let handle = app.handle();

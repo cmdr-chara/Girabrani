@@ -123,7 +123,7 @@ impl State {
         }
     }
 
-    fn press_skip(&mut self, step: Step) {
+    pub(super) fn press_skip(&mut self, step: Step) {
         if step == Step::Previous && self.player.elapsed() > girabrani_core::RESTART_THRESHOLD_MS {
             self.seek(0);
         } else {

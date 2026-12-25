@@ -80,6 +80,12 @@ pub(super) struct Held {
     pressed: Option<f64>,
 }
 
+impl Held {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 const WAKE: WakeKey = WakeKey::new(3);
 const HOLD: Duration = Duration::from_millis(500);
 
