@@ -100,18 +100,17 @@ impl Picker {
 }
 
 impl State {
-    fn scan_music(&mut self, source: PathBuf, playlist: bool) {
+    pub(crate) fn scan_music(&mut self, sources: Vec<PathBuf>) {
+        if self.pages.music.busy {
+            return;
+        }
         let Some(handle) = self.handle.clone() else {
             return;
         };
         self.pages.music.busy = true;
         self.pages.music.error = None;
         std::thread::spawn(move || {
-            let result = if playlist {
-                music::read_playlist(&source)
-            } else {
-                music::folder_tracks(&source).map(|paths| (paths, 0))
-            };
+            let result = music::expand(&sources);
             handle.update(move |s, tx| {
                 let p = &mut s.pages.music;
                 p.busy = false;
@@ -218,7 +217,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
                     ..Default::default()
                 };
                 tx.open_folder(options, |s: &mut State, result, _| match result {
-                    Ok(Some(path)) => s.scan_music(path, false),
+                    Ok(Some(path)) => s.scan_music(vec![path]),
                     Ok(None) => {}
                     Err(_) => s.pages.music.error = Some(music::OpenError::Failed),
                 });
@@ -238,7 +237,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
             }
             .filter("M3U", &["m3u", "m3u8"]);
             tx.open_file(options, |s: &mut State, result, _| match result {
-                Ok(Some(path)) => s.scan_music(path, true),
+                Ok(Some(path)) => s.scan_music(vec![path]),
                 Ok(None) => {}
                 Err(_) => s.pages.music.error = Some(music::OpenError::Failed),
             });

@@ -237,6 +237,8 @@ pub struct Strings {
     ))]
     pub no_audio: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    pub drop_music: &'static str,
     pub music_picker: [&'static str; 5],
     pub music_compact: [&'static str; 5],
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -827,6 +829,8 @@ pub const IT: Strings = Strings {
     unreadable_track: "Brano %1$d illeggibile",
     local_tracks: "Brani locali",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    drop_music: "Rilascia qui la musica",
     music_picker: [
         "Scegli file audio",
         "Sfoglia una cartella",
@@ -1404,6 +1408,8 @@ pub const EN: Strings = Strings {
     unreadable_track: "Can’t read track %1$d",
     local_tracks: "Local tracks",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    drop_music: "Drop music here",
     music_picker: [
         "Choose audio files",
         "Browse a folder",

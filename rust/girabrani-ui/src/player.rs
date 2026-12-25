@@ -2049,6 +2049,8 @@ pub(super) fn sheet(
     if s.player.video.editing {
         root = root.child(video::editor(s, cx, dock.layout, strings));
     }
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    let root = crate::dropped::target(root);
     let root = root
         .modal(false, |s: &mut State| s.player.back())
         .focus_return("expand")

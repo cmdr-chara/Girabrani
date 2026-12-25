@@ -14,6 +14,8 @@ mod capture;
 pub use capture::{measure_dock, measure_library, measure_settings};
 mod controls;
 mod desktop;
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+mod dropped;
 mod held;
 mod home_order;
 mod knob;
@@ -116,6 +118,8 @@ struct State {
     library_ready: bool,
     music_deferred: bool,
     opened_files: bool,
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    dropping: bool,
     query: rune::TextEdit,
     search_query: rune::TextEdit,
     search_filter: search::Filter,
@@ -428,7 +432,10 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         page(s, cx, layout, strings, &mut player_bar)
     };
-    desktop::window(s, cx, layout, strings, body, player_bar)
+    let root = desktop::window(s, cx, layout, strings, body, player_bar);
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    let root = dropped::layer(root, s, layout, strings);
+    root
 }
 
 fn page(
