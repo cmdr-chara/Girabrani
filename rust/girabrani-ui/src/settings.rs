@@ -374,6 +374,7 @@ pub(super) struct Loaded {
     dictionary: crate::readings::Dictionary,
     designs: crate::pages::design::Designs,
     fonts: crate::pages::fonts::Fonts,
+    listener: crate::pages::listener::Listener,
     data: Snapshot,
     baseline: mpsc::Sender<session::Save>,
     writer: Writer,
@@ -389,6 +390,7 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
     let designs = crate::pages::design::Designs::load(artwork.directory(), &data);
     let fonts = crate::pages::fonts::Fonts::load(artwork.directory(), &data);
+    let listener = crate::pages::listener::Listener::load(artwork.directory(), &data);
     let failed = !prefs.is_persistent();
     let (baseline, initial) = mpsc::channel::<session::Save>();
     let (wake, rx) = mpsc::channel();
@@ -422,6 +424,7 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         dictionary,
         designs,
         fonts,
+        listener,
         data,
         lyrics,
         baseline,
@@ -446,6 +449,7 @@ impl Loaded {
             s.pages.designs.center(id);
         }
         s.pages.fonts = self.fonts;
+        s.pages.listener = self.listener;
         s.pages.fonts.apply();
         #[cfg(target_os = "android")]
         s.publish_artwork();
@@ -796,6 +800,10 @@ impl State {
     }
 
     pub(super) fn save_settings(&mut self) {
+        // A private session can start or end in the middle of a song.
+        self.listening.tick(
+            self.status == girabrani_platform::Status::Playing && !self.settings.private_session,
+        );
         self.update_pause_after();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.load_sidecar();
@@ -2983,11 +2991,15 @@ mod tests {
         rt.update(|_, tx| tx.scroll_center_in("preferences-list", "private-session"));
         rt.frame(0.016);
         tap(&mut rt, "private-session");
+        let heard = rt.state.listening.millis();
         rt.update(|s, _| {
             s.sync_playback(1, Status::Playing, 0);
+            std::thread::sleep(std::time::Duration::from_millis(3));
             s.sync_playback(2, Status::Playing, 0);
             s.sync_playback(2, Status::Paused, 3400);
         });
+        assert_eq!(rt.state.listening.millis(), heard);
+        assert_eq!(rt.state.listening.best().unwrap().plays, 1);
         assert_eq!(rt.state.recently_played, [0]);
         assert_eq!(rt.state.play_counts[1], 0);
         assert_eq!(rt.state.play_counts[2], 0);

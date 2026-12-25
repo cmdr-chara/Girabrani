@@ -58,6 +58,7 @@ fn shared(key: &str) -> bool {
             | "queue-playlist"
             | "lyrics-v1"
             | "positions-v1"
+            | "listening-v1"
             | "playing-addition"
     ) && !key.starts_with("favorite-")
         && !key.starts_with("rating-")
@@ -164,6 +165,7 @@ impl Save {
         s.player.video.save(&mut data);
         s.pages.designs.save(&mut data);
         s.pages.fonts.save(&mut data);
+        s.pages.listener.save(&mut data);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         s.save_outputs(&mut data);
         let current = s.player.has_session.then(|| {
@@ -197,6 +199,10 @@ impl Save {
         data.insert(
             "positions-v1".into(),
             (&s.resume.items, &s.additions).to_prefs_value().unwrap(),
+        );
+        data.insert(
+            "listening-v1".into(),
+            s.listening.save().to_prefs_value().unwrap(),
         );
         data.insert(
             TUNING.into(),
@@ -267,6 +273,12 @@ impl State {
         }
         self.recently_played = recent;
         self.play_counts.items = counts;
+        if let Some(days) = data
+            .get("listening-v1")
+            .and_then(Vec::<(i32, u32, u32)>::from_prefs_value)
+        {
+            self.listening.restore(days);
+        }
         self.repeat = match repeat {
             1 => Repeat::All,
             2 => Repeat::One,

@@ -252,67 +252,6 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
                     .child(library::track_list(s, l, t, ids.into(), false, 0.));
             }
         }
-        Route::Stats => {
-            let mut ids: Vec<_> = (0..girabrani_library::track_count())
-                .filter(|&i| s.play_counts[i] > 0)
-                .collect();
-            if ids.is_empty() {
-                return note(t.no_history, l);
-            }
-            ids.sort_by_key(|&i| std::cmp::Reverse(s.play_counts[i]));
-            let total: u64 = s.play_counts.iter().copied().map(u64::from).sum();
-            body = body
-                .gap(0.)
-                .child(l.preference_label(
-                    &format!("{} · {} {total}", t.session, t.played),
-                    15.,
-                    460.,
-                    l.secondary,
-                ))
-                .child(section(t.top_songs, l).pt(12.));
-            for (position, i) in ids.into_iter().enumerate() {
-                let count = s.play_counts[i];
-                let title = &s.catalog.tracks()[i].title;
-                let artist = s.playback_credit(i);
-                let rank = position + 1;
-                let leading = row()
-                    .center_y()
-                    .gap(10.)
-                    .child(l.preference_label(&rank.to_string(), 16., 520., l.secondary))
-                    .child(
-                        el().size(48., 48.)
-                            .radius(8.)
-                            .pixels(art::sleeve(s.cover_id(i))),
-                    );
-                let item = l
-                    .media_row(title, Some(artist), leading)
-                    .key(format!("stat-{i}"))
-                    .label(format!("{rank}, {title}, {artist}, {} {count}", t.played))
-                    .child(l.preference_label(&count.to_string(), 17., 580., l.accent))
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
-                    .holds(Some(Target::Track(i)));
-                body = body.child(item).child(l.divider(82.));
-            }
-            body = if s.pages.clear_history {
-                body.child(entry("confirm-clear-plays", t.clear_plays, l).on_press(
-                    |s: &mut State| {
-                        s.recently_played.clear();
-                        s.play_counts.fill(0);
-                        s.pages.clear_history = false;
-                        s.save_settings();
-                    },
-                ))
-                .child(
-                    entry("cancel-clear-plays", t.close, l)
-                        .on_press(|s: &mut State| s.pages.clear_history = false),
-                )
-            } else {
-                body.child(
-                    entry("clear-plays", t.clear_plays, l)
-                        .on_press(|s: &mut State| s.pages.clear_history = true),
-                )
-            };
-        }
         Route::Marks | Route::TrackMarks(_) => {
             let mut marks: Vec<_> = s.pages.marked.iter().copied().enumerate().collect();
             if let Route::TrackMarks(track) = r {

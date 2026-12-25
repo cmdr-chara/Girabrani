@@ -19,6 +19,7 @@ mod home_order;
 mod knob;
 mod lens;
 mod library;
+mod listening;
 mod look;
 mod lyrics;
 mod navigation;
@@ -158,6 +159,7 @@ struct State {
     order: girabrani_library::Sort,
     recently_played: Vec<usize>,
     play_counts: crate::PerTrack<u32>,
+    listening: listening::Listening,
 }
 
 /// The app's own fonts, behind any the listener chooses.
