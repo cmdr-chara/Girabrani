@@ -37,7 +37,7 @@ pub(super) struct TrackLyrics {
     embedded_pending: bool,
     /// The lyrics as they were before their words were found in the audio.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    unsynced: Option<Vec<Line>>,
+    unsynced: Vec<Vec<Line>>,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     sidecar_requested: bool,
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -65,10 +65,6 @@ impl TrackLyrics {
 
     pub(super) fn replace(&mut self, document: Option<(String, Vec<Line>)>) {
         self.revision += 1;
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        {
-            self.unsynced = None;
-        }
         (self.source, self.imported) = document
             .map(|(source, lines)| (source.into(), lines))
             .unzip();
@@ -79,7 +75,7 @@ impl TrackLyrics {
 
 impl TrackLyrics {
     fn sources(&mut self) -> impl Iterator<Item = &mut Vec<Line>> {
-        [&mut self.imported, &mut self.embedded, &mut self.sidecar]
+        [&mut self.imported, &mut self.sidecar, &mut self.embedded]
             .into_iter()
             .flatten()
             .chain(self.online.lines_mut())
@@ -545,11 +541,11 @@ pub(super) fn panel(
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if let Some(notice) = words::notice(s, layout, strings) {
         const NOTICE: f32 = 80.;
-        let height = (height - NOTICE).max(0.);
+        let room = (height - NOTICE).max(0.);
         return col()
-            .w_full()
+            .size(width, height)
             .child(row().w_full().h(NOTICE).center_y().child(notice))
-            .child(verses(s, layout, strings, width, height, position, effects));
+            .child(verses(s, layout, strings, width, room, position, effects));
     }
     verses(s, layout, strings, width, height, position, effects)
 }
