@@ -1,4 +1,4 @@
-use super::{TrackStream, dsp, tempo::Tempo};
+use super::{TrackStream, dsp, resample::Resampler, tempo::Tempo};
 #[cfg(target_env = "ohos")]
 use crate::ohaudio as cpal;
 #[cfg(not(target_env = "ohos"))]
@@ -22,9 +22,7 @@ struct Deck {
     index: usize,
     start_ms: u32,
     source: Tempo,
-    current: Option<Frame>,
-    next: Option<Frame>,
-    phase: u64,
+    resampler: Resampler,
     remaining: u64,
 }
 
@@ -37,38 +35,21 @@ impl Deck {
         tempo: u64,
     ) -> Result<Self, Box<dyn Error>> {
         let mut source = Tempo::new(file, tempo);
-        let current = source.next_frame()?;
-        let next = source.next_frame()?;
+        let resampler = Resampler::new(source.sample_rate(), rate, || source.next_frame())?;
         let ms = girabrani_library::duration_ms(index).saturating_sub(start_ms);
         Ok(Self {
             index,
             start_ms,
             source,
-            current,
-            next,
-            phase: 0,
+            resampler,
             remaining: u64::from(ms) * u64::from(rate) / (tempo * 10),
         })
     }
 
-    fn sample(&mut self, rate: u32, factor: f32) -> Result<Option<Frame>, Box<dyn Error>> {
-        let Some(mut frame) = self.current else {
+    fn sample(&mut self, factor: f32) -> Result<Option<Frame>, Box<dyn Error>> {
+        let Some(frame) = self.resampler.next(|| self.source.next_frame())? else {
             return Ok(None);
         };
-        if self.phase != 0
-            && let Some(next) = self.next
-        {
-            let t = self.phase as f32 / rate as f32;
-            for ch in 0..2 {
-                frame[ch] += (next[ch] - frame[ch]) * t;
-            }
-        }
-        self.phase += u64::from(self.source.sample_rate());
-        while self.phase >= u64::from(rate) {
-            self.phase -= u64::from(rate);
-            self.current = self.next;
-            self.next = self.source.next_frame()?;
-        }
         self.remaining = self.remaining.saturating_sub(1);
         Ok(Some(frame.map(|v| v * factor)))
     }
@@ -99,6 +80,8 @@ pub(super) struct Feed {
     ended: bool,
     preload: Option<Preload>,
     ready: Option<Deck>,
+    /// What the output can switch to when it follows the songs.
+    follows: Option<super::Rates>,
     fade_frames: u64,
     fade: Option<Fade>,
     awaiting_start: bool,
@@ -119,6 +102,7 @@ impl Feed {
                 ended: false,
                 preload: None,
                 ready: None,
+                follows: None,
                 fade_frames: 0,
                 fade: None,
                 awaiting_start: false,
@@ -133,6 +117,10 @@ impl Feed {
                 changed: None,
             },
         )
+    }
+
+    pub(super) fn follow(&mut self, rates: Option<super::Rates>) {
+        self.follows = rates;
     }
 
     pub(super) fn acknowledge(&mut self) {
@@ -173,7 +161,7 @@ impl Feed {
             std::thread::spawn(move || {
                 let decoded =
                     super::decode(index, 0).and_then(|file| Deck::new(index, 0, file, rate, tempo));
-                let _ = tx.send(decoded.ok().filter(|next| next.current.is_some()));
+                let _ = tx.send(decoded.ok().filter(|next| !next.resampler.is_empty()));
             });
         }
         if let Some(job) = &self.preload
@@ -192,6 +180,16 @@ impl Feed {
             } else {
                 self.fade_length(ms, next)
             };
+            // Without an overlap the output can move to the next song's own rate, so let this
+            // stream end and open another.
+            if self.fade_frames == 0
+                && self
+                    .follows
+                    .as_ref()
+                    .is_some_and(|rates| rates.pick(next.source.sample_rate()) != self.rate)
+            {
+                self.ready = None;
+            }
         }
     }
 
@@ -204,7 +202,7 @@ impl Feed {
         else {
             return false;
         };
-        if next.current.is_none() {
+        if next.resampler.is_empty() {
             return false;
         }
         let length = self.fade_length(ms, &next).min(self.deck.remaining);
@@ -234,7 +232,7 @@ impl Feed {
             dsp::replay_factor(fade.outgoing.index, self.replay_gain)
         });
         for _ in 0..self.queue.slots() {
-            let eof = self.deck.current.is_none();
+            let eof = self.deck.resampler.is_empty();
             if (eof || self.fade_frames > 0 && self.deck.remaining <= self.fade_frames)
                 && let Some(next) = self.ready.take()
             {
@@ -243,13 +241,13 @@ impl Feed {
                 old_gain = gain;
                 gain = dsp::replay_factor(self.deck.index, self.replay_gain);
             }
-            let Some(mut frame) = self.deck.sample(self.rate, gain)? else {
+            let Some(mut frame) = self.deck.sample(gain)? else {
                 self.queue.push(Packet::End)?;
                 self.ended = true;
                 break;
             };
             if let Some(fade) = &mut self.fade {
-                if let Some(old) = fade.outgoing.sample(self.rate, old_gain)? {
+                if let Some(old) = fade.outgoing.sample(old_gain)? {
                     let mix = fade.elapsed as f32 / (fade.length - 1) as f32;
                     for ch in 0..2 {
                         frame[ch] = old[ch] * (1. - mix) + frame[ch] * mix;
