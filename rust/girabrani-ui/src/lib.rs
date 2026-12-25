@@ -164,6 +164,7 @@ struct State {
     favorites_only: bool,
     collection: library::Page,
     album_scrolled: bool,
+    dock_scroll: navigation::DockScroll,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
     desktop_verse: Option<lyrics::ScrollPosition>,
@@ -202,6 +203,8 @@ struct Layout {
     pressed_key: Option<usize>,
     pressed_knob: Option<u64>,
     metal: bool,
+    /// Lower rows, for lists read with a pointer.
+    dense: bool,
     dark: bool,
     /// Physical pixels per layout point, independent of the text size setting.
     pixel_scale: f32,
@@ -400,6 +403,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
             && s.settings.blur_scale() > 0.
             && navigation::translucent(cx, &s.settings),
         pressed_knob: s.pressed_knob,
+        dense: false,
         pressed_key: s.pressed_key,
         metal: s.settings.metal && s.style.offers_finish(),
         dark,
@@ -923,8 +927,14 @@ fn page(
     } else {
         28.0
     };
+    // Pages keep the room of the full dock, so shrinking it never moves what is being read.
     let reserved = dock.height() + clearance;
-    let travel = (cx.window_height() - bottom - reserved).max(1.0);
+    // A playlist ends above the dock instead of running under it.
+    let under = !matches!(browser, Some(pages::Route::List(_)));
+    if under && dock.shrinks() && s.dock_scroll.small {
+        dock.shrink();
+    }
+    let travel = (cx.window_height() - bottom - clearance - dock.height()).max(1.0);
     let progress = s.player.progress(cx, dock.motion == rune::Spring::NONE);
     if layout.metal || s.settings.previews_metal() {
         // Freeze reflections during the handoff, then resume on the visible
@@ -970,6 +980,9 @@ fn page(
     if mobile_album && !mobile_artist {
         let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
         viewport = library::watch_banner(viewport, false, threshold);
+    } else if dock.shrinks() {
+        viewport =
+            viewport.on_scroll_offset_state(|s: &mut State, pos, tx| s.dock_scroll.follow(pos, tx));
     }
     // Swap the header and rows as one surface. Only the matched sleeve should
     // survive the route change, never the outgoing search results.
@@ -1010,9 +1023,6 @@ fn page(
     } else {
         background
     });
-    if preferences && !empty {
-        root = layout.aura(root, s.cover_id(s.selected), background);
-    }
     if let Some(driver) = s.player.frame_driver(progress) {
         root = root.child(driver);
     }
@@ -1109,7 +1119,7 @@ fn page(
         let prefs = settings::desktop(s, cx, layout, strings, area, reserved);
         root = root.child(prefs).child(bar);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, reserved).child(bar);
+        let prefs = settings::page(s, cx, layout, strings, width, reserved, dock).child(bar);
         root = root.child(prefs);
     } else {
         root = root.child(bar);

@@ -89,8 +89,6 @@ pub(super) enum Route {
     Visual,
     AutoEq,
     Profile(usize),
-    LastFm,
-    Cast,
 }
 
 #[derive(Default)]
@@ -376,7 +374,7 @@ impl Route {
             Self::Folders | Self::Facets(3) => &FOLDER,
             Self::Facets(0 | 2 | 5) => &library::ARTIST,
             Self::Facets(1) | Self::Queue => &player::LIST,
-            Self::Stats | Self::LastFm => &STATS,
+            Self::Stats => &STATS,
             Self::Duplicates | Self::Online(_) => &navigation::SEARCH,
             Self::Tags(_) => &look::EDIT,
             Self::Artwork(_) => &PICTURE,
@@ -385,7 +383,6 @@ impl Route {
             Self::Info(_) | Self::AudioFile(_) | Self::About => &INFO,
             Self::Processing | Self::Eq => &settings::TUNE,
             Self::Output => &SPEAKER,
-            Self::Cast => &CAST,
             Self::AutoEq => &HEADPHONES,
             Self::Home => &navigation::HOME,
             Self::Delete(_) => &held::TRASH,
@@ -539,8 +536,6 @@ impl Route {
             Self::Visual => t.visual,
             Self::AutoEq => "AutoEQ",
             Self::Profile(_) => t.profile,
-            Self::LastFm => "Last.fm",
-            Self::Cast => "Chromecast",
         }
     }
 
@@ -757,11 +752,6 @@ const LOOP: rune::Icon = rune::Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H5v16h3M16 4h3v16h-3M9.5 12h5"/></g>"#,
 };
 
-const CAST: rune::Icon = rune::Icon {
-    name: "cast-output",
-    view: 24.,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" d="M2 8V4h20v15h-7M2 11a9 9 0 0 1 9 9M2 15a5 5 0 0 1 5 5M2 19h2"/>"#,
-};
 const ARCHIVE: rune::Icon = rune::Icon {
     name: "backup-archive",
     view: 24.,
@@ -797,7 +787,6 @@ pub(super) const DESTINATIONS: &[&[Destination]] = {
             (Output, &SPEAKER, 0x2979cb),
             (AutoEq, &HEADPHONES, 0x168980),
         ],
-        &[(Cast, &CAST, 0x4170c4), (LastFm, &WAVE, 0xd02c36)],
         &[(Backup, &ARCHIVE, 0x3971c8), (About, &INFO, 0x6c7385)],
     ]
 };
@@ -813,26 +802,16 @@ pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) ->
             let title = route.title(t);
             // Other search matches are supplied by the individual preference panes.
             if !query.is_empty()
-                && (!matches!(route, Stats | LastFm | Backup | About)
+                && (!matches!(route, Stats | Backup | About)
                     || (route == About && query == "brani")
                     || !title.to_lowercase().contains(query))
             {
                 continue;
             }
-            let availability = if matches!(route, Cast | LastFm) {
-                t.not_connected
-            } else {
-                ""
-            };
             links.push(
-                l.preference(
-                    title,
-                    availability,
-                    Field::Destination(symbol, color),
-                    width,
-                )
-                .key(format!("settings-{route:?}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx)),
+                l.preference(title, "", Field::Destination(symbol, color), width)
+                    .key(format!("settings-{route:?}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx)),
             );
         }
         if !links.is_empty() {
@@ -1149,6 +1128,10 @@ pub(super) fn page(
         // Keep playlist actions and their hit targets above the transport.
         if !playlist && dock.liquid_glass() && !dock.stacked {
             scroll = dock.fade_under_dock(scroll, reserved).pb(reserved + 16.);
+            if cover.is_none() && dock.shrinks() {
+                scroll = scroll
+                    .on_scroll_offset_state(|s: &mut State, pos, tx| s.dock_scroll.follow(pos, tx));
+            }
         } else {
             inset = reserved + 8.;
         }

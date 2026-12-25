@@ -176,7 +176,7 @@ pub(crate) fn pivot_image(side: f32) -> El {
 }
 
 impl Layout {
-    fn on_accent(self) -> Color {
+    pub(crate) fn on_accent(self) -> Color {
         if self.dark {
             Color::srgb(0x0c101b)
         } else {

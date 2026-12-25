@@ -699,6 +699,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             player_glass: false,
             glass: false,
             pressed_knob: None,
+            dense: false,
             pressed_key: None,
             tonal: false,
             metal: false,
@@ -1463,8 +1464,8 @@ pub(super) fn sheet(
     let compact = 1. - lift;
     let radius = tokens.dock.mini_radius.min(dock.mini_height / 2.) * remaining;
     // The navigation rail and queue are different widths on desktop.
-    let margin = leading + DockLayout::INSET;
-    let mini_width = dock.width - 2. * DockLayout::INSET;
+    let margin = leading + dock.inset();
+    let mini_width = dock.width - 2. * dock.inset();
     let inset = margin + tokens.dock.art_inset + if dock.stacked { 8. } else { 0. };
     // Interpolate between the two actual left edges. Recentring a changing
     // width here would swing the cover to the right before it fills the sheet.

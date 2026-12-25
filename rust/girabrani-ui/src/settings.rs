@@ -999,6 +999,26 @@ impl Pane {
             Self::Queue => t.queue,
         }
     }
+
+    fn about(self, t: &Strings) -> &'static str {
+        match self {
+            Self::Appearance => t.appearance_about,
+            Self::Library => t.library_about,
+            Self::Sound => t.sound_about,
+            Self::Player => t.player_about,
+            Self::Queue => t.queue_about,
+        }
+    }
+
+    fn mark(self) -> (&'static rune::Icon, u32) {
+        match self {
+            Self::Appearance => (&PALETTE, 0x7150df),
+            Self::Library => (&navigation::LIBRARY, 0x3282ee),
+            Self::Sound => (&TUNE, 0xef5345),
+            Self::Player => (&super::controls::PLAY, 0x24a96b),
+            Self::Queue => (&super::player::LIST, 0xee912f),
+        }
+    }
 }
 
 fn caption(value: &str, size: f32, layout: Layout, color: Color) -> El {
@@ -1012,9 +1032,9 @@ pub(super) fn entry(key: &str, title: &str, layout: Layout) -> El {
 pub(super) fn button(key: &str, title: &str, layout: Layout, align: rune::Align) -> El {
     row()
         .w_full()
-        .min_h(56.0)
+        .min_h(layout.row_height())
         .px(16.0)
-        .py(10.0)
+        .py(if layout.dense { 6. } else { 10. })
         .center_y()
         .gap(12.0)
         .key(key)
@@ -1024,7 +1044,7 @@ pub(super) fn button(key: &str, title: &str, layout: Layout, align: rune::Align)
         .radius(layout.tokens().group_radius)
         .press_fill(layout.accent.alpha(0.14))
         .child(
-            caption(title, 16.0, layout, layout.primary)
+            caption(title, layout.row_font(16.), layout, layout.primary)
                 .align(align)
                 .align_y(rune::Align::Center)
                 .grow(1.0)
@@ -1264,7 +1284,7 @@ impl Picker {
                 .key(format!("{prefix}-{i}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| self.choose(s, i, tx))
         });
-        let name = l.preference_label(self.title(t), 16., 470., l.primary);
+        let name = l.preference_label(self.title(t), l.row_font(16.), 470., l.primary);
         let line = if stacked {
             col()
                 .gap(8.)
@@ -1605,12 +1625,8 @@ fn index(s: &State, l: Layout, t: &Strings) -> El {
     for group in super::pages::DESTINATIONS {
         list = list.child(l.divider(12.).py(8.));
         for &(route, symbol, color) in *group {
-            let works = !matches!(
-                route,
-                super::pages::Route::Cast | super::pages::Route::LastFm
-            );
             let link = l
-                .index_link(route.title(t), symbol, color, page == Some(route), works)
+                .index_link(route.title(t), symbol, color, page == Some(route), true)
                 .key(format!("settings-{route:?}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.pages.clear();
@@ -1677,6 +1693,24 @@ fn search(s: &State, layout: Layout, t: &Strings) -> El {
     layout.search_field(field).key("settings-search").w_full()
 }
 
+/// Rows on cards. One with an explanation closes its card, so the text is clearly its own.
+fn explained(rows: Vec<(El, Option<&str>)>, layout: Layout) -> El {
+    let mut body = col().w_full().gap(8.);
+    let mut card = Vec::new();
+    for (row, note) in rows {
+        card.push(row);
+        if let Some(note) = note {
+            body = body
+                .child(layout.settings_group(std::mem::take(&mut card), 16.))
+                .child(layout.footnote(note));
+        }
+    }
+    if card.is_empty() {
+        return body;
+    }
+    body.child(layout.settings_group(card, 16.))
+}
+
 fn sections(
     s: &State,
     layout: Layout,
@@ -1702,6 +1736,14 @@ fn sections(
     }
     if s.settings.failed {
         body = body.child(caption(t.save_failed, 15.0, layout, layout.primary).key("save-failed"));
+    }
+    if let Some(pane) = pane.filter(|_| part == Part::Whole && layout.style == Style::Liquid) {
+        let (symbol, color) = pane.mark();
+        body = body.child(
+            layout
+                .section_intro(symbol, color, pane.title(t), pane.about(t))
+                .key("section-intro"),
+        );
     }
     let query = s.settings.query.text.trim().to_lowercase();
     let overview = pane.is_none() && query.is_empty();
@@ -1735,13 +1777,7 @@ fn sections(
         }
         let name = group.title(t);
         if overview {
-            let (symbol, color) = match group {
-                Pane::Appearance => (&PALETTE, 0x7150df),
-                Pane::Library => (&navigation::LIBRARY, 0x3282ee),
-                Pane::Sound => (&TUNE, 0xef5345),
-                Pane::Player => (&super::controls::PLAY, 0x24a96b),
-                Pane::Queue => (&super::player::LIST, 0xee912f),
-            };
+            let (symbol, color) = group.mark();
             let open = layout
                 .preference(name, summary, Field::Destination(symbol, color), width)
                 .key(format!("pane-{key}"))
@@ -1757,6 +1793,9 @@ fn sections(
         let mut options = Vec::new();
         // Which heading the next options go under.
         let under = std::cell::Cell::new(0);
+        // What explains the next option. Liquid writes it below the card, as iOS does.
+        let note = std::cell::Cell::new(None::<&'static str>);
+        let footnotes = layout.style == Style::Liquid;
         let destinations: &[super::pages::Route] = {
             use super::pages::Route::*;
             match group {
@@ -1768,7 +1807,7 @@ fn sections(
                     Tags(None),
                     Artwork(None),
                 ],
-                Pane::Sound => &[Processing, Eq, AutoEq, Output, Cast],
+                Pane::Sound => &[Processing, Eq, AutoEq, Output],
                 Pane::Player => &[Visual, Fonts(super::pages::fonts::Use::Lyrics)],
                 Pane::Appearance => &[Theme, Fonts(super::pages::fonts::Use::App)],
                 _ => &[],
@@ -1776,8 +1815,20 @@ fn sections(
         };
         let all = query.is_empty() || name.to_lowercase().contains(&query);
         let mut add = |label: &str, item: El| {
-            if all || label.to_lowercase().contains(&query) {
-                options.push((under.get(), item));
+            let note = note.take();
+            let explained = note.is_some_and(|note| note.to_lowercase().contains(&query));
+            if all || label.to_lowercase().contains(&query) || explained {
+                let item = match note {
+                    Some(note) if !footnotes => col().w_full().child(item).child(
+                        layout
+                            .preference_label(note, 14., 440., layout.secondary)
+                            .w_full()
+                            .px(16.)
+                            .pb(12.),
+                    ),
+                    _ => item,
+                };
+                options.push((under.get(), item, note.filter(|_| footnotes)));
             }
         };
         match group {
@@ -1814,7 +1865,7 @@ fn sections(
                 };
                 body = body
                     .child(look.key(format!("appearance-{:?}", layout.style)))
-                    .child(layout.preference_section(t.display))
+                    .child(layout.settings_heading(t.display))
                     .child(layout.settings_group(
                         vec![
                             Picker::Size.field(s, layout, t, width),
@@ -1835,7 +1886,7 @@ fn sections(
                     body = body
                         .child(
                             layout
-                                .preference_section(t.navigation)
+                                .settings_heading(t.navigation)
                                 .key("navigation-title"),
                         )
                         .child(
@@ -1844,9 +1895,8 @@ fn sections(
                                 .key("navigation-options"),
                         );
                 }
-                body = body
-                    .child(layout.preference_section(t.accessibility))
-                    .child(layout.settings_group(
+                body = body.child(layout.settings_heading(t.accessibility)).child(
+                    layout.settings_group(
                         vec![
                             transparency(s, t, layout),
                             toggle(
@@ -1859,7 +1909,8 @@ fn sections(
                             dock_motion(s, t, layout),
                         ],
                         16.,
-                    ));
+                    ),
+                );
                 continue;
             }
             Pane::Appearance => {
@@ -2080,25 +2131,16 @@ fn sections(
                     add(t.video_blur, Picker::VideoBlur.field(s, layout, t, width));
                 }
                 under.set(3);
+                note.set(Some(t.private_hint));
                 add(
                     t.private_session,
-                    col()
-                        .key("private-listening")
-                        .w_full()
-                        .child(toggle(
-                            "private-session",
-                            t.private_session,
-                            s.settings.private_session,
-                            layout,
-                            |p| p.private_session ^= true,
-                        ))
-                        .child(
-                            layout
-                                .preference_label(t.private_hint, 14., 440., layout.secondary)
-                                .w_full()
-                                .px(16.)
-                                .pb(12.),
-                        ),
+                    toggle(
+                        "private-session",
+                        t.private_session,
+                        s.settings.private_session,
+                        layout,
+                        |p| p.private_session ^= true,
+                    ),
                 );
                 under.set(0);
                 if pane.is_none() || s.settings.player_view == PlayerView::Fullscreen {
@@ -2114,30 +2156,24 @@ fn sections(
                     );
                 }
                 if cfg!(any(target_os = "android", feature = "capture")) {
+                    under.set(4);
+                    note.set(Some(t.lock_hint));
                     add(
                         t.lock_screen,
-                        col()
-                            .w_full()
-                            .child(toggle(
-                                "lock-screen",
-                                t.lock_screen,
-                                s.settings.lock_screen,
-                                layout,
-                                |p| {
-                                    p.lock_screen ^= true;
-                                    #[cfg(target_os = "android")]
-                                    girabrani_platform::lock_screen(p.lock_screen, true);
-                                },
-                            ))
-                            .child(
-                                layout
-                                    .preference_label(t.lock_hint, 14., 440., layout.secondary)
-                                    .w_full()
-                                    .px(16.)
-                                    .pb(12.),
-                            ),
+                        toggle(
+                            "lock-screen",
+                            t.lock_screen,
+                            s.settings.lock_screen,
+                            layout,
+                            |p| {
+                                p.lock_screen ^= true;
+                                #[cfg(target_os = "android")]
+                                girabrani_platform::lock_screen(p.lock_screen, true);
+                            },
+                        ),
                     );
                 }
+                under.set(0);
                 add(
                     t.player_rating,
                     toggle(
@@ -2173,25 +2209,16 @@ fn sections(
                         ),
                     );
                 }
+                note.set(Some(t.online_hint));
                 add(
                     t.online_lyrics,
-                    col()
-                        .key("online-lyrics-setting")
-                        .w_full()
-                        .child(toggle(
-                            "online_lyrics",
-                            t.online_lyrics,
-                            s.settings.online_lyrics,
-                            layout,
-                            |p| p.online_lyrics ^= true,
-                        ))
-                        .child(
-                            layout
-                                .preference_label(t.online_hint, 14., 440., layout.secondary)
-                                .w_full()
-                                .px(16.)
-                                .pb(12.),
-                        ),
+                    toggle(
+                        "online_lyrics",
+                        t.online_lyrics,
+                        s.settings.online_lyrics,
+                        layout,
+                        |p| p.online_lyrics ^= true,
+                    ),
                 );
                 add(
                     t.center_lyrics,
@@ -2403,7 +2430,11 @@ fn sections(
                     .iter()
                     .any(|value| value.to_lowercase().contains(&query))
             {
-                options.push((3, route.link(&format!("settings-{route:?}"), layout, t)));
+                options.push((
+                    3,
+                    route.link(&format!("settings-{route:?}"), layout, t),
+                    None,
+                ));
             }
         }
         if options.is_empty() {
@@ -2415,36 +2446,31 @@ fn sections(
         }
         if pane.is_some() {
             let headings = match group {
-                Pane::Player => ["", t.video, t.lyrics, t.listening],
-                Pane::Sound => [t.playback, t.transitions, t.effects, ""],
-                Pane::Queue => ["", t.shuffle, t.added, ""],
-                _ => [""; 4],
+                Pane::Player => ["", t.video, t.lyrics, t.listening, t.lock_title],
+                Pane::Sound => [t.playback, t.transitions, t.effects, "", ""],
+                Pane::Queue => ["", t.shuffle, t.added, "", ""],
+                _ => [""; 5],
             };
             for (at, heading) in headings.into_iter().enumerate() {
                 let rows: Vec<_> = options
-                    .extract_if(.., |(under, _)| *under == at)
-                    .map(|(_, row)| row)
+                    .extract_if(.., |(under, ..)| *under == at)
+                    .map(|(_, row, note)| (row, note))
                     .collect();
                 if rows.is_empty() {
                     continue;
                 }
                 if !heading.is_empty() {
-                    body = body.child(layout.preference_section(heading));
+                    body = body.child(layout.settings_heading(heading));
                 }
-                body = body.child(
-                    layout
-                        .settings_group(rows, 16.)
-                        .key(format!("options-{key}-{at}")),
-                );
+                body = body.child(explained(rows, layout).key(format!("options-{key}-{at}")));
             }
             continue;
         }
-        let rows = options.into_iter().map(|(_, row)| row).collect();
-        body = body.child(
-            layout
-                .settings_group(rows, 16.)
-                .key(format!("options-{key}")),
-        );
+        let rows = options
+            .into_iter()
+            .map(|(_, row, note)| (row, note))
+            .collect();
+        body = body.child(explained(rows, layout).key(format!("options-{key}")));
     }
     if overview {
         body = body
@@ -2463,7 +2489,7 @@ fn sections(
         let asking =
             s.settings.confirming_reset && (part == Part::Whole || s.settings.pane.is_some());
         let control = if asking {
-            layout.preference_group(
+            layout.settings_group(
                 vec![
                     caption(t.reset_question, 16., layout, layout.primary)
                         .px(16.)
@@ -2480,13 +2506,18 @@ fn sections(
             } else {
                 "reset"
             };
-            entry(key, reset, layout).on_press(move |s: &mut State, tx: &mut Tx| {
+            let row = entry(key, reset, layout).on_press(move |s: &mut State, tx: &mut Tx| {
                 if part == Part::Detail {
                     s.settings.pane = pane;
                 }
                 s.settings.confirming_reset = true;
                 tx.scroll_into_view("cancel-reset");
-            })
+            });
+            if layout.style == Style::Liquid {
+                layout.settings_group(vec![row], 16.).mt(8.)
+            } else {
+                row
+            }
         };
         body = body.child(control);
     } else if !found {
@@ -2502,15 +2533,24 @@ pub(super) fn page(
     t: &Strings,
     width: f32,
     reserved: f32,
+    dock: navigation::DockLayout,
 ) -> El {
     let [top, _, bottom, left] = crate::safe_area(cx);
     let pane = s.settings.pane;
     let title = pane.map_or(t.settings, |p| p.title(t));
     let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
-    let body = sections(s, layout, t, width, pane, Part::Whole);
+    let mut body = sections(s, layout, t, width, pane, Part::Whole);
+    let floats = dock.shrinks();
+    if floats {
+        body = dock
+            .fade_under_dock(body.pb(reserved + 16.), reserved)
+            .on_scroll_offset_state(|s: &mut State, pos, tx| s.dock_scroll.follow(pos, tx));
+    }
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
     let button = layout.back_button(t).key("settings-back").on_press(back);
-    let heading = layout.preferences_header(title, button, pane.is_some());
+    // The card below names the section in Liquid.
+    let named = pane.is_some() && layout.style == Style::Liquid;
+    let heading = layout.preferences_header(if named { "" } else { title }, button, pane.is_some());
     let content = col()
         .key(if pane.is_some() {
             "preferences-detail"
@@ -2529,7 +2569,7 @@ pub(super) fn page(
         .w_full()
         .h_full()
         .pt(top + 6.0)
-        .pb(bottom + reserved + 8.)
+        .pb(if floats { 0. } else { bottom + reserved + 8. })
         .pl(left + margin)
         .pr(cx.window_width() - left - margin - width)
         .modal_tx(false, back)
@@ -2542,11 +2582,7 @@ pub(super) fn page(
         })
         .child(layout.preferences_content(content, pane.is_some(), cx.is_reduced_motion()));
     let background = Color::srgb(layout.tokens().background);
-    let page = page.fill(background);
-    if s.catalog.tracks().is_empty() {
-        return page;
-    }
-    layout.aura(page, s.cover_id(s.selected), background)
+    page.fill(background)
 }
 
 /// Settings inside the desktop window. The sidebar and the player stay where they are.
@@ -2559,6 +2595,11 @@ pub(super) fn desktop(
     reserved: f32,
 ) -> El {
     let [top, _, bottom, _] = crate::safe_area(cx);
+    let liquid = layout.style == Style::Liquid;
+    let layout = Layout {
+        dense: liquid,
+        ..layout
+    };
     let back = |s: &mut State, tx: &mut Tx| {
         tx.blur();
         let p = &mut s.settings;
@@ -2582,13 +2623,13 @@ pub(super) fn desktop(
         .h_full()
         .px(12.)
         .gap(12.)
-        .child(
+        .children((!liquid).then(|| {
             layout
                 .settings_title(t.settings)
                 .px(6.)
                 .h(48.)
-                .align_y(rune::Align::Center),
-        )
+                .align_y(rune::Align::Center)
+        }))
         .child(search(s, layout, t))
         .child(index(s, layout, t));
     let content = if let Some(route) = page {
@@ -2604,12 +2645,11 @@ pub(super) fn desktop(
             .w(column)
             .h_full()
             .gap(14.)
-            .child(
-                row()
-                    .min_h(48.)
-                    .center_y()
-                    .child(layout.home_page_title(title)),
-            )
+            .child(row().min_h(48.).center_y().child(if liquid {
+                layout.preference_label(title, 17., 680., layout.primary)
+            } else {
+                layout.home_page_title(title)
+            }))
             .child(sections(s, layout, t, column, shown, Part::Detail))
     };
     row()
@@ -3136,6 +3176,48 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_folds_the_dock_until_the_way_back() {
+        let mut rt = album_runtime(393., 852., 1.);
+        rt.update(show_overview);
+        rt.frame(0.016);
+        let scroll = |rt: &mut rune::Runtime<State>, dy: f32| {
+            rt.wheel(196., 400., -dy);
+            for _ in 0..40 {
+                rt.frame(0.016);
+            }
+        };
+        assert!(rt.find("tab-home").is_some());
+        scroll(&mut rt, 200.);
+        assert!(rt.find("tab-home").is_none());
+        tap(&mut rt, "dock-tabs");
+        assert!(rt.find("tab-home").is_some());
+        scroll(&mut rt, 60.);
+        assert!(rt.find("tab-home").is_none());
+        scroll(&mut rt, -60.);
+        assert!(rt.find("tab-home").is_some());
+        scroll(&mut rt, 60.);
+        assert!(rt.find("tab-home").is_none());
+        tap(&mut rt, "pane-queue");
+        rt.frame(0.016);
+        assert!(rt.find("tab-home").is_some());
+    }
+
+    #[test]
+    fn search_finds_an_option_by_its_explanation() {
+        for style in STYLES {
+            let mut rt = album_runtime(393., 852., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                show_overview(s, tx);
+                s.settings.query = TextEdit::new("LRCLIB");
+            });
+            rt.frame(0.016);
+            assert!(rt.find("online_lyrics").is_some());
+            assert!(rt.find("center_lyrics").is_none());
+        }
+    }
+
+    #[test]
     fn nested_search_and_player_preferences_survive_return_and_section_reset() {
         for style in STYLES {
             let mut rt = album_runtime(430., 1160., 1.);
@@ -3152,7 +3234,7 @@ mod tests {
             rt.update(|s, _| s.settings.query = TextEdit::default());
             rt.frame(0.016);
             tap(&mut rt, "pane-appearance");
-            rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 200.));
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "dock-motion"));
             rt.frame(0.016);
             tap(&mut rt, "dock-motion");
             tap(&mut rt, "settings-back");

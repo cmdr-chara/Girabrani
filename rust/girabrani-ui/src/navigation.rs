@@ -897,6 +897,8 @@ impl DockDrag {
 pub(super) struct DockLayout {
     pub layout: Layout,
     pub stacked: bool,
+    /// The tabs are folded beside the mini player.
+    pub small: bool,
     pub mini_height: f32,
     pub tab_height: f32,
     pub width: f32,
@@ -929,8 +931,78 @@ pub(super) fn software_renderer(cx: &rune::Cx<State>) -> bool {
     })
 }
 
+/// Folds the dock while a page scrolls down, and brings it back on the way up.
+#[derive(Default)]
+pub(super) struct DockScroll {
+    pub small: bool,
+    anchor: f32,
+}
+
+impl DockScroll {
+    const TRIP: f32 = 24.;
+
+    /// Whether this scroll folded or unfolded the dock.
+    pub fn moves(&mut self, pos: rune::ScrollPos) -> bool {
+        let y = pos.offset[1].clamp(0., pos.max[1].max(0.));
+        let was = self.small;
+        if y <= Self::TRIP {
+            self.small = false;
+            self.anchor = y;
+            return was;
+        }
+        // Only a finger or wheel folds it: a restored position or a jump does not.
+        if !matches!(
+            pos.source,
+            rune::ScrollSource::Direct | rune::ScrollSource::Momentum
+        ) {
+            self.anchor = y;
+            return false;
+        }
+        let ahead = if was {
+            self.anchor - y
+        } else {
+            y - self.anchor
+        };
+        if ahead > Self::TRIP {
+            self.small = !was;
+        }
+        if ahead > Self::TRIP || ahead < 0. {
+            self.anchor = y;
+        }
+        self.small != was
+    }
+
+    pub fn follow(&mut self, pos: rune::ScrollPos, tx: &mut Tx) {
+        if !self.moves(pos) {
+            tx.live_only();
+        }
+    }
+}
+
 impl DockLayout {
-    pub const INSET: f32 = 16.0;
+    const INSET: f32 = 16.0;
+
+    /// From the window's edge to the mini player.
+    pub fn inset(self) -> f32 {
+        if self.small {
+            Self::INSET + self.mini_height + 8.
+        } else {
+            Self::INSET
+        }
+    }
+
+    /// Whether scrolling folds the tabs beside the mini player.
+    pub fn shrinks(self) -> bool {
+        self.liquid_glass()
+            && !self.stacked
+            && self.tab_height > 0.
+            && self.mini_height > 0.
+            && self.width >= 340.
+    }
+
+    pub fn shrink(&mut self) {
+        self.small = true;
+    }
 
     /// The bar and the expanding sheet must use the same sleeve geometry.
     pub fn mini_theme(self) -> girabrani_themes::Dock {
@@ -1044,6 +1116,7 @@ impl DockLayout {
         Self {
             layout,
             stacked,
+            small: false,
             mini_height,
             width,
             blur,
@@ -1058,7 +1131,7 @@ impl DockLayout {
     }
 
     pub fn height(self) -> f32 {
-        if self.tab_height == 0. {
+        if self.tab_height == 0. || self.small {
             self.mini_height
         } else if self.mini_height == 0. {
             self.tab_height
@@ -1259,8 +1332,38 @@ impl DockLayout {
         }
     }
 
+    /// The folded tabs: where you are. Pressing it brings them back.
+    fn current_tab(self, s: &State, strings: &Strings) -> El {
+        let (name, symbol) = match s.tab {
+            Tab::Home => (strings.home, &HOME),
+            Tab::Library | Tab::Search => (strings.library, &LIBRARY_NOTE),
+        };
+        let size = self.mini_height;
+        let tint = if s.tab == Tab::Search {
+            self.layout.primary
+        } else {
+            self.ink(self.layout.accent)
+        };
+        let button = el()
+            .key("dock-tabs")
+            .size(size, size)
+            .center()
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .press_scale(1.08)
+            .press_scale_snap_reduced_motion(true)
+            .on_press(|s: &mut State| s.dock_scroll.small = false)
+            .child(icon(symbol, 26.).color(tint));
+        self.surface(button, size / 2.)
+    }
+
     fn search_button(self, strings: &Strings, selected: bool, highlighted: bool) -> El {
-        let size = self.tab_height;
+        let size = if self.small {
+            self.mini_height
+        } else {
+            self.tab_height
+        };
         let tint = if highlighted {
             self.ink(self.layout.accent)
         } else {
@@ -1361,10 +1464,24 @@ impl DockLayout {
         let dock = col()
             .w(self.width)
             .h(self.height())
-            .px(Self::INSET)
+            .px(self.inset())
             .gap(8.0)
             .center()
             .child(transport);
+        if self.small {
+            let side = |button: El| button.opacity(1. - lift).opacity_motion(Spring::NONE);
+            return dock
+                .child(side(self.current_tab(s, strings)).pin(
+                    Some(Self::INSET),
+                    Some(0.),
+                    None,
+                    None,
+                ))
+                .child(
+                    side(self.search_button(strings, s.tab == Tab::Search, s.tab == Tab::Search))
+                        .pin(None, Some(0.), Some(Self::INSET), None),
+                );
+        }
         if self.tab_height == 0. {
             return dock;
         }

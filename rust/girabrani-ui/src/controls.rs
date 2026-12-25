@@ -510,11 +510,8 @@ impl DockLayout {
             Transport::Desktop => 6. * 48. + 6.,
             _ => 2. * 48. + 6.,
         };
-        let width = self.width
-            - 2. * (DockLayout::INSET + theme.art_inset)
-            - theme.art_size
-            - 10.
-            - actions;
+        let width =
+            self.width - 2. * (self.inset() + theme.art_inset) - theme.art_size - 10. - actions;
         width.max(1.)
     }
 
