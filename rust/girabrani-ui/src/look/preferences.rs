@@ -573,25 +573,23 @@ impl Layout {
         self.home_label(title, size, weight, self.primary)
     }
 
-    /// The glass that marks a choice, or its metal rim when that finish is on.
+    /// The plain capsule that marks a choice, as in iOS, or its metal rim when that finish is on.
     fn pane(self, base: El, radius: f32) -> El {
         let base = base.radius(radius);
-        if !self.dark {
-            let base = base
+        let base = match (self.dark, self.metal) {
+            (false, _) => base
                 .fill(Color::WHITE)
-                .shadow(1., 5., Color::BLACK.alpha(0.14));
-            return if self.metal {
-                super::metal::rim(base, radius)
-            } else {
-                base
-            };
-        }
-        let base = base.gradient(Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.11));
+                .shadow(1., 5., Color::BLACK.alpha(0.14)),
+            (true, true) => base.gradient(Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.11)),
+            (true, false) => {
+                base.fill(Color::WHITE.alpha(0.22))
+                    .shadow(1., 5., Color::BLACK.alpha(0.20))
+            }
+        };
         if self.metal {
             super::metal::rim(base, radius)
         } else {
-            base.border_gradient(1., Color::WHITE.alpha(0.42), Color::WHITE.alpha(0.06))
-                .shadow(2., 8., Color::BLACK.alpha(0.20))
+            base
         }
     }
 
