@@ -115,14 +115,14 @@ pub(crate) fn adjust(
     let (name, amount) = value.rsplit_once(" · ").unwrap_or((value, ""));
     row()
         .w_full()
-        .min_h(56.)
+        .min_h(l.row_height())
         .center_y()
         .gap(6.)
-        .py(6.)
+        .py(if l.dense { 2. } else { 6. })
         .pl(16.)
         .pr(10.)
         .child(
-            l.preference_label(name, 16., 470., l.primary)
+            l.preference_label(name, l.row_font(16.), 470., l.primary)
                 .min_w(0.)
                 .grow(1.),
         )
@@ -1170,8 +1170,8 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                 )
             };
             #[cfg(any(target_os = "ios", target_os = "android"))]
-            let body = body.child(note(&format!("USB · {}", t.unavailable), l));
-            body.child(routes(l, t, &[Cast, Eq]))
+            let body = body.child(note(&format!("USB · {}", t.not_connected), l));
+            body.child(routes(l, t, &[Eq]))
         }
         About => body
             .child(
@@ -1201,17 +1201,6 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             .child(note(DICTIONARY_NOTICE, l))
             .child(note(LICENSE, l)),
         Online(index) => covers::page(s, index, l, t),
-        LastFm => body
-            .child(note(t.unavailable, l))
-            .child(Stats.link("local-stats", l, t)),
-        Cast => {
-            let body = body.child(note(t.unavailable, l));
-            if s.pages.stack.iter().any(|(route, _)| *route == Output) {
-                body.child(entry("return-output", t.output, l).on_press(State::leave))
-            } else {
-                body.child(Output.link("local-output", l, t))
-            }
-        }
         _ => unreachable!(),
     }
 }
