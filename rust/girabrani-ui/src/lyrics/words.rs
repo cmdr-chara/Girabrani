@@ -115,27 +115,38 @@ fn read(saved: &str, lines: &[Line]) -> Option<Vec<Line>> {
 impl TrackLyrics {
     /// Gives the lyrics they were found for their words.
     fn sync(&mut self, before: Vec<Line>, after: Vec<Line>) {
-        let found = self
-            .sources()
-            .find(|lines| online::detail(lines) < 3 && same_text(lines, &before));
+        let found = self.sources().find(|lines| {
+            let timed = lines.iter().map(|line| line.start_ms);
+            online::detail(lines) < 3
+                && same_text(lines, &before)
+                && timed.eq(before.iter().map(|line| line.start_ms))
+        });
         if let Some(lines) = found {
             *lines = after;
-            self.unsynced = Some(before);
+            self.unsynced.retain(|old| !same_text(old, &before));
+            self.unsynced.push(before);
             self.revision += 1;
         }
     }
 
-    fn unsync(&mut self) {
-        let Some(before) = self.unsynced.take() else {
-            return;
-        };
+    /// The lyrics behind these ones, when their words were found in the audio.
+    fn before(&self, lines: &[Line]) -> Option<usize> {
+        if online::detail(lines) < 3 {
+            return None;
+        }
+        self.unsynced.iter().position(|old| same_text(old, lines))
+    }
+
+    fn unsync(&mut self, before: usize) -> Vec<Line> {
+        let before = self.unsynced.remove(before);
         let found = self
             .sources()
             .find(|lines| online::detail(lines) == 3 && same_text(lines, &before));
         if let Some(lines) = found {
-            *lines = before;
+            *lines = before.clone();
             self.revision += 1;
         }
+        before
     }
 }
 
@@ -209,11 +220,7 @@ impl State {
     }
 
     fn synced(&self) -> bool {
-        let lines = self.lines();
-        self.lyrics[self.selected]
-            .unsynced
-            .as_deref()
-            .is_some_and(|before| online::detail(lines) == 3 && same_text(lines, before))
+        self.lyrics[self.selected].before(self.lines()).is_some()
     }
 
     fn sync_words(&mut self) {
@@ -230,11 +237,11 @@ impl State {
 
     fn unsync_words(&mut self) {
         let index = self.selected;
-        let file = self.lyrics[index]
-            .unsynced
-            .as_deref()
-            .and_then(|before| self.synced_file(index, before));
-        self.lyrics[index].unsync();
+        let Some(before) = self.lyrics[index].before(self.lines()) else {
+            return;
+        };
+        let before = self.lyrics[index].unsync(before);
+        let file = self.synced_file(index, &before);
         if let Some(file) = file {
             std::thread::spawn(move || fs::remove_file(file));
         }
@@ -475,8 +482,16 @@ mod tests {
         assert!(!s.synced() && s.lines()[0].words.is_empty());
         // The listener chose another file while the words were being found.
         s.lyrics[i].imported = Some(lines("[00:01.00]Altro"));
-        s.lyrics[i].embedded = None;
         s.lyrics[i].sync(plain, synced);
         assert!(!s.synced() && s.lines()[0].text.as_ref() == "Altro");
+        // Going back to the song's own lyrics brings their words, which can still be undone.
+        s.lyrics[i].sync(
+            lines("[00:01.00]Altro"),
+            lines("[00:01.00]<00:01.00>Altro<00:02.00>"),
+        );
+        s.lyrics[i].replace(None);
+        assert!(s.synced() && s.lines()[0].words.len() == 2);
+        s.unsync_words();
+        assert!(s.lines()[0].words.is_empty());
     }
 }
