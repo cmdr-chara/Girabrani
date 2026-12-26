@@ -30,7 +30,7 @@ const DEFAULT: [Section; COUNT] = [
     Section::Frequent,
 ];
 
-const GRIP: Icon = Icon {
+pub(super) const GRIP: Icon = Icon {
     name: "home-grip",
     view: 24.,
     body: r#"<path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M5 9.5h14M5 14.5h14"/>"#,
