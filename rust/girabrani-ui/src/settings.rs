@@ -212,6 +212,7 @@ pub(super) struct Settings {
     pub center_lyrics: bool,
     pub display_remaining: bool,
     pub wave_seek: bool,
+    pub skip_silence: bool,
     pub reverse_sort: bool,
     pub secondary_sort: Option<Sort>,
     pub hide_format: bool,
@@ -608,6 +609,7 @@ impl State {
             ),
             ("hide_format".into(), self.settings.hide_format as usize),
             ("wave_seek".into(), self.settings.wave_seek as usize),
+            ("skip_silence".into(), self.settings.skip_silence as usize),
             ("reverse_sort".into(), self.settings.reverse_sort as usize),
             ("sort".into(), self.order as usize),
             ("secondary_sort".into(), self.settings.secondary_index()),
@@ -788,6 +790,7 @@ impl State {
         self.settings.center_lyrics = get("center_lyrics") == 1;
         self.settings.display_remaining = get("display_remaining") == 1;
         self.settings.wave_seek = get("wave_seek") == 1;
+        self.settings.skip_silence = get("skip_silence") == 1;
         self.settings.reverse_sort = get("reverse_sort") == 1;
         self.settings.hide_format = get("hide_format") == 1;
         self.order = Sort::ALL.get(get("sort")).copied().unwrap_or_default();
@@ -799,7 +802,7 @@ impl State {
     }
 
     pub(super) fn apply_audio_settings(&mut self) {
-        if self.settings.wave_seek {
+        if self.settings.wave_seek || self.settings.skip_silence {
             self.prepare_waveform();
         }
         if let Some(output) = &self.output {
@@ -905,6 +908,7 @@ impl State {
                     )))]
                     p.output_eq.clear();
                     p.pause_on_select = false;
+                    p.skip_silence = false;
                     p.hide_format = false;
                     p.gains = [0; 10];
                     p.preamp = 0;
@@ -2078,6 +2082,16 @@ fn sections(
                             s.settings.tempo_delta =
                                 (s.settings.tempo_delta + 5 * d as i8).clamp(-50, 100);
                         },
+                    ),
+                );
+                add(
+                    t.auto_skip_silence,
+                    toggle(
+                        "auto-skip-silence",
+                        t.auto_skip_silence,
+                        s.settings.skip_silence,
+                        layout,
+                        |p| p.skip_silence ^= true,
                     ),
                 );
                 if girabrani_library::local_count() > 0

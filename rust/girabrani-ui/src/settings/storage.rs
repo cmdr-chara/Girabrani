@@ -380,6 +380,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "center_lyrics",
         "display_remaining",
         "wave_seek",
+        "skip_silence",
         "reverse_sort",
         "secondary_sort",
     ] {

@@ -354,6 +354,8 @@ pub struct Strings {
     pub silence: &'static str,
     pub leading_silence: &'static str,
     pub trailing_silence: &'static str,
+    pub skip_silence: &'static str,
+    pub auto_skip_silence: &'static str,
     pub profile_actions: [&'static str; 3],
     pub preamp: &'static str,
     pub tempo: &'static str,
@@ -1015,6 +1017,8 @@ pub const IT: Strings = Strings {
     silence: "Silenzio più lungo",
     leading_silence: "Silenzio iniziale",
     trailing_silence: "Silenzio finale",
+    skip_silence: "Salta silenzio",
+    auto_skip_silence: "Salta i silenzi nei file locali",
     profile_actions: [
         "Scarica da AutoEQ",
         "Applica alle 10 bande",
@@ -1656,6 +1660,8 @@ pub const EN: Strings = Strings {
     silence: "Longest silence",
     leading_silence: "Leading silence",
     trailing_silence: "Trailing silence",
+    skip_silence: "Skip silence",
+    auto_skip_silence: "Skip silence in local files",
     profile_actions: [
         "Download from AutoEQ",
         "Apply to 10 bands",

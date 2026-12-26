@@ -89,6 +89,7 @@ pub(super) struct Player {
     pub(crate) playing_addition: bool,
     pub segment: Option<(u32, Option<u32>)>,
     last_saved: Option<Instant>,
+    skipped_pause: Option<u32>,
     tempo_delta: i8,
     position_ms: u32,
     started: Option<Instant>,
@@ -177,6 +178,22 @@ impl State {
             && self.player.elapsed() >= b
         {
             self.seek(a);
+            return;
+        }
+        if self.settings.skip_silence {
+            let end = crate::pages::tools::silence_end(self);
+            // Some decoders seek to an earlier packet. Never retry the same pause.
+            if let Some(target) = end
+                && self.player.skipped_pause != end
+                && target.saturating_sub(self.player.elapsed()) >= 100
+            {
+                self.player.skipped_pause = end;
+                self.seek(target);
+                return;
+            }
+            if end.is_none() {
+                self.player.skipped_pause = None;
+            }
         }
         if self
             .player
@@ -219,6 +236,7 @@ impl State {
             self.player.tapped_lyric = None;
         }
         if self.selected != index {
+            self.player.skipped_pause = None;
             self.player.video.track_changed();
             self.lyrics[self.selected].release_embedded();
             let elapsed = self.player.elapsed();
@@ -284,7 +302,7 @@ impl State {
 
     pub(super) fn schedule_progress(&self, cx: &mut Cx<State>, sidebar: bool) {
         if self.status == Status::Playing && self.player.preview.is_none() {
-            let mut delay = 250;
+            let mut delay = if self.settings.skip_silence { 60 } else { 250 };
             if sidebar || (self.player.open && self.player.panel != Panel::Queue) {
                 let position = self
                     .player
@@ -292,7 +310,8 @@ impl State {
                     .saturating_add_signed(-self.settings.offset_ms);
                 if let Some(next) = girabrani_lyrics::next_change(self.lines(), position) {
                     let speed = 100 + i64::from(self.player.tempo_delta);
-                    delay = ((next - i64::from(position)) * 100 / speed).clamp(16, 250) as u64;
+                    delay = delay
+                        .min(((next - i64::from(position)) * 100 / speed).clamp(16, 250) as u64);
                 }
                 if (sidebar || self.player.panel == Panel::Lyrics)
                     && !self.settings.line_only

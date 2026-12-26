@@ -11,6 +11,8 @@ pub struct Analysis {
     pub silence_ms: Option<(u32, u32)>,
     pub leading_ms: Option<u32>,
     pub trailing_ms: Option<(u32, u32)>,
+    /// Ordered silence intervals [start, end) followed by sound.
+    pub skippable_ms: Vec<(u32, u32)>,
 }
 
 pub fn analyze(index: usize) -> Result<Analysis> {
@@ -68,6 +70,7 @@ fn measure(
 ) -> Result<Analysis> {
     let total = (u64::from(duration_ms) * u64::from(rate) / 1000).max(1);
     let time = |frame: u64| (frame * 1000 / u64::from(rate)) as u32;
+    let min_silence = (u64::from(rate) * 250).div_ceil(1000);
     let mut analysis = Analysis {
         peaks: [0.; 64],
         peak: 0.,
@@ -78,12 +81,12 @@ fn measure(
         silence_ms: None,
         leading_ms: None,
         trailing_ms: None,
+        skippable_ms: Vec::new(),
     };
     let mut frames = 0_u64;
     let mut energy = 0.;
     let mut quiet = 0;
     let mut longest = (0, 0);
-    let mut leading = 0;
     let mut runs = [0_u8; 2];
     while let Some(samples) = next()? {
         let peak = samples[0].abs().max(samples[1].abs());
@@ -110,11 +113,20 @@ fn measure(
                 .first_clip_ms
                 .get_or_insert_with(|| time(frames - 2));
         }
-        frames += 1;
-        quiet = if peak < 0.001 { quiet + 1 } else { 0 };
-        if quiet == frames {
-            leading = quiet;
+        if peak < 0.001 {
+            quiet += 1;
+        } else {
+            if quiet >= min_silence {
+                analysis
+                    .skippable_ms
+                    .push((time(frames - quiet), time(frames)));
+                if quiet == frames {
+                    analysis.leading_ms = Some(time(frames));
+                }
+            }
+            quiet = 0;
         }
+        frames += 1;
         if quiet > longest.1 {
             longest = (frames - quiet, quiet);
         }
@@ -123,13 +135,10 @@ fn measure(
         return Err(Error::DecodeError("no audio frames"));
     }
     // Use the actual decoded end, even when container duration is approximate.
-    if time(longest.1) >= 250 {
+    if longest.1 >= min_silence {
         analysis.silence_ms = Some((time(longest.0), time(longest.0 + longest.1)));
     }
-    if leading < frames && time(leading) >= 250 {
-        analysis.leading_ms = Some(time(leading));
-    }
-    if quiet < frames && time(quiet) >= 250 {
+    if quiet < frames && quiet >= min_silence {
         analysis.trailing_ms = Some((time(frames - quiet), time(frames)));
     }
     analysis.rms = (energy / (2. * frames as f64)).sqrt() as f32;
@@ -155,6 +164,7 @@ mod tests {
         assert_eq!(result.silence_ms, Some((500, 1000)));
         assert_eq!(result.trailing_ms, Some((500, 1000)));
         assert_eq!(result.leading_ms, None);
+        assert!(result.skippable_ms.is_empty());
         assert!((result.rms - (260. / 2000_f32).sqrt()).abs() < 0.0001);
     }
 
@@ -168,5 +178,29 @@ mod tests {
         assert_eq!(result.leading_ms, Some(250));
         assert_eq!(result.silence_ms, Some((450, 1000)));
         assert_eq!(result.trailing_ms, Some((1200, 1500)));
+        assert_eq!(result.skippable_ms, [(0, 250), (450, 1000)]);
+    }
+
+    #[test]
+    fn keeps_shorter_pauses_but_requires_both_channels_quiet_for_250_ms() {
+        let mut pcm = [[0.; 2]; 1300];
+        pcm[0] = [0.5; 2];
+        pcm[250] = [0., 0.001];
+        pcm[501] = [0.001, 0.];
+        pcm[900] = [0.5; 2];
+        let mut frames = pcm.into_iter();
+        let result = measure(1000, 1300, || Ok(frames.next())).unwrap();
+        assert_eq!(result.silence_ms, Some((901, 1300)));
+        assert_eq!(result.skippable_ms, [(251, 501), (502, 900)]);
+    }
+
+    #[test]
+    fn a_silent_file_has_no_skip_destination() {
+        let mut frames = [[0.; 2]; 500].into_iter();
+        let result = measure(1000, 600, || Ok(frames.next())).unwrap();
+        assert_eq!(result.silence_ms, Some((0, 500)));
+        assert_eq!(result.leading_ms, None);
+        assert_eq!(result.trailing_ms, None);
+        assert!(result.skippable_ms.is_empty());
     }
 }

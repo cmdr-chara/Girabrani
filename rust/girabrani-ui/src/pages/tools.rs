@@ -545,7 +545,8 @@ fn rate_picker(s: &State, l: Layout, t: &Strings) -> El {
 impl State {
     pub(crate) fn prepare_waveform(&mut self) {
         let i = self.selected;
-        let needs_file = self.settings.wave_seek && girabrani_library::local_track(i).is_some();
+        let needs_file = (self.settings.wave_seek || self.settings.skip_silence)
+            && girabrani_library::local_track(i).is_some();
         if (!needs_file && self.pages.current() != Some(Route::Visual))
             || !matches!(self.pages.envelopes.get(i), Some(None))
         {
@@ -726,6 +727,53 @@ fn analysis_graph(s: &State, l: Layout, t: &Strings, elapsed: u32) -> El {
     )
 }
 
+fn silence_target(pauses: &[(u32, u32)], elapsed: u32, limit: u32) -> Option<u32> {
+    let i = pauses.partition_point(|&(_, end)| end <= elapsed);
+    let &(start, end) = pauses.get(i)?;
+    (start <= elapsed && end < limit).then_some(end)
+}
+
+fn skippable_pauses(s: &State) -> Option<&[(u32, u32)]> {
+    match s.pages.envelopes.get(s.selected)? {
+        Some(Envelope::Ready(result)) => Some(result.skippable_ms.as_slice()),
+        _ => None,
+    }
+}
+
+pub(crate) fn silence_end(s: &State) -> Option<u32> {
+    let duration = girabrani_library::local_track(s.selected)?.duration_ms;
+    let limit = match s.player.segment {
+        Some((_, Some(b))) => b.min(duration),
+        _ => duration,
+    };
+    silence_target(skippable_pauses(s)?, s.player.elapsed(), limit)
+}
+
+fn skip_silence(s: &State, l: Layout, t: &Strings) -> Option<El> {
+    let index = s.selected;
+    let duration = girabrani_library::local_track(index)?.duration_ms;
+    // Keep the transport in place as playback moves in and out of silence.
+    if skippable_pauses(s)?.first()?.1 >= duration {
+        return None;
+    }
+    let target = move |s: &State| {
+        if s.selected != index || s.player.preview.is_some() {
+            return None;
+        }
+        silence_end(s)
+    };
+    let button = action("skip-silence", t.skip_silence, l).press_on_return();
+    let Some(end) = target(s) else {
+        return Some(button.disabled(true));
+    };
+    Some(button.on_press(move |s: &mut State| {
+        // A touch may be released after the pause or the track has ended.
+        if target(s) == Some(end) {
+            s.seek(end);
+        }
+    }))
+}
+
 fn waveform(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let i = s.selected;
     let elapsed = s
@@ -751,6 +799,7 @@ fn waveform(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 crate::controls::buttons(s, l, t, crate::controls::Transport::Expanded)
                     .self_center(),
             )
+            .children(skip_silence(s, l, t))
             .child(measurements(s, l, t, width))
     })
 }
@@ -1304,4 +1353,23 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
         Online(index) => covers::page(s, index, l, t),
         _ => unreachable!(),
     }
+}
+
+#[test]
+fn skips_only_the_silence_under_the_playhead() {
+    let pauses = [(0, 350), (1000, 1500)];
+    assert_eq!(silence_target(&pauses, 0, 2000), Some(350));
+    assert_eq!(silence_target(&pauses, 350, 2000), None);
+    assert_eq!(silence_target(&pauses, 999, 2000), None);
+    assert_eq!(silence_target(&pauses, 1000, 2000), Some(1500));
+    assert_eq!(silence_target(&pauses, 1499, 2000), Some(1500));
+    assert_eq!(silence_target(&pauses, 1500, 2000), None);
+}
+
+#[test]
+fn silence_skip_stays_short_of_the_track_or_loop_end() {
+    let pauses = [(1000, 1500)];
+    assert_eq!(silence_target(&pauses, 1200, 1300), None);
+    assert_eq!(silence_target(&pauses, 1200, 1500), None);
+    assert_eq!(silence_target(&pauses, 1200, 1501), Some(1500));
 }

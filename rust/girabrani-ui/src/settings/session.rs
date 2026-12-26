@@ -353,6 +353,7 @@ mod tests {
         let mut baseline_a = common_settings(&Save::new(&a).into_snapshot());
         let mut baseline_b = baseline_a.clone();
         a.settings.wave_seek = true;
+        a.settings.skip_silence = true;
         assert!(Save::new(&a).write(&mut first, "a", &mut baseline_a));
         b.queue = vec![0, 2];
         assert!(Save::new(&b).write(&mut second, "b", &mut baseline_b));
@@ -367,6 +368,7 @@ mod tests {
             restored.restore(&data);
             restored.restore_session(&data);
             assert!(restored.settings.wave_seek);
+            assert!(restored.settings.skip_silence);
             assert_eq!(restored.style, Style::Miuix);
             assert_eq!(restored.queue, queue);
         }

@@ -21,6 +21,8 @@
 - On desktop, drag files, folders and playlists into the window, or use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
 - Once a song is playing, click the **Mini player** icon in the desktop title bar to keep playback controls above other windows. Click the cover to return to Girabrani, or press Esc to close just the mini player.
 - Seek on the waveform. Tap the album name below the controls to open the queue.
+- In **Listening profile**, set a yearly play goal. The count restarts in January. Clear the goal in your profile to turn it off.
+- Turn on **Skip silence in local files** in sound settings, or skip the current pause from **Audio analysis**. Once the local analysis is ready, pauses of at least 250 ms followed by audio are eligible. Automatic skipping is off by default and leaves the end of the song and A–B loop boundaries intact.
 - Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing. Lyrics can also come from LRCLIB, if you turn the search on.
 - In **Search**, type a phrase and choose **Lyrics**. Girabrani searches imported lyrics, embedded tags, enabled desktop sidecar files and previously cached lyrics when allowed. It never sends the phrase online. Select a match to play from the results.
 - Combine rules in a smart playlist. Choose **Match all** for favorites rated at least four stars, for example, or **Match any** to combine two saved searches without duplicate songs.
