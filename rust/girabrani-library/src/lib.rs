@@ -415,6 +415,7 @@ pub enum Sort {
     Album,
     Folder,
     FileName,
+    Year,
 }
 
 impl Sort {
@@ -429,7 +430,7 @@ impl Sort {
     }
 
     // Positions are persisted in user preferences and backups.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Title,
         Self::Artist,
         Self::Duration,
@@ -437,11 +438,18 @@ impl Sort {
         Self::Album,
         Self::Folder,
         Self::FileName,
+        Self::Year,
     ];
 
     pub fn available() -> &'static [Self] {
         if local_count() == 0 {
-            &Self::ALL[..4]
+            &[
+                Self::Title,
+                Self::Artist,
+                Self::Duration,
+                Self::Rating,
+                Self::Year,
+            ]
         } else {
             &Self::ALL
         }
@@ -555,24 +563,79 @@ impl Catalog {
         } else {
             self.search_with_tags(query, composers, years).tracks
         };
-        match order {
-            Sort::Title => rows.sort_by_key(|&i| &self.tracks[i].title_key),
-            Sort::Artist => rows.sort_by_key(|&i| self.artist(i)),
-            Sort::Duration => rows.sort_by_key(|&i| duration_ms(i)),
-            Sort::Rating => {
-                rows.sort_by_key(|&i| std::cmp::Reverse(ratings.get(i).copied().unwrap_or(0)))
-            }
-            Sort::Album => rows.sort_by_key(|&i| (album_key(i), album_order(i))),
-            Sort::Folder => rows.sort_by_key(|&i| {
-                (
-                    self.local.get(i).map(|key| &key.folder),
-                    local_track(i).and_then(|track| track.path.parent()),
-                    self.local.get(i).map(|key| &key.file),
-                )
-            }),
-            Sort::FileName => rows.sort_by_key(|&i| self.local.get(i).map(|key| &key.file)),
-        }
+        self.sort_rows(&mut rows, order, None, ratings, years, false);
         rows
+    }
+
+    /// Sort visible song IDs without changing the catalog or the playback queue.
+    pub fn sort_rows(
+        &self,
+        rows: &mut [usize],
+        primary: Sort,
+        secondary: Option<Sort>,
+        ratings: &[u8],
+        years: &[String],
+        reverse: bool,
+    ) {
+        let secondary = secondary.filter(|&key| key != primary);
+        let legacy = secondary.is_none() && primary != Sort::Year;
+        let rating = |i: usize| ratings.get(i).copied().unwrap_or(0);
+        let file = |i: usize| self.local.get(i).map(|key| &key.file);
+        let folder = |i: usize| {
+            (
+                self.local.get(i).map(|key| &key.folder),
+                local_track(i).and_then(|track| track.path.parent()),
+            )
+        };
+        let year = |i: usize| {
+            years
+                .get(i)
+                .or_else(|| local_track(i)?.year.as_ref())
+                .and_then(|tag| tag.trim().parse::<u16>().ok())
+        };
+        let compare = |key, a: usize, b: usize| {
+            let ordering = match key {
+                Sort::Title => self.tracks[a].title_key.cmp(&self.tracks[b].title_key),
+                Sort::Artist => self.artist(a).cmp(self.artist(b)),
+                Sort::Duration => duration_ms(a).cmp(&duration_ms(b)),
+                Sort::Rating => rating(b).cmp(&rating(a)),
+                Sort::Album => album_key(a).cmp(&album_key(b)),
+                Sort::Folder => folder(a).cmp(&folder(b)),
+                Sort::FileName => file(a).cmp(&file(b)),
+                Sort::Year => match (year(a), year(b)) {
+                    (Some(left), Some(right)) => left.cmp(&right),
+                    // Missing years follow dated songs in either direction.
+                    (left, right) => return right.cmp(&left),
+                },
+            };
+            if reverse && !legacy {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        };
+        rows.sort_by(|&a, &b| {
+            let mut order = compare(primary, a, b);
+            if let Some(key) = secondary {
+                order = order.then_with(|| compare(key, a, b));
+            }
+            // Disc/track and file names are implicit ties, after explicit choices.
+            if primary == Sort::Album || secondary == Some(Sort::Album) {
+                order = order.then_with(|| album_order(a).cmp(&album_order(b)));
+            }
+            if primary == Sort::Folder || secondary == Some(Sort::Folder) {
+                order = order.then_with(|| compare(Sort::FileName, a, b));
+            }
+            if legacy {
+                return order;
+            }
+            order
+                .then_with(|| self.tracks[a].title_key.cmp(&self.tracks[b].title_key))
+                .then_with(|| a.cmp(&b))
+        });
+        if reverse && legacy {
+            primary.reverse_rows(rows);
+        }
     }
 
     pub fn artist(&self, row: usize) -> &'static str {
@@ -626,6 +689,54 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artist_then_year_keeps_undated_songs_last_within_each_artist() {
+        let catalog = Catalog::album();
+        let years = ["", "2024", "1995", "", "", "invalid", "2001", ""].map(String::from);
+        let mut rows = catalog.rows_with_tags("", Sort::Artist, &[], &[], &years);
+        assert_eq!(rows, [1, 6, 0, 2, 3, 5, 4, 7]);
+        catalog.sort_rows(
+            &mut rows,
+            Sort::Artist,
+            Some(Sort::Year),
+            &[],
+            &years,
+            false,
+        );
+        assert_eq!(rows, [6, 1, 2, 0, 3, 5, 4, 7]);
+        catalog.sort_rows(&mut rows, Sort::Artist, Some(Sort::Year), &[], &years, true);
+        assert_eq!(rows, [4, 7, 3, 5, 2, 0, 1, 6]);
+        let by_year = catalog.rows_with_tags("", Sort::Year, &[], &[], &years);
+        assert_eq!(by_year, [2, 6, 1, 0, 3, 4, 5, 7]);
+    }
+
+    #[test]
+    fn tied_keys_use_title_then_id_regardless_of_input_order() {
+        let mut catalog = Catalog::album();
+        catalog.rename(0, "Zulu".into());
+        let years = ["2000", "", "2000"].map(String::from);
+        let mut rows = [0, 2];
+        catalog.sort_rows(
+            &mut rows,
+            Sort::Year,
+            Some(Sort::Artist),
+            &[],
+            &years,
+            false,
+        );
+        assert_eq!(rows, [2, 0]);
+        catalog.rename(0, "CENERE".into());
+        catalog.sort_rows(
+            &mut rows,
+            Sort::Year,
+            Some(Sort::Artist),
+            &[],
+            &years,
+            false,
+        );
+        assert_eq!(rows, [0, 2]);
+    }
 
     #[test]
     fn lookup_preserves_title_order_and_field_boundaries() {

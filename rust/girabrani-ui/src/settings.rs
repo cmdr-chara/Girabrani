@@ -213,6 +213,7 @@ pub(super) struct Settings {
     pub display_remaining: bool,
     pub wave_seek: bool,
     pub reverse_sort: bool,
+    pub secondary_sort: Option<Sort>,
     pub hide_format: bool,
     size: usize,
     pub(super) failed: bool,
@@ -232,6 +233,11 @@ impl Settings {
 
     pub(super) fn choose_order(&mut self) {
         self.picker = Some(Picker::Order);
+    }
+
+    // Zero means no second key in both the picker and older snapshots.
+    fn secondary_index(&self) -> usize {
+        self.secondary_sort.map_or(0, |key| 1 + key as usize)
     }
 
     pub(super) fn previews_metal(&self) -> bool {
@@ -492,6 +498,13 @@ impl Loaded {
 }
 
 impl State {
+    fn set_secondary_sort(&mut self, index: usize) {
+        self.settings.secondary_sort = index
+            .checked_sub(1)
+            .and_then(|i| Sort::ALL.get(i).copied())
+            .filter(|&key| key != self.order);
+    }
+
     pub(super) fn snapshot(&self) -> Snapshot {
         let mut data = BTreeMap::<String, usize>::from([
             ("music_deferred".into(), self.music_deferred as usize),
@@ -597,6 +610,7 @@ impl State {
             ("wave_seek".into(), self.settings.wave_seek as usize),
             ("reverse_sort".into(), self.settings.reverse_sort as usize),
             ("sort".into(), self.order as usize),
+            ("secondary_sort".into(), self.settings.secondary_index()),
         ]);
         for i in 0..girabrani_library::track_count() {
             data.insert(format!("favorite-{i}"), self.favorites[i] as usize);
@@ -777,6 +791,7 @@ impl State {
         self.settings.reverse_sort = get("reverse_sort") == 1;
         self.settings.hide_format = get("hide_format") == 1;
         self.order = Sort::ALL.get(get("sort")).copied().unwrap_or_default();
+        self.set_secondary_sort(get("secondary_sort"));
         for i in 0..girabrani_library::track_count() {
             self.favorites[i] = get(&format!("favorite-{i}")) == 1;
             self.ratings[i] = get(&format!("rating-{i}")).min(5) as u8;
@@ -871,6 +886,7 @@ impl State {
                 }
                 Pane::Library => {
                     self.order = Sort::default();
+                    p.secondary_sort = None;
                     p.reverse_sort = false;
                     p.album_list = false;
                     p.filter = Default::default();
@@ -1083,6 +1099,7 @@ enum Picker {
     LyricStyle,
     LyricView,
     Order,
+    ThenBy,
     Language,
     Action,
     Start,
@@ -1118,6 +1135,7 @@ impl Picker {
         match self {
             Self::Style => t.ui_style,
             Self::Order => t.sort,
+            Self::ThenBy => t.then_by,
             Self::Language => t.language,
             Self::Action => t.track_action,
             Self::Start => t.queue_start,
@@ -1142,7 +1160,8 @@ impl Picker {
     fn key(self) -> &'static str {
         match self {
             Self::Style => "choose-style",
-            Self::Order => "sort",
+            Self::Order => "primary-sort",
+            Self::ThenBy => "then-by",
             Self::Language => "choose-language",
             Self::Action => "track-action",
             Self::Start => "queue-start",
@@ -1168,6 +1187,8 @@ impl Picker {
         match self {
             Self::Style => STYLES[index].tokens(false).name,
             Self::Order => t.order[index],
+            Self::ThenBy if index == 0 => t.no_secondary_sort,
+            Self::ThenBy => t.order[index - 1],
             Self::Language => [t.mode[0], "Italiano", "English"][index],
             Self::Action => t.actions_song[index],
             Self::Start => t.added_when[index],
@@ -1194,6 +1215,7 @@ impl Picker {
         match self {
             Self::Style => s.style as usize,
             Self::Order => s.order as usize,
+            Self::ThenBy => s.settings.secondary_index(),
             Self::Language => s.settings.language,
             Self::Action => s.settings.track_action,
             Self::Start => s.settings.queue_start,
@@ -1225,7 +1247,13 @@ impl Picker {
         }
         match self {
             Self::Style => s.style = STYLES[i],
-            Self::Order => s.order = Sort::ALL[i],
+            Self::Order => {
+                s.order = Sort::ALL[i];
+                if s.settings.secondary_sort == Some(s.order) {
+                    s.settings.secondary_sort = None;
+                }
+            }
+            Self::ThenBy => s.set_secondary_sort(i),
             Self::Language => s.settings.language = i,
             Self::Action => s.settings.track_action = i,
             Self::Start => s.settings.queue_start = i,
@@ -1310,7 +1338,7 @@ impl Picker {
         }
         let field = match self {
             Self::Style => Field::Style,
-            Self::Order => Field::Value,
+            Self::Order | Self::ThenBy => Field::Value,
             Self::Language => Field::Value,
             Self::Mode | Self::Finish | Self::Artwork | Self::Artist => Field::Value,
             Self::PlayerView | Self::LyricStyle | Self::LyricView => Field::Value,
@@ -1335,9 +1363,11 @@ impl Picker {
             })
     }
     fn options(self, s: &State, layout: Layout, t: &Strings) -> impl Iterator<Item = (String, El)> {
+        let sorts = Sort::available();
         let (prefix, count) = match self {
             Self::Style => ("theme", STYLES.len()),
-            Self::Order => ("order", Sort::available().len()),
+            Self::Order => ("order", sorts.len()),
+            Self::ThenBy => ("then-order", sorts.len() + 1),
             Self::Language => ("language", 3),
             Self::Action => ("track-action", t.actions_song.len()),
             Self::Start => ("queue-start", t.added_when.len()),
@@ -1365,11 +1395,18 @@ impl Picker {
             Self::Size => ("size", SIZES.len()),
         };
         let selected = self.current(s);
-        (0..count).map(move |position| {
-            let i = if matches!(self, Self::Size) {
-                SIZE_ORDER[position]
-            } else {
-                position
+        (0..count).filter_map(move |position| {
+            let i = match self {
+                Self::Size => SIZE_ORDER[position],
+                Self::Order => sorts[position] as usize,
+                Self::ThenBy if position > 0 => {
+                    let key = sorts[position - 1];
+                    if key == s.order {
+                        return None;
+                    }
+                    1 + key as usize
+                }
+                _ => position,
             };
             let value = self.value(i, t);
             let title = if s.settings.open
@@ -1410,7 +1447,7 @@ impl Picker {
                 _ => choice(&key, &title, checked, layout),
             };
             let button = option.on_press(move |s: &mut State, tx: &mut Tx| self.choose(s, i, tx));
-            (title, button)
+            Some((title, button))
         })
     }
 }
@@ -1526,8 +1563,16 @@ pub(super) fn with_picker(
         options.children(items)
     };
     if matches!(picker, Picker::Order) {
+        if !s.settings.open {
+            options = options.child(Picker::ThenBy.field(s, layout, t, width - 52.));
+        }
         options = options.child(reverse_sort(s, t, layout));
     }
+    let focus = if matches!(picker, Picker::Order | Picker::ThenBy) && !s.settings.open {
+        "sort"
+    } else {
+        picker.key()
+    };
     root.child(
         layout
             .choice_dialog(options, width, height, cx.is_reduced_motion())
@@ -1535,7 +1580,7 @@ pub(super) fn with_picker(
             .pb(bottom + 16.)
             .key("picker")
             .modal(false, close)
-            .focus_return(picker.key())
+            .focus_return(focus)
             .on_background_press(close)
             .on_back_gesture(move |s: &mut State, event, _| {
                 if event == rune::BackGestureEvent::Committed {
@@ -1749,9 +1794,10 @@ fn sections(
     let overview = pane.is_none() && query.is_empty();
     let mut found = false;
     let mut links = Vec::new();
+    let sort_label = s.sort_label(t);
     for (group, key, summary) in [
         (Pane::Appearance, "appearance", layout.tokens().name),
-        (Pane::Library, "library", t.order[s.order as usize]),
+        (Pane::Library, "library", sort_label.as_ref()),
         (
             Pane::Sound,
             "sound",
@@ -1995,12 +2041,16 @@ fn sections(
                         p.hide_recent ^= true
                     }),
                 );
-                if pane.is_some() {
-                    add(t.sort, Picker::Order.field(s, layout, t, width));
-                } else {
-                    for (title, item) in Picker::Order.options(s, layout, t) {
-                        add(&title, item);
+                for picker in [Picker::Order, Picker::ThenBy] {
+                    if pane.is_some() {
+                        add(picker.title(t), picker.field(s, layout, t, width));
+                    } else {
+                        for (title, item) in picker.options(s, layout, t) {
+                            add(&title, item);
+                        }
                     }
+                }
+                if pane.is_none() {
                     add(t.reverse_sort, reverse_sort(s, t, layout));
                 }
                 add(
@@ -3032,6 +3082,62 @@ mod tests {
     }
 
     #[test]
+    fn secondary_sort_updates_cached_results_and_resets_with_library_preferences() {
+        for style in STYLES {
+            let mut rt = album_runtime(430., 1240., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.pages.years[1] = "2024".into();
+                s.pages.years[6] = "2001".into();
+                s.queue = vec![1, 6, 2];
+                show_overview(s, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "pane-library");
+            tap(&mut rt, "primary-sort");
+            tap(&mut rt, "order-1");
+            assert_eq!(rt.state.matching_tracks("echo"), [1, 6]);
+            tap(&mut rt, "then-by");
+            assert!(rt.find("then-order-2").is_none());
+            tap(&mut rt, "then-order-8");
+            assert_eq!(rt.state.matching_tracks("echo"), [6, 1]);
+            assert_eq!(rt.state.queue, [1, 6, 2]);
+            rt.update(|s, tx| {
+                s.pages.years[6] = "2025".into();
+                tx.scroll_center_in("preferences-list", "reset");
+            });
+            rt.frame(0.016);
+            assert_eq!(rt.state.matching_tracks("echo"), [1, 6]);
+            tap(&mut rt, "reset");
+            tap(&mut rt, "confirm-reset");
+            assert_eq!(rt.state.order, Sort::Title);
+            assert_eq!(rt.state.settings.secondary_sort, None);
+        }
+    }
+
+    #[test]
+    fn quick_sort_can_remove_or_promote_the_secondary_key() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            s.order = Sort::Artist;
+            s.settings.secondary_sort = Some(Sort::Year);
+            s.settings.choose_order();
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "then-by");
+        tap(&mut rt, "then-order-0");
+        assert_eq!(rt.state.settings.secondary_sort, None);
+        rt.update(|s, _| {
+            s.settings.secondary_sort = Some(Sort::Year);
+            s.settings.choose_order();
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "order-7");
+        assert_eq!(rt.state.order, Sort::Year);
+        assert_eq!(rt.state.settings.secondary_sort, None);
+    }
+
+    #[test]
     fn library_limits_follow_sorted_search_and_keep_the_active_queue() {
         for style in STYLES {
             let mut rt = album_runtime(430., 1240., 1.);
@@ -3240,6 +3346,8 @@ mod tests {
             tap(&mut rt, "settings-back");
             tap(&mut rt, "pane-player");
             tap(&mut rt, "player-rating");
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "lyric-size-1"));
+            rt.frame(0.016);
             tap(&mut rt, "lyric-size-1");
             tap(&mut rt, "expand");
             assert!(rt.find("now-playing").is_some());
@@ -3276,6 +3384,7 @@ mod tests {
         s.settings.current_first = true;
         s.change_style(Style::Miuix);
         s.order = Sort::Rating;
+        s.settings.secondary_sort = Some(Sort::Year);
         s.ratings[2] = 4;
         s.toggle_favorite(1);
         Prefs::at(&path).set(STORE_KEY, &s.snapshot()).unwrap();
@@ -3283,6 +3392,7 @@ mod tests {
         restored.restore(&Prefs::at(&path).get(STORE_KEY).unwrap());
         assert_eq!(s.snapshot(), restored.snapshot());
         restored.reset_settings();
+        assert_eq!(restored.settings.secondary_sort, None);
         assert!(restored.favorites[1]);
         assert_eq!(restored.ratings[2], 4);
         assert!(!restored.settings.opaque);

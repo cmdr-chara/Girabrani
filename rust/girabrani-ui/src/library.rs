@@ -51,6 +51,14 @@ impl State {
         self.matching_rows(query).to_vec()
     }
 
+    pub(super) fn sort_label(&self, t: &Strings) -> std::borrow::Cow<'static, str> {
+        let primary = t.order[self.order as usize];
+        match self.settings.secondary_sort {
+            Some(key) => format!("{primary} · {}", t.order[key as usize]).into(),
+            None => primary.into(),
+        }
+    }
+
     pub(super) fn visible_in_library(&self, index: usize) -> bool {
         let filter = self.settings.filter;
         let duration = if filter.minimum_seconds == 0 {
@@ -751,7 +759,7 @@ pub(super) fn collection_actions(
 }
 
 fn sort_button(s: &State, layout: Layout, strings: &Strings, compact: bool) -> El {
-    let order = strings.order[s.order as usize];
+    let order = s.sort_label(strings);
     let sort = row()
         .key("sort")
         .center()
@@ -778,7 +786,7 @@ fn sort_button(s: &State, layout: Layout, strings: &Strings, compact: bool) -> E
     if compact {
         sort.min_w(48.).fill(layout.accent.alpha(0.12))
     } else {
-        sort.child(label(order, 14.0 * layout.scale, 600.0, layout.accent))
+        sort.child(label(&order, 14.0 * layout.scale, 600.0, layout.accent))
     }
 }
 
@@ -1533,7 +1541,9 @@ pub(super) fn content(
     let narrow = width < 248. * layout.scale;
     let play_results = searching && !matches.is_empty() && !query.trim().is_empty();
     let compact_sort = if play_results {
-        width < 144. + 280. * layout.scale || s.order == Sort::FileName
+        width < 144. + 280. * layout.scale
+            || s.order == Sort::FileName
+            || s.settings.secondary_sort.is_some()
     } else {
         narrow && !searching && matches!(s.collection, Page::Artist(_) | Page::Album)
     };

@@ -343,6 +343,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "display_remaining",
         "wave_seek",
         "reverse_sort",
+        "secondary_sort",
     ] {
         data.entry(key.into())
             .or_insert_with(|| defaults[key].clone());
@@ -396,6 +397,7 @@ mod tests {
             "solid_player_titlebar",
             "min_rating",
             "min_seconds",
+            "secondary_sort",
         ] {
             legacy.remove(key);
         }
@@ -411,9 +413,11 @@ mod tests {
     fn session_backup_checks_queue_and_imports_before_replacing_anything() {
         let mut s = State {
             catalog: girabrani_library::Catalog::album(),
+            order: Sort::Artist,
             queue: vec![2, 1],
             ..Default::default()
         };
+        s.settings.secondary_sort = Some(Sort::Year);
         s.sync_playback(2, girabrani_platform::Status::Paused, 1345);
         s.lyrics[2].replace(girabrani_lyrics::read_document(&b"[00:01]verse"[..]));
         let encode =
@@ -421,6 +425,8 @@ mod tests {
         let mut data = backup_data(session::Save::new(&s));
         let mut restored = State::default();
         restored.apply_backup(read_backup(&encode(data.clone())[..]).unwrap());
+        assert_eq!(restored.order, Sort::Artist);
+        assert_eq!(restored.settings.secondary_sort, Some(Sort::Year));
         assert_eq!(restored.queue, [2, 1]);
         assert_eq!(restored.player.elapsed(), 1345);
         assert_eq!(restored.lyrics[2].source.as_deref(), Some("[00:01]verse"));

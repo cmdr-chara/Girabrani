@@ -22,6 +22,7 @@ pub(super) struct RowStamp {
     text: TextStamp,
     ratings: u64,
     order: Sort,
+    secondary: Option<Sort>,
     reverse: bool,
     filter: LibraryFilter,
 }
@@ -197,6 +198,7 @@ impl State {
             text: self.text_stamp(),
             ratings: self.ratings.revision(),
             order: self.order,
+            secondary: self.settings.secondary_sort,
             reverse: self.settings.reverse_sort,
             filter: self.settings.filter,
         }
@@ -209,17 +211,15 @@ impl State {
         let all = match &parts.all {
             Some((held, rows)) if *held == stamp => rows.clone(),
             _ => {
-                let mut rows = self.catalog.rows_with_tags(
-                    "",
+                let mut rows: Vec<_> = self.library_ids().collect();
+                self.catalog.sort_rows(
+                    &mut rows,
                     self.order,
+                    self.settings.secondary_sort,
                     &self.ratings,
-                    &self.pages.composers,
                     &self.pages.years,
+                    self.settings.reverse_sort,
                 );
-                rows.retain(|&i| self.visible_in_library(i));
-                if self.settings.reverse_sort {
-                    self.order.reverse_rows(&mut rows);
-                }
                 let rows: Arc<[usize]> = rows.into();
                 parts.queries.clear();
                 parts.all = Some((stamp, rows.clone()));
