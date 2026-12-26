@@ -23,6 +23,7 @@ impl Tab {
     }
 
     pub(super) fn select(self, state: &mut State, tx: &mut Tx) {
+        state.pages.sources.close_picker();
         if state
             .pages
             .current()
@@ -99,7 +100,10 @@ fn collection_shortcuts(
                     .collect();
                 let tile = if layout.style == Style::Liquid {
                     let count = super::library::song_count(tracks.len(), strings);
-                    layout.tall_card(&list.name, &count, covers.first().copied(), width)
+                    let cover = covers
+                        .first()
+                        .map(|&id| (super::art::tile(id), super::art::hero_palette(id)));
+                    layout.tall_card(&list.name, &count, cover, width, &super::player::LIST)
                 } else {
                     layout.shortcut(&list.name, &covers)
                 };

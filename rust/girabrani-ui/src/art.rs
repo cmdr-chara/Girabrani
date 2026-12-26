@@ -748,6 +748,31 @@ pub fn portrait(credit: usize) -> &'static Pixels {
     vinyl()
 }
 
+#[derive(Clone)]
+pub(crate) struct Sleeve {
+    pub pixels: Pixels,
+    pub palette: Artwork,
+}
+
+impl Sleeve {
+    pub fn new(pixels: Pixels) -> Self {
+        Self {
+            palette: extract(&pixels),
+            pixels,
+        }
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Pixels> {
+        let limits = rune::image::ImageLimits::new()
+            .with_max_encoded_bytes(512 * 1024)
+            .with_max_source_side(2048)
+            .with_max_source_pixels(2_100_000)
+            .with_max_source_alloc(16 * 1024 * 1024);
+        let (w, h, rgba) = rune::image::raster_rgba_contain(bytes, 480, 360, limits).ok()?;
+        Some(Pixels::from_rgba(w, h, rgba))
+    }
+}
+
 fn extract(pixels: &Pixels) -> Artwork {
     pixels
         .with_rgba(|_, _, bytes| Artwork::from_rgba(bytes))

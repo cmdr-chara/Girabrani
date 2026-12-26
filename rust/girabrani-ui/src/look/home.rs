@@ -223,7 +223,14 @@ impl Layout {
     }
 
     /// Artwork that melts into the same tint as the page it opens.
-    pub fn tall_card(self, name: &str, detail: &str, cover: Option<usize>, width: f32) -> El {
+    pub fn tall_card(
+        self,
+        name: &str,
+        detail: &str,
+        cover: Option<(&rune::Pixels, girabrani_themes::Artwork)>,
+        width: f32,
+        symbol: &'static Icon,
+    ) -> El {
         let side = ((width - 32.) * 0.54).clamp(132., 220.);
         let height = side * 1.34;
         let card = col()
@@ -234,8 +241,8 @@ impl Layout {
             .focusable(true)
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true);
-        let (card, primary, secondary) = if let Some(id) = cover {
-            let colors = art::hero_palette(id).collection_colors(self.dark);
+        let (card, primary, secondary) = if let Some((pixels, palette)) = cover {
+            let colors = palette.collection_colors(self.dark);
             let base = Color::srgb(colors.base);
             let melt = el()
                 .absolute(0., 0.)
@@ -256,7 +263,7 @@ impl Layout {
             let image = el()
                 .absolute(0., 0.)
                 .size(side, height * 0.8)
-                .pixels_fit(art::tile(id), rune::SurfaceFit::Fill)
+                .pixels_fit(pixels, rune::SurfaceFit::Fill)
                 .inert();
             (
                 card.fill(base).child(image).child(melt),
@@ -264,7 +271,7 @@ impl Layout {
                 Color::srgb(colors.secondary),
             )
         } else {
-            let glyph = icon(&crate::player::LIST, 44.).color(self.accent);
+            let glyph = icon(symbol, 44.).color(self.accent);
             let glyph = el()
                 .absolute(0., 0.)
                 .size(side, height * 0.72)
@@ -802,12 +809,25 @@ impl Layout {
     }
 
     pub fn shortcut(self, name: &str, covers: &[usize]) -> El {
+        self.image_shortcut(
+            name,
+            covers.first().map(|&id| art::palette(id)),
+            |side, radius| self.playlist_art(covers, side, radius),
+        )
+    }
+
+    pub fn image_shortcut(
+        self,
+        name: &str,
+        palette: Option<girabrani_themes::Artwork>,
+        image: impl FnOnce(f32, f32) -> El,
+    ) -> El {
         let (corner, art_radius, side, inset, weight) = match self.style {
             Style::Liquid => (14., 10., 52., 4., 530.),
             Style::Material => (20., 12., 48., 8., 510.),
             Style::Miuix => (20., 10., 44., 10., 400.),
         };
-        let image = self.playlist_art(covers, side, art_radius);
+        let image = image(side, art_radius);
         let tile = row()
             .center_y()
             .gap(10.)
@@ -825,9 +845,9 @@ impl Layout {
                     .grow(1.)
                     .min_w(0.),
             );
-        match self.style {
-            Style::Material if !covers.is_empty() => {
-                let tone = self.style.player_colors(art::palette(covers[0]), self.dark);
+        match (self.style, palette) {
+            (Style::Material, Some(palette)) => {
+                let tone = self.style.player_colors(palette, self.dark);
                 tile.fill(Color::srgb(tone.top).mix(self.surface(), 0.32))
             }
             _ => tile.fill(self.home_surface()),

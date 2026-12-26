@@ -80,7 +80,7 @@ impl CatalogPlaylist {
                 apple_track,
             ),
         };
-        service.collect(&url, fetch, |item| {
+        service.collect(&url, fetch, |item, _| {
             let pair = track(item).unwrap_or_default();
             (pair.0.len() + pair.1.len() <= 4096).then_some(pair)
         })

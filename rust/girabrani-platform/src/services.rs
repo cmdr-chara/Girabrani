@@ -7,7 +7,7 @@ mod account;
 mod apple;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod google;
-pub use account::{Account, AccountError, Service, Video, VideoFeed, VideoPage};
+pub use account::{Account, AccountError, CatalogHit, Service, Video, VideoFeed, VideoPage};
 
 mod thumbnails;
 

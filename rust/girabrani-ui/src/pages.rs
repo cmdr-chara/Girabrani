@@ -31,6 +31,7 @@ pub(crate) mod imports;
 pub(super) mod music;
 mod playlists;
 mod services;
+pub(crate) use services::sources;
 #[cfg(feature = "capture")]
 pub(super) use services::videos::preview as preview_videos;
 pub(super) mod tools;
@@ -121,6 +122,7 @@ pub(super) struct Pages {
     music: music::Picker,
     playlist_transfer: playlists::Transfer,
     services: services::Panel,
+    pub(crate) sources: sources::Sources,
     accounts: services::accounts::Sessions,
     videos: services::videos::Browser,
     track_playlists: std::cell::RefCell<Option<tools::TrackPlaylists>>,

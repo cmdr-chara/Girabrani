@@ -213,26 +213,27 @@ impl Layout {
         play: El,
         name: &str,
         description: &str,
-        image: CollectionArt,
+        image: CollectionArt<'_>,
         width: f32,
     ) -> El {
         let compact = width < 300. * self.scale;
         let miuix = self.style == Style::Miuix;
         let liquid = self.style == Style::Liquid;
-        let palette = match image {
-            CollectionArt::Artist(i) => art::portrait_palette(i),
-            CollectionArt::Cover(i, _) => art::palette(i),
+        let (palette, symbol) = match image {
+            CollectionArt::Artist(i) => (Some(art::portrait_palette(i)), &crate::controls::PLAY),
+            CollectionArt::Cover(i, _) => (Some(art::palette(i)), &crate::controls::PLAY),
+            CollectionArt::Catalog(cover, symbol) => (cover.map(|c| c.palette), symbol),
         };
-        let colors = self.style.player_colors(palette, self.dark);
-        let (bg, primary, secondary, accent) = if miuix {
-            (self.surface(), self.primary, self.secondary, self.accent)
-        } else {
+        let (bg, primary, secondary, accent) = if let Some(palette) = palette.filter(|_| !miuix) {
+            let colors = self.style.player_colors(palette, self.dark);
             (
                 Color::srgb(colors.top),
                 Color::srgb(colors.primary),
                 Color::srgb(colors.secondary),
                 Color::srgb(colors.accent),
             )
+        } else {
+            (self.surface(), self.primary, self.secondary, self.accent)
         };
         let side = match self.style {
             _ if compact => 48.,
@@ -262,6 +263,14 @@ impl Layout {
                 photo.pixels(art::portrait(i))
             }
             CollectionArt::Cover(i, source) => self.release_image(photo.radius(12.), i, source),
+            CollectionArt::Catalog(cover, _) => match cover {
+                Some(cover) => photo.radius(12.).pixels_fit(&cover.pixels, SurfaceFit::Fit),
+                None => photo
+                    .radius(12.)
+                    .fill(accent.alpha(0.12))
+                    .center()
+                    .child(icon(&library::NOTE, 24.).color(accent)),
+            },
         };
         let title_size = if compact {
             16.
@@ -306,7 +315,13 @@ impl Layout {
             })
             .pressed(self, 0.94)
             .press_scale_snap_reduced_motion(true)
-            .child(icon(&crate::controls::PLAY, 24.).color(if miuix { accent } else { bg }));
+            .child(icon(symbol, 24.).color(if miuix {
+                accent
+            } else if liquid && palette.is_none() {
+                Color::BLACK
+            } else {
+                bg
+            }));
         let inset = if compact { 8. } else { 12. };
         row()
             .w_full()

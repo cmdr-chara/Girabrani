@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use url::Url;
 use zeroize::Zeroizing;
 
+mod apple_search;
+mod tidal_search;
 mod youtube;
 pub use youtube::{Video, VideoFeed, VideoPage};
 
@@ -25,6 +27,15 @@ pub enum AccountError {
 
 use AccountError::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogHit {
+    pub title: String,
+    pub artist: String,
+    pub link: String,
+    pub duration: Option<u64>,
+    pub artwork: Option<String>,
+}
+
 pub struct Account {
     service: Service,
     bearer: Zeroizing<String>,
@@ -34,6 +45,7 @@ pub struct Account {
 
 struct Playlist {
     name: String,
+    artwork: Option<String>,
     link: String,
     source: Option<CatalogPlaylist>,
 }
@@ -47,6 +59,10 @@ fn secret(value: String) -> Result<Zeroizing<String>, AccountError> {
 }
 
 impl Account {
+    pub fn playlist_artwork(&self, i: usize) -> Option<Vec<u8>> {
+        super::thumbnails::artwork(self.service, self.playlists.get(i)?.artwork.as_deref()?)
+    }
+
     pub fn service(&self) -> Service {
         self.service
     }
@@ -79,6 +95,10 @@ impl Account {
 }
 
 impl Service {
+    pub fn artwork(self, url: &str) -> Option<Vec<u8>> {
+        super::thumbnails::artwork(self, url)
+    }
+
     pub fn native_available(self) -> bool {
         match self {
             Self::Apple => super::apple::available(),
@@ -136,7 +156,9 @@ impl Service {
                 "https://youtube.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50"
             }
             Self::Apple => "https://api.music.apple.com/v1/me/library/playlists",
-            Self::Tidal => "https://openapi.tidal.com/v2/playlists?filter%5Bowners.id%5D=me",
+            Self::Tidal => {
+                "https://openapi.tidal.com/v2/playlists?filter%5Bowners.id%5D=me&include=coverArt"
+            }
         }
     }
 
@@ -155,12 +177,23 @@ impl Service {
             music_user,
             playlists: Vec::new(),
         };
-        let playlists = self.collect(self.endpoint(), account.fetch(), |v| self.playlist(v))?;
+        let playlists = self.collect(self.endpoint(), account.fetch(), |v, included| {
+            let mut playlist = self.playlist(v)?;
+            if self == Service::Tidal
+                && let Some(id) = tidal_search::cover_id(v)
+            {
+                playlist.artwork = included
+                    .as_array()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .find(|item| item["type"] == "artworks" && item["id"] == id)
+                    })
+                    .and_then(tidal_search::artwork);
+            }
+            Some(playlist)
+        })?;
         account.playlists = playlists;
-        if self == Self::Tidal {
-            // The isolated TIDAL view only opens provider links; no further API access.
-            account.bearer = Zeroizing::default();
-        }
         Ok(account)
     }
 
@@ -195,6 +228,12 @@ impl Service {
         }
         Some(Playlist {
             name: name.replace(['\r', '\n'], " "),
+            artwork: match self {
+                Self::Apple => attrs["artwork"]["url"].as_str(),
+                Self::YouTube => item["snippet"]["thumbnails"]["medium"]["url"].as_str(),
+                Self::Tidal => None,
+            }
+            .map(str::to_owned),
             link,
             source,
         })
@@ -204,7 +243,7 @@ impl Service {
         self,
         url: &str,
         mut fetch: impl FnMut(&Url) -> Result<Value, AccountError>,
-        parse: impl Fn(&Value) -> Option<T>,
+        parse: impl Fn(&Value, &Value) -> Option<T>,
     ) -> Result<Vec<T>, AccountError> {
         let base = Url::parse(url).map_err(|_| Unavailable)?;
         let mut page = base.clone();
@@ -225,7 +264,7 @@ impl Service {
                 return Err(Limit);
             }
             for item in items {
-                rows.push(parse(item).ok_or(Unavailable)?);
+                rows.push(parse(item, &response["included"]).ok_or(Unavailable)?);
             }
             if next.is_null() {
                 return Ok(rows);
@@ -432,7 +471,7 @@ mod tests {
                 Ok(json!({"data":[{"type":"playlists","id":"a-b","attributes":{"name":"Night"}}],
                     "links":{"next":"/playlists?page[cursor]=abc%26x&filter[owners.id]=other"}}))
             }
-        }, |v| service.playlist(v)).unwrap();
+        }, |v, _| service.playlist(v)).unwrap();
         assert_eq!(lists[0].link, "https://tidal.com/browse/playlist/a-b");
         assert!(lists[0].source.is_none());
     }

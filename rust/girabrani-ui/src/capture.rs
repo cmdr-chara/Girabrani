@@ -652,6 +652,10 @@ pub(super) fn preview(state: &mut State, route: &str) {
             });
             return;
         }
+        "sources" | "mixed" | "videos" | "apple" | "tidal" | "online-home" => {
+            super::pages::sources::preview(state, route);
+            return;
+        }
         "lists" => Route::Lists,
         "services" => Route::Services,
         "youtube" => {

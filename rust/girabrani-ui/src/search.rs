@@ -42,9 +42,10 @@ impl State {
     }
 }
 
-pub(super) enum CollectionArt {
+pub(super) enum CollectionArt<'a> {
     Artist(usize),
     Cover(usize, Option<usize>),
+    Catalog(Option<&'a crate::art::Sleeve>, &'static rune::Icon),
 }
 
 pub(super) enum Image {

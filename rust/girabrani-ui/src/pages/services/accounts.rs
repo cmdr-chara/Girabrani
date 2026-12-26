@@ -7,7 +7,13 @@ const PAGE: usize = 10;
 #[derive(Default)]
 pub(in crate::pages) struct Sessions {
     connected: Vec<Arc<Account>>,
+    pub(super) shelves: Vec<Shelf>,
     form: Form,
+}
+
+pub(super) struct Shelf {
+    pub service: Service,
+    pub items: Vec<(String, Option<art::Sleeve>)>,
 }
 
 #[derive(Default)]
@@ -35,6 +41,7 @@ impl Sessions {
 
     fn disconnect(&mut self, service: Service) {
         self.connected.retain(|it| it.service() != service);
+        self.shelves.retain(|it| it.service != service);
         self.reset_form();
     }
 }
@@ -120,14 +127,49 @@ fn connect(s: &mut State, tx: &mut Tx, service: Service, native: bool) {
                     .then(|| developer.expose_secret(|v| v.trim().to_owned())),
             )
         };
-        handle.update(move |s, _| {
+        handle.clone().update(move |s, _| {
             let Some(job) = job.upgrade() else { return };
             if !active(s, service, &job) {
                 return;
             }
             s.pages.playlist_transfer = Transfer::Idle;
             match result {
-                Ok(account) => s.pages.accounts.connected.push(Arc::new(account)),
+                Ok(account) => {
+                    let account = Arc::new(account);
+                    let items: Vec<_> = account
+                        .playlists()
+                        .take(6)
+                        .map(|name| (name.to_owned(), None))
+                        .collect();
+                    let count = items.len();
+                    s.pages.accounts.shelves.push(Shelf { service, items });
+                    let weak = Arc::downgrade(&account);
+                    s.pages.accounts.connected.push(account);
+                    std::thread::spawn(move || {
+                        for i in 0..count {
+                            let Some(bytes) = weak.upgrade().and_then(|a| a.playlist_artwork(i))
+                            else {
+                                continue;
+                            };
+                            let Some(image) = art::Sleeve::decode(&bytes).map(art::Sleeve::new)
+                            else {
+                                continue;
+                            };
+                            let source = weak.clone();
+                            handle.update(move |s, _| {
+                                let accounts = &mut s.pages.accounts;
+                                if accounts
+                                    .get(service)
+                                    .is_some_and(|a| source.ptr_eq(&Arc::downgrade(a)))
+                                    && let Some(shelf) =
+                                        accounts.shelves.iter_mut().find(|p| p.service == service)
+                                {
+                                    shelf.items[i].1 = Some(image);
+                                }
+                            });
+                        }
+                    });
+                }
                 Err(error) => s.pages.accounts.form.error = Some(error),
             }
         });
@@ -226,7 +268,7 @@ fn sign_in(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
     body
 }
 
-fn select(s: &mut State, tx: &mut Tx, selected: Option<usize>, start: usize) {
+pub(super) fn select(s: &mut State, tx: &mut Tx, selected: Option<usize>, start: usize) {
     s.pages.accounts.form = Form {
         selected,
         start,
@@ -355,6 +397,7 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
         let disconnect = action("account-disconnect", t.disconnect, l).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.pages.accounts.disconnect(service);
+                s.pages.sources.reset_results();
                 select(s, tx, None, 0);
             },
         );

@@ -3,6 +3,7 @@ use girabrani_platform::services::Stream;
 use playlists::Transfer;
 
 pub(super) mod accounts;
+pub(crate) mod sources;
 pub(super) mod videos;
 
 #[derive(Default)]
@@ -80,6 +81,7 @@ fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>)
                 Some(Route::Services) => {
                     Stream::parse(&s.pages.services.link.text).is_some_and(|it| it.link() == url)
                 }
+                None => s.pages.sources.current_link() == Some(url.as_str()),
                 _ => false,
             };
             if result.is_err() && current {

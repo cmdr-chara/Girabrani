@@ -1,0 +1,957 @@
+//! Home and Search share a source, not the player's queue.
+use super::*;
+use crate::{Style, Tab, navigation::SEARCH, search::Filter};
+use girabrani_platform::services::{AccountError, CatalogHit, VideoFeed, VideoPage};
+use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Source {
+    #[default]
+    Local,
+    Online(Service),
+    Mixed,
+}
+
+impl Source {
+    fn services(self) -> &'static [Service] {
+        match self {
+            Self::Local => &[],
+            Self::Mixed => &[Service::YouTube, Service::Apple],
+            Self::Online(Service::YouTube) => &[Service::YouTube],
+            Self::Online(Service::Apple) => &[Service::Apple],
+            Self::Online(Service::Tidal) => &[Service::Tidal],
+        }
+    }
+
+    fn name(self, t: &Strings) -> &'static str {
+        match self {
+            Self::Local => t.local_source,
+            Self::Mixed => t.mixed_source,
+            Self::Online(service) => service.name(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Sources {
+    selected: Source,
+    picker: bool,
+    request: Option<Arc<()>>,
+    term: String,
+    groups: Vec<Group>,
+    pub(super) youtube: videos::Browser,
+    link: Option<String>,
+}
+
+struct Group {
+    service: Service,
+    images: Vec<Option<art::Sleeve>>,
+    results: Option<Result<Vec<CatalogHit>, AccountError>>,
+    preferred: Vec<usize>,
+    expanded: bool,
+}
+
+impl Sources {
+    pub(crate) fn includes_local(&self) -> bool {
+        !matches!(self.selected, Source::Online(_))
+    }
+
+    pub(crate) fn close_picker(&mut self) {
+        self.picker = false;
+    }
+
+    pub(crate) fn reset_results(&mut self) {
+        *self = Self {
+            selected: self.selected,
+            ..Default::default()
+        };
+    }
+
+    pub(super) fn current_link(&self) -> Option<&str> {
+        self.link.as_deref()
+    }
+
+    fn busy(&self) -> bool {
+        self.groups.iter().any(|g| g.results.is_none())
+    }
+}
+
+fn choose(s: &mut State, tx: &mut Tx, source: Source) {
+    let sources = &mut s.pages.sources;
+    sources.close_picker();
+    if sources.selected != source {
+        sources.selected = source;
+        sources.reset_results();
+        s.search_filter = Filter::All;
+        s.scroll_positions[Tab::Home as usize] = 0.;
+        s.scroll_positions[Tab::Search as usize] = 0.;
+    }
+    tx.blur();
+    tx.scroll_to_instant("viewport", 0., 0.);
+}
+
+fn picker(s: &State, l: Layout, t: &Strings) -> El {
+    let selected = s.pages.sources.selected;
+    let mut options = vec![];
+    for source in [
+        Source::Local,
+        Source::Mixed,
+        Source::Online(Service::YouTube),
+        Source::Online(Service::Apple),
+        Source::Online(Service::Tidal),
+    ] {
+        let active = source == selected;
+        let title = source.name(t);
+        let item = row()
+            .key(format!("source-{source:?}"))
+            .w_full()
+            .min_h(48.)
+            .role("radio")
+            .checked(active)
+            .label(title)
+            .focusable(true)
+            .press_on_return()
+            .center_y()
+            .px(14.)
+            .gap(8.)
+            .radius(16.)
+            .press_fill(l.accent.alpha(0.12))
+            .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, source))
+            .child(l.home_label(title, 16., 540., l.primary).min_w(0.).grow(1.))
+            .children(active.then(|| rune::icon(&crate::look::CHECK, 18.).color(l.accent)));
+        options.push(item);
+    }
+    commands(options, l)
+}
+
+pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let src = &s.pages.sources;
+    let selected = src.selected;
+    let search = s.tab == Tab::Search;
+    let online = selected != Source::Local && (!search || s.search_filter != Filter::Lyrics);
+    let name = selected.name(t);
+    let radius = match l.style {
+        Style::Liquid => 24.,
+        Style::Material => 16.,
+        Style::Miuix => 12.,
+    };
+    let toggle = row()
+        .key("source-picker")
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(format!("{}: {name}", t.source))
+        .min_h(44.)
+        .min_w(0.)
+        .center_y()
+        .gap(8.)
+        .px(14.)
+        .radius(radius)
+        .fill(if l.style == Style::Miuix {
+            l.surface()
+        } else {
+            l.accent.alpha(0.13)
+        })
+        .press_fill(l.accent.alpha(0.22))
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.pages.sources.picker ^= true;
+            tx.blur();
+        })
+        .child(rune::icon(&library::NOTE, 16.).color(l.accent))
+        .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
+        .child(
+            rune::icon(&library::CHEVRON, 12.)
+                .color(l.secondary)
+                .rotate(if src.picker { -FRAC_PI_2 } else { FRAC_PI_2 }),
+        );
+    let mut bar = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(toggle)
+        .child(el().grow(1.));
+    let term = s.search_query.text.trim();
+    if online
+        && !src.picker
+        && (!search
+            || (!term.is_empty()
+                && selected.services().iter().any(|service| {
+                    s.pages
+                        .accounts
+                        .shelves
+                        .iter()
+                        .any(|p| p.service == *service)
+                })))
+    {
+        let title = if search {
+            t.search_online
+        } else {
+            t.search_short
+        };
+        let mut go = row()
+            .key("source-search")
+            .role("button")
+            .label(title)
+            .focusable(true)
+            .press_on_return()
+            .min_h(44.)
+            .min_w(44.)
+            .center()
+            .disabled(search && src.busy())
+            .radius(radius)
+            .gap(6.)
+            .press_fill(l.accent.alpha(0.14))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if search {
+                    submit(s, tx);
+                } else {
+                    Tab::Search.select(s, tx);
+                }
+            })
+            .child(rune::icon(&SEARCH, 19.).color(l.accent));
+        if width > 350. * l.scale || selected == Source::Mixed {
+            go = go.child(l.home_label(title, 15., 560., l.accent));
+        }
+        bar = bar.child(go);
+    }
+    let mut body = col().w_full().gap(8.).px(6.).pb(12.).child(bar);
+    if src.picker {
+        return body.child(picker(s, l, t)).child(note(t.mixed_hint, l));
+    }
+    if !online {
+        return body;
+    }
+    if s.pages.services.failed && src.link.is_some() {
+        body = body.child(note(t.service_failed, l));
+    }
+    let submitted = search && !term.is_empty() && src.term == term;
+    if submitted && selected == Source::Mixed {
+        body = body.children(preferred(s, l, t));
+    }
+    for &service in selected.services() {
+        let group = src
+            .groups
+            .iter()
+            .find(|g| submitted && g.service == service);
+        let shelf = s
+            .pages
+            .accounts
+            .shelves
+            .iter()
+            .find(|shelf| shelf.service == service);
+        let action = if group.is_some() {
+            t.playlists
+        } else if shelf.is_some() {
+            t.show_all
+        } else {
+            t.connect
+        };
+        let title = if selected == Source::Mixed || shelf.is_none() && group.is_none() {
+            service.name()
+        } else if group.is_some() {
+            t.tracks
+        } else {
+            t.playlists
+        };
+        let heading = row()
+            .key(format!("source-account-{service:?}"))
+            .w_full()
+            .min_h(44.)
+            .focusable(true)
+            .press_on_return()
+            .role("button")
+            .center_y()
+            .gap(6.)
+            .label(format!("{} · {action}", service.name()))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Account(service), tx))
+            .child(l.home_title(title).min_w(0.).grow(1.))
+            .child(l.home_label(action, 14., 510., l.accent).min_w(0.))
+            .child(rune::icon(&library::CHEVRON, 12.).color(l.accent));
+        body = body.child(heading);
+        if let Some(group) = group {
+            body = body.child(results(s, group, l, t, width));
+        } else if let Some(shelf) = shelf
+            && (!search || term.is_empty())
+        {
+            let mut links = Vec::new();
+            let tile = |name: &str, cover: Option<&art::Sleeve>, icon: &'static rune::Icon| {
+                if l.style == Style::Liquid {
+                    l.tall_card(
+                        name,
+                        service.name(),
+                        cover.map(|c| (&c.pixels, c.palette)),
+                        width + 32.,
+                        icon,
+                    )
+                } else {
+                    l.image_shortcut(name, cover.map(|c| c.palette), |side, radius| {
+                        cover_image(l, cover, side, radius, icon)
+                    })
+                }
+                .press_on_return()
+            };
+            if service == Service::YouTube {
+                links.push(
+                    tile(t.youtube_likes, None, &player::HEART_FILLED)
+                        .key("source-liked")
+                        .role("button")
+                        .focusable(true)
+                        .label(t.youtube_likes)
+                        .on_press(videos::liked),
+                );
+            }
+            for (i, (name, image)) in shelf
+                .items
+                .iter()
+                .take(if selected == Source::Mixed { 2 } else { 6 })
+                .enumerate()
+            {
+                links.push(
+                    tile(name, image.as_ref(), &player::LIST)
+                        .key(format!("source-list-{service:?}-{i}"))
+                        .role("button")
+                        .focusable(true)
+                        .label(name.as_str())
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            if service == Service::YouTube {
+                                videos::playlist(s, tx, i);
+                            } else {
+                                s.show(Route::Account(service), tx);
+                                accounts::select(s, tx, Some(i), 0);
+                            }
+                        }),
+                );
+            }
+            body = body.child(if links.is_empty() {
+                note(t.account_empty, l)
+            } else if l.style == Style::Liquid {
+                l.shelf(
+                    row()
+                        .key(format!("source-lists-{service:?}"))
+                        .children(links),
+                )
+            } else {
+                l.shortcuts(links, width)
+            });
+        }
+    }
+    if selected == Source::Mixed {
+        body = body.child(l.home_title(t.local_source).pt(8.));
+    }
+    body
+}
+
+fn youtube_hits(page: &VideoPage) -> Vec<CatalogHit> {
+    page.videos
+        .iter()
+        .map(|v| CatalogHit {
+            artwork: None,
+            title: v.title.clone(),
+            artist: v
+                .channel
+                .strip_suffix(" - Topic")
+                .unwrap_or(&v.channel)
+                .to_owned(),
+            duration: v.duration,
+            link: v
+                .id
+                .as_deref()
+                .and_then(Stream::youtube_video)
+                .map(|stream| stream.link().to_owned())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
+    tx.blur();
+    tx.scroll_to_instant("viewport", 0., 0.);
+    if s.pages.sources.includes_local() {
+        s.remember_search();
+    }
+    let selected = s.pages.sources.selected;
+    let term = s.search_query.text.trim();
+    if term.is_empty()
+        || selected == Source::Local
+        || s.search_filter == Filter::Lyrics
+        || s.pages.sources.busy()
+    {
+        return;
+    }
+    let Some(handle) = &s.handle else {
+        return;
+    };
+    let src = &mut s.pages.sources;
+    src.reset_results();
+    let request = Arc::new(());
+    src.request = Some(request.clone());
+    src.term = term.to_owned();
+    for &service in selected.services() {
+        let Some(account) = s.pages.accounts.get(service).cloned() else {
+            continue;
+        };
+        src.groups.push(Group {
+            service,
+            images: vec![],
+            results: None,
+            preferred: vec![],
+            expanded: false,
+        });
+        let handle = handle.clone();
+        let request = request.clone();
+        let term = term.to_owned();
+        std::thread::spawn(move || {
+            let mut youtube = None;
+            let result = match service {
+                Service::YouTube => account.videos(&VideoFeed::Search(term), None).map(|page| {
+                    let hits = youtube_hits(&page);
+                    youtube = Some(Arc::new(page));
+                    hits
+                }),
+                Service::Apple => account.apple_search(&term),
+                Service::Tidal => account.tidal_search(&term),
+            };
+            let preferred = if selected == Source::Mixed
+                && let Ok(hits) = &result
+            {
+                local_matches(hits)
+            } else {
+                vec![]
+            };
+            let covers: Vec<_> = result
+                .iter()
+                .flatten()
+                .map(|hit| hit.artwork.clone())
+                .collect();
+            drop(account);
+            let active = Arc::downgrade(&request);
+            let count = covers.len();
+            let thumbnails = handle.clone();
+            handle.update(move |s, _| {
+                let src = &mut s.pages.sources;
+                if !src
+                    .request
+                    .as_ref()
+                    .is_some_and(|id| Arc::ptr_eq(id, &request))
+                {
+                    return;
+                }
+                let Some(group) = src.groups.iter_mut().find(|g| g.service == service) else {
+                    return;
+                };
+                group.results = Some(result);
+                group.images = vec![None; count];
+                group.preferred = preferred;
+                if let Some(page) = youtube {
+                    src.youtube.images = vec![None; page.videos.len()];
+                    src.youtube.page = Some(page.clone());
+                    videos::thumbnails(thumbnails, page, true);
+                }
+            });
+            for (i, url) in covers.iter().enumerate() {
+                if active.strong_count() == 0 {
+                    break;
+                }
+                let Some(bytes) = url.as_deref().and_then(|url| service.artwork(url)) else {
+                    continue;
+                };
+                let Some(image) = art::Sleeve::decode(&bytes).map(art::Sleeve::new) else {
+                    continue;
+                };
+                let source = active.clone();
+                handle.update(move |s, _| {
+                    let src = &mut s.pages.sources;
+                    if src
+                        .request
+                        .as_ref()
+                        .is_some_and(|r| source.ptr_eq(&Arc::downgrade(r)))
+                        && let Some(group) = src.groups.iter_mut().find(|g| g.service == service)
+                    {
+                        group.images[i] = Some(image);
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn local_matches(hits: &[CatalogHit]) -> Vec<usize> {
+    let rows: Vec<_> = hits
+        .iter()
+        .filter(|h| !h.link.is_empty())
+        .map(|h| (h.title.clone(), h.artist.clone()))
+        .collect();
+    let (ids, _) = girabrani_library::playlist::match_tracks(&rows);
+    ids.into_iter()
+        .filter(|&id| {
+            let Some(track) = girabrani_library::local_track(id) else {
+                return false;
+            };
+            hits.iter().any(|h| {
+                !h.link.is_empty()
+                    && same_recording(h, &track.title, &track.artist, track.duration_ms)
+            })
+        })
+        .collect()
+}
+
+fn same_recording(hit: &CatalogHit, title: &str, artist: &str, ms: u32) -> bool {
+    !artist.trim().is_empty()
+        && !title.trim().is_empty()
+        && hit.artist.trim().to_lowercase() == artist.trim().to_lowercase()
+        && hit.title.trim().to_lowercase() == title.trim().to_lowercase()
+        && hit.duration.is_some_and(|seconds| {
+            seconds > 0 && ms > 0 && seconds.saturating_mul(1000).abs_diff(ms.into()) <= 2000
+        })
+}
+
+fn preferred(s: &State, l: Layout, t: &Strings) -> Option<El> {
+    let mut ids = Vec::new();
+    for &id in s.pages.sources.groups.iter().flat_map(|g| &g.preferred) {
+        if id < s.catalog.tracks().len() && s.visible_in_library(id) && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return None;
+    }
+    let mut rows = l.song_group();
+    for (i, &id) in ids.iter().enumerate() {
+        let queue = ids.clone();
+        let item = crate::track_row(s, id, l)
+            .key(format!("preferred-{id}"))
+            .on_press(move |s: &mut State| s.select_track(id, Some(queue.clone())));
+        rows = l.append_song(rows, i, item);
+    }
+    Some(
+        col()
+            .w_full()
+            .child(l.home_title(t.local_source))
+            .child(rows),
+    )
+}
+
+pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize, external: bool) {
+    let src = &mut s.pages.sources;
+    let Some(hit) = src
+        .groups
+        .iter()
+        .find(|g| g.service == service)
+        .and_then(|g| g.results.as_ref()?.as_ref().ok()?.get(i))
+    else {
+        return;
+    };
+    let Some(mut stream) = Stream::parse(&hit.link) else {
+        return;
+    };
+    let mut embedded = !external && videos::EMBEDS;
+    if service == Service::YouTube {
+        let Some(v) = src.youtube.page.as_ref().and_then(|p| p.videos.get(i)) else {
+            return;
+        };
+        let Some(video) = v.id.as_deref().and_then(Stream::youtube_video) else {
+            return;
+        };
+        stream = video;
+        embedded &= v.embeddable;
+    }
+    let link = stream.link().to_owned();
+    src.link = Some(link.clone());
+    play_stream(s, tx, &link, embedded.then_some(stream));
+}
+
+fn results(s: &State, group: &Group, l: Layout, t: &Strings, width: f32) -> El {
+    let service = group.service;
+    let hits = match &group.results {
+        None => return note(t.loading, l),
+        Some(Err(error)) => {
+            return note(
+                match error {
+                    AccountError::Unauthorized => t.account_failed,
+                    AccountError::Quota if service == Service::YouTube => t.youtube_quota,
+                    _ => t.catalog_error,
+                },
+                l,
+            );
+        }
+        Some(Ok(hits)) if hits.is_empty() => return note(t.empty, l),
+        Some(Ok(hits)) => hits,
+    };
+    let src = &s.pages.sources;
+    let mixed = src.selected == Source::Mixed;
+    let limit = if mixed && !group.expanded {
+        2
+    } else {
+        hits.len()
+    };
+    let mut rows = l.song_group();
+    let mut section = col().w_full().gap(10.);
+    for (i, hit) in hits.iter().take(limit).enumerate() {
+        let images = if service == Service::YouTube {
+            &src.youtube.images
+        } else {
+            &group.images
+        };
+        let image = images.get(i).and_then(Option::as_ref);
+        let video = src
+            .youtube
+            .page
+            .as_ref()
+            .filter(|_| service == Service::YouTube)
+            .and_then(|page| page.videos.get(i));
+        let line = if let Some(video) = video.filter(|_| i != 0 || hit.link.is_empty()) {
+            videos::video_row(i, video, image.map(|c| &c.pixels), l, t, width, true)
+        } else {
+            let embedded = videos::EMBEDS && video.is_none_or(|v| v.embeddable);
+            song_row(service, i, hit, image, l, t, (width, embedded))
+        };
+        if i == 0 {
+            section = section.child(line);
+        } else {
+            rows = l.append_song(rows, i - 1, line);
+        }
+    }
+    if mixed && hits.len() > 2 {
+        let name = if group.expanded {
+            t.show_less
+        } else {
+            t.show_all
+        };
+        rows = rows.child(
+            entry(&format!("source-more-{service:?}"), name, l).on_press(move |s: &mut State| {
+                if let Some(group) = s
+                    .pages
+                    .sources
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.service == service)
+                {
+                    group.expanded ^= true;
+                }
+            }),
+        );
+    }
+    section.child(rows)
+}
+
+fn cover_image(
+    l: Layout,
+    image: Option<&art::Sleeve>,
+    side: f32,
+    radius: f32,
+    symbol: &'static rune::Icon,
+) -> El {
+    let tile = el()
+        .size(side, side)
+        .clip_rounded(radius)
+        .fill(l.accent.alpha(0.12))
+        .center();
+    match image {
+        Some(cover) => tile.pixels_fit(&cover.pixels, rune::SurfaceFit::Fit),
+        None => tile.child(rune::icon(symbol, side * 0.46).color(l.accent)),
+    }
+}
+
+fn song_row(
+    service: Service,
+    i: usize,
+    hit: &CatalogHit,
+    image: Option<&art::Sleeve>,
+    l: Layout,
+    t: &Strings,
+    (width, embedded): (f32, bool),
+) -> El {
+    let open = t.external_player.replace("%s", service.name());
+    let label = if embedded { t.play } else { &open };
+    let button = row()
+        .key(format!("source-song-{service:?}-{i}"))
+        .role("button")
+        .focusable(!hit.link.is_empty())
+        .disabled(hit.link.is_empty())
+        .press_on_return()
+        .label(format!("{label}: {}, {}", hit.title, hit.artist))
+        .on_press(move |s: &mut State, tx: &mut Tx| open_result(s, tx, service, i, false));
+    let external = el()
+        .key(format!("source-open-{service:?}-{i}"))
+        .role("button")
+        .label(format!("{open}: {}", hit.title))
+        .focusable(true)
+        .press_on_return()
+        .press_fill(l.accent.alpha(0.14))
+        .on_press(move |s: &mut State, tx: &mut Tx| open_result(s, tx, service, i, true));
+    let duration = hit
+        .duration
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .map(player::time);
+    if i == 0 && !hit.link.is_empty() {
+        let credit = match &duration {
+            Some(time) if !hit.artist.is_empty() => format!("{} · {time}", hit.artist),
+            Some(time) => time.clone(),
+            None => hit.artist.clone(),
+        };
+        return l.search_collection(
+            button,
+            external,
+            &hit.title,
+            &credit,
+            crate::search::CollectionArt::Catalog(image, &videos::EXTERNAL),
+            width,
+        );
+    }
+    let button = button
+        .min_w(0.)
+        .grow(1.)
+        .center_y()
+        .min_h(l.height)
+        .py(6.)
+        .pl(12.)
+        .gap(14.)
+        .radius(16.)
+        .press_fill(l.accent.alpha(0.12))
+        .child(cover_image(
+            l,
+            image,
+            48.,
+            l.tokens().cover_radius,
+            &library::NOTE,
+        ))
+        .child(
+            col()
+                .w(0.)
+                .grow(1.)
+                .gap(2.)
+                .child(
+                    l.preference_label(&hit.title, 16., 600., l.primary)
+                        .w_full()
+                        .max_lines(2),
+                )
+                .child(
+                    l.preference_label(&hit.artist, 13., 450., l.secondary)
+                        .w_full()
+                        .truncate(),
+                ),
+        )
+        .children(duration.map(|time| l.home_label(&time, 13., 440., l.secondary)));
+    row()
+        .w_full()
+        .center_y()
+        .child(button)
+        .children((!hit.link.is_empty()).then(|| {
+            external
+                .size(44., 44.)
+                .center()
+                .radius(22.)
+                .child(rune::icon(&videos::EXTERNAL, 16.).color(l.secondary))
+        }))
+}
+
+#[cfg(any(test, feature = "capture"))]
+pub(crate) fn preview(s: &mut State, mode: &str) {
+    if mode == "online-home" {
+        s.tab = Tab::Home;
+        s.pages.sources.selected = Source::Mixed;
+        for (service, names, offset) in [
+            (Service::YouTube, ["Onde notturne", "Acustica"], 0),
+            (Service::Apple, ["Primi raggi", "Voci italiane"], 2),
+        ] {
+            let items = names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    (
+                        name.to_string(),
+                        Some(art::Sleeve::new(art::welcome_cover(i + offset).clone())),
+                    )
+                })
+                .collect();
+            s.pages
+                .accounts
+                .shelves
+                .push(accounts::Shelf { service, items });
+        }
+        return;
+    }
+    if mode == "sources" {
+        s.tab = Tab::Home;
+        s.pages.sources.picker = true;
+        return;
+    }
+    s.tab = Tab::Search;
+    s.search_query = TextEdit::new("Luce");
+    videos::preview(s);
+    let src = &mut s.pages.sources;
+    src.selected = match mode {
+        "tidal" => Source::Online(Service::Tidal),
+        "apple" => Source::Online(Service::Apple),
+        "videos" => Source::Online(Service::YouTube),
+        _ => Source::Mixed,
+    };
+    src.term = s.search_query.text.clone();
+    let browser = std::mem::take(&mut s.pages.videos);
+    let hits = youtube_hits(browser.page.as_ref().unwrap());
+    if src.selected.services().contains(&Service::YouTube) {
+        src.youtube = browser;
+    }
+    for &service in src.selected.services() {
+        s.pages.accounts.shelves.push(accounts::Shelf {
+            service,
+            items: vec![],
+        });
+        let mut songs = hits.clone();
+        if service != Service::YouTube {
+            for (i, hit) in songs.iter_mut().enumerate() {
+                hit.link = if service == Service::Apple {
+                    format!("https://music.apple.com/it/song/42{i}")
+                } else {
+                    format!("https://tidal.com/browse/track/42{i}")
+                };
+                hit.title = girabrani_library::ALBUM[i].0.to_owned();
+            }
+        }
+        src.groups.push(Group {
+            service,
+            images: (0..songs.len())
+                .map(|i| {
+                    (i != 3 && service != Service::YouTube)
+                        .then(|| art::Sleeve::new(art::welcome_cover(i).clone()))
+                })
+                .collect(),
+            results: Some(Ok(songs)),
+            preferred: vec![],
+            expanded: false,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn picker_shares_choice_without_changing_queue_or_sending_a_search() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for (w, h) in [(320., 700.), (1280., 820.)] {
+                let mut rt = album_runtime(w, h, 1.);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.tab = Tab::Home;
+                    s.queue = vec![3, 1, 0];
+                });
+                rt.frame(0.016);
+                tap(&mut rt, "source-picker");
+                tap(&mut rt, "source-Online(Tidal)");
+                assert_eq!(
+                    rt.state.pages.sources.selected.services(),
+                    &[Service::Tidal]
+                );
+                assert!(rt.find("shuffle-all").is_none());
+                tap(&mut rt, "source-search");
+                assert!(rt.state.tab == Tab::Search);
+                rt.update(|s, _| s.search_query = TextEdit::new("Luce"));
+                rt.frame(0.016);
+                assert!(rt.state.pages.sources.request.is_none());
+                assert!(rt.find("source-account-Tidal").is_some());
+                assert!(rt.find("source-account-Apple").is_none());
+                assert!(rt.find("source-search").is_none());
+                tap(&mut rt, "source-picker");
+                tap(&mut rt, "source-Mixed");
+                assert!(rt.find("source-account-Tidal").is_none());
+                assert!(rt.find("source-account-Apple").is_some());
+                assert!(rt.find("source-account-YouTube").is_some());
+                rt.update(|s, tx| {
+                    s.search_filter = Filter::Lyrics;
+                    submit(s, tx);
+                });
+                rt.frame(0.016);
+                assert!(rt.find("source-account-Apple").is_none());
+                assert!(rt.state.pages.sources.request.is_none());
+                assert!(rt.take_url_requests().is_empty());
+                assert_eq!(rt.state.queue, [3, 1, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_covers_keep_both_actions_and_stale_results_are_removed() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(320., 700., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                preview(s, "apple");
+                s.pages.sources.groups[0].images.clear();
+            });
+            rt.frame(0.016);
+            assert!(rt.find("source-song-Apple-0").is_some());
+            assert!(rt.find("source-open-Apple-1").is_some());
+            tap(&mut rt, "source-open-Apple-0");
+            assert_eq!(
+                rt.take_url_requests(),
+                ["https://music.apple.com/it/song/420"]
+            );
+            rt.update(|s, tx| choose(s, tx, Source::Mixed));
+            rt.frame(0.016);
+            assert!(rt.find("source-song-Apple-0").is_none());
+            assert!(rt.state.pages.sources.request.is_none());
+        }
+    }
+
+    #[test]
+    fn external_catalog_actions_keep_queue_and_only_open_the_selected_service() {
+        for (mode, key, url) in [
+            (
+                "videos",
+                "source-song-YouTube-0",
+                "https://www.youtube.com/watch?v=fixture0000",
+            ),
+            (
+                "videos",
+                "source-yt-open-1",
+                "https://www.youtube.com/watch?v=fixture0001",
+            ),
+            (
+                "apple",
+                "source-open-Apple-0",
+                "https://music.apple.com/it/song/420",
+            ),
+            (
+                "tidal",
+                "source-open-Tidal-0",
+                "https://tidal.com/browse/track/420",
+            ),
+        ] {
+            let mut rt = album_runtime(390., 844., 1.);
+            rt.update(move |s, _| {
+                s.queue = vec![3, 1, 0];
+                preview(s, mode);
+            });
+            rt.frame(0.016);
+            assert!(rt.take_url_requests().is_empty());
+            tap(&mut rt, key);
+            assert_eq!(rt.take_url_requests(), [url]);
+            assert_eq!(rt.state.queue, [3, 1, 0]);
+            tap(&mut rt, "source-picker");
+            tap(&mut rt, "source-Local");
+            assert!(rt.state.pages.sources.groups.is_empty());
+            assert!(rt.state.pages.sources.youtube.page.is_none());
+        }
+    }
+
+    #[test]
+    fn precedence_requires_matching_artist_title_and_duration() {
+        let mut hit = CatalogHit {
+            artwork: None,
+            title: "Luce".into(),
+            artist: "Vela".into(),
+            duration: Some(181),
+            link: String::new(),
+        };
+        assert!(same_recording(&hit, "luce", "Vela", 180_000));
+        assert!(!same_recording(&hit, "luce", "Vela", 173_000));
+        assert!(!same_recording(&hit, "luce (live)", "Vela", 180_000));
+        assert!(!same_recording(&hit, "luce", "Altro", 180_000));
+        hit.duration = None;
+        assert!(!same_recording(&hit, "luce", "Vela", 180_000));
+    }
+}

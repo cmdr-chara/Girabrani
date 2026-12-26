@@ -642,7 +642,10 @@ fn page(
     };
     let query = if searching { &s.search_query } else { &s.query };
     let result_count = s.benchmark.then_some(count);
-    let list = if s.benchmark {
+    let sources = !s.benchmark && (home || searching);
+    let list = if sources && !s.pages.sources.includes_local() {
+        None
+    } else if s.benchmark {
         let list = col()
             .key("tracks")
             .w_full()
@@ -658,35 +661,44 @@ fn page(
         let baseline = s.baseline;
         #[cfg(not(feature = "capture"))]
         let baseline = false;
-        if baseline {
+        Some(if baseline {
             list
         } else {
             list.virtual_overscan(0.5, 0.25)
-        }
+        })
     } else if empty && (!overview || !query.text.trim().is_empty() || s.favorites_only) {
-        library::empty_library(
+        Some(library::empty_library(
             page_layout,
             strings,
             width,
             cx.window_height() - top - bottom,
-        )
+        ))
     } else if s.tab == Tab::Home {
-        navigation::home(s, home_layout, strings, width)
+        Some(navigation::home(s, home_layout, strings, width))
     } else if searching && query.text.trim().is_empty() {
-        navigation::artists(s, layout, strings, width)
+        Some(navigation::artists(s, layout, strings, width))
     } else if mobile_artist && spotlight.is_some() {
-        library::artist_detail(s, page_layout, strings, width)
+        Some(library::artist_detail(s, page_layout, strings, width))
     } else if mobile_album {
-        library::collection_detail(s, page_layout, strings, width)
+        Some(library::collection_detail(s, page_layout, strings, width))
     } else {
-        library::content(s, page_layout, strings, width, desktop, cx)
+        Some(library::content(
+            s,
+            page_layout,
+            strings,
+            width,
+            desktop,
+            cx,
+        ))
     };
+    let online = sources.then(|| pages::sources::panel(s, page_layout, strings, width - 32.));
     let mut list = col()
         .key("results")
         .w_full()
         .px(if mobile_album { 0. } else { 10. })
         .pb(8.0)
-        .child(list);
+        .children(online)
+        .children(list);
     let mut viewport = col()
         .key("viewport")
         .w_full()
@@ -763,7 +775,7 @@ fn page(
         )
     } else if landing {
         let mut actions = row().gap(8.).center_y();
-        if home && s.library_ids().next().is_some() {
+        if home && s.pages.sources.includes_local() && s.library_ids().next().is_some() {
             let shuffle = el()
                 .key("shuffle-all")
                 .role("button")
@@ -773,7 +785,7 @@ fn page(
             actions = actions.child(home_layout.action(shuffle, &look::SHUFFLE));
         }
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-        if home && !empty {
+        if home && s.pages.sources.includes_local() && !empty {
             let open = el()
                 .key("open-music")
                 .role("button")
@@ -842,6 +854,7 @@ fn page(
                 )
                 .on_edit(move |s: &mut State| {
                     if searching {
+                        s.pages.sources.reset_results();
                         if s.search_filter != search::Filter::Lyrics {
                             s.search_filter = search::Filter::All;
                         }
@@ -852,7 +865,7 @@ fn page(
                 });
             let field = field.on_submit(move |s: &mut State, tx: &mut rune::Tx| {
                 if searching {
-                    s.remember_search();
+                    pages::sources::submit(s, tx);
                 }
                 tx.blur();
                 tx.scroll_to_instant("viewport", 0., 0.);
@@ -866,6 +879,7 @@ fn page(
                     .focusable(true)
                     .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         s.search_query = rune::TextEdit::default();
+                        s.pages.sources.reset_results();
                         s.search_filter = search::Filter::All;
                         tx.scroll_to_instant("viewport", 0., 0.);
                         tx.focus("search", false);

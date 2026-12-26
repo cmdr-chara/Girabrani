@@ -12,8 +12,8 @@ pub(in crate::pages) struct Browser {
     query: TextEdit,
     feed: Option<VideoFeed>,
     cursors: Vec<String>,
-    page: Option<Arc<VideoPage>>,
-    images: Vec<Option<Pixels>>,
+    pub(super) page: Option<Arc<VideoPage>>,
+    pub(super) images: Vec<Option<art::Sleeve>>,
     pub(super) error: Option<AccountError>,
     link: Option<String>,
 }
@@ -40,16 +40,16 @@ pub(super) fn destinations(l: Layout, t: &Strings) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.show(Route::YouTube, tx);
         });
-    let liked = row()
-        .key("youtube-liked")
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            s.show(Route::YouTube, tx);
-            load(s, tx, VideoFeed::Liked, vec![]);
-        });
+    let liked = row().key("youtube-liked").on_press(liked);
     l.library_actions(vec![
         (&crate::navigation::SEARCH, t.youtube_search, search),
         (&player::HEART_FILLED, t.youtube_likes, liked),
     ])
+}
+
+pub(super) fn liked(s: &mut State, tx: &mut Tx) {
+    s.show(Route::YouTube, tx);
+    load(s, tx, VideoFeed::Liked, vec![]);
 }
 
 pub(super) fn playlist(s: &mut State, tx: &mut Tx, index: usize) {
@@ -114,7 +114,7 @@ fn load(s: &mut State, tx: &mut Tx, feed: VideoFeed, cursors: Vec<String>) {
                     browser.images = vec![None; page.videos.len()];
                     browser.page = Some(page.clone());
                     if let Some(handle) = s.handle.clone() {
-                        thumbnails(handle, page);
+                        thumbnails(handle, page, false);
                     }
                 }
             }
@@ -122,7 +122,7 @@ fn load(s: &mut State, tx: &mut Tx, feed: VideoFeed, cursors: Vec<String>) {
     });
 }
 
-fn thumbnails(handle: rune::AppHandle<State>, page: Arc<VideoPage>) {
+pub(super) fn thumbnails(handle: rune::AppHandle<State>, page: Arc<VideoPage>, catalog: bool) {
     // Release the page on navigation. No disk cache or background prefetch.
     let weak = Arc::downgrade(&page);
     for lane in 0..2 {
@@ -137,22 +137,20 @@ fn thumbnails(handle: rune::AppHandle<State>, page: Arc<VideoPage>) {
                 let Some(bytes) = video.thumbnail_bytes() else {
                     continue;
                 };
-                let limits = rune::image::ImageLimits::new()
-                    .with_max_encoded_bytes(512 * 1024)
-                    .with_max_source_side(2048)
-                    .with_max_source_pixels(2_100_000)
-                    .with_max_source_alloc(16 * 1024 * 1024);
-                let Ok((w, h, rgba)) = rune::image::raster_rgba_contain(&bytes, 480, 360, limits)
-                else {
+                let Some(image) = art::Sleeve::decode(&bytes).map(art::Sleeve::new) else {
                     continue;
                 };
                 let source = weak.clone();
                 handle.update(move |s, _| {
-                    let browser = &mut s.pages.videos;
+                    let browser = if catalog {
+                        &mut s.pages.sources.youtube
+                    } else {
+                        &mut s.pages.videos
+                    };
                     if let Some(active) = &browser.page
                         && source.ptr_eq(&Arc::downgrade(active))
                     {
-                        browser.images[i] = Some(Pixels::from_rgba(w, h, rgba));
+                        browser.images[i] = Some(image);
                     }
                 });
             }
@@ -160,13 +158,13 @@ fn thumbnails(handle: rune::AppHandle<State>, page: Arc<VideoPage>) {
     }
 }
 
-const EXTERNAL: rune::Icon = rune::Icon {
+pub(super) const EXTERNAL: rune::Icon = rune::Icon {
     name: "youtube-external",
     view: 24.,
     body: r#"<path d="M5 19 19 5M6 5h13v13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-const EMBEDS: bool = cfg!(any(
+pub(super) const EMBEDS: bool = cfg!(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "android"
@@ -186,14 +184,23 @@ fn watch(s: &mut State, tx: &mut Tx, index: usize, external: bool) {
     play_stream(s, tx, &link, inside.then_some(stream));
 }
 
-fn video_row(
+pub(super) fn video_row(
     i: usize,
     video: &Video,
     image: Option<&Pixels>,
     l: Layout,
     t: &Strings,
     width: f32,
+    catalog: bool,
 ) -> El {
+    let activate = move |s: &mut State, tx: &mut Tx, external| {
+        if catalog {
+            sources::open_result(s, tx, Service::YouTube, i, external);
+        } else {
+            watch(s, tx, i, external);
+        }
+    };
+    let prefix = if catalog { "source-yt" } else { "yt" };
     let available = video.id.is_some();
     let title = if available {
         &video.title
@@ -241,7 +248,7 @@ fn video_row(
         t.play
     };
     let mut button = row()
-        .key(format!("yt-video-{i}"))
+        .key(format!("{prefix}-video-{i}"))
         .role("button")
         .label(format!(
             "{label}: {title}, {}, {}",
@@ -251,7 +258,7 @@ fn video_row(
         .focusable(available)
         .press_on_return()
         .disabled(!available)
-        .on_press(move |s: &mut State, tx: &mut Tx| watch(s, tx, i, false))
+        .on_press(move |s: &mut State, tx: &mut Tx| activate(s, tx, false))
         .min_w(0.)
         .grow(1.)
         .center_y()
@@ -294,13 +301,13 @@ fn video_row(
             el().size(44., 44.)
                 .center()
                 .radius(22.)
-                .key(format!("yt-open-{i}"))
+                .key(format!("{prefix}-open-{i}"))
                 .role("button")
                 .focusable(true)
                 .press_on_return()
                 .label(format!("{open}: {title}"))
                 .press_fill(l.accent.alpha(0.14))
-                .on_press(move |s: &mut State, tx: &mut Tx| watch(s, tx, i, true))
+                .on_press(move |s: &mut State, tx: &mut Tx| activate(s, tx, true))
                 .child(rune::icon(&EXTERNAL, 16.).color(if external {
                     l.accent
                 } else {
@@ -343,7 +350,7 @@ fn collection_banner(s: &State, l: Layout, t: &Strings, width: f32, top: Option<
         .clip_rounded(if top.is_some() { 0. } else { radius });
     let layer = || el().absolute(0., 0.).w_full().h_full().inert();
     if let Some(image) = browser.images.iter().flatten().next() {
-        banner = banner.child(layer().pixels_fit(image, rune::SurfaceFit::Fill));
+        banner = banner.child(layer().pixels_fit(&image.pixels, rune::SurfaceFit::Fill));
     }
     let shade = layer().linear_gradient(
         std::f32::consts::PI,
@@ -540,8 +547,12 @@ pub(in crate::pages) fn page(
         } else {
             let mut rows = l.song_group();
             for (i, v) in page.videos.iter().enumerate() {
-                let image = browser.images.get(i).and_then(Option::as_ref);
-                let line = video_row(i, v, image, l, t, width - inset * 2.);
+                let image = browser
+                    .images
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .map(|c| &c.pixels);
+                let line = video_row(i, v, image, l, t, width - inset * 2., false);
                 rows = l.append_song(rows, i, line);
             }
             list = list.child(rows);
@@ -587,15 +598,17 @@ pub(crate) fn preview(s: &mut State) {
         page: Some(Arc::new(VideoPage { videos, next: None })),
         images: (0..girabrani_library::ALBUM.len())
             .map(|i| {
-                art::welcome_cover(i).with_rgba(|w, h, rgba| {
-                    let height = h.min(w * 9 / 16);
-                    let start = ((h - height) / 2 * w * 4) as usize;
-                    Pixels::from_rgba(
-                        w,
-                        height,
-                        rgba[start..start + (w * height * 4) as usize].to_vec(),
-                    )
-                })
+                art::welcome_cover(i)
+                    .with_rgba(|w, h, rgba| {
+                        let height = h.min(w * 9 / 16);
+                        let start = ((h - height) / 2 * w * 4) as usize;
+                        Pixels::from_rgba(
+                            w,
+                            height,
+                            rgba[start..start + (w * height * 4) as usize].to_vec(),
+                        )
+                    })
+                    .map(art::Sleeve::new)
             })
             .collect(),
         ..Default::default()
