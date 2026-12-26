@@ -104,11 +104,7 @@ pub(crate) fn crate_wheel(
     } else {
         rune::Spring::NONE
     };
-    let mut wheel = el()
-        .size(width, height)
-        .inert()
-        .clip_rounded(0.)
-        .mask_linear(PI, [(0., 0.), (0.13, 1.), (0.88, 1.), (1., 0.)]);
+    let mut wheel = el().size(width, height).inert().clip_rounded(0.);
     for (slot, index, pixels) in covers {
         let place = slot as f32 + turn;
         let away = place.abs();
@@ -388,8 +384,9 @@ impl Layout {
         artwork: girabrani_themes::Artwork,
         [title, artist]: [&str; 2],
         [w, h]: [f32; 2],
-        full: bool,
+        frame: crate::welcome::Frame,
     ) -> El {
+        let full = !frame.wide;
         let colors = self.style.player_colors(artwork, self.dark);
         let tokens = self.tokens().player;
         let k = if full {
@@ -437,10 +434,21 @@ impl Layout {
         } * if full { 0. } else { k };
         // The cover rounds its own corners because it flies in outside the card's clip.
         let picture = match self.style {
-            Style::Liquid => picture
-                .size(w, art_height + 34. * k)
-                .corners([radius, radius, 0., 0.])
-                .mask_linear(PI, [(0., 1.), (0.62, 1.), (0.84, 0.42), (1., 0.)]),
+            Style::Liquid => {
+                let height = art_height + 34. * k;
+                let picture = picture.size(w, height).corners([radius, radius, 0., 0.]);
+                let fade = [(0., 1.), (0.62, 1.), (0.84, 0.42), (1., 0.)];
+                if frame.layer_masks {
+                    picture.mask_linear(PI, fade)
+                } else {
+                    // The cover sits on a solid color, so painting that color over
+                    // it with the inverse opacity gives the same fade on the CPU.
+                    picture.child(el().absolute(0., 0.).size(w, height).linear_gradient(
+                        PI,
+                        fade.map(|(at, opacity)| (at, base.alpha(1. - opacity))),
+                    ))
+                }
+            }
             Style::Material => {
                 picture
                     .size(w, art_height)

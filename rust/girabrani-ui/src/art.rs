@@ -752,7 +752,6 @@ impl PreviewCover {
 
 pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../docs/images/vinyl.png");
 
-#[cfg(not(any(test, feature = "capture")))]
 pub fn vinyl() -> &'static Pixels {
     static ICON: OnceLock<Pixels> = OnceLock::new();
     ICON.get_or_init(|| decode(ICON_PNG))

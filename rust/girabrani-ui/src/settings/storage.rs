@@ -341,7 +341,6 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "lyric_size",
         "lyric_style",
         "lyric_view",
-        "player_view",
         "hide_controls_panel",
         "solid_player_titlebar",
         "hide_video",
@@ -360,6 +359,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
     for key in [
         "effects-v1",
         "language",
+        "player_view",
         "tempo",
         "limiter",
         "shuffle_mode",

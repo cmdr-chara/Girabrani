@@ -413,6 +413,7 @@ impl Page {
         });
         s.tab = Tab::Library;
         s.collection = self;
+        super::pages::sources::load_artist(s);
         s.album_scrolled = false;
         s.favorites_only = false;
         tx.blur();
@@ -423,6 +424,7 @@ impl Page {
         if let Some(visit) = s.history.pop() {
             s.tab = visit.tab;
             s.collection = visit.page;
+            super::pages::sources::load_artist(s);
             s.query = visit.query;
             s.favorites_only = visit.favorites_only;
             s.pages.stack = visit.pages;

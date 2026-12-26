@@ -70,7 +70,43 @@ fn supported_rates(
     configs
 }
 
+// CPAL 0.16 caches the first WASAPI enumerator process-wide. If the short-lived
+// settings reader creates it in its own STA, Windows can unload MMDevAPI when
+// that thread exits. Create it in a process-lifetime MTA before any caller uses it.
+#[cfg(windows)]
+fn prepare_wasapi() -> bool {
+    use std::sync::OnceLock;
+    use windows::Win32::System::Com::{
+        COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize,
+    };
+    static READY: OnceLock<bool> = OnceLock::new();
+    *READY.get_or_init(|| {
+        // A fresh thread also works when the caller already owns a UI STA.
+        std::thread::spawn(|| {
+            // SAFETY: balance the thread's initialization here. Keep one MTA
+            // usage reference for the same lifetime as CPAL's static enumerator.
+            unsafe {
+                if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                    return false;
+                }
+                let pinned = CoIncrementMTAUsage().is_ok();
+                if pinned {
+                    let _ = cpal::default_host().default_output_device();
+                }
+                CoUninitialize();
+                pinned
+            }
+        })
+        .join()
+        .unwrap_or(false)
+    })
+}
+
 pub fn output_info() -> Vec<DeviceInfo> {
+    #[cfg(windows)]
+    if !prepare_wasapi() {
+        return Vec::new();
+    }
     let mut devices: Vec<_> = cpal::default_host()
         .output_devices()
         .into_iter()
@@ -127,6 +163,10 @@ pub struct Output {
 
 impl Output {
     pub fn default_device() -> Option<String> {
+        #[cfg(windows)]
+        if !prepare_wasapi() {
+            return None;
+        }
         cpal::default_host()
             .default_output_device()?
             .name()
@@ -461,6 +501,10 @@ fn open(
     settings: Effects,
     requested: &OutputConfig,
 ) -> Result<TrackStream, Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if !prepare_wasapi() {
+        return Err("could not initialize WASAPI".into());
+    }
     let host = cpal::default_host();
     let device = match requested.name.as_deref() {
         Some(name) => host

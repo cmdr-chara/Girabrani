@@ -314,7 +314,7 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             if guest && service == Service::Apple && selected != Source::Mixed {
                 body = body.child(note(t.apple_preview, l));
             }
-            body = body.child(results(s, group, l, t, width));
+            body = body.child(results(src, group, l, t, width));
             if matches!(group.results, Some(Err(_))) {
                 body = body.children(web_action(service, term, l, t));
             }
@@ -467,20 +467,106 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
     {
         return;
     }
+    search(s, term.to_owned(), selected.services(), Catalog::Search);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Catalog {
+    Search,
+    Artist,
+}
+
+impl Catalog {
+    fn sources(self, pages: &mut Pages) -> &mut Sources {
+        match self {
+            Self::Search => &mut pages.sources,
+            Self::Artist => &mut pages.artist_sources,
+        }
+    }
+}
+
+fn current(s: &State) -> Catalog {
+    if s.tab == Tab::Library {
+        Catalog::Artist
+    } else {
+        Catalog::Search
+    }
+}
+
+fn artist_name(s: &State) -> Option<&'static str> {
+    if s.settings.private_session {
+        return None;
+    }
+    match s.collection {
+        library::Page::Artist(name) | library::Page::AlbumArtist(name)
+            if s.tab == Tab::Library && !matches!(name.trim(), "" | "—") =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn load_artist(s: &mut State) {
+    let Some(name) = artist_name(s) else { return };
+    if s.pages.artist_sources.term != name {
+        search(
+            s,
+            name.to_owned(),
+            &[Service::YouTube, Service::Apple, Service::Tidal],
+            Catalog::Artist,
+        );
+    }
+}
+
+pub(crate) fn artist_panel(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
+    let src = &s.pages.artist_sources;
+    if artist_name(s)? != src.term || src.groups.is_empty() || !s.query.text.trim().is_empty() {
+        return None;
+    }
+    let mut panel = col().w_full().gap(12.).key("artist-streaming");
+    if s.pages.services.failed && src.link.is_some() {
+        panel = panel.child(note(t.service_failed, l));
+    }
+    for group in &src.groups {
+        panel = panel
+            .child(l.home_title(group.service.name()))
+            .child(results(src, group, l, t, width));
+    }
+    Some(panel)
+}
+
+fn credited_to(credit: &str, artist: &str) -> bool {
+    let name = artist.trim().to_lowercase();
+    let credit = credit.trim().to_lowercase();
+    !name.is_empty()
+        && (credit == name
+            || credit
+                .strip_suffix("vevo")
+                .is_some_and(|channel| channel.replace(' ', "") == name.replace(' ', ""))
+            || credit
+                .split([',', ';', '&'])
+                .any(|part| part.trim() == name)
+            || credit.split(" feat. ").any(|part| part.trim() == name))
+}
+
+fn search(s: &mut State, term: String, services: &[Service], catalog: Catalog) {
     let Some(handle) = &s.handle else {
         return;
     };
-    let src = &mut s.pages.sources;
+    let src = catalog.sources(&mut s.pages);
     src.reset_results();
     let request = Arc::new(());
     src.request = Some(request.clone());
-    src.term = term.to_owned();
-    for &service in selected.services() {
+    src.term = term.clone();
+    let selected = src.selected;
+    for &service in services {
         let account = s.pages.accounts.get(service).cloned();
-        if account.is_none() && !service.public_search_configured() {
+        if account.is_none() && (catalog == Catalog::Artist || !service.public_search_configured())
+        {
             continue;
         }
-        src.groups.push(Group {
+        catalog.sources(&mut s.pages).groups.push(Group {
             service,
             images: vec![],
             results: None,
@@ -492,12 +578,18 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
         let term = term.to_owned();
         std::thread::spawn(move || {
             let mut youtube = None;
-            let result = match (service, account.as_ref()) {
+            let mut result = match (service, account.as_ref()) {
                 (Service::YouTube, user) => match user {
-                    Some(user) => user.videos(&VideoFeed::Search(term), None),
-                    None => public_youtube_search(term),
+                    Some(user) => user.videos(&VideoFeed::Search(term.clone()), None),
+                    None => public_youtube_search(term.clone()),
                 }
-                .map(|page| {
+                .map(|mut page| {
+                    if catalog == Catalog::Artist {
+                        page.videos.retain(|v| {
+                            v.id.is_some()
+                                && credited_to(v.channel.trim_end_matches(" - Topic"), &term)
+                        });
+                    }
                     let hits = youtube_hits(&page);
                     youtube = Some(Arc::new(page));
                     hits
@@ -507,6 +599,12 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
                 (Service::Tidal, Some(user)) => user.tidal_search(&term),
                 (Service::Tidal, None) => return,
             };
+            if catalog == Catalog::Artist
+                && service != Service::YouTube
+                && let Ok(hits) = &mut result
+            {
+                hits.retain(|hit| !hit.link.is_empty() && credited_to(&hit.artist, &term));
+            }
             let preferred = if selected == Source::Mixed
                 && let Ok(hits) = &result
             {
@@ -524,7 +622,7 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
             let count = covers.len();
             let thumbnails = handle.clone();
             handle.update(move |s, _| {
-                let src = &mut s.pages.sources;
+                let src = catalog.sources(&mut s.pages);
                 if !src
                     .request
                     .as_ref()
@@ -556,7 +654,7 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
                 };
                 let source = active.clone();
                 handle.update(move |s, _| {
-                    let src = &mut s.pages.sources;
+                    let src = catalog.sources(&mut s.pages);
                     if src
                         .request
                         .as_ref()
@@ -628,7 +726,7 @@ fn preferred(s: &State, l: Layout, t: &Strings) -> Option<El> {
 }
 
 pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize, external: bool) {
-    let src = &mut s.pages.sources;
+    let src = current(s).sources(&mut s.pages);
     let Some(hit) = src
         .groups
         .iter()
@@ -656,7 +754,7 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
     play_stream(s, tx, &link, embedded.then_some(stream));
 }
 
-fn results(s: &State, group: &Group, l: Layout, t: &Strings, width: f32) -> El {
+fn results(src: &Sources, group: &Group, l: Layout, t: &Strings, width: f32) -> El {
     let service = group.service;
     let hits = match &group.results {
         None => return note(t.loading, l),
@@ -673,7 +771,6 @@ fn results(s: &State, group: &Group, l: Layout, t: &Strings, width: f32) -> El {
         Some(Ok(hits)) if hits.is_empty() => return note(t.empty, l),
         Some(Ok(hits)) => hits,
     };
-    let src = &s.pages.sources;
     let mixed = src.selected == Source::Mixed;
     let limit = if mixed && !group.expanded {
         2
@@ -929,6 +1026,60 @@ pub(crate) fn preview(s: &mut State, mode: &str) {
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn player_credit_opens_the_artist_without_changing_playback() {
+        use crate::settings::PlayerView;
+        for (width, height, view) in [
+            (1280., 820., PlayerView::Turntable),
+            (390., 844., PlayerView::Turntable),
+            (390., 844., PlayerView::Classic),
+            (390., 844., PlayerView::Vinyl),
+            (390., 844., PlayerView::Fullscreen),
+        ] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(move |s, _| {
+                s.settings.player_view = view;
+                s.player.open = true;
+                s.queue = vec![3, 1, 0];
+            });
+            rt.frame(0.016);
+            let artist = rt.state.catalog.artist(1);
+            tap(&mut rt, "player-artist");
+            assert_eq!(rt.state.collection, library::Page::Artist(artist));
+            assert!(!rt.state.player.open);
+            assert_eq!(rt.state.selected, 1);
+            assert_eq!(rt.state.queue, [3, 1, 0]);
+            assert!(rt.find("artist-streaming").is_none());
+            assert!(rt.take_url_requests().is_empty());
+        }
+    }
+
+    #[test]
+    fn artist_results_use_their_own_catalog_and_match_artist_credits() {
+        assert!(credited_to("Katy Perry", "katy perry"));
+        assert!(credited_to("KatyPerryVEVO", "Katy Perry"));
+        assert!(credited_to("Artist feat. Luce", "Luce"));
+        assert!(!credited_to("Luce Tribute", "Luce"));
+        let mut rt = album_runtime(1280., 1700., 1.);
+        rt.update(|s, tx| {
+            preview(s, "apple");
+            s.pages.artist_sources = std::mem::take(&mut s.pages.sources);
+            preview(s, "tidal");
+            library::Page::Artist("Luce").open(s, tx);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("artist-streaming").is_some());
+        tap(&mut rt, "source-open-Apple-0");
+        assert_eq!(
+            rt.take_url_requests(),
+            ["https://music.apple.com/it/song/420"]
+        );
+        assert_eq!(
+            rt.state.pages.sources.selected,
+            Source::Online(Service::Tidal)
+        );
+    }
 
     #[test]
     fn guest_search_opens_only_on_press_and_never_pauses_local_playback() {

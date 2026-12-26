@@ -267,6 +267,22 @@ impl Layout {
         Self::panel_text(value, TextStyle::new(size * self.scale, weight), tint).wrap_anywhere()
     }
 
+    pub fn speed_button(self, speed: &str) -> El {
+        row()
+            .min_w(68. * self.scale)
+            .min_h(44.)
+            .center()
+            .gap(4.)
+            .radius(12.)
+            .hover_fill(self.primary.alpha(0.07))
+            .press_fill(self.accent.alpha(0.16))
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .child(self.preference_label(speed, 15., 600., self.primary))
+            .child(icon(&DOWN, 14.).color(self.secondary))
+    }
+
     pub fn preference(self, title: &str, value: &str, field: Field, width: f32) -> El {
         let main = matches!(field, Field::Style);
         let destination = matches!(field, Field::Destination(..));

@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 mod actions;
 mod landscape;
 pub(super) use actions::{playback_modes, utilities};
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(crate) use landscape::setup_turntable;
 pub(super) mod motion;
 pub(crate) mod video;
 mod visuals;
@@ -94,6 +96,7 @@ pub(super) struct Player {
     position_ms: u32,
     started: Option<Instant>,
     spin: std::cell::RefCell<Option<visuals::Spin>>,
+    spin_offset_ms: u32,
     pub preview: Option<u32>,
     pub tapped_lyric: Option<u32>,
 }
@@ -216,6 +219,13 @@ impl State {
 
     pub(super) fn sync_playback(&mut self, index: usize, status: Status, position_ms: u32) {
         self.player.has_session = true;
+        // The song clock restarts at a skip, but the turntable keeps moving
+        // until the decoder reports the new track's first playback position.
+        if (self.selected != index || self.status == Status::Buffering)
+            && let Some(spin) = self.player.spin.get_mut()
+        {
+            self.player.spin_offset_ms = spin.offset_at(position_ms);
+        }
         if status == Status::Playing
             && !self.settings.private_session
             && self.recently_played.first() != Some(&index)
@@ -1129,6 +1139,35 @@ struct DetailMotion {
     wave_width: f32,
 }
 
+fn artist_link(s: &State, credit: El) -> El {
+    let name = s.playback_credit(s.selected);
+    let artist = s.catalog.artist(s.selected);
+    if name.trim().is_empty() || name == "—" || s.status == Status::Failed {
+        return credit;
+    }
+    let page = if artist == name {
+        crate::library::Page::Artist(name)
+    } else if girabrani_library::local_track(s.selected)
+        .is_some_and(|track| track.album_artist.as_deref() == Some(name))
+    {
+        crate::library::Page::AlbumArtist(name)
+    } else {
+        return credit;
+    };
+    credit
+        .key("player-artist")
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .press_on_return()
+        .press_fill(Color::WHITE.alpha(0.10))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.player.close();
+            s.settings.open = false;
+            page.open(s, tx);
+        })
+}
+
 fn details(
     s: &State,
     layout: Layout,
@@ -1193,6 +1232,11 @@ fn details(
             super::library::track_album(selected),
             width,
         )
+    };
+    let artist = if motion.lift > 0.9 {
+        artist_link(s, artist)
+    } else {
+        artist
     };
     let mut info = if alternate {
         let action = if s.plain_player() {
@@ -2237,6 +2281,7 @@ mod lyric_view_tests {
                     ..State::default()
                 };
                 state.catalog = girabrani_library::Catalog::album();
+                state.settings.player_view = PlayerView::Classic;
                 state.player.open = true;
                 state.player.panel = Panel::Lyrics;
                 state.sync_playback(0, Status::Paused, 5_000);

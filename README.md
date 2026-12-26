@@ -9,14 +9,19 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://cautious-jay-922.convex.site">Play the web demo</a></strong> ·
+  <strong><a href="https://github.com/cmdr-chara/Girabrani/releases/latest">Download Girabrani</a></strong> ·
+  <a href="https://cautious-jay-922.convex.site">Play the web demo</a> ·
   <a href="#features">Features</a> ·
   <a href="#start-listening">Start listening</a> ·
   <a href="#music-services">Music services</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
 
-![Girabrani on desktop with the cover of Apertura by Luce beside the current lyric, “un filo di sole.”](docs/images/desktop.webp)
+[![Girabrani on desktop with the cover of Apertura by Luce beside the current lyric, “un filo di sole.”](docs/images/desktop.webp)](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Turntable-EN.mp4)
+
+<p align="center">
+  <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Turntable-EN.mp4"><strong>Turntable</strong> · Watch the 32-second film</a> · English, 1080p MP4
+</p>
 
 ## Features
 
@@ -52,12 +57,21 @@
 The native app starts with an empty library. Choose **Add music** to bring in your own files.
 The interface is available in English and Italian.
 
-| Platform | Add your music |
+| Platform | Install and add your music |
 | :--- | :--- |
-| [macOS, Windows and Linux](#desktop) | Drag files, folders or M3U/M3U8 playlists into the window. You can also scan a folder from **Add music**. |
-| [Android 13+](#android) | Choose **Link folder** to play files in place or **Copy folder** to keep a private copy. Keep linked folders accessible. |
-| [iOS simulator](#ios-simulator) | Use **Choose folder** to copy songs into the app. |
-| [OpenHarmony emulator](#harmonyos) | Import files with the system picker. This experimental port still lacks keyboard input, background playback and system media controls. |
+| [macOS](#desktop) · Apple Silicon | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed. Drag music into the window. |
+| [Windows](#desktop) · x64 | Run the setup EXE and open Girabrani from Start. Drop files, folders or M3U/M3U8 playlists into the window. |
+| [Linux](#desktop) · x86-64 | Run `chmod +x Girabrani-Setup-linux-x86_64` and then `./Girabrani-Setup-linux-x86_64`. Scan a folder from **Add music**. |
+| [Android 13+](#android) · ARM64 | Install the signed APK. Choose **Link folder** to play files in place or **Copy folder** to keep a private copy. |
+| [iOS simulator](#ios-simulator) · Apple Silicon | Extract the ZIP and drag the app onto a running Simulator. Use **Choose folder** to copy songs into the app. |
+| [OpenHarmony](#harmonyos) · Oniro x86-64 | Install the development-signed HAP on the emulator. Import files with the system picker. This experimental port still lacks keyboard input, background playback and system media controls. |
+| [Web player](#web-player) | [Open the demo](https://cautious-jay-922.convex.site) and invite friends to vote on the next track. |
+
+In the desktop setup, select **Change** to choose a parent folder. Setup creates **Girabrani** inside it (**Girabrani.app** on macOS). Updates apply to the copy you launch.
+
+Girabrani checks GitHub for stable releases at startup. To check again, open **Settings → About Girabrani**.
+On desktop, **Install** downloads the update, checks its size and SHA-256 digest, and applies it for the next launch.
+Mobile and source builds link to the release page.
 
 Android and iOS also accept individual files and scan subfolders for music and matching M3U/M3U8 playlists.
 Android copies files when the provider cannot grant persistent access with seeking.
@@ -143,6 +157,8 @@ Your personal library stays on your device.
 **Home** and **Search** start with local files. Choose YouTube Music, Apple Music, TIDAL or Mixed to browse other sources.
 Press Enter or **Search online** to submit a query. Typing and lyric searches stay local.
 
+Select the artist under the song title in the player to see their local tracks. Opening an artist page also searches connected Apple Music, YouTube Music and TIDAL accounts by artist name. A **Private session** keeps artist browsing local.
+
 | Service | What you can do |
 | :--- | :--- |
 | YouTube Music | Search music videos, browse your channel’s playlists and liked videos, and match playlists to local files. |
@@ -172,7 +188,7 @@ Unique local matches appear first when the title and artist match and the durati
 Open **Playlists → Music services → My accounts**. Girabrani keeps a read-only snapshot in memory until you disconnect or quit.
 Reconnect to refresh it or renew an expired token. Disconnecting ends the local session. Browser cookies and account permissions remain with the provider. Revoke access in the provider’s settings.
 
-- **YouTube Music** · Enable YouTube Data API v3 and configure OAuth consent for `youtube.readonly`. For a [desktop client](https://developers.google.com/identity/protocols/oauth2/native-app), set `GIRABRANI_YOUTUBE_CLIENT_ID` and, if required, `GIRABRANI_YOUTUBE_CLIENT_SECRET`. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the signing certificate’s SHA-1. On iOS use an OAuth access token.
+- **YouTube Music** · Enable YouTube Data API v3 and configure OAuth consent for `youtube.readonly`. On desktop, select **Sign in with Google**, choose the JSON file for your [desktop client](https://developers.google.com/identity/protocols/oauth2/native-app) and grant access in the browser. To skip the file picker, set `GIRABRANI_YOUTUBE_CLIENT_ID` and, if required, `GIRABRANI_YOUTUBE_CLIENT_SECRET`. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the signing certificate’s SHA-1. On iOS and OpenHarmony use an OAuth access token.
 - **Apple Music** · On macOS 12+ and iOS 15+, [enable MusicKit](https://developer.apple.com/documentation/musickit/using-automatic-token-generation-for-apple-music-api) for the signed app ID. Include `NSAppleMusicUsageDescription` in the app bundle. Manual access requires a developer token and the corresponding Music User Token.
 - **TIDAL** · Use a [user OAuth token](https://developer.tidal.com/documentation/api-sdk/api-sdk-authorization) with `playlists.read` and `r_usr`. Add `search.read` for catalog search. Review [TIDAL’s approval requirements](https://developer.tidal.com/documentation/guidelines/guidelines-developer-guidelines-3_0) before distribution.
 
@@ -218,6 +234,9 @@ cargo run --locked --release -p girabrani-ui
 ```
 
 To open an audio file directly, run `cargo run --locked --release -p girabrani-ui -- --open "track.flac"`.
+
+Run `python3 bench/setup.py` from `rust/` to build the offline installer for your desktop OS.
+For a stable release, collect the final desktop installers in `target/`, run `python3 bench/setup.py --manifest target/Girabrani-Setup-*` and upload `target/Girabrani-updates.json` alongside those installers on GitHub.
 
 <details>
 <summary>Run tests and benchmark the settings screen</summary>

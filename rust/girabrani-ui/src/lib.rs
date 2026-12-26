@@ -32,6 +32,10 @@ mod pages;
 mod player;
 mod search;
 mod settings;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+mod setup;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub use setup::start_setup;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod shortcuts;
 mod strings;
@@ -104,6 +108,7 @@ struct State {
     #[cfg(feature = "capture")]
     baseline: bool,
     pages: pages::Pages,
+    update: pages::updates::Status,
     held: held::Held,
     /// The switch or slider under a finger, by its key.
     /// The transport button held down, counted from the left.
@@ -429,6 +434,32 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
     (layout, strings)
 }
 
+fn branded_record(side: f32, spinning: bool) -> El {
+    let diameter = side * 0.36;
+    let mut sticker = el()
+        .key("record-label")
+        .size(diameter, diameter)
+        .radius(diameter / 2.)
+        .pixels(art::vinyl());
+    if spinning {
+        sticker = sticker.looping(rune::LoopSpec::rotation(3.6));
+    }
+    el().size(side, side)
+        .center()
+        .radius(side / 2.)
+        .shadow(0., side * 0.18, Color::srgb(0xff491e).alpha(0.20))
+        .pixels(art::record())
+        .child(sticker)
+        .child(
+            el().absolute(side * 0.48, side * 0.48)
+                .size(side * 0.04, side * 0.04)
+                .radius(side * 0.02)
+                .fill(Color::BLACK)
+                .border(1., Color::WHITE.alpha(0.65)),
+        )
+        .inert()
+}
+
 fn content(s: &State, cx: &mut Cx<State>) -> El {
     if desktop::compact(cx) {
         cx.titlebar_height(desktop::COMPACT_BAR);
@@ -437,11 +468,20 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let scale = layout.scale;
     let mut player_bar = None;
     let body = if !s.library_ready && s.catalog.tracks().is_empty() {
-        el().w_full()
+        col()
+            .w_full()
             .h_full()
             .fill(layout.background)
             .center()
-            .child(label(strings.loading, 16. * scale, 500., layout.accent))
+            .gap(16.)
+            .child(branded_record(132., !cx.is_reduced_motion()))
+            .child(
+                col()
+                    .center()
+                    .gap(6.)
+                    .child(label("Girabrani", 28. * scale, 800., layout.primary))
+                    .child(label(strings.loading, 14. * scale, 500., layout.secondary)),
+            )
     } else {
         page(s, cx, layout, strings, &mut player_bar)
     };
@@ -698,7 +738,13 @@ fn page(
         .px(if mobile_album { 0. } else { 10. })
         .pb(8.0)
         .children(online)
-        .children(list);
+        .children(list)
+        .children(pages::sources::artist_panel(
+            s,
+            page_layout,
+            strings,
+            width - 32.,
+        ));
     let mut viewport = col()
         .key("viewport")
         .w_full()
@@ -2019,6 +2065,7 @@ mod tests {
             let mut rt = album_runtime(430., 840., 1.);
             rt.update(move |s, _| {
                 s.style = style;
+                s.settings.player_view = settings::PlayerView::Classic;
                 s.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
                 s.settings.wave_seek = true;
                 s.sync_playback(1, Status::Paused, 0);
@@ -2085,6 +2132,7 @@ mod tests {
             rt.update(move |s, tx| {
                 tx.instant();
                 s.style = style;
+                s.settings.player_view = settings::PlayerView::Classic;
                 s.sync_playback(1, Status::Paused, 8500);
             });
             rt.frame(0.016);
@@ -2346,6 +2394,26 @@ mod tests {
     }
 
     #[test]
+    fn about_discloses_credits_on_demand() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(320., 720., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.show(pages::Route::About, tx);
+            });
+            rt.frame(0.016);
+            assert!(rt.find("check-updates").is_some());
+            assert!(rt.find("app-license").is_none());
+            tap(&mut rt, "about-licenses");
+            rt.frame(0.016);
+            assert!(rt.find("app-license").is_some());
+            tap(&mut rt, "about-licenses");
+            rt.frame(0.016);
+            assert!(rt.find("app-license").is_none());
+        }
+    }
+
+    #[test]
     fn welcome_offers_import_and_preserves_playback_on_replay() {
         use rune::TouchPhase;
 
@@ -2544,6 +2612,39 @@ mod tests {
             rt.frame(0.016);
         }
         assert!(!rt.animating(), "a paused record keeps drawing");
+    }
+
+    #[test]
+    fn the_record_keeps_its_angle_through_skips_and_gapless_changes() {
+        use settings::PlayerView::{Turntable, Vinyl};
+        for view in [Turntable, Vinyl] {
+            let mut rt = album_runtime(1280., 820., 1.);
+            rt.set_system_reduced_motion(false);
+            rt.update(move |s, _| {
+                s.settings.player_view = view;
+                s.sync_playback(0, Status::Playing, 2000);
+                s.player.open = true;
+            });
+            for _ in 0..200 {
+                rt.frame(0.016);
+            }
+            let mut last = rt.presented_pose("player-art").unwrap().rotation();
+            for (index, status, position) in [
+                (1, Status::Buffering, 0),
+                (1, Status::Playing, 0),
+                (2, Status::Playing, 500),
+            ] {
+                rt.update(move |s, _| s.sync_playback(index, status, position));
+                for _ in 0..4 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    rt.frame(0.005);
+                    let angle = rt.presented_pose("player-art").unwrap().rotation();
+                    let delta = (angle - last).sin();
+                    assert!(delta > 0. && delta < 0.25, "{status:?}: {last} -> {angle}");
+                    last = angle;
+                }
+            }
+        }
     }
 
     #[test]
@@ -2776,6 +2877,7 @@ mod tests {
             let mut rt = album_runtime(430., 840., 1.);
             rt.update(move |s, _| {
                 s.style = style;
+                s.settings.player_view = settings::PlayerView::Classic;
                 s.sync_playback(1, Status::Paused, 8500);
                 s.settings.current_first = true;
                 s.set_queue(vec![0, 1, 6, 2]);
@@ -2872,6 +2974,7 @@ mod tests {
             time::Duration,
         };
         let mut rt = album_runtime(360.0, 800.0, 1.0);
+        rt.update(|s, _| s.settings.player_view = settings::PlayerView::Classic);
         let (tx, rx) = mpsc::channel();
         rt.state.output = Some(Output::new(Arc::new(move |index, status, ms| {
             let _ = tx.send((index, status, ms));
@@ -2927,6 +3030,7 @@ mod tests {
         };
         for width in [360.0, 768.0, 1200.0] {
             let mut rt = album_runtime(width, 800.0, 1.0);
+            rt.update(|s, _| s.settings.player_view = settings::PlayerView::Classic);
             let (tx, rx) = mpsc::channel();
             rt.state.output = Some(Output::new(Arc::new(move |index, status, ms| {
                 let _ = tx.send((index, status, ms));

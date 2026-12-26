@@ -141,7 +141,7 @@ const COAST: f32 = 1.4;
 /// Longer than any track, so the turn never has to restart mid-song.
 const SPIN: Duration = Duration::from_secs(4 * 3600);
 /// How far the drawn turn may drift from playback before it restarts from the real position.
-const DRIFT: f32 = 60.;
+const DRIFT: u32 = 60;
 
 fn turned(ms: u32) -> f32 {
     (ms % TURN) as f32 * TAU / TURN as f32
@@ -183,11 +183,29 @@ impl Spin {
         }
     }
 
-    fn follows(&self, ms: u32, speed: f32) -> bool {
-        let played = self.began.elapsed();
-        let expected = self.from_ms as f32 + played.as_millis() as f32 * self.speed;
-        self.speed == speed && played < SPIN && (expected - ms as f32).abs() < DRIFT
+    fn position(&self) -> u32 {
+        let elapsed = self.began.elapsed().as_secs_f64() * 1000. * f64::from(self.speed);
+        (self.from_ms + (elapsed % f64::from(TURN)) as u32) % TURN
     }
+
+    pub(super) fn offset_at(&self, ms: u32) -> u32 {
+        (self.position() + TURN - ms % TURN) % TURN
+    }
+
+    fn follows(&self, ms: u32, speed: f32) -> bool {
+        let drift = self.offset_at(ms);
+        self.speed == speed && self.began.elapsed() < SPIN && drift.min(TURN - drift) < DRIFT
+    }
+}
+
+fn platter_position(s: &State, ms: u32, held: Option<&Spin>) -> u32 {
+    if s.status == Status::Buffering
+        && s.player.preview.is_none()
+        && let Some(spin) = held
+    {
+        return spin.position();
+    }
+    (ms % TURN + s.player.spin_offset_ms) % TURN
 }
 
 fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) -> Option<&Spin> {
@@ -202,13 +220,6 @@ fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) ->
     Some(held.insert(spin))
 }
 
-/// The song's picture flies between the sleeve and the record's label.
-fn flying(picture: El) -> El {
-    picture
-        .matched("listening-cover")
-        .matched_motion(Curve::tween(0.32, rune::Easing::EASE_IN_OUT))
-}
-
 pub(super) fn record(
     s: &State,
     t: &Strings,
@@ -219,18 +230,13 @@ pub(super) fn record(
     hidden: bool,
 ) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
-    let phase = if reduced { 0. } else { turned(ms) };
+    let mut held = s.player.spin.borrow_mut();
+    let platter = platter_position(s, ms, held.as_ref());
+    let phase = if reduced { 0. } else { turned(platter) };
     // The mini-player's single picture becomes the printed label.
     let print = side * (1. - grow * 0.65);
     let label = artwork(s, t, print);
-    let label = if wide && !reduced && grow >= 1. {
-        flying(label)
-    } else {
-        label
-    };
     let id = s.cover_id(s.selected);
-    let playing = s.status == Status::Playing && s.player.preview.is_none();
-    let mut held = s.player.spin.borrow_mut();
     let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
     // Seeking and buffering keep the needle down and the platter powered.
     let engaged = s.status.active();
@@ -241,12 +247,20 @@ pub(super) fn record(
         grow,
         engaged.then(|| (ms as f32 / duration as f32).min(1.)),
     );
-    let turning = playing && !reduced && grow >= 1. && !hidden;
-    let spin = keep_spin(&mut held, (ms, speed), turning);
+    let turning = engaged && s.player.preview.is_none() && !reduced && grow >= 1. && !hidden;
+    let spin = keep_spin(&mut held, (platter, speed), turning);
     let colors = art::palette(id).vinyl_colors();
-    // The arm stays put while one record is swapped for the next.
-    let record =
-        disc(colors, (side, print), grow, phase, lag, spin, label).key(format!("record-{id}"));
+    // Keep the motor and its coast animation mounted across track changes.
+    let record = disc(
+        colors,
+        (side, print),
+        grow,
+        phase,
+        lag,
+        spin,
+        label,
+        wide && !reduced && grow >= 1.,
+    );
     el().size(side, side).key("vinyl").child(record).child(arm)
 }
 
@@ -264,11 +278,12 @@ pub(super) fn lit_record(
     hidden: bool,
 ) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
-    let phase = if reduced { 0. } else { turned(ms) };
     let mut held = s.player.spin.borrow_mut();
+    let platter = platter_position(s, ms, held.as_ref());
+    let phase = if reduced { 0. } else { turned(platter) };
     let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
-    let playing = s.status == Status::Playing && s.player.preview.is_none();
-    let spin = keep_spin(&mut held, (ms, speed), playing && !reduced && !hidden);
+    let playing = s.status.active() && s.player.preview.is_none();
+    let spin = keep_spin(&mut held, (platter, speed), playing && !reduced && !hidden);
     let lag = if s.status.active() && !reduced {
         lag(speed)
     } else {
@@ -278,22 +293,28 @@ pub(super) fn lit_record(
     let colors = art::palette(id).vinyl_colors();
     let label = side * PRINT;
     let picture = artwork(s, t, label);
-    let picture = if reduced { picture } else { flying(picture) };
     let groove = groove(colors, side, needle);
     let groove = match spin {
         Some(spin) => groove.live_rotation(&spin.turn),
         None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
     };
     el().size(side, side)
-        .child(
-            disc(colors, (side, label), 1., phase, lag, spin, picture).key(format!("record-{id}")),
-        )
-        .child(glow(colors, side, needle))
+        .child(disc(
+            colors,
+            (side, label),
+            1.,
+            phase,
+            lag,
+            spin,
+            picture,
+            !reduced,
+        ))
+        .child(glow(colors, side, needle).blend_mode(rune::BlendMode::Screen))
         .child(groove)
 }
 
 /// Light on the grooves already played, strongest beside the needle.
-fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
+pub(super) fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
     const RIM: f32 = 0.955;
     let light = Color::srgb(colors[1]).mix(Color::WHITE, 0.25);
     let vivid = Color::srgb(colors[0]);
@@ -315,12 +336,11 @@ fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
                 (1., vivid.alpha(0.)),
             ],
         )
-        .blend_mode(rune::BlendMode::Screen)
         .inert()
 }
 
 /// The groove under the needle: the seek bar's wave, closed into a circle.
-fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
+pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
     let ink = Color::srgb(colors[1]).mix(Color::WHITE, 0.72);
     let center = side * 0.5;
     let radius = center * needle;
@@ -383,6 +403,7 @@ pub(crate) fn preview_record(id: usize, side: f32, phase: f32, turn: Option<f64>
         0.,
         None,
         label,
+        false,
     ))
 }
 
@@ -428,6 +449,7 @@ fn disc(
     lag: f32,
     spin: Option<&Spin>,
     artwork: El,
+    fly: bool,
 ) -> El {
     let [vivid, light, dominant] = colors.map(Color::srgb);
     let radius = side * 0.5;
@@ -490,6 +512,14 @@ fn disc(
     let artwork = artwork
         .radius(label * (0.2 + 0.3 * grow))
         .border(1., Color::BLACK.alpha(0.30));
+    // Match the stationary sleeve, never its live rotation. Interpolating the
+    // spinning child across two covers makes it rewind when the match ends.
+    let mut sleeve = el().size(label, label).center();
+    if fly {
+        sleeve = sleeve
+            .matched("listening-cover")
+            .matched_motion(Curve::tween(0.32, rune::Easing::EASE_IN_OUT));
+    }
     el().size(side, side)
         .absolute(0., 0.)
         .transition(rune::Transition::scale(0.9))
@@ -501,23 +531,25 @@ fn disc(
                 .inert(),
         )
         .child(
-            el().key("vinyl-coast")
-                .size(label, label)
-                .radius(label * 0.5)
-                .fill(dark.alpha(grow))
-                .center()
-                .rotate(lag * grow)
-                .rotate_motion(if grow < 1. {
-                    rune::Anim::INSTANT
-                } else {
-                    coast().into()
-                })
-                .child(match spin {
-                    Some(spin) => artwork.live_rotation(&spin.turn),
-                    None => artwork
-                        .rotate(phase * grow)
-                        .rotate_motion(rune::Spring::NONE),
-                }),
+            sleeve.child(
+                el().key("vinyl-coast")
+                    .size(label, label)
+                    .radius(label * 0.5)
+                    .fill(dark.alpha(grow))
+                    .center()
+                    .rotate(lag * grow)
+                    .rotate_motion(if grow < 1. {
+                        rune::Anim::INSTANT
+                    } else {
+                        coast().into()
+                    })
+                    .child(match spin {
+                        Some(spin) => artwork.live_rotation(&spin.turn),
+                        None => artwork
+                            .rotate(phase * grow)
+                            .rotate_motion(rune::Spring::NONE),
+                    }),
+            ),
         )
         .child(
             el().size(8., 8.)

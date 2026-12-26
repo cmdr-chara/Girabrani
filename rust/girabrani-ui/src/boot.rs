@@ -207,6 +207,9 @@ impl Boot {
 
 /// Finishes what needs a transaction once the library is in place.
 pub(super) fn opened(s: &mut State, tx: &mut rune::Tx) {
+    // A slow library restore replaces State. Start the check only once it is final.
+    #[cfg(not(any(test, feature = "capture")))]
+    pages::updates::check(s, tx);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if std::mem::take(&mut s.opened_files) {
         s.show(pages::Route::LocalTracks, tx);

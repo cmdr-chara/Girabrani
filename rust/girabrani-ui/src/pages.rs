@@ -7,6 +7,7 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
 mod collections;
 mod desktop;
+pub(crate) mod updates;
 pub(super) use desktop::{desktop_collection, desktop_tool};
 pub(super) mod design;
 pub(super) mod fonts;
@@ -156,6 +157,7 @@ pub(super) struct Pages {
     playlist_transfer: playlists::Transfer,
     services: services::Panel,
     pub(crate) sources: sources::Sources,
+    pub(crate) artist_sources: sources::Sources,
     accounts: services::accounts::Sessions,
     videos: services::videos::Browser,
     track_playlists: std::cell::RefCell<Option<tools::TrackPlaylists>>,
@@ -191,6 +193,7 @@ pub(super) struct Pages {
     pub transfer: Option<bool>,
     pub busy: bool,
     clear_history: bool,
+    licenses_open: bool,
     pub(super) album_scrolled: bool,
     pub artwork: covers::Picker,
     profile: Option<(usize, tools::ProfileState)>,
@@ -312,6 +315,7 @@ impl State {
             self.pages.motion.failed = false;
         }
         self.pages.clear_history = false;
+        self.pages.licenses_open = false;
         self.pages.album_scrolled = false;
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
