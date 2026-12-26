@@ -77,23 +77,29 @@ impl LyricView {
         matches!(self, Self::Verses | Self::Cinema)
     }
 
-    /// Arrangements that need a wide window. Smaller ones show `Cover` instead.
-    pub(super) fn wide(self) -> bool {
+    /// These views have their own artwork layout on a wide stage.
+    pub(super) fn custom_art(self) -> bool {
         !self.centered() && self != Self::Cover
+    }
+
+    fn available(self, roomy: bool) -> bool {
+        let desktop = !cfg!(any(
+            target_os = "ios",
+            target_os = "android",
+            target_env = "ohos"
+        ));
+        !matches!(self, Self::Panorama | Self::Center) || desktop && roomy
     }
 }
 
+// Indices are shared by saved settings, translated labels and picker keys.
 pub(super) const LYRIC_VIEWS: &[LyricView] = &[
     LyricView::Cover,
     LyricView::Verses,
     LyricView::Cinema,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Panorama,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Center,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Card,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     LyricView::Backdrop,
 ];
 
@@ -227,7 +233,7 @@ impl Settings {
     pub(super) fn choose_player_view(&mut self, tx: &mut Tx) {
         self.picker = Some(Picker::PlayerView);
         let current = format!("player-view-{}", self.player_view as usize);
-        tx.scroll_into_view_in("player-previews", current);
+        tx.scroll_into_view_in("choice-list", current);
     }
 
     pub(super) fn choose_lyric_view(&mut self) {
@@ -760,6 +766,7 @@ impl State {
         self.settings.lyric_style = get("lyric_style").min(2);
         self.settings.lyric_view = LYRIC_VIEWS
             .get(get("lyric_view"))
+            .filter(|view| view.available(true))
             .copied()
             .unwrap_or_default();
         self.settings.filter.minimum_rating = get("min_rating").min(5) as u8;
@@ -1384,7 +1391,13 @@ impl Picker {
                 _ => s.settings.picker = Some(self),
             })
     }
-    fn options(self, s: &State, layout: Layout, t: &Strings) -> impl Iterator<Item = (String, El)> {
+    fn options(
+        self,
+        s: &State,
+        layout: Layout,
+        t: &Strings,
+        window_width: f32,
+    ) -> impl Iterator<Item = (String, El)> {
         let sorts = Sort::available();
         let (prefix, count) = match self {
             Self::Style => ("theme", STYLES.len()),
@@ -1419,6 +1432,11 @@ impl Picker {
         let selected = self.current(s);
         (0..count).filter_map(move |position| {
             let i = match self {
+                Self::LyricView
+                    if !LYRIC_VIEWS[position].available(window_width >= crate::player::ROOMY) =>
+                {
+                    return None;
+                }
                 Self::Size => SIZE_ORDER[position],
                 Self::Order => sorts[position] as usize,
                 Self::ThenBy if position > 0 => {
@@ -1548,28 +1566,22 @@ pub(super) fn with_picker(
                 .pb(8.),
         );
     }
-    // The wide arrangements would show as the first one in a small window.
-    let fits = |i: usize| {
-        !matches!(picker, Picker::LyricView)
-            || cx.window_width() >= crate::player::ROOMY
-            || !LYRIC_VIEWS[i].wide()
-    };
-    let items = picker
-        .options(s, layout, t)
-        .enumerate()
-        .filter_map(|(i, (_, item))| fits(i).then_some(item));
+    let mut items = picker
+        .options(s, layout, t, cx.window_width())
+        .map(|(_, item)| item);
     options = if matches!(picker, Picker::PlayerView) {
+        // Keep two pairs together until all four previews fit in one row.
+        let mut pair = || row().gap(12.).children(items.by_ref().take(2));
         options.child(
             row()
                 .key("player-previews")
                 .w_full()
+                .flex_wrap()
                 .justify_evenly()
-                .gap(6.)
+                .gap(12.)
                 .pb(8.)
-                .scroll_x()
-                .scroll_edge_fade(20.)
-                .scroll_mouse_drag(true)
-                .children(items),
+                .child(pair())
+                .child(pair()),
         )
     } else if matches!(picker, Picker::LyricView) {
         options.child(
@@ -1785,6 +1797,7 @@ fn sections(
     width: f32,
     pane: Option<Pane>,
     part: Part,
+    window_width: f32,
 ) -> El {
     let mut body = col()
         .key("preferences-list")
@@ -1995,7 +2008,7 @@ fn sections(
                     if matches!(picker, Picker::Finish) && !layout.style.offers_finish() {
                         continue;
                     }
-                    for (title, button) in picker.options(s, layout, t) {
+                    for (title, button) in picker.options(s, layout, t, window_width) {
                         add(&title, button);
                     }
                 }
@@ -2067,7 +2080,7 @@ fn sections(
                     if pane.is_some() {
                         add(picker.title(t), picker.field(s, layout, t, width));
                     } else {
-                        for (title, item) in picker.options(s, layout, t) {
+                        for (title, item) in picker.options(s, layout, t, window_width) {
                             add(&title, item);
                         }
                     }
@@ -2212,7 +2225,7 @@ fn sections(
                 if pane.is_some() {
                     add(t.player_view, Picker::PlayerView.field(s, layout, t, width));
                 } else {
-                    for (title, button) in Picker::PlayerView.options(s, layout, t) {
+                    for (title, button) in Picker::PlayerView.options(s, layout, t, window_width) {
                         add(&title, button);
                     }
                 }
@@ -2380,14 +2393,14 @@ fn sections(
                 if pane.is_some() {
                     add(t.lyric_view, Picker::LyricView.field(s, layout, t, width));
                 } else {
-                    for (title, button) in Picker::LyricView.options(s, layout, t) {
+                    for (title, button) in Picker::LyricView.options(s, layout, t, window_width) {
                         add(&title, button);
                     }
                 }
                 if pane.is_some() {
                     add(t.lyric_style, Picker::LyricStyle.field(s, layout, t, width));
                 } else {
-                    for (title, button) in Picker::LyricStyle.options(s, layout, t) {
+                    for (title, button) in Picker::LyricStyle.options(s, layout, t, window_width) {
                         add(&title, button);
                     }
                 }
@@ -2651,7 +2664,7 @@ pub(super) fn page(
     let pane = s.settings.pane;
     let title = pane.map_or(t.settings, |p| p.title(t));
     let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
-    let mut body = sections(s, layout, t, width, pane, Part::Whole);
+    let mut body = sections(s, layout, t, width, pane, Part::Whole, cx.window_width());
     let floats = dock.shrinks();
     if floats {
         body = dock
@@ -2762,7 +2775,15 @@ pub(super) fn desktop(
             } else {
                 layout.home_page_title(title)
             }))
-            .child(sections(s, layout, t, column, shown, Part::Detail))
+            .child(sections(
+                s,
+                layout,
+                t,
+                column,
+                shown,
+                Part::Detail,
+                cx.window_width(),
+            ))
     };
     row()
         .key("preferences")
@@ -3301,6 +3322,34 @@ mod tests {
         assert_eq!(restored.settings.video_mode, VideoMode::Independent);
         assert!(restored.settings.solid_player_titlebar);
         assert!(restored.settings.hide_video);
+    }
+
+    #[test]
+    fn player_previews_fit_in_pairs_or_one_row() {
+        for width in [320., 390., 430., 1200.] {
+            let mut rt = album_runtime(width, 844., 1.);
+            rt.update(|s, tx| s.settings.choose_player_view(tx));
+            for _ in 0..30 {
+                rt.frame(0.016);
+            }
+            let [classic, vinyl, fullscreen, deck] = [0, 1, 2, 3].map(|i| {
+                let rect = rt.presented(&format!("player-view-{i}")).unwrap().0;
+                let [x, y, w, h] = rect;
+                assert!(x >= 0. && x + w <= width && y >= 0. && y + h <= 844.);
+                rect
+            });
+            assert_eq!(classic[1], vinyl[1]);
+            assert_eq!(fullscreen[1], deck[1]);
+            if width < 500. {
+                assert_eq!(classic[0], fullscreen[0]);
+                assert_eq!(vinyl[0], deck[0]);
+                assert!(fullscreen[1] >= classic[1] + classic[3]);
+            } else {
+                assert_eq!(classic[1], deck[1]);
+            }
+            tap(&mut rt, "player-view-3");
+            assert!(rt.state.settings.player_view == PlayerView::Turntable);
+        }
     }
 
     #[test]

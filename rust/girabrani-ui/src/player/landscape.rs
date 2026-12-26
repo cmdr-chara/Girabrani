@@ -115,7 +115,7 @@ impl Stage {
         let short = height < 390. + 76. * layout.scale && width > height * 1.3 && width >= 520.;
         let wide = deck
             && !centered
-            && !(panel == Panel::Lyrics && lyric_view.wide())
+            && !(panel == Panel::Lyrics && lyric_view.custom_art())
             && width >= 760. * layout.scale.clamp(1., 1.25)
             && width > height * 1.15;
         if panel == Panel::Cover && deck && !short && !wide {
