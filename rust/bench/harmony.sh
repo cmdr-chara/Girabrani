@@ -14,9 +14,16 @@ for name in clang clang++; do
     chmod +x "$work/bin/$arch-$name"
 done
 export "CARGO_TARGET_X86_64_UNKNOWN_LINUX_OHOS_LINKER=$work/bin/$arch-clang"
+# Fail here instead of letting the loader discover missing symbols on first launch.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-C link-arg=-Wl,-z,defs"
 export "CC_${arch}_unknown_linux_ohos=$work/bin/$arch-clang"
 export "CXX_${arch}_unknown_linux_ohos=$work/bin/$arch-clang++"
 export "AR_${arch}_unknown_linux_ohos=$native/llvm/bin/llvm-ar"
+
+# CMake dependencies (AWS-LC and Opus) otherwise pick macOS ar for ELF objects.
+printf 'set(OHOS_ARCH %s)\ninclude("%s/build/cmake/ohos.toolchain.cmake")\n' \
+    "$arch" "$native" > "$work/ohos.cmake"
+export "CMAKE_TOOLCHAIN_FILE_${arch}_unknown_linux_ohos=$work/ohos.cmake"
 
 # Rune has no HarmonyOS host, so this build uses a patched copy of the pinned revision.
 url=https://github.com/anomalyco/rune
