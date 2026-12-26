@@ -273,7 +273,7 @@ Run `ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh` to create an u
 ### HarmonyOS
 
 <details>
-<summary>Build the experimental app for the OpenHarmony emulator (x86-64)</summary>
+<summary>Build the experimental OpenHarmony HAP (x86-64 or ARM64)</summary>
 
 Install the OpenHarmony SDK (API 23) and the [Oniro CLI](https://github.com/eclipse-oniro4openharmony/oniro-app-builder#readme) with its command-line tools. The CLI requires Node.js 20+ and signing requires a JDK.
 Start the [Oniro emulator](https://docs.oniroproject.org/device-development/developer-boards/emulator/) and set `OHOS_SDK` to the API 23 directory containing `native/`.
@@ -283,6 +283,8 @@ cd rust
 rustup target add x86_64-unknown-linux-ohos
 bash bench/harmony.sh
 ```
+
+To build the ARM64 HAP for a compatible OpenHarmony device, install the `aarch64-unknown-linux-ohos` Rust target and run `bash bench/harmony.sh arm64-v8a`. Device installation requires signing for the target device.
 
 The script applies `harmony/rune.patch` to a copy of Rune, because Rune has no HarmonyOS host yet. The HAP is in `harmony/entry/build/default/outputs/default/`. For emulator signing, run `oniro-app sign harmony` once, without committing its changes to `harmony/build-profile.json5`, then build again.
 
