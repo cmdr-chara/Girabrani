@@ -1,5 +1,6 @@
 use super::*;
 
+mod liquid;
 mod smart;
 
 fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32) -> El {
@@ -106,6 +107,10 @@ fn songs(s: &State, l: Layout, t: &Strings, ids: &[usize]) -> El {
         // Keep the smart-list preview from opening a nested editor over this draft.
         if !matches!(s.pages.current(), Some(Route::Editor(_))) {
             item = item.child(more(i, l, t));
+        } else if l.style == crate::Style::Liquid {
+            item = item.child(
+                crate::label(&player::time(duration_ms(i) / 1000), 14., 450., l.secondary).pr(16.),
+            );
         }
         group = l.append_song(group, position, item);
     }
@@ -412,75 +417,110 @@ fn choice(key: &str, name: &str, l: Layout, selected: bool) -> El {
         .child(l.radio(selected))
 }
 
-fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -> El {
-    let draft = &s.pages.draft;
-    let mut body =
-        col()
-            .w_full()
-            .gap(10.)
-            .child(field("list-name", t.name, &s.pages.name, l, |s| {
-                &mut s.pages.name
-            }));
-    let name = s.pages.name.text.trim();
-    let normalized = name.to_lowercase();
-    let duplicate = s
-        .pages
+fn duplicate_name(s: &State, index: Option<usize>) -> bool {
+    let normalized = s.pages.name.text.trim().to_lowercase();
+    s.pages
         .lists
         .iter()
         .enumerate()
-        .any(|(i, list)| Some(i) != index && list.name.to_lowercase() == normalized);
+        .any(|(i, list)| Some(i) != index && list.name.to_lowercase() == normalized)
+}
+
+pub(super) fn confirmation(s: &State, route: Route, l: Layout, t: &Strings) -> Option<El> {
+    let Route::Editor(index) = route else {
+        return None;
+    };
+    (l.style == crate::Style::Liquid).then(|| save_button(s, index, l, t))
+}
+
+fn save_button(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> El {
+    let name = s.pages.name.text.trim();
+    let valid = !name.is_empty()
+        && name.len() <= 256
+        && !duplicate_name(s, index)
+        && (s.pages.draft.rule.is_none() || s.pages.edited_rule().is_some());
+    let button = if l.style == crate::Style::Liquid {
+        liquid::save(l, t, valid)
+    } else {
+        action("save-list", t.save, l)
+    };
+    button
+        .disabled(!valid)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let rule = s.pages.edited_rule();
+            let mut list = std::mem::take(&mut s.pages.draft);
+            list.name = s.pages.name.text.trim().into();
+            list.rule = rule;
+            if let Some(i) = index {
+                s.pages.lists[i] = list;
+            } else {
+                s.pages.lists.push(list);
+            }
+            s.leave(tx);
+            s.save_settings();
+        })
+}
+
+fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -> El {
+    let draft = &s.pages.draft;
+    let liquid = l.style == crate::Style::Liquid;
+    let ids = s.playlist_ids(&Playlist {
+        rule: s.pages.edited_rule(),
+        ..Default::default()
+    });
+    let mut body = col().w_full().gap(if liquid { 20. } else { 10. });
+    body = body.child(if liquid {
+        let tracks = if draft.rule.is_some() {
+            &ids
+        } else {
+            &draft.tracks
+        };
+        liquid::identity(s, l, t, width, tracks)
+    } else {
+        field("list-name", t.name, &s.pages.name, l, |s| &mut s.pages.name)
+    });
+    let duplicate = duplicate_name(s, index);
     if duplicate {
         body = body.child(note(t.duplicate_name, l).key("duplicate-name"));
     }
     if let Some(message) = s.pages.playlist_transfer.message(t) {
         body = body.child(note(&message, l).key("playlist-transfer"));
     }
-    let preview = Playlist {
-        rule: s.pages.edited_rule(),
-        ..Default::default()
+    let switch = if liquid {
+        liquid::toggle(l, t)
+    } else {
+        body = body.child(save_button(s, index, l, t));
+        entry("smart", t.smart, l)
     };
-    let valid = !name.is_empty()
-        && name.len() <= 256
-        && !duplicate
-        && (draft.rule.is_none() || preview.rule.is_some());
-    let ids = s.playlist_ids(&preview);
-    body = body
-        .child(action("save-list", t.save, l).disabled(!valid).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                let mut list = std::mem::take(&mut s.pages.draft);
-                list.name = s.pages.name.text.trim().into();
-                list.rule = preview.rule.clone();
-                if let Some(i) = index {
-                    s.pages.lists[i] = list;
-                } else {
-                    s.pages.lists.push(list);
+    let switch = l
+        .holds_knob(switch, "smart")
+        .role("switch")
+        .checked(draft.rule.is_some())
+        .child(l.switch("smart", draft.rule.is_some()))
+        .on_press(|s: &mut State| {
+            if s.pages.draft.rule.is_some() {
+                if s.pages.draft.tracks.is_empty() {
+                    s.pages.draft.tracks = s.playlist_ids(&Playlist {
+                        rule: s.pages.edited_rule(),
+                        ..Default::default()
+                    });
                 }
-                s.leave(tx);
-                s.save_settings();
-            },
-        ))
-        .child(
-            l.holds_knob(entry("smart", t.smart, l), "smart")
-                .role("switch")
-                .checked(draft.rule.is_some())
-                .child(l.switch("smart", draft.rule.is_some()))
-                .on_press(|s: &mut State| {
-                    if s.pages.draft.rule.is_some() {
-                        if s.pages.draft.tracks.is_empty() {
-                            s.pages.draft.tracks = s.playlist_ids(&Playlist {
-                                rule: s.pages.edited_rule(),
-                                ..Default::default()
-                            });
-                        }
-                        s.pages.previous_rule = s.pages.draft.rule.take();
-                    } else {
-                        s.pages.draft.rule = s.pages.previous_rule.take().or(Some(Rule::Favorites));
-                    }
-                }),
-        );
+                s.pages.previous_rule = s.pages.draft.rule.take();
+            } else {
+                s.pages.draft.rule = s.pages.previous_rule.take().or(Some(Rule::Favorites));
+            }
+        });
+    body = body.child(if liquid {
+        l.settings_group(vec![switch], 16.)
+    } else {
+        switch
+    });
     if let Some(rule) = &draft.rule {
+        body = body.child(smart::controls(s, rule, l, t, width));
+        if liquid {
+            return body.child(liquid::preview(s, l, t, &ids));
+        }
         return body
-            .child(smart::controls(s, rule, l, t, width))
             .child(section(&format!("{} · {}", t.tracks, ids.len()), l).key("preview-count"))
             .child(songs(s, l, t, &ids).key("preview-tracks"));
     }

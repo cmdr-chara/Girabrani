@@ -539,7 +539,7 @@ impl Route {
             Self::Lists => t.playlists,
             Self::List(_) => t.playlist,
             Self::Editor(None) => t.new_list,
-            Self::Editor(Some(_)) => t.edit,
+            Self::Editor(Some(_)) => t.edit_playlist,
             Self::ListRule => t.rule,
             Self::SelectTracks => t.select_tracks,
             Self::Delete(_) => t.delete,
@@ -1087,7 +1087,8 @@ pub(super) fn in_settings(
         .gap(8.)
         .center_y()
         .children(back)
-        .child(l.home_page_title(r.title(t)).grow(1.).min_w(0.));
+        .child(l.home_page_title(r.title(t)).grow(1.).min_w(0.))
+        .children(collections::confirmation(s, r, l, t));
     let body = content(s, r, cx, l, t, width);
     col()
         .key(format!("settings-page-{r:?}"))
@@ -1266,11 +1267,17 @@ pub(super) fn page(
                 .on_press(State::leave),
         );
     }
-    page = page.child(l.preferences_header(
+    let header = l.preferences_header(
         title,
         l.back_button(t).key("page-back").on_press(State::leave),
         true,
-    ));
+    );
+    page = page.child(
+        header.children(
+            collections::confirmation(s, r, l, t)
+                .map(|button| button.pin(None, Some(8.), Some(16.), None)),
+        ),
+    );
     let page = page.child(scroll.child(body));
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if r == OpenMusic && !s.pages.music.files.is_empty() {

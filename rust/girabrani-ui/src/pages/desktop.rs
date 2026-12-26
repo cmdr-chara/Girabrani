@@ -36,7 +36,10 @@ pub(crate) fn desktop_tool(
         Some(id) => l.song_sheet(id),
         None => {
             let l = route.palette(s, l);
-            let background = if l.style == crate::Style::Liquid || l.own_color() {
+            let background = if (l.style == crate::Style::Liquid
+                && !matches!(route, Route::Editor(_)))
+                || l.own_color()
+            {
                 l.surface()
             } else {
                 // The cards of Material and HyperOS stand out from what is under them.
@@ -69,7 +72,8 @@ pub(crate) fn desktop_tool(
             l.home_label(route.title(t), 20., 660., l.primary)
                 .grow(1.)
                 .min_w(0.),
-        );
+        )
+        .children(collections::confirmation(s, route, l, t));
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let footer = (route == Route::OpenMusic && !s.pages.music.files.is_empty())
         .then(|| music::footer(s, l, t, width));
