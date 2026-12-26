@@ -14,7 +14,7 @@ cp -R target/ios/assets/licenses "$app/"
 rm -f "$app"/study_*.wav "$app/album.tsv"
 plutil -replace UIBackgroundModes -json '["audio"]' "$app/Info.plist"
 plutil -replace CFBundleShortVersionString -string "0.1.0" "$app/Info.plist"
-plutil -replace CFBundleVersion -string "2" "$app/Info.plist"
+plutil -replace CFBundleVersion -string "3" "$app/Info.plist"
 plutil -replace NSAppleMusicUsageDescription -string \
     "Girabrani uses your Apple Music library to import your playlists and play music." "$app/Info.plist"
 cp bench/AppIcon.png "$app/AppIcon60x60@3x.png"

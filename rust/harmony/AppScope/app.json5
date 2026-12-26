@@ -2,7 +2,7 @@
   "app": {
     "bundleName": "io.github.cmdrchara.girabrani",
     "vendor": "cmdr-chara",
-    "versionCode": 2,
+    "versionCode": 3,
     "versionName": "0.1.0",
     "icon": "$media:layered_image",
     "label": "$string:app_name"

@@ -192,6 +192,7 @@ pub(super) struct Pages {
     pub transfer: Option<bool>,
     pub busy: bool,
     clear_history: bool,
+    licenses_open: bool,
     pub(super) album_scrolled: bool,
     pub artwork: covers::Picker,
     profile: Option<(usize, tools::ProfileState)>,
@@ -313,6 +314,7 @@ impl State {
             self.pages.motion.failed = false;
         }
         self.pages.clear_history = false;
+        self.pages.licenses_open = false;
         self.pages.album_scrolled = false;
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {

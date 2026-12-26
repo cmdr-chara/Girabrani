@@ -77,8 +77,11 @@ fn view(s: &Installer, cx: &mut Cx<Installer>) -> El {
         .h_full()
         .center()
         .fill(black)
-        .gap(26.)
-        .child(el().size(142., 142.).radius(32.).pixels(art::vinyl()))
+        .gap(20.)
+        .child(super::branded_record(
+            176.,
+            matches!(s.stage, Installing | Launching) && !cx.is_reduced_motion(),
+        ))
         .child(
             col()
                 .center()

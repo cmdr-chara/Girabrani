@@ -22,7 +22,19 @@ pub struct Package {
 pub fn check() -> io::Result<Option<Release>> {
     // The static release asset keeps shared networks off GitHub's anonymous API quota.
     let manifest = format!("{RELEASES}/download/Girabrani-updates.json");
-    match fetch(&manifest, 4) {
+    let result = match fetch(&manifest, 4) {
+        Err(
+            ureq::Error::Io(_)
+            | ureq::Error::Timeout(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::StatusCode(500..=599),
+        ) => {
+            std::thread::sleep(Duration::from_secs(2));
+            fetch(&manifest, 4)
+        }
+        result => result,
+    };
+    match result {
         Err(ureq::Error::StatusCode(404)) => fetch(API, 0),
         result => result,
     }

@@ -7,6 +7,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 use url::{Url, form_urlencoded};
+use zeroize::Zeroizing;
 
 const CLIENT_ID: &str = "GIRABRANI_YOUTUBE_CLIENT_ID";
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
@@ -21,10 +22,58 @@ pub fn configured() -> bool {
     setting(CLIENT_ID).is_some()
 }
 
-/// Run on a worker thread. The caller opens the URL in the system browser.
-pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Option<String> {
-    let client = setting(CLIENT_ID)?;
-    let secret = setting("GIRABRANI_YOUTUBE_CLIENT_SECRET");
+struct Client {
+    id: String,
+    secret: Option<Zeroizing<String>>,
+}
+
+fn desktop_client(bytes: &[u8]) -> Option<Client> {
+    let mut config: Value = serde_json::from_slice(bytes).ok()?;
+    let installed = config.get_mut("installed")?.as_object_mut()?;
+    let id = installed.get("client_id")?.as_str()?.trim();
+    let prefix = id.strip_suffix(".apps.googleusercontent.com")?;
+    if prefix.is_empty()
+        || !prefix
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return None;
+    }
+    let id = id.to_owned();
+    let secret = match installed.remove("client_secret") {
+        Some(Value::String(value)) if !value.is_empty() => Some(Zeroizing::new(value)),
+        None => None,
+        _ => return None,
+    };
+    Some(Client { id, secret })
+}
+
+fn client(path: Option<&std::path::Path>) -> Option<Client> {
+    let Some(path) = path else {
+        return Some(Client {
+            id: setting(CLIENT_ID)?,
+            secret: setting("GIRABRANI_YOUTUBE_CLIENT_SECRET").map(Zeroizing::new),
+        });
+    };
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(65537).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 65536 {
+        return None;
+    }
+    desktop_client(&bytes)
+}
+
+/// Only take credentials from the file. The OAuth endpoints and redirect are set here.
+pub fn authorize(
+    path: Option<&std::path::Path>,
+    open: impl FnOnce(String),
+    active: &impl Fn() -> bool,
+) -> Option<String> {
+    let Client { id: client, secret } = client(path)?;
     let state = nonce()?;
     let verifier = nonce()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
@@ -36,7 +85,13 @@ pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Optio
     if !active() {
         return None;
     }
-    exchange(&client, secret.as_deref(), &redirect, &verifier, &code)
+    exchange(
+        &client,
+        secret.as_ref().map(|s| s.as_str()),
+        &redirect,
+        &verifier,
+        &code,
+    )
 }
 
 fn nonce() -> Option<String> {
@@ -225,6 +280,18 @@ fn access_token(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_only_installed_google_clients() {
+        let client = desktop_client(br#"{"installed":{"client_id":"123-abc.apps.googleusercontent.com","client_secret":"sample"}}"#).unwrap();
+        assert_eq!(client.id, "123-abc.apps.googleusercontent.com");
+        assert!(client.secret.is_some());
+        assert!(
+            desktop_client(br#"{"web":{"client_id":"123-abc.apps.googleusercontent.com"}}"#)
+                .is_none()
+        );
+        assert!(desktop_client(br#"{"installed":{"client_id":"example.com"}}"#).is_none());
+    }
 
     #[test]
     fn browser_url_uses_rfc7636_challenge_and_only_read_access() {

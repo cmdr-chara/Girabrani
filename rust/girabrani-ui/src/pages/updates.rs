@@ -85,8 +85,9 @@ fn install(s: &mut State, _: &mut Tx) {
 
 pub(crate) fn panel(s: &State, l: Layout, t: &Strings) -> El {
     let messages = t.updates;
+    let status_text = |message: &str| note(message, l).align(rune::Align::Center);
     match &s.update {
-        Status::Checking => note(messages[1], l),
+        Status::Checking => status_text(messages[1]),
         Status::Available(release) => {
             #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             if release.package.is_some() {
@@ -105,20 +106,20 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings) -> El {
             .href(updates::RELEASES)
         }
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-        Status::Downloading(n) => note(&format!("{} {n}%", messages[5]), l),
+        Status::Downloading(n) => status_text(&format!("{} {n}%", messages[5])),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-        Status::Installed => note(messages[6], l),
+        Status::Installed => status_text(messages[6]),
         status => {
-            let mut body = col().w_full();
+            let mut body = col().w_full().gap(4.);
             if matches!(status, Status::Current) {
-                body = body.child(note(messages[2], l));
+                body = body.child(status_text(messages[2]));
             }
             if !matches!(status, Status::Current | Status::Idle) {
                 body = body
-                    .child(note(messages[7], l))
-                    .child(entry("release-page", "GitHub Releases", l).href(updates::RELEASES));
+                    .child(status_text(messages[7]))
+                    .child(action("release-page", "GitHub Releases", l).href(updates::RELEASES));
             }
-            body.child(entry("check-updates", messages[0], l).on_press(check))
+            body.child(action("check-updates", messages[0], l).on_press(check))
         }
     }
 }

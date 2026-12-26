@@ -100,7 +100,13 @@ fn open_browser(s: &mut State, tx: &mut Tx, url: &str, job: std::sync::Weak<()>)
     }
 }
 
-fn connect(s: &mut State, tx: &mut Tx, service: Service, native: bool) {
+fn connect(
+    s: &mut State,
+    tx: &mut Tx,
+    service: Service,
+    native: bool,
+    client: Option<std::path::PathBuf>,
+) {
     let Some(handle) = s.handle.clone() else {
         return;
     };
@@ -116,7 +122,8 @@ fn connect(s: &mut State, tx: &mut Tx, service: Service, native: bool) {
         let result = if native {
             let browser = handle.clone();
             let pending = job.clone();
-            service.authorize(
+            service.authorize_with_client(
+                client.as_deref(),
                 move |url| browser.update(move |s, tx| open_browser(s, tx, &url, pending)),
                 || job.strong_count() != 0,
             )
@@ -215,9 +222,18 @@ pub(super) fn match_local(s: &mut State, tx: &mut Tx, service: Service, index: u
 }
 
 fn sign_in(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
-    let available = service.native_available();
+    let pick_client = cfg!(not(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos"
+    ))) && service == Service::YouTube
+        && !service.native_available();
+    let available = pick_client || service.native_available();
     let native = available && !form.manual;
     let mut body = col().w_full().gap(12.).child(note(t.account_hint, l));
+    if native && pick_client {
+        body = body.child(note(t.google_config, l));
+    }
     if !native {
         let (hint, label) = match service {
             Service::YouTube => (0, "YouTube OAuth"),
@@ -242,14 +258,43 @@ fn sign_in(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
             .on_secret_edit(|s: &mut State| &mut s.pages.accounts.form.token);
         body = body.child(l.input_field(input, false).w_full());
     }
+    let title = if native && service == Service::YouTube {
+        t.google_login
+    } else {
+        t.connect
+    };
     body = body.child(
-        action("account-connect", t.connect, l)
+        action("account-connect", title, l)
             .disabled(
                 !native
                     && (form.token.is_empty()
                         || (service == Service::Apple && form.developer.is_empty())),
             )
-            .on_press(move |s: &mut State, tx: &mut Tx| connect(s, tx, service, native)),
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+                if native && pick_client {
+                    let options = rune::FileDialogOptions {
+                        title: title.into(),
+                        ..Default::default()
+                    }
+                    .filter("OAuth JSON", &["json"]);
+                    let job = Arc::new(());
+                    s.pages.playlist_transfer = Transfer::Busy(job.clone());
+                    tx.open_file(options, move |s: &mut State, result, tx| {
+                        if !active(s, service, &job) {
+                            return;
+                        }
+                        s.pages.playlist_transfer = Transfer::Idle;
+                        match result {
+                            Ok(Some(path)) => connect(s, tx, service, true, Some(path)),
+                            Ok(None) => {}
+                            Err(_) => s.pages.accounts.form.error = Some(AccountError::Unavailable),
+                        }
+                    });
+                    return;
+                }
+                connect(s, tx, service, native, None);
+            }),
     );
     if available {
         body = body.child(
@@ -444,6 +489,10 @@ mod tests {
         assert!(rt.state.pages.accounts.form.token.is_empty());
         assert!(rt.state.pages.accounts.form.developer.is_empty());
         assert!(rt.find("account-developer").is_none());
+        assert!(rt.find("account-token").is_none());
+        tap(&mut rt, "account-toggle");
+        rt.frame(0.016);
+        assert!(rt.find("account-token").is_some());
         assert!(rt.take_url_requests().is_empty());
     }
 

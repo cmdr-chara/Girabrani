@@ -1593,6 +1593,95 @@ fn file_details(s: &State, i: usize, l: Layout, t: &Strings, summary: bool, widt
     facts(rows, l, width)
 }
 
+fn show_welcome(s: &mut State, tx: &mut Tx) {
+    tx.instant();
+    tx.blur();
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
+    if !s.pages.import.busy() {
+        s.pages.import = super::imports::Progress::Idle;
+    }
+    s.welcome = Some(crate::welcome::Step::Intro);
+}
+
+fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let expanded = s.pages.licenses_open;
+    let chevron = || rune::icon(&library::CHEVRON, 16.).color(l.secondary);
+    let welcome = command(
+        row().key("show-welcome").on_press(show_welcome),
+        &HEADPHONES,
+        t.show_welcome,
+        l,
+    )
+    .child(chevron());
+    let github = command(
+        row()
+            .key("repository")
+            .href("https://github.com/cmdr-chara/Girabrani"),
+        &FOLDER,
+        "GitHub",
+        l,
+    )
+    .child(rune::icon(&services::videos::EXTERNAL, 16.).color(l.secondary));
+    let licenses = command(
+        row()
+            .key("about-licenses")
+            .on_press(|s: &mut State, _: &mut Tx| {
+                s.pages.licenses_open = !s.pages.licenses_open;
+            }),
+        &INFO,
+        t.licenses,
+        l,
+    )
+    .child(chevron().rotate(if expanded {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        0.
+    }));
+    let mut body = col()
+        .w_full()
+        .max_w(500.)
+        .self_center()
+        .gap(20.)
+        .child(
+            col()
+                .w_full()
+                .center()
+                .gap(8.)
+                .pt(12.)
+                .child(crate::branded_record(
+                    if width < 400. { 104. } else { 144. },
+                    false,
+                ))
+                .child(l.preference_label("Girabrani", 30., 800., l.primary))
+                .child(l.preference_label(
+                    concat!("v", env!("CARGO_PKG_VERSION")),
+                    15.,
+                    560.,
+                    l.secondary,
+                )),
+        )
+        .child(super::updates::panel(s, l, t).max_w(320.).self_center())
+        .child(l.preference_group(vec![welcome, github, licenses], 51.));
+    if expanded {
+        body = body
+            .child(
+                entry("app-license", "Girabrani Source-Available License 1.0", l)
+                    .href("https://github.com/cmdr-chara/Girabrani/blob/determination/LICENSE"),
+            )
+            .child(section("AutoEq", l))
+            .child(note(NOTICE, l))
+            .child(note(LICENSE, l))
+            .child(section("Lindera · IPADIC", l))
+            .child(note(DICTIONARY_NOTICE, l));
+    }
+    body
+}
+
 pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -> El {
     use Route::*;
     let body = col().w_full().gap(10.);
@@ -1746,39 +1835,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             let body = body.child(note(&format!("USB · {}", t.not_connected), l));
             body.child(routes(l, t, &[Eq]))
         }
-        About => body
-            .child(
-                el().size(120., 120.)
-                    .radius(28.)
-                    .pixels(art::large(0))
-                    .self_center(),
-            )
-            .child(section(
-                concat!("Girabrani · ", env!("CARGO_PKG_VERSION")),
-                l,
-            ))
-            .child(super::updates::panel(s, l, t))
-            .child(entry("show-welcome", t.show_welcome, l).on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    tx.instant();
-                    tx.blur();
-                    #[cfg(any(
-                        target_os = "ios",
-                        target_os = "android",
-                        target_env = "ohos",
-                        feature = "capture"
-                    ))]
-                    if !s.pages.import.busy() {
-                        s.pages.import = super::imports::Progress::Idle;
-                    }
-                    s.welcome = Some(crate::welcome::Step::Intro);
-                },
-            ))
-            .child(entry("repository", "GitHub", l).href("https://github.com/cmdr-chara/Girabrani"))
-            .child(note("Girabrani Source-Available License 1.0", l))
-            .child(note(NOTICE, l))
-            .child(note(DICTIONARY_NOTICE, l))
-            .child(note(LICENSE, l)),
+        About => about(s, l, t, width),
         Online(index) => covers::page(s, index, l, t),
         _ => unreachable!(),
     }

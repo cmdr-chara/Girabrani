@@ -434,6 +434,32 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
     (layout, strings)
 }
 
+fn branded_record(side: f32, spinning: bool) -> El {
+    let diameter = side * 0.36;
+    let mut sticker = el()
+        .key("record-label")
+        .size(diameter, diameter)
+        .radius(diameter / 2.)
+        .pixels(art::vinyl());
+    if spinning {
+        sticker = sticker.looping(rune::LoopSpec::rotation(3.6));
+    }
+    el().size(side, side)
+        .center()
+        .radius(side / 2.)
+        .shadow(0., side * 0.18, Color::srgb(0xff491e).alpha(0.20))
+        .pixels(art::record())
+        .child(sticker)
+        .child(
+            el().absolute(side * 0.48, side * 0.48)
+                .size(side * 0.04, side * 0.04)
+                .radius(side * 0.02)
+                .fill(Color::BLACK)
+                .border(1., Color::WHITE.alpha(0.65)),
+        )
+        .inert()
+}
+
 fn content(s: &State, cx: &mut Cx<State>) -> El {
     if desktop::compact(cx) {
         cx.titlebar_height(desktop::COMPACT_BAR);
@@ -442,11 +468,20 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let scale = layout.scale;
     let mut player_bar = None;
     let body = if !s.library_ready && s.catalog.tracks().is_empty() {
-        el().w_full()
+        col()
+            .w_full()
             .h_full()
             .fill(layout.background)
             .center()
-            .child(label(strings.loading, 16. * scale, 500., layout.accent))
+            .gap(16.)
+            .child(branded_record(132., !cx.is_reduced_motion()))
+            .child(
+                col()
+                    .center()
+                    .gap(6.)
+                    .child(label("Girabrani", 28. * scale, 800., layout.primary))
+                    .child(label(strings.loading, 14. * scale, 500., layout.secondary)),
+            )
     } else {
         page(s, cx, layout, strings, &mut player_bar)
     };
@@ -1424,8 +1459,6 @@ pub fn start() {
         let worker = handle.clone();
         handle.update(move |state, tx| {
             state.handle = Some(worker.clone());
-            #[cfg(not(any(test, feature = "capture")))]
-            pages::updates::check(state, tx);
             #[cfg(all(feature = "capture", target_os = "ios"))]
             if std::env::var_os("GIRABRANI_PAGE").is_some() {
                 album_scene(state, Style::Liquid);
@@ -2349,6 +2382,26 @@ mod tests {
                     tap(&mut rt, next);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn about_discloses_credits_on_demand() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(320., 720., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.show(pages::Route::About, tx);
+            });
+            rt.frame(0.016);
+            assert!(rt.find("check-updates").is_some());
+            assert!(rt.find("app-license").is_none());
+            tap(&mut rt, "about-licenses");
+            rt.frame(0.016);
+            assert!(rt.find("app-license").is_some());
+            tap(&mut rt, "about-licenses");
+            rt.frame(0.016);
+            assert!(rt.find("app-license").is_none());
         }
     }
 
