@@ -113,6 +113,9 @@ pub(super) struct Pages {
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     music: music::Picker,
     playlist_transfer: playlists::Transfer,
+    track_playlists: std::cell::RefCell<Option<tools::TrackPlaylists>>,
+    /// Depths of track information sheets that opened a playlist over the full player.
+    pub(super) player_returns: Vec<usize>,
     pub(super) stack: Vec<(Route, f32)>,
     /// How many pages of the stack opened from Settings. A window shows them in its own column.
     pub(super) in_settings: usize,
@@ -195,6 +198,7 @@ impl Pages {
         self.designs.cancel();
         self.fonts.cancel();
         self.stack.clear();
+        self.player_returns.clear();
         self.in_settings = 0;
         self.backup = None;
     }
@@ -251,6 +255,9 @@ impl State {
         self.pages.album_scrolled = false;
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
+            Route::Info(_) => {
+                self.pages.track_playlists.take();
+            }
             Route::Artwork(_) => self.prepare_cover_grid(),
             Route::Fonts(_) => self.prepare_fonts(),
             Route::Format(i) => self.prepare_format(i),
@@ -322,6 +329,14 @@ impl State {
             _ => {}
         }
         self.pages.stack.pop();
+        // A nested playlist editor may have changed the song's membership.
+        if matches!(self.pages.current(), Some(Route::Info(_))) {
+            self.pages.track_playlists.take();
+            if self.pages.player_returns.last() == Some(&self.pages.stack.len()) {
+                self.pages.player_returns.pop();
+                self.player.open = true;
+            }
+        }
         self.pages.in_settings = self.pages.in_settings.min(self.pages.stack.len());
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         self.prepare_waveform();
@@ -1810,6 +1825,96 @@ mod tests {
             assert!(rt.state.pages.lists.is_empty());
             assert_eq!(rt.state.player.elapsed(), 8500);
         }
+    }
+
+    #[test]
+    fn track_info_opens_matching_playlists_and_returns_to_the_same_song() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(430., 1180., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.pages.lists = vec![
+                    Playlist {
+                        name: "Altro".into(),
+                        tracks: vec![3],
+                        ..Default::default()
+                    },
+                    Playlist {
+                        name: "Sera".into(),
+                        tracks: vec![2, 1],
+                        ..Default::default()
+                    },
+                    Playlist {
+                        name: "Mix".into(),
+                        rule: Some(Rule::Favorites),
+                        ..Default::default()
+                    },
+                    Playlist {
+                        name: "Luce".into(),
+                        rule: Some(Rule::Search("Luce".into())),
+                        ..Default::default()
+                    },
+                ];
+                s.favorites[1] = true;
+                s.sync_playback(3, Status::Paused, 4250);
+                s.player.open = true;
+                s.show(Route::Info(1), tx);
+            });
+            rt.frame(0.016);
+            assert!(rt.find("track-playlist-0").is_none());
+            assert!(rt.find("track-playlist-3").is_none());
+            for index in [1, 2] {
+                tap(&mut rt, &format!("track-playlist-{index}"));
+                assert_eq!(rt.state.pages.current(), Some(Route::List(index)));
+                assert!(!rt.state.player.open);
+                tap(&mut rt, "page-back");
+                assert_eq!(rt.state.pages.current(), Some(Route::Info(1)));
+                assert!(rt.state.player.open);
+            }
+            assert_eq!(rt.state.selected, 3);
+            assert_eq!(rt.state.player.elapsed(), 4250);
+            rt.update(|s, _| s.settings.filter.minimum_rating = 4);
+            rt.frame(0.016);
+            assert!(rt.find("track-playlist-1").is_some());
+            assert!(rt.find("track-playlist-2").is_none());
+            rt.update(|s, _| s.ratings[1] = 5);
+            rt.frame(0.016);
+            assert!(rt.find("track-playlist-2").is_some());
+            rt.update(|s, _| s.pages.composers[1] = "Luce".into());
+            rt.frame(0.016);
+            assert!(rt.find("track-playlist-3").is_some());
+        }
+    }
+
+    #[test]
+    fn deleting_a_playlist_from_track_info_keeps_the_underlying_collection_valid() {
+        let mut rt = album_runtime(1440., 900., 1.);
+        rt.update(|s, tx| {
+            for name in ["Sera", "Notte"] {
+                s.pages.lists.push(Playlist {
+                    name: name.into(),
+                    tracks: vec![1],
+                    ..Default::default()
+                });
+            }
+            s.show(Route::List(1), tx);
+            s.show(Route::Info(1), tx);
+        });
+        rt.frame(0.016);
+        for expected in [Route::List(0), Route::Lists] {
+            tap(&mut rt, "track-playlist-0");
+            tap(&mut rt, "delete-list");
+            tap(&mut rt, "confirm-delete");
+            assert_eq!(rt.state.pages.current(), Some(Route::Info(1)));
+            assert_eq!(rt.state.pages.stack[0].0, expected);
+            assert!(rt.find("track-playlist-1").is_none());
+        }
+        assert!(rt.find("no-track-playlists").is_some());
+        assert!(rt.find("track-playlist-0").is_none());
     }
 
     #[test]

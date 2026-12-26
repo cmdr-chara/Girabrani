@@ -283,6 +283,8 @@ pub struct Strings {
     pub sleep_end: &'static str,
     pub restore_order: &'static str,
     pub info: &'static str,
+    pub track_playlists: &'static str,
+    pub no_track_playlists: &'static str,
     pub eq: &'static str,
     pub output: &'static str,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -881,6 +883,8 @@ pub const IT: Strings = Strings {
     sleep_end: "A fine brano",
     restore_order: "Ripristina ordine",
     info: "Informazioni audio",
+    track_playlists: "Playlist con questo brano",
+    no_track_playlists: "Questo brano non è in nessuna playlist.",
     eq: "Equalizzatore",
     output: "Uscita audio",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -1463,6 +1467,8 @@ pub const EN: Strings = Strings {
     sleep_end: "End of song",
     restore_order: "Restore order",
     info: "Audio information",
+    track_playlists: "Playlists with this song",
+    no_track_playlists: "This song isn’t in any playlists.",
     eq: "Equalizer",
     output: "Audio output",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]

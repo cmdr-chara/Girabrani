@@ -332,7 +332,8 @@ pub(super) struct Visit {
     favorites_only: bool,
     offset: f32,
     library_offset: f32,
-    pages: Vec<(super::pages::Route, f32)>,
+    pub(super) pages: Vec<(super::pages::Route, f32)>,
+    player_returns: Vec<usize>,
 }
 
 impl Page {
@@ -383,6 +384,7 @@ impl Page {
             offset: 0.0,
             library_offset: s.scroll_positions[Tab::Library as usize],
             pages: std::mem::take(&mut s.pages.stack),
+            player_returns: std::mem::take(&mut s.pages.player_returns),
         });
         if s.history.last().is_some_and(|v| !v.pages.is_empty()) {
             tx.read_scroll_offset("page-body", |s: &mut State, pos, _| {
@@ -416,6 +418,7 @@ impl Page {
             s.query = visit.query;
             s.favorites_only = visit.favorites_only;
             s.pages.stack = visit.pages;
+            s.pages.player_returns = visit.player_returns;
             if let Some((_, offset)) = s.pages.stack.last() {
                 tx.scroll_to_instant("page-body", 0., *offset);
             }

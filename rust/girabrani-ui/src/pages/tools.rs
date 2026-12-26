@@ -958,6 +958,89 @@ fn profile_controls(s: &State, i: usize, revision: &'static str, l: Layout, t: &
     }
 }
 
+#[derive(PartialEq)]
+struct MembershipStamp {
+    track: usize,
+    lists: usize,
+    catalog: u64,
+    composers: u64,
+    years: u64,
+    favorites: u64,
+    ratings: u64,
+    plays: u64,
+    filter: girabrani_library::LibraryFilter,
+}
+
+pub(super) struct TrackPlaylists {
+    stamp: MembershipStamp,
+    indices: Vec<usize>,
+}
+
+fn track_playlists(s: &State, track: usize, l: Layout, t: &Strings) -> El {
+    // Resolve smart lists once per visit, unless playback or the library changes.
+    let stamp = MembershipStamp {
+        track,
+        lists: s.pages.lists.len(),
+        catalog: s.catalog.revision(),
+        composers: s.pages.composers.revision(),
+        years: s.pages.years.revision(),
+        favorites: s.favorites.revision(),
+        ratings: s.ratings.revision(),
+        plays: s.play_counts.revision(),
+        filter: s.settings.filter,
+    };
+    let mut cache = s.pages.track_playlists.borrow_mut();
+    if cache.as_ref().is_some_and(|held| held.stamp != stamp) {
+        *cache = None;
+    }
+    let matches = cache.get_or_insert_with(|| {
+        let mut indices = Vec::new();
+        for (index, list) in s.pages.lists.iter().enumerate() {
+            let included = if list.rule.is_some() {
+                s.playlist_ids(list).contains(&track)
+            } else {
+                list.tracks.contains(&track)
+            };
+            if included {
+                indices.push(index);
+            }
+        }
+        TrackPlaylists { stamp, indices }
+    });
+    if matches.indices.is_empty() {
+        return note(t.no_track_playlists, l).key("no-track-playlists");
+    }
+    let mut rows = Vec::new();
+    for &index in &matches.indices {
+        let list = &s.pages.lists[index];
+        let (symbol, kind) = if list.rule.is_some() {
+            (&STATS, t.smart)
+        } else {
+            (&player::LIST, t.playlist)
+        };
+        let button = row().key(format!("track-playlist-{index}")).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                // A collection sits below the expanded player, unlike track information.
+                if s.player.open {
+                    s.pages.player_returns.push(s.pages.stack.len());
+                    s.player.open = false;
+                }
+                s.show(Route::List(index), tx);
+            },
+        );
+        rows.push(
+            command(button, symbol, &list.name, l)
+                .label(format!("{}, {kind}", list.name))
+                .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary)),
+        );
+    }
+    col()
+        .w_full()
+        .gap(6.)
+        .child(section(t.track_playlists, l))
+        .child(commands(rows, l))
+}
+
 fn file_details(s: &State, i: usize, l: Layout, t: &Strings, summary: bool, width: f32) -> El {
     let mut rows = Vec::new();
     let mut field = |name: &str, value: &str, route: Option<Route>| {
@@ -1083,6 +1166,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                 body.child(note(&details, l))
                     .child(file_details(s, i, l, t, true, width))
                     .child(routes(l, t, &[AudioFile(i), Processing, Output]))
+                    .child(track_playlists(s, i, l, t))
             })
         }
         AudioFile(i) => about_song(s, i, l, width, None, |width| {

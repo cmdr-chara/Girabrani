@@ -759,6 +759,18 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                         s.pages.designs.remove_list(i, s.pages.lists.len());
                         s.leave(tx);
                         s.leave(tx);
+                        // Track information can link back to the same playlist, or an earlier one.
+                        let saved = s.history.iter_mut().flat_map(|visit| &mut visit.pages);
+                        for (route, offset) in s.pages.stack.iter_mut().chain(saved) {
+                            match route {
+                                Route::List(id) if *id == i => {
+                                    *route = Route::Lists;
+                                    *offset = 0.;
+                                }
+                                Route::List(id) if *id > i => *id -= 1,
+                                _ => {}
+                            }
+                        }
                         s.save_settings();
                     },
                 ),
