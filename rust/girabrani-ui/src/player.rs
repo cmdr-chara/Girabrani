@@ -521,9 +521,7 @@ fn queue_heading(s: &State, layout: Layout, t: &Strings, width: f32, count: usiz
     } else {
         t.queue.to_owned()
     };
-    let name = rune::text(title)
-        .font(layout.section_font())
-        .color(layout.primary);
+    let name = Layout::panel_text(&title, layout.section_font(), layout.primary);
     let actions = actions.child(manage);
     if width < 96. + 166. * layout.scale {
         col().w_full().child(name).child(actions)

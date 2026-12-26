@@ -98,11 +98,14 @@ impl Place {
 impl Layout {
     // On iOS, the mask atlas can lose labels when a player or nested page
     // replaces its artwork. Use the RGBA glyph path with a uniform tint.
-    fn panel_text(value: &str, font: TextStyle, color: Color) -> El {
-        let text = rune::text(value).font(font).color(color);
+    pub(super) fn panel_text(value: &str, font: TextStyle, color: Color) -> El {
+        Self::tinted_text(rune::text(value).font(font), color)
+    }
+
+    pub(super) fn tinted_text(text: El, color: Color) -> El {
         #[cfg(target_os = "ios")]
         let text = text.text_gradient(rune::Gradient::horizontal(color, color));
-        text
+        text.color(color)
     }
 
     pub fn tokens(self) -> girabrani_themes::Tokens {

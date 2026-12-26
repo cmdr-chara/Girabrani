@@ -599,10 +599,7 @@ fn page(
     let title = if landing {
         home_layout.home_page_title(name)
     } else {
-        text(name)
-            .font(toolbar.page_font(nested))
-            .color(toolbar.primary)
-            .wrap_anywhere()
+        Layout::panel_text(name, toolbar.page_font(nested), toolbar.primary).wrap_anywhere()
     };
     let width = cx.window_width() - left - right - margin - trailing;
     let switch = if desktop && !nested {
@@ -835,7 +832,13 @@ fn page(
             tools = tools.child(toolbar.back_button(strings).on_press(library::Page::back));
         }
         {
-            let field = rune::text_input(query, toolbar.search_font())
+            let field = rune::text_input(query, toolbar.search_font());
+            let field = if query.text.is_empty() {
+                field.color(toolbar.primary)
+            } else {
+                Layout::tinted_text(field, toolbar.primary)
+            };
+            let field = field
                 .key("search")
                 .label(if searching {
                     strings.search_short
@@ -843,7 +846,6 @@ fn page(
                     strings.search
                 })
                 .single_line()
-                .color(toolbar.primary)
                 .placeholder(
                     if compact_toolbar || width < 160.0 + 216.0 * scale {
                         strings.search_short
