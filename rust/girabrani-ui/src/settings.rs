@@ -1571,6 +1571,8 @@ pub(super) fn with_picker(
         layout
     };
     let close = |s: &mut State| s.settings.picker = None;
+    // The scroll viewport clips outward outlines at the edges of the picker.
+    let inset_focus = |item: El| item.focus_ring(2., -3., cx.focus_color());
     let header = row()
         .center_y()
         .w_full()
@@ -1581,14 +1583,14 @@ pub(super) fn with_picker(
                 .grow(1.)
                 .min_w(0.),
         )
-        .child(
+        .child(inset_focus(
             layout
                 .action(el().key("picker-close"), &CLOSE)
                 .focusable(true)
                 .role("button")
                 .label(t.close)
                 .on_press(close),
-        );
+        ));
     let [top, _, bottom, _] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 48.).max(80.);
     let mut options = col()
@@ -1614,7 +1616,7 @@ pub(super) fn with_picker(
     }
     let mut items = picker
         .options(s, layout, t, cx.window_width())
-        .map(|(_, item)| item);
+        .map(|(_, item)| inset_focus(item));
     options = if matches!(picker, Picker::PlayerView) {
         // Keep two pairs together until all four previews fit in one row.
         let mut pair = || row().gap(12.).children(items.by_ref().take(2));
@@ -1644,9 +1646,9 @@ pub(super) fn with_picker(
     };
     if matches!(picker, Picker::Order) {
         if !s.settings.open {
-            options = options.child(Picker::ThenBy.field(s, layout, t, width - 52.));
+            options = options.child(inset_focus(Picker::ThenBy.field(s, layout, t, width - 52.)));
         }
-        options = options.child(reverse_sort(s, t, layout));
+        options = options.child(inset_focus(reverse_sort(s, t, layout)));
     }
     let focus = if matches!(picker, Picker::Order | Picker::ThenBy) && !s.settings.open {
         "sort"
