@@ -935,6 +935,7 @@ mod tests {
         rt.set_system_reduced_motion(false);
         rt.update(|s, tx| {
             tx.instant();
+            s.settings.player_view = crate::settings::PlayerView::Classic;
             s.style = crate::Style::Liquid;
             s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
             s.player.open = true;

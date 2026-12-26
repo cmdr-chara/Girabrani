@@ -2065,6 +2065,7 @@ mod tests {
             let mut rt = album_runtime(430., 840., 1.);
             rt.update(move |s, _| {
                 s.style = style;
+                s.settings.player_view = settings::PlayerView::Classic;
                 s.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
                 s.settings.wave_seek = true;
                 s.sync_playback(1, Status::Paused, 0);
@@ -2131,6 +2132,7 @@ mod tests {
             rt.update(move |s, tx| {
                 tx.instant();
                 s.style = style;
+                s.settings.player_view = settings::PlayerView::Classic;
                 s.sync_playback(1, Status::Paused, 8500);
             });
             rt.frame(0.016);
@@ -2875,6 +2877,7 @@ mod tests {
             let mut rt = album_runtime(430., 840., 1.);
             rt.update(move |s, _| {
                 s.style = style;
+                s.settings.player_view = settings::PlayerView::Classic;
                 s.sync_playback(1, Status::Paused, 8500);
                 s.settings.current_first = true;
                 s.set_queue(vec![0, 1, 6, 2]);
@@ -2971,6 +2974,7 @@ mod tests {
             time::Duration,
         };
         let mut rt = album_runtime(360.0, 800.0, 1.0);
+        rt.update(|s, _| s.settings.player_view = settings::PlayerView::Classic);
         let (tx, rx) = mpsc::channel();
         rt.state.output = Some(Output::new(Arc::new(move |index, status, ms| {
             let _ = tx.send((index, status, ms));
@@ -3026,6 +3030,7 @@ mod tests {
         };
         for width in [360.0, 768.0, 1200.0] {
             let mut rt = album_runtime(width, 800.0, 1.0);
+            rt.update(|s, _| s.settings.player_view = settings::PlayerView::Classic);
             let (tx, rx) = mpsc::channel();
             rt.state.output = Some(Output::new(Arc::new(move |index, status, ms| {
                 let _ = tx.send((index, status, ms));

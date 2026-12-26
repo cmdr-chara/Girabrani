@@ -2281,6 +2281,7 @@ mod lyric_view_tests {
                     ..State::default()
                 };
                 state.catalog = girabrani_library::Catalog::album();
+                state.settings.player_view = PlayerView::Classic;
                 state.player.open = true;
                 state.player.panel = Panel::Lyrics;
                 state.sync_playback(0, Status::Paused, 5_000);
