@@ -2613,6 +2613,39 @@ mod tests {
     }
 
     #[test]
+    fn the_record_keeps_its_angle_through_skips_and_gapless_changes() {
+        use settings::PlayerView::{Turntable, Vinyl};
+        for view in [Turntable, Vinyl] {
+            let mut rt = album_runtime(1280., 820., 1.);
+            rt.set_system_reduced_motion(false);
+            rt.update(move |s, _| {
+                s.settings.player_view = view;
+                s.sync_playback(0, Status::Playing, 2000);
+                s.player.open = true;
+            });
+            for _ in 0..200 {
+                rt.frame(0.016);
+            }
+            let mut last = rt.presented_pose("player-art").unwrap().rotation();
+            for (index, status, position) in [
+                (1, Status::Buffering, 0),
+                (1, Status::Playing, 0),
+                (2, Status::Playing, 500),
+            ] {
+                rt.update(move |s, _| s.sync_playback(index, status, position));
+                for _ in 0..4 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    rt.frame(0.005);
+                    let angle = rt.presented_pose("player-art").unwrap().rotation();
+                    let delta = (angle - last).sin();
+                    assert!(delta > 0. && delta < 0.25, "{status:?}: {last} -> {angle}");
+                    last = angle;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_record_keeps_turning_behind_a_desktop_tool() {
         use settings::PlayerView::{Turntable, Vinyl};
         for (view, route) in [

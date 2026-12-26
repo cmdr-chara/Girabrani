@@ -96,6 +96,7 @@ pub(super) struct Player {
     position_ms: u32,
     started: Option<Instant>,
     spin: std::cell::RefCell<Option<visuals::Spin>>,
+    spin_offset_ms: u32,
     pub preview: Option<u32>,
     pub tapped_lyric: Option<u32>,
 }
@@ -218,6 +219,13 @@ impl State {
 
     pub(super) fn sync_playback(&mut self, index: usize, status: Status, position_ms: u32) {
         self.player.has_session = true;
+        // The song clock restarts at a skip, but the turntable keeps moving
+        // until the decoder reports the new track's first playback position.
+        if (self.selected != index || self.status == Status::Buffering)
+            && let Some(spin) = self.player.spin.get_mut()
+        {
+            self.player.spin_offset_ms = spin.offset_at(position_ms);
+        }
         if status == Status::Playing
             && !self.settings.private_session
             && self.recently_played.first() != Some(&index)

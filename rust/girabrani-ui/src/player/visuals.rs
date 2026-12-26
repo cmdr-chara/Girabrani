@@ -141,7 +141,7 @@ const COAST: f32 = 1.4;
 /// Longer than any track, so the turn never has to restart mid-song.
 const SPIN: Duration = Duration::from_secs(4 * 3600);
 /// How far the drawn turn may drift from playback before it restarts from the real position.
-const DRIFT: f32 = 60.;
+const DRIFT: u32 = 60;
 
 fn turned(ms: u32) -> f32 {
     (ms % TURN) as f32 * TAU / TURN as f32
@@ -183,11 +183,29 @@ impl Spin {
         }
     }
 
-    fn follows(&self, ms: u32, speed: f32) -> bool {
-        let played = self.began.elapsed();
-        let expected = self.from_ms as f32 + played.as_millis() as f32 * self.speed;
-        self.speed == speed && played < SPIN && (expected - ms as f32).abs() < DRIFT
+    fn position(&self) -> u32 {
+        let elapsed = self.began.elapsed().as_secs_f64() * 1000. * f64::from(self.speed);
+        (self.from_ms + (elapsed % f64::from(TURN)) as u32) % TURN
     }
+
+    pub(super) fn offset_at(&self, ms: u32) -> u32 {
+        (self.position() + TURN - ms % TURN) % TURN
+    }
+
+    fn follows(&self, ms: u32, speed: f32) -> bool {
+        let drift = self.offset_at(ms);
+        self.speed == speed && self.began.elapsed() < SPIN && drift.min(TURN - drift) < DRIFT
+    }
+}
+
+fn platter_position(s: &State, ms: u32, held: Option<&Spin>) -> u32 {
+    if s.status == Status::Buffering
+        && s.player.preview.is_none()
+        && let Some(spin) = held
+    {
+        return spin.position();
+    }
+    (ms % TURN + s.player.spin_offset_ms) % TURN
 }
 
 fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) -> Option<&Spin> {
@@ -212,13 +230,13 @@ pub(super) fn record(
     hidden: bool,
 ) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
-    let phase = if reduced { 0. } else { turned(ms) };
+    let mut held = s.player.spin.borrow_mut();
+    let platter = platter_position(s, ms, held.as_ref());
+    let phase = if reduced { 0. } else { turned(platter) };
     // The mini-player's single picture becomes the printed label.
     let print = side * (1. - grow * 0.65);
     let label = artwork(s, t, print);
     let id = s.cover_id(s.selected);
-    let playing = s.status == Status::Playing && s.player.preview.is_none();
-    let mut held = s.player.spin.borrow_mut();
     let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
     // Seeking and buffering keep the needle down and the platter powered.
     let engaged = s.status.active();
@@ -229,8 +247,8 @@ pub(super) fn record(
         grow,
         engaged.then(|| (ms as f32 / duration as f32).min(1.)),
     );
-    let turning = playing && !reduced && grow >= 1. && !hidden;
-    let spin = keep_spin(&mut held, (ms, speed), turning);
+    let turning = engaged && s.player.preview.is_none() && !reduced && grow >= 1. && !hidden;
+    let spin = keep_spin(&mut held, (platter, speed), turning);
     let colors = art::palette(id).vinyl_colors();
     // Keep the motor and its coast animation mounted across track changes.
     let record = disc(
@@ -260,11 +278,12 @@ pub(super) fn lit_record(
     hidden: bool,
 ) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
-    let phase = if reduced { 0. } else { turned(ms) };
     let mut held = s.player.spin.borrow_mut();
+    let platter = platter_position(s, ms, held.as_ref());
+    let phase = if reduced { 0. } else { turned(platter) };
     let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
-    let playing = s.status == Status::Playing && s.player.preview.is_none();
-    let spin = keep_spin(&mut held, (ms, speed), playing && !reduced && !hidden);
+    let playing = s.status.active() && s.player.preview.is_none();
+    let spin = keep_spin(&mut held, (platter, speed), playing && !reduced && !hidden);
     let lag = if s.status.active() && !reduced {
         lag(speed)
     } else {
