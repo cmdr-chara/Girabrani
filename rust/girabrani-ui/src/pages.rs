@@ -99,18 +99,39 @@ pub(super) enum Route {
     Profile(usize),
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default)]
 enum QueueMenu {
     #[default]
     Closed,
     Actions,
+    Sort,
+    Track {
+        id: usize,
+        filtered: bool,
+    },
     ConfirmClear,
+}
+
+#[derive(Default)]
+enum QueueGesture {
+    #[default]
+    Idle,
+    Moving {
+        id: usize,
+        to: usize,
+    },
+    Swiping {
+        id: usize,
+        offset: f32,
+    },
+    RevealRemove(usize),
 }
 
 #[derive(Default)]
 pub(super) struct Pages {
     queue_search: bool,
     queue_menu: QueueMenu,
+    queue_gesture: QueueGesture,
     queue_query: TextEdit,
     queue_section: usize,
     pub(super) motion: motion::Covers,
@@ -297,6 +318,7 @@ impl State {
             Route::Queue => {
                 self.pages.queue_search = false;
                 self.pages.queue_menu = QueueMenu::Closed;
+                self.pages.queue_gesture = QueueGesture::Idle;
                 self.pages.queue_section = 0;
                 self.pages.queue_query = TextEdit::default();
             }
@@ -1541,6 +1563,63 @@ mod tests {
     }
 
     #[test]
+    fn queue_drag_previews_before_release_and_swipe_requires_a_tap() {
+        use crate::tests::touch_edge;
+        use rune::TouchPhase::{Cancelled, Ended, Moved, Started};
+        for (width, style) in [
+            (320., crate::Style::Liquid),
+            (390., crate::Style::Material),
+            (1280., crate::Style::Miuix),
+        ] {
+            let mut rt = album_runtime(width, 820., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.queue = vec![3, 1, 5, 0, 2];
+                s.show(Route::Queue, tx);
+            });
+            rt.frame(0.016);
+            touch_edge(&mut rt, "queue-grip-1", 0.);
+            assert!(rt.find("drop-1").is_none());
+            assert!(rt.find("queue-down").is_some());
+            rt.pointer_down(4., 4.);
+            rt.pointer_up(4., 4.);
+            rt.frame(0.016);
+            assert!(rt.find("queue-menu").is_none());
+            for end in [Cancelled, Ended] {
+                let (x, y) = rt.find("queue-grip-3").unwrap();
+                let target = rt.find("queue-grip-5").unwrap().1;
+                assert!(target - y < 150.);
+                rt.touch(1, Started, x, y, 0.);
+                for step in 1..=10 {
+                    rt.touch(
+                        1,
+                        Moved,
+                        x,
+                        y + (target - y) * step as f32 / 10.,
+                        0.02 * step as f64,
+                    );
+                    rt.frame(0.016);
+                }
+                assert_eq!(rt.state.queue, [3, 1, 5, 0, 2]);
+                assert!((rt.find("queue-grip-3").unwrap().1 - target).abs() < 1.);
+                rt.touch(1, end, x, target, 0.25);
+                rt.frame(0.016);
+                assert!(rt.find("queue-menu").is_none());
+            }
+            assert_eq!(rt.state.queue, [1, 5, 3, 0, 2]);
+            let (x, y) = rt.find("queue-entry-5").unwrap();
+            rt.touch(2, Started, x, y, 1.);
+            rt.touch(2, Moved, x - 54., y, 1.1);
+            rt.frame(0.016);
+            rt.touch(2, Ended, x - 68., y, 1.2);
+            rt.frame(0.016);
+            assert_eq!(rt.state.queue, [1, 5, 3, 0, 2]);
+            touch_edge(&mut rt, "drop-5", 0.);
+            assert_eq!(rt.state.queue, [1, 3, 0, 2]);
+        }
+    }
+
+    #[test]
     fn queue_menu_dismisses_without_editing_and_sorts_only_upcoming_tracks() {
         use crate::tests::touch_edge;
         for (width, height) in [(320., 640.), (390., 844.), (1280., 820.)] {
@@ -1551,11 +1630,15 @@ mod tests {
             });
             rt.frame(0.016);
             touch_edge(&mut rt, "queue-sort", 0.);
+            let title = format!("queue-sort-{}", girabrani_library::Sort::Title as usize);
+            assert!(rt.find(&title).is_none());
+            touch_edge(&mut rt, "queue-sort-by", 0.);
+            touch_edge(&mut rt, "queue-sort-back", 0.);
             touch_edge(&mut rt, "clear-upcoming", 0.);
             touch_edge(&mut rt, "cancel-upcoming", 0.);
             assert_eq!(rt.state.queue, [3, 1, 5, 0, 2]);
             touch_edge(&mut rt, "queue-sort", 0.);
-            let title = format!("queue-sort-{}", girabrani_library::Sort::Title as usize);
+            touch_edge(&mut rt, "queue-sort-by", 0.);
             touch_edge(&mut rt, &title, 0.);
             assert_eq!(rt.state.queue, [3, 1, 0, 2, 5]);
             assert!(rt.find("queue-menu").is_none());
@@ -1591,7 +1674,12 @@ mod tests {
             tap(&mut rt, "queue-section-1");
             assert!(rt.find("queue-entry-3").is_some());
             assert!(rt.find("queue-entry-1").is_none());
-            assert!(rt.find("move-0-1").is_none());
+            tap(&mut rt, "queue-grip-3");
+            assert!(rt.find("queue-down").is_none());
+            assert!(rt.find("queue-next").is_some());
+            rt.pointer_down(4., 4.);
+            rt.pointer_up(4., 4.);
+            rt.frame(0.016);
             tap(&mut rt, "queue-section-3");
             assert!(rt.find("queue-entry-5").is_some());
             assert!(rt.find("queue-entry-2").is_some());
@@ -1626,10 +1714,12 @@ mod tests {
             s.show(Route::Queue, tx);
         });
         rt.frame(0.016);
-        tap(&mut rt, "move-0-1");
+        tap(&mut rt, "queue-grip-3");
+        tap(&mut rt, "queue-down");
         assert_eq!(rt.state.step(Step::Next), Some(3));
         tap(&mut rt, "shuffle");
         assert_eq!(rt.state.queue[0], 1);
+        tap(&mut rt, "queue-grip-3");
         tap(&mut rt, "drop-3");
         tap(&mut rt, "unshuffle");
         assert_eq!(rt.state.queue, [1, 5]);
