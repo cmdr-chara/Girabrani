@@ -223,7 +223,7 @@ impl State {
             self.play_counts[index] = self.play_counts[index].saturating_add(1);
             self.recently_played.retain(|&id| id != index);
             self.recently_played.insert(0, index);
-            self.listening.played();
+            self.listening.played(index);
         }
         self.listening
             .tick(status == Status::Playing && !self.settings.private_session);

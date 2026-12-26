@@ -652,7 +652,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
             });
             return;
         }
-        "sources" | "mixed" | "videos" | "apple" | "tidal" | "online-home" => {
+        "sources" | "mixed" | "videos" | "apple" | "tidal" | "online-home" | "guest" => {
             super::pages::sources::preview(state, route);
             return;
         }
@@ -688,7 +688,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
             return;
         }
         "ratings" => Route::Ratings,
-        "stats" | "stats-empty" => Route::Stats,
+        "stats" | "stats-empty" | "replay" | "replay-year" | "held-replay" => Route::Stats,
         "listener" => Route::Listener,
         "card" => Route::Card,
         "duplicates" => Route::Duplicates,
@@ -726,7 +726,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "trackmarks" => Route::TrackMarks(1),
         "visual" => Route::Visual,
         "eq" => Route::Eq,
-        "queue" => Route::Queue,
+        "queue" | "queue-tools" | "queue-search" => Route::Queue,
         "auto" => Route::AutoEq,
         "backup" => Route::Backup,
         "custom" => Route::Home,
@@ -803,13 +803,19 @@ pub(super) fn preview(state: &mut State, route: &str) {
         state.prepare_page(Route::Tags(None));
         state.pages.preview_tags();
     }
-    if matches!(route, "stats" | "listener" | "card") {
-        super::pages::listener::preview(state);
+    if matches!(
+        route,
+        "stats" | "listener" | "card" | "replay" | "replay-year" | "held-replay"
+    ) {
+        super::pages::listener::preview(state, route);
         if page != Route::Stats {
             state.prepare_page(Route::Stats);
         }
     }
     state.prepare_page(page);
+    if matches!(route, "queue-tools" | "queue-search") {
+        state.pages.preview_queue(route == "queue-search");
+    }
     if matches!(route, "styled-list" | "logo-list") {
         crate::pages::design::preview(state, route == "logo-list");
     }

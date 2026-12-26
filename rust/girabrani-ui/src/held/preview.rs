@@ -79,7 +79,10 @@ impl Preview {
 
     /// The preview before its first song starts.
     pub fn still(s: &State, target: Target) -> Option<Self> {
-        if !matches!(target, Target::Album(_) | Target::List(_)) {
+        if !matches!(
+            target,
+            Target::Album(_) | Target::List(_) | Target::Replay(_)
+        ) {
             return None;
         }
         let tracks = songs(s, target);

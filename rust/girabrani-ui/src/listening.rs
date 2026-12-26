@@ -13,6 +13,8 @@ pub(crate) struct Day {
 pub(crate) struct Listening {
     /// Oldest first, only days with something heard.
     days: Vec<Day>,
+    /// Daily track counts; earlier versions only recorded the daily total.
+    by_song: std::collections::BTreeMap<(i32, usize), u32>,
     since: Option<Instant>,
 }
 
@@ -56,23 +58,51 @@ impl Listening {
         &mut self.days[at]
     }
 
-    pub fn played(&mut self) {
-        let day = self.day(today());
+    pub fn played(&mut self, index: usize) {
+        let date = today();
+        let day = self.day(date);
         day.plays = day.plays.saturating_add(1);
+        let plays = self.by_song.entry((date, index)).or_default();
+        *plays = plays.saturating_add(1);
+        if self.by_song.len() > 100_000 {
+            self.by_song.pop_first();
+        }
+    }
+
+    pub fn recordings(&self) -> impl DoubleEndedIterator<Item = (i32, usize, u32)> + '_ {
+        self.by_song.iter().map(|(&(date, i), &n)| (date, i, n))
+    }
+
+    pub fn restore_recordings(&mut self, rows: Vec<(i32, usize, u32)>, count: usize) {
+        self.by_song = rows
+            .into_iter()
+            .rev()
+            .take(100_000)
+            .filter(|&(date, i, n)| {
+                i < count && n > 0 && self.days.binary_search_by_key(&date, |d| d.date).is_ok()
+            })
+            .map(|(date, i, n)| ((date, i), n))
+            .collect();
     }
 
     /// Adds the time heard since the last call, then keeps counting only while a song plays.
     pub fn tick(&mut self, playing: bool) {
-        self.days = self.settled();
+        self.settle();
         self.since = playing.then(Instant::now);
     }
 
     /// The days with the song that is playing now counted up to this moment.
-    fn settled(&self) -> Vec<Day> {
+    pub fn settled(&self) -> Vec<Day> {
         let mut settled = Self {
             days: self.days.clone(),
-            since: None,
+            since: self.since,
+            ..Self::default()
         };
+        settled.settle();
+        settled.days
+    }
+
+    fn settle(&mut self) {
         let heard = self.since.map_or(0, |since| since.elapsed().as_millis());
         let (mut date, mut room) = (today(), since_midnight());
         let mut left = heard.min(u128::from(u32::MAX)) as u32;
@@ -80,17 +110,17 @@ impl Listening {
         while left > 0 {
             let part = left.min(room);
             if part > 0 {
-                let day = settled.day(date);
+                let day = self.day(date);
                 day.millis = day.millis.saturating_add(part).min(DAY);
             }
             left -= part;
             (date, room) = (date - 1, DAY);
         }
-        settled.days
     }
 
     pub fn clear(&mut self) {
         self.days.clear();
+        self.by_song.clear();
         self.since = self.since.map(|_| Instant::now());
     }
 
@@ -102,6 +132,7 @@ impl Listening {
     }
 
     pub fn restore(&mut self, saved: Vec<(i32, u32, u32)>) {
+        self.by_song.clear();
         self.days = saved
             .into_iter()
             .map(|(date, plays, millis)| Day {
@@ -162,8 +193,9 @@ mod tests {
     #[test]
     fn plays_and_time_land_on_today() {
         let mut heard = Listening::default();
-        heard.played();
-        heard.played();
+        heard.played(0);
+        heard.played(1);
+        assert_eq!(heard.recordings().count(), 2);
         heard.tick(true);
         std::thread::sleep(std::time::Duration::from_millis(5));
         // The song still playing already counts, on screen and when saved.

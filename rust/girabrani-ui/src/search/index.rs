@@ -236,25 +236,37 @@ impl State {
             parts.queries.push(hit);
             return rows;
         }
-        let text = match &parts.text {
-            Some((held, text)) if *held == stamp.text => text.clone(),
-            _ => {
-                let text = Arc::new(TextIndex::new(
-                    &self.catalog,
-                    &self.pages.composers,
-                    &self.pages.years,
-                ));
-                parts.text = Some((stamp.text, text.clone()));
-                text
-            }
-        };
-        let hits = text.matches(query);
+        let hits = self.text_index(parts).matches(query);
         let rows: Arc<[usize]> = all.iter().copied().filter(|&i| hits[i]).collect();
         if parts.queries.len() == QUERIES {
             parts.queries.remove(0);
         }
         parts.queries.push((query.into(), rows.clone()));
         rows
+    }
+
+    // Library filters can hide a song that's still in the playback queue.
+    pub(crate) fn filter_queue(&self, ids: &mut Vec<usize>, query: &str) {
+        let hits = self
+            .text_index(&mut self.search_cache.0.borrow_mut())
+            .matches(query);
+        ids.retain(|&i| hits[i]);
+    }
+
+    fn text_index(&self, parts: &mut Parts) -> Arc<TextIndex> {
+        let stamp = self.text_stamp();
+        match &parts.text {
+            Some((held, text)) if *held == stamp => text.clone(),
+            _ => {
+                let text = Arc::new(TextIndex::new(
+                    &self.catalog,
+                    &self.pages.composers,
+                    &self.pages.years,
+                ));
+                parts.text = Some((stamp, text.clone()));
+                text
+            }
+        }
     }
 
     /// The first visible song of each of the largest genres.

@@ -2,6 +2,7 @@
 use symphonia::core::errors::{Error, Result};
 
 pub struct Analysis {
+    pub estimated_bpm: Option<u16>,
     pub peaks: [f32; 64],
     pub peak: f32,
     pub peak_ms: u32,
@@ -63,6 +64,44 @@ pub(super) fn analyze_file(
     })
 }
 
+// Correlate positive energy changes at 100 Hz, favouring the first strong
+// repetition over integer multiples. Ignore weak or isolated onsets.
+fn estimate_bpm(levels: &[f32]) -> Option<u16> {
+    if levels.len() < 800 {
+        return None;
+    }
+    let mut onsets: Vec<_> = levels.windows(2).map(|w| (w[1] - w[0]).max(0.)).collect();
+    let mean = onsets.iter().sum::<f32>() / onsets.len() as f32;
+    for v in &mut onsets {
+        *v -= mean;
+    }
+    let energy: f32 = onsets.iter().map(|v| v * v).sum();
+    let peak = onsets.iter().copied().fold(0_f32, f32::max);
+    if peak < 0.001 || energy < 6. * peak * peak {
+        return None;
+    }
+    let mut best = 0.25;
+    let mut tempo = None;
+    let correlations = (32..=101)
+        .map(|n| {
+            onsets
+                .iter()
+                .zip(&onsets[n..])
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+        })
+        .collect::<Vec<_>>();
+    for (lag, &[left, center, right]) in (33..).zip(correlations.array_windows()) {
+        let score = (center + 0.75 * (left + right)) / energy;
+        if center >= left && center >= right && score > best {
+            let offset = (right.max(0.) - left.max(0.)) / (left.max(0.) + center + right.max(0.));
+            tempo = Some((6000. / (lag as f32 + offset)).round() as u16);
+            best = score * 1.08;
+        }
+    }
+    tempo
+}
+
 fn measure(
     rate: u32,
     duration_ms: u32,
@@ -72,6 +111,7 @@ fn measure(
     let time = |frame: u64| (frame * 1000 / u64::from(rate)) as u32;
     let min_silence = (u64::from(rate) * 250).div_ceil(1000);
     let mut analysis = Analysis {
+        estimated_bpm: None,
         peaks: [0.; 64],
         peak: 0.,
         peak_ms: 0,
@@ -88,8 +128,19 @@ fn measure(
     let mut quiet = 0;
     let mut longest = (0, 0);
     let mut runs = [0_u8; 2];
+    let mut levels = Vec::new();
+    let mut block_energy = 0.;
+    let mut next_block = u64::from(rate).div_ceil(100);
     while let Some(samples) = next()? {
         let peak = samples[0].abs().max(samples[1].abs());
+        if levels.len() < 12_000 {
+            block_energy += peak * peak;
+            if frames + 1 >= next_block {
+                levels.push((block_energy * 100. / rate as f32).sqrt());
+                block_energy = 0.;
+                next_block = ((levels.len() as u64 + 1) * u64::from(rate)).div_ceil(100);
+            }
+        }
         let bin = (frames * 64 / total).min(63) as usize;
         analysis.peaks[bin] = analysis.peaks[bin].max(peak.min(1.));
         if peak > analysis.peak {
@@ -142,12 +193,33 @@ fn measure(
         analysis.trailing_ms = Some((time(frames - quiet), time(frames)));
     }
     analysis.rms = (energy / (2. * frames as f64)).sqrt() as f32;
+    analysis.estimated_bpm = estimate_bpm(&levels);
     Ok(analysis)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estimates_a_steady_pulse_but_not_silence_or_a_constant_tone() {
+        for (period, expected) in [
+            (500, Some(120)),
+            (750, Some(80)),
+            (400, Some(150)),
+            (1, None),
+            (20000, None),
+        ] {
+            let mut pcm = (0..16000).map(|i| [if i % period < 45 { 0.6 } else { 0. }; 2]);
+            assert_eq!(
+                measure(1000, 16000, || Ok(pcm.next()))
+                    .unwrap()
+                    .estimated_bpm,
+                expected
+            );
+        }
+        assert_eq!(estimate_bpm(&[0.; 1000]), None);
+    }
 
     #[test]
     fn separates_isolated_peaks_from_runs_and_tracks_trailing_silence() {

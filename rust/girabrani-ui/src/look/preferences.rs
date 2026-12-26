@@ -602,7 +602,7 @@ impl Layout {
         works: bool,
     ) -> El {
         let (height, radius) = match self.style {
-            Style::Liquid => (36., 10.),
+            Style::Liquid => (44., 10.),
             Style::Material => (50., 25.),
             Style::Miuix => (48., 14.),
         };

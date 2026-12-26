@@ -4,6 +4,17 @@ use AccountError::{Limit, Unavailable};
 use serde_json::Value;
 use url::Url;
 
+pub fn public_apple_search(term: &str) -> Result<Vec<CatalogHit>, AccountError> {
+    let mut key = Service::Apple.public_key().ok_or(Unavailable)?;
+    key.insert_str(0, "Bearer ");
+    let store = std::env::var("GIRABRANI_APPLE_STOREFRONT").unwrap_or_else(|_| "it".into());
+    catalog(
+        &store,
+        term.trim(),
+        super::fetch_pages(Service::Apple, "Authorization", &key, None),
+    )
+}
+
 impl Account {
     /// Search the Apple Music catalog in the connected user's storefront.
     pub fn apple_search(&self, term: &str) -> Result<Vec<CatalogHit>, AccountError> {
@@ -30,29 +41,41 @@ impl Account {
             return Err(Unavailable);
         };
         let store = storefront["id"].as_str().ok_or(Unavailable)?;
-        if storefront["type"] != "storefronts"
-            || store.len() != 2
-            || !store.bytes().all(|b| b.is_ascii_alphabetic())
-        {
+        if storefront["type"] != "storefronts" {
             return Err(Unavailable);
         }
-        let store = store.to_ascii_lowercase();
-        let mut search = url
-            .join(&format!("/v1/catalog/{store}/search?types=songs&limit=10"))
-            .map_err(|_| Unavailable)?;
-        search.query_pairs_mut().append_pair("term", term);
-
-        let response = fetch(&search)?;
-        let results = response["results"].as_object().ok_or(Unavailable)?;
-        let Some(songs) = results.get("songs") else {
-            return Ok(Vec::new());
-        };
-        let items = songs["data"].as_array().ok_or(Unavailable)?;
-        if items.len() > 10 {
-            return Err(Limit);
-        }
-        Ok(items.iter().filter_map(|item| song(&store, item)).collect())
+        catalog(store, term, fetch)
     }
+}
+
+fn catalog(
+    store: &str,
+    term: &str,
+    mut fetch: impl FnMut(&Url) -> Result<Value, AccountError>,
+) -> Result<Vec<CatalogHit>, AccountError> {
+    if store.len() != 2 || !store.bytes().all(|b| b.is_ascii_alphabetic()) || term.is_empty() {
+        return Err(Unavailable);
+    }
+    if term.len() > 512 {
+        return Err(Limit);
+    }
+    let store = store.to_ascii_lowercase();
+    let mut search = Url::parse(&format!(
+        "https://api.music.apple.com/v1/catalog/{store}/search?types=songs&limit=10"
+    ))
+    .map_err(|_| Unavailable)?;
+    search.query_pairs_mut().append_pair("term", term);
+
+    let response = fetch(&search)?;
+    let results = response["results"].as_object().ok_or(Unavailable)?;
+    let Some(songs) = results.get("songs") else {
+        return Ok(Vec::new());
+    };
+    let items = songs["data"].as_array().ok_or(Unavailable)?;
+    if items.len() > 10 {
+        return Err(Limit);
+    }
+    Ok(items.iter().filter_map(|item| song(&store, item)).collect())
 }
 
 fn song(store: &str, item: &Value) -> Option<CatalogHit> {
@@ -80,6 +103,17 @@ mod tests {
     use super::*;
     use crate::services::Stream;
     use serde_json::json;
+
+    #[test]
+    fn public_search_never_requests_the_personal_storefront() {
+        let hits = catalog("IT", "Sanremo", |url| {
+            assert_eq!(url.path(), "/v1/catalog/it/search");
+            Ok(json!({"results": {}}))
+        })
+        .unwrap();
+        assert!(hits.is_empty());
+        assert!(catalog("../", "a", |_| panic!()).is_err());
+    }
 
     fn account() -> Account {
         Account {

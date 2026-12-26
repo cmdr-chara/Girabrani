@@ -187,11 +187,13 @@ pub(super) struct Settings {
     pub replay_gain: usize,
     pub auto_fade: usize,
     pub fade_between_albums: bool,
+    pub equal_power: bool,
     pub manual_fade: usize,
     pub limiter: bool,
     pub balance: i8,
     pub width: u8,
     pub reverb: u8,
+    pub center_cut: u8,
     pub eq_locked: bool,
     pub offset_ms: i32,
     pub line_only: bool,
@@ -583,6 +585,8 @@ impl State {
             ("channel_mode".into(), self.settings.channel_mode),
             ("replay_gain".into(), self.settings.replay_gain),
             ("auto_fade".into(), self.settings.auto_fade),
+            ("equal_power".into(), self.settings.equal_power as usize),
+            ("center_cut".into(), self.settings.center_cut as usize),
             (
                 "fade_between_albums".into(),
                 self.settings.fade_between_albums as usize,
@@ -768,7 +772,9 @@ impl State {
         self.settings.track_action = get("track_action").min(2);
         self.settings.limiter = get("limiter") == 1;
         self.settings.shuffle_mode = get("shuffle_mode").min(4);
-        self.settings.channel_mode = get("channel_mode").min(4);
+        self.settings.channel_mode = get("channel_mode").min(5);
+        self.settings.equal_power = get("equal_power") == 1;
+        self.settings.center_cut = get("center_cut").min(100) as u8;
         self.settings.replay_gain = get("replay_gain").min(2);
         self.settings.auto_fade = get("auto_fade").min(FADES.len() - 1);
         self.settings.fade_between_albums = get("fade_between_albums") == 1;
@@ -812,6 +818,7 @@ impl State {
                 FADES[p.auto_fade].0,
                 FADES[p.manual_fade].0,
                 p.fade_between_albums,
+                p.equal_power,
             );
             #[cfg(target_os = "android")]
             girabrani_platform::lock_screen(p.lock_screen, false);
@@ -825,6 +832,7 @@ impl State {
                 balance: p.balance,
                 width: p.width,
                 reverb: p.reverb,
+                center_cut: p.center_cut,
             });
         }
         self.update_tempo();
@@ -918,10 +926,12 @@ impl State {
                     p.replay_gain = 0;
                     p.auto_fade = 0;
                     p.fade_between_albums = false;
+                    p.equal_power = false;
                     p.manual_fade = 0;
                     p.balance = 0;
                     p.width = 0;
                     p.reverb = 0;
+                    p.center_cut = 0;
                     p.eq_locked = false;
                 }
                 Pane::Player => {
@@ -1123,7 +1133,7 @@ enum Picker {
     Size,
 }
 
-const FADES: [(u32, &str); 8] = [
+const FADES: [(u32, &str); 10] = [
     (0, ""),
     (250, "250 ms"),
     (500, "500 ms"),
@@ -1132,6 +1142,8 @@ const FADES: [(u32, &str); 8] = [
     (3000, "3 s"),
     (5000, "5 s"),
     (10000, "10 s"),
+    (12000, "12 s"),
+    (15000, "15 s"),
 ];
 
 impl Picker {
@@ -1312,7 +1324,13 @@ impl Picker {
         }
         let current = self.current(s);
         let choices = names.into_iter().enumerate().map(|(i, name)| {
-            l.segment(prefix, name, [i, count], i == current)
+            let choice = l.segment(prefix, name, [i, count], i == current);
+            let choice = if matches!(self, Self::ReplayGain) {
+                choice.h(44.).min_w(44.)
+            } else {
+                choice
+            };
+            choice
                 .key(format!("{prefix}-{i}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| self.choose(s, i, tx))
         });
@@ -2084,6 +2102,24 @@ fn sections(
                         },
                     ),
                 );
+                let presets = [-25i8, 0, 25, 50, 100]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, delta)| {
+                        let name = ["0.75×", "1×", "1.25×", "1.5×", "2×"][i];
+                        layout
+                            .segment("speed", name, [i, 5], s.settings.tempo_delta == delta)
+                            .key(format!("speed-{i}"))
+                            .min_w(44.)
+                            .h(44.)
+                            .px(5.)
+                            .on_press(move |s: &mut State| {
+                                s.settings.tempo_delta = delta;
+                                s.save_settings();
+                            })
+                    })
+                    .collect();
+                add(&terms, layout.segments(presets).self_center());
                 add(
                     t.auto_skip_silence,
                     toggle(
@@ -2129,6 +2165,18 @@ fn sections(
                     }
                     let manual = format!("{} {} crossfade", t.manual_fade, t.replay_modes[0]);
                     add(&manual, Picker::ManualFade.field(s, layout, t, width));
+                    if s.settings.auto_fade > 0 || s.settings.manual_fade > 0 {
+                        add(
+                            t.equal_power,
+                            toggle(
+                                "equal-power",
+                                t.equal_power,
+                                s.settings.equal_power,
+                                layout,
+                                |p| p.equal_power ^= true,
+                            ),
+                        );
+                    }
                 }
                 under.set(2);
                 let channels = format!("{} {}", t.channel_mode, t.channels.join(" "));

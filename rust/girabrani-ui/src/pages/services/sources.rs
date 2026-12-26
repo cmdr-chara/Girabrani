@@ -2,6 +2,7 @@
 use super::*;
 use crate::{Style, Tab, navigation::SEARCH, search::Filter};
 use girabrani_platform::services::{AccountError, CatalogHit, VideoFeed, VideoPage};
+use girabrani_platform::services::{public_apple_search, public_youtube_search};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
@@ -182,6 +183,7 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         .shelves
                         .iter()
                         .any(|p| p.service == *service)
+                        || service.public_search_configured()
                 })))
     {
         let title = if search {
@@ -240,7 +242,10 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .shelves
             .iter()
             .find(|shelf| shelf.service == service);
-        let action = if group.is_some() {
+        let guest = shelf.is_none() && s.pages.accounts.get(service).is_none();
+        let action = if guest {
+            t.connect
+        } else if group.is_some() {
             t.playlists
         } else if shelf.is_some() {
             t.show_all
@@ -268,9 +273,51 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .child(l.home_title(title).min_w(0.).grow(1.))
             .child(l.home_label(action, 14., 510., l.accent).min_w(0.))
             .child(rune::icon(&library::CHEVRON, 12.).color(l.accent));
+        if guest && group.is_none() {
+            let description = if service.public_search_configured() {
+                t.guest_search
+            } else {
+                t.guest_web
+            };
+            let mut card = col()
+                .w_full()
+                .px(16.)
+                .py(16.)
+                .gap(8.)
+                .radius(radius)
+                .fill(if l.style == Style::Miuix {
+                    l.surface()
+                } else {
+                    l.accent.alpha(0.09)
+                })
+                .child(heading);
+            if !search || term.is_empty() {
+                card = card.child(
+                    l.preference_label(description, 15., 460., l.secondary)
+                        .w_full(),
+                );
+            }
+            if service == Service::Apple && selected != Source::Mixed {
+                card = card.child(
+                    l.preference_label(t.apple_preview, 14., 460., l.secondary)
+                        .w_full(),
+                );
+            }
+            if search && let Some(web) = web_action(service, term, l, t) {
+                card = card.child(web);
+            }
+            body = body.child(card);
+            continue;
+        }
         body = body.child(heading);
         if let Some(group) = group {
+            if guest && service == Service::Apple && selected != Source::Mixed {
+                body = body.child(note(t.apple_preview, l));
+            }
             body = body.child(results(s, group, l, t, width));
+            if matches!(group.results, Some(Err(_))) {
+                body = body.children(web_action(service, term, l, t));
+            }
         } else if let Some(shelf) = shelf
             && (!search || term.is_empty())
         {
@@ -342,6 +389,47 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     body
 }
 
+fn web_action(service: Service, term: &str, l: Layout, t: &Strings) -> Option<El> {
+    let url = service.web_search(term)?;
+    let label = t.search_web.replace("%s", service.name());
+    Some(
+        row()
+            .key(format!("source-web-{service:?}"))
+            .role("button")
+            .label(&label)
+            .focusable(true)
+            .press_on_return()
+            .w_full()
+            .min_h(48.)
+            .center_y()
+            .gap(8.)
+            .press_fill(l.accent.alpha(0.12))
+            .child(
+                l.preference_label(&label, 16., 600., l.accent)
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .child(rune::icon(&videos::EXTERNAL, 18.).color(l.accent))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if s.search_filter == Filter::Lyrics
+                    || service.web_search(&s.search_query.text).as_ref() != Some(&url)
+                {
+                    return;
+                }
+                tx.blur();
+                s.pages.sources.link = Some(url.clone());
+                let current = url.clone();
+                s.pages.services.failed = tx
+                    .open_url_redacted_then(&url, move |s: &mut State, result, _| {
+                        if s.pages.sources.current_link() == Some(&current) {
+                            s.pages.services.failed = result.is_err();
+                        }
+                    })
+                    .is_err();
+            }),
+    )
+}
+
 fn youtube_hits(page: &VideoPage) -> Vec<CatalogHit> {
     page.videos
         .iter()
@@ -388,9 +476,10 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
     src.request = Some(request.clone());
     src.term = term.to_owned();
     for &service in selected.services() {
-        let Some(account) = s.pages.accounts.get(service).cloned() else {
+        let account = s.pages.accounts.get(service).cloned();
+        if account.is_none() && !service.public_search_configured() {
             continue;
-        };
+        }
         src.groups.push(Group {
             service,
             images: vec![],
@@ -403,14 +492,20 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
         let term = term.to_owned();
         std::thread::spawn(move || {
             let mut youtube = None;
-            let result = match service {
-                Service::YouTube => account.videos(&VideoFeed::Search(term), None).map(|page| {
+            let result = match (service, account.as_ref()) {
+                (Service::YouTube, user) => match user {
+                    Some(user) => user.videos(&VideoFeed::Search(term), None),
+                    None => public_youtube_search(term),
+                }
+                .map(|page| {
                     let hits = youtube_hits(&page);
                     youtube = Some(Arc::new(page));
                     hits
                 }),
-                Service::Apple => account.apple_search(&term),
-                Service::Tidal => account.tidal_search(&term),
+                (Service::Apple, Some(user)) => user.apple_search(&term),
+                (Service::Apple, None) => public_apple_search(&term),
+                (Service::Tidal, Some(user)) => user.tidal_search(&term),
+                (Service::Tidal, None) => return,
             };
             let preferred = if selected == Source::Mixed
                 && let Ok(hits) = &result
@@ -748,6 +843,12 @@ fn song_row(
 
 #[cfg(any(test, feature = "capture"))]
 pub(crate) fn preview(s: &mut State, mode: &str) {
+    if mode == "guest" {
+        s.tab = Tab::Search;
+        s.pages.sources.selected = Source::Online(Service::Apple);
+        s.search_query = TextEdit::new("Luce");
+        return;
+    }
     if mode == "online-home" {
         s.tab = Tab::Home;
         s.pages.sources.selected = Source::Mixed;
@@ -828,6 +929,20 @@ pub(crate) fn preview(s: &mut State, mode: &str) {
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn guest_search_opens_only_on_press_and_never_pauses_local_playback() {
+        let mut rt = album_runtime(320., 700., 1.);
+        rt.update(|s, _| preview(s, "guest"));
+        rt.frame(0.016);
+        let queue = rt.state.queue.clone();
+        let status = rt.state.status;
+        assert!(rt.take_url_requests().is_empty());
+        tap(&mut rt, "source-web-Apple");
+        assert_eq!(rt.take_url_requests().len(), 1);
+        assert_eq!(rt.state.queue, queue);
+        assert!(rt.state.status == status);
+    }
 
     #[test]
     fn picker_shares_choice_without_changing_queue_or_sending_a_search() {

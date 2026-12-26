@@ -212,6 +212,118 @@ impl State {
         });
     }
 
+    pub(super) fn organize_upcoming(
+        &mut self,
+        sort: Option<girabrani_library::Sort>,
+        alternate: bool,
+    ) {
+        let mut order = self.queue_order();
+        let Some(at) = order.iter().position(|&i| i == self.selected) else {
+            return;
+        };
+        if order.len() < at + 3 {
+            return;
+        }
+        self.before_shuffle.get_or_insert_with(|| order.clone());
+        let upcoming = &mut order[at + 1..];
+        if let Some(sort) = sort {
+            self.catalog.sort_rows(
+                upcoming,
+                sort,
+                None,
+                &self.ratings,
+                &self.pages.years,
+                false,
+            );
+        } else if alternate {
+            use std::collections::{BinaryHeap, HashMap, VecDeque};
+            let mut groups = HashMap::<_, VecDeque<_>>::new();
+            for (pos, &i) in upcoming.iter().enumerate() {
+                groups
+                    .entry(self.catalog.artist_index(i))
+                    .or_default()
+                    .push_back((pos, i));
+            }
+            // Prefer the largest remaining group, retaining play order within each artist.
+            let priority = |artist, tracks: &VecDeque<(usize, usize)>| {
+                (tracks.len(), std::cmp::Reverse(tracks[0].0), artist)
+            };
+            let mut heap: BinaryHeap<_> = groups
+                .iter()
+                .map(|(&a, tracks)| priority(a, tracks))
+                .collect();
+            let mut previous = self.catalog.artist_index(self.selected);
+            for slot in upcoming {
+                let first = heap.pop().unwrap();
+                let artist = if first.2 == previous && !heap.is_empty() {
+                    let other = heap.pop().unwrap();
+                    heap.push(first);
+                    other.2
+                } else {
+                    first.2
+                };
+                let tracks = groups.get_mut(&artist).unwrap();
+                *slot = tracks.pop_front().unwrap().1;
+                if !tracks.is_empty() {
+                    heap.push(priority(artist, tracks));
+                }
+                previous = artist;
+            }
+        } else {
+            upcoming.reverse();
+        }
+        self.set_queue(order);
+        self.save_settings();
+    }
+
+    fn similar_tracks(&self, order: &[usize]) -> impl Iterator<Item = (usize, u8)> + '_ {
+        let queued: HashSet<_> = order.iter().copied().collect();
+        let seed = self.selected;
+        let album = girabrani_library::album_key(seed);
+        let artist = self.catalog.artist(seed);
+        let genre = |i| girabrani_library::local_track(i).and_then(|file| file.genre.as_deref());
+        let tag = genre(seed).filter(|g| !g.is_empty());
+        self.library_ids()
+            .filter(move |i| !queued.contains(i) && *i != seed)
+            .filter_map(move |i| {
+                let score = 4 * u8::from(artist != "—" && self.catalog.artist(i) == artist)
+                    + 2 * u8::from(album.title != "—" && girabrani_library::album_key(i) == album)
+                    + u8::from(tag.is_some() && genre(i) == tag);
+                (score > 0).then_some((i, score))
+            })
+    }
+
+    pub(super) fn can_extend_queue(&self, order: &[usize]) -> bool {
+        order.len() < self.catalog.tracks().len() && self.similar_tracks(order).next().is_some()
+    }
+
+    pub(super) fn extend_queue(&mut self) {
+        let mut order = self.queue_order();
+        let mut extra: Vec<_> = self.similar_tracks(&order).collect();
+        if !extra.is_empty() {
+            extra.sort_unstable_by_key(|&(i, score)| {
+                (
+                    std::cmp::Reverse((score, self.favorites[i], self.ratings[i])),
+                    self.play_counts[i],
+                    i,
+                )
+            });
+            order.extend(extra.into_iter().take(10).map(|(i, _)| i));
+            self.publish_queue_edit(order);
+        }
+    }
+
+    pub(super) fn clear_upcoming(&mut self) {
+        let mut order = self.queue_order();
+        let Some(at) = order.iter().position(|&i| i == self.selected) else {
+            return;
+        };
+        order.truncate(at + 1);
+        let keep: HashSet<_> = order.iter().copied().collect();
+        self.additions.retain(|i| keep.contains(i));
+        self.publish_queue_edit(order);
+    }
+
     pub(super) fn shuffle_queue(&mut self) {
         if self.before_shuffle.is_none() {
             self.before_shuffle = Some(self.queue_order());

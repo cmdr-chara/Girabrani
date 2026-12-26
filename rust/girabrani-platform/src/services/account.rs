@@ -8,6 +8,8 @@ use zeroize::Zeroizing;
 mod apple_search;
 mod tidal_search;
 mod youtube;
+pub use apple_search::public_apple_search;
+pub use youtube::public_youtube_search;
 pub use youtube::{Video, VideoFeed, VideoPage};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,6 +97,38 @@ impl Account {
 }
 
 impl Service {
+    fn public_key(self) -> Option<Zeroizing<String>> {
+        let key = match self {
+            Self::Apple => "GIRABRANI_APPLE_MUSIC_TOKEN",
+            Self::YouTube => "GIRABRANI_YOUTUBE_API_KEY",
+            Self::Tidal => return None,
+        };
+        secret(std::env::var(key).ok()?).ok()
+    }
+
+    pub fn public_search_configured(self) -> bool {
+        self.public_key().is_some()
+    }
+
+    pub fn web_search(self, term: &str) -> Option<String> {
+        let term = term.trim();
+        if term.is_empty() || term.len() > 512 || term.contains(char::is_control) {
+            return None;
+        }
+        let (base, param) = match self {
+            Self::Apple => ("https://music.apple.com/search", "term"),
+            Self::YouTube => ("https://music.youtube.com/search", "q"),
+            Self::Tidal => ("https://tidal.com/search", "q"),
+        };
+        let mut url = Url::parse(base).ok()?;
+        if self == Self::Tidal {
+            url.path_segments_mut().ok()?.push(term);
+        } else {
+            url.query_pairs_mut().append_pair(param, term);
+        }
+        Some(url.into())
+    }
+
     pub fn artwork(self, url: &str) -> Option<Vec<u8>> {
         super::thumbnails::artwork(self, url)
     }
@@ -402,6 +436,20 @@ pub(super) fn fetch_pages<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn web_search_keeps_terms_on_provider_origins() {
+        for (service, host) in [
+            (Service::Apple, "music.apple.com"),
+            (Service::YouTube, "music.youtube.com"),
+            (Service::Tidal, "tidal.com"),
+        ] {
+            assert!(service.web_search(" ").is_none());
+            let url = Url::parse(&service.web_search("Caffè /?&x=1#part").unwrap()).unwrap();
+            assert_eq!(url.host_str(), Some(host));
+            assert!(url.fragment().is_none());
+            assert!(url.query_pairs().count() <= 1);
+        }
+    }
     use super::*;
     use serde_json::json;
 

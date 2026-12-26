@@ -101,6 +101,11 @@ pub(super) enum Route {
 
 #[derive(Default)]
 pub(super) struct Pages {
+    queue_tools: bool,
+    queue_sort: bool,
+    queue_query: TextEdit,
+    queue_section: usize,
+    clear_upcoming: bool,
     pub(super) motion: motion::Covers,
     pub(super) designs: design::Designs,
     pub(super) fonts: fonts::Fonts,
@@ -174,6 +179,15 @@ impl Pages {
             .iter()
             .filter_map(|&(id, checked)| checked.then_some(id))
             .collect()
+    }
+
+    #[cfg(feature = "capture")]
+    pub(super) fn preview_queue(&mut self, search: bool) {
+        self.queue_tools = true;
+        self.queue_sort = !search;
+        if search {
+            self.queue_query = TextEdit::new("Luce");
+        }
     }
 
     #[cfg(all(
@@ -272,6 +286,13 @@ impl State {
         self.pages.album_scrolled = false;
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
+            Route::Queue => {
+                self.pages.queue_tools = false;
+                self.pages.queue_sort = false;
+                self.pages.queue_section = 0;
+                self.pages.queue_query = TextEdit::default();
+                self.pages.clear_upcoming = false;
+            }
             Route::Info(_) => {
                 self.pages.track_playlists.take();
             }
@@ -1081,7 +1102,7 @@ fn content(
         Folders | Facets(_) | Group(..) | Release(_) | Ratings | Marks | TrackMarks(_)
         | Duplicates => collections::browser(s, r, l, t, width),
         Stats => listener::page(s, l, t, width),
-        Listener => listener::editor(s, l, t),
+        Listener => listener::editor(s, l, t, width),
         Card => listener::card_page(s, l, t, width),
         Lists | List(_) | Editor(_) | ListRule | Delete(_) | Add(_) | AddSelection => {
             collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
@@ -1509,6 +1530,53 @@ mod tests {
             assert_eq!(rt.state.pages.draft.tracks, [1, 2, 4]);
             tap(&mut rt, "lower-1");
             assert_eq!(rt.state.pages.draft.tracks, [2, 1, 4]);
+        }
+    }
+
+    #[test]
+    fn queue_sections_keep_the_current_track_and_remove_only_upcoming_ids() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(390., 1400., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.queue = vec![3, 1, 5, 0, 2];
+                s.additions = vec![5, 2];
+                s.show(Route::Queue, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "queue-tools");
+            tap(&mut rt, "queue-sort");
+            tap(&mut rt, "queue-reverse");
+            assert_eq!(rt.state.queue, [3, 1, 2, 0, 5]);
+            tap(&mut rt, "queue-alternate");
+            assert_eq!(rt.state.queue[..2], [3, 1]);
+            tap(&mut rt, "queue-section-1");
+            assert!(rt.find("queue-entry-3").is_some());
+            assert!(rt.find("queue-entry-1").is_none());
+            assert!(rt.find("move-0-1").is_none());
+            tap(&mut rt, "queue-section-3");
+            assert!(rt.find("queue-entry-5").is_some());
+            assert!(rt.find("queue-entry-2").is_some());
+            assert!(rt.find("queue-entry-0").is_none());
+            assert!(rt.find("clear-upcoming").is_none());
+            tap(&mut rt, "queue-section-2");
+            tap(&mut rt, "clear-upcoming");
+            assert_eq!(rt.state.queue.len(), 5);
+            tap(&mut rt, "confirm-upcoming");
+            assert_eq!(rt.state.queue, [3, 1]);
+            assert!(rt.state.additions.is_empty());
+            rt.state.restore_queue();
+            assert_eq!(rt.state.queue, [3, 1]);
+            tap(&mut rt, "extend-queue");
+            assert_eq!(rt.state.queue[..2], [3, 1]);
+            assert_eq!(rt.state.queue[2], 6);
+            assert_eq!(rt.state.queue.len(), 8);
+            assert!(rt.find("extend-queue").is_none());
+            assert_eq!(rt.state.selected, 1);
         }
     }
 

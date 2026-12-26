@@ -38,6 +38,7 @@ pub(super) enum Target {
     Album(usize),
     Artist(&'static str),
     List(usize),
+    Replay([Option<usize>; 5]),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -174,6 +175,7 @@ impl Target {
     fn tracks(self, s: &State) -> Vec<usize> {
         match self {
             Self::Track(i) => vec![i],
+            Self::Replay(ids) => ids.into_iter().flatten().collect(),
             Self::Album(i) => {
                 let mut ids = if girabrani_library::local_count() > 0 {
                     art::release_tracks(i).to_vec()
@@ -215,6 +217,7 @@ impl Target {
             Self::Album(i) => s.open_album(i, tx),
             Self::Artist(name) => Page::Artist(name).open(s, tx),
             Self::List(i) => s.show(Route::List(i), tx),
+            Self::Replay(_) => s.show(Route::Stats, tx),
         }
     }
 
@@ -226,7 +229,7 @@ impl Target {
                 let credit = s.catalog.artists().position(|artist| artist == name)?;
                 Some(art::portrait(credit))
             }
-            Self::List(_) => {
+            Self::List(_) | Self::Replay(_) => {
                 let first = *self.tracks(s).first()?;
                 Some(art::large(s.cover_id(first)))
             }
@@ -246,6 +249,7 @@ impl Target {
                 (key.title.to_string(), credit.to_string())
             }
             Self::Artist(name) => (t.artist_name(name).to_string(), t.artist.to_string()),
+            Self::Replay(_) => ("Replay".into(), t.most_songs.into()),
             Self::List(i) => (
                 s.pages.lists[i].name.clone(),
                 library::song_count(self.tracks(s).len(), t).to_string(),
@@ -269,6 +273,7 @@ impl Target {
                 vec![AddTo, Pin, Customize],
             ],
             Self::Artist(_) => vec![vec![Play, Shuffle, Enqueue], vec![AddTo, Pin, Customize]],
+            Self::Replay(_) => vec![vec![Play, Shuffle, Next, Enqueue], vec![AddTo]],
             Self::List(_) => vec![
                 vec![Play, Shuffle, Next, Enqueue],
                 vec![AddTo, Customize, Edit],
@@ -317,6 +322,13 @@ impl Action {
 }
 
 impl State {
+    pub(super) fn preview_replay(&mut self, target: Target, tx: &mut Tx) {
+        self.hold(target, [0.; 4], None, tx);
+        if let Some(open) = &mut self.held.open {
+            open.held = false;
+        }
+    }
+
     fn hold(&mut self, target: Target, rect: [f32; 4], at: Option<[f32; 2]>, tx: &mut Tx) {
         self.release(true);
         tx.blur();
@@ -489,6 +501,7 @@ pub(super) fn layer(
     let dismiss = |s: &mut State| s.release(true);
     let scrim = enters(el(), reduced, Transition::opacity())
         .key("held-scrim")
+        .label(t.close)
         .absolute(0., 0.)
         .w_full()
         .h_full()
@@ -785,6 +798,7 @@ fn menu(
 pub(super) fn preview(s: &mut State, target: &str) {
     let (target, rect) = match target {
         "album" => (Target::Album(1), [24., 420., 150., 150.]),
+        "replay" => (Target::Replay([1, 3, 5, 0, 6].map(Some)), [0.; 4]),
         "list" => (Target::List(0), [24., 420., 150., 150.]),
         "artist" => (Target::Artist(s.catalog.artist(1)), [20., 500., 390., 64.]),
         _ => (Target::Track(4), [20., 500., 390., 64.]),

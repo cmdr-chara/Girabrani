@@ -90,8 +90,8 @@ pub(crate) fn adjust(
 ) -> El {
     let button = |name: &str, delta: i32| {
         el().key(format!("{key}-{delta}"))
-            .size(40., 40.)
-            .radius(20.)
+            .size(44., 44.)
+            .radius(22.)
             .role("button")
             .label(format!("{name} {value}"))
             .focusable(true)
@@ -142,7 +142,7 @@ pub(crate) fn adjust(
         .child(controls)
 }
 
-pub(crate) fn effects(s: &State, l: Layout, t: &Strings) -> [(&'static str, El); 4] {
+pub(crate) fn effects(s: &State, l: Layout, t: &Strings) -> [(&'static str, El); 5] {
     let p = &s.settings;
     [
         (
@@ -178,6 +178,22 @@ pub(crate) fn effects(s: &State, l: Layout, t: &Strings) -> [(&'static str, El);
                 &format!("{} · {}%", t.width, p.width),
                 |s, d| {
                     s.settings.width = s.settings.width.saturating_add_signed(d as i8 * 5).min(100);
+                },
+            ),
+        ),
+        (
+            t.center_cut,
+            adjust(
+                l,
+                t,
+                "center-cut",
+                &format!("{} · {}%", t.center_cut, p.center_cut),
+                |s, d| {
+                    s.settings.center_cut = s
+                        .settings
+                        .center_cut
+                        .saturating_add_signed(d as i8 * 5)
+                        .min(100);
                 },
             ),
         ),
@@ -666,6 +682,9 @@ fn measurements(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         (result.peak > 0.).then_some(("seek-peak", result.peak_ms)),
     );
     metric("RMS", format!("{} dBFS", db(result.rms)), None);
+    if let Some(bpm) = result.estimated_bpm {
+        metric("BPM", format!("≈ {bpm}"), None);
+    }
     let clipping = result.first_clip_ms.map_or_else(
         || "0".to_owned(),
         |ms| format!("{} · {}", result.clip_events, timestamp(ms)),
@@ -848,8 +867,159 @@ pub(crate) const MOVE_DOWN: rune::Icon = rune::Icon {
     body: r#"<path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+fn queue_tools(s: &State, l: Layout, t: &Strings, width: f32, count: usize, order: &[usize]) -> El {
+    let choices = t
+        .queue_sections
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            l.segment(
+                "queue-section",
+                name,
+                [i, t.queue_sections.len()],
+                i == s.pages.queue_section,
+            )
+            .key(format!("queue-section-{i}"))
+            .px(if width < 320. * l.scale { 8. } else { 12. })
+            .h(44.)
+            .min_w(44.)
+            .on_press(move |s: &mut State| {
+                s.pages.queue_section = i;
+                s.pages.clear_upcoming = false;
+            })
+        })
+        .collect();
+    let input = rune::text_input(&s.pages.queue_query, l.search_font())
+        .key("queue-query")
+        .label(t.search)
+        .single_line()
+        .color(l.primary)
+        .placeholder(t.search, l.secondary)
+        .on_edit(|s: &mut State| &mut s.pages.queue_query);
+    let mut body = col()
+        .w_full()
+        .gap(12.)
+        .child(l.input_field(input, true).w_full())
+        .child(l.segments(choices).self_center());
+    if matches!(s.pages.queue_section, 1 | 3) || !s.pages.queue_query.text.trim().is_empty() {
+        return body;
+    }
+    if s.can_extend_queue(order) {
+        body = body.child(
+            entry("extend-queue", t.extend_queue, l)
+                .min_h(44.)
+                .on_press(State::extend_queue),
+        );
+    }
+    if count == 0 {
+        return body;
+    }
+    use girabrani_library::Sort;
+    if count > 1 {
+        let label = format!("{} · {}", t.sort, t.upcoming);
+        body = body.child(
+            entry("queue-sort", &label, l)
+                .min_h(44.)
+                .child(
+                    rune::icon(
+                        if s.pages.queue_sort {
+                            &MOVE_UP
+                        } else {
+                            &MOVE_DOWN
+                        },
+                        18.,
+                    )
+                    .color(l.secondary),
+                )
+                .on_press(|s: &mut State| {
+                    s.pages.queue_sort ^= true;
+                    s.pages.clear_upcoming = false;
+                }),
+        );
+    }
+    if count > 1 && s.pages.queue_sort {
+        let mut buttons = Vec::new();
+        for sort in [
+            Sort::Title,
+            Sort::Artist,
+            Sort::Album,
+            Sort::Duration,
+            Sort::Rating,
+            Sort::Year,
+        ] {
+            let key = format!("queue-sort-{}", sort as usize);
+            buttons.push(
+                action(&key, t.order[sort as usize], l)
+                    .min_h(44.)
+                    .on_press(move |s: &mut State| s.organize_upcoming(Some(sort), false)),
+            );
+        }
+        buttons.push(
+            action("queue-reverse", t.reverse_sort, l)
+                .min_h(44.)
+                .on_press(|s: &mut State| s.organize_upcoming(None, false)),
+        );
+        buttons.push(
+            action("queue-alternate", t.alternate_artists, l)
+                .min_h(44.)
+                .on_press(|s: &mut State| s.organize_upcoming(None, true)),
+        );
+        let mut iter = buttons.into_iter();
+        let columns = if width >= 620. * l.scale {
+            4
+        } else if width >= 278. * l.scale {
+            2
+        } else {
+            1
+        };
+        while iter.len() > 0 {
+            body = body.child(
+                row().w_full().gap(8.).children(
+                    iter.by_ref()
+                        .take(columns)
+                        .map(|b| b.w(0.).min_w(0.).px(6.).grow(1.)),
+                ),
+            );
+        }
+    }
+    if s.pages.clear_upcoming {
+        body.child(note(t.clear_upcoming, l)).child(
+            row()
+                .w_full()
+                .gap(8.)
+                .child(
+                    action("confirm-upcoming", t.remove, l)
+                        .w(0.)
+                        .min_w(0.)
+                        .grow(1.)
+                        .px(6.)
+                        .min_h(44.)
+                        .on_press(|s: &mut State| {
+                            s.clear_upcoming();
+                            s.pages.clear_upcoming = false;
+                        }),
+                )
+                .child(
+                    action("cancel-upcoming", t.close, l)
+                        .w(0.)
+                        .min_w(0.)
+                        .grow(1.)
+                        .px(6.)
+                        .min_h(44.)
+                        .on_press(|s: &mut State| s.pages.clear_upcoming = false),
+                ),
+        )
+    } else {
+        body.child(
+            entry("clear-upcoming", t.clear_upcoming, l)
+                .min_h(44.)
+                .on_press(|s: &mut State| s.pages.clear_upcoming = true),
+        )
+    }
+}
+
 fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    let ids = s.queue_order();
+    let mut ids = s.queue_order();
     // As in PlaybackQueue.upNext, the current song and previous slots are excluded.
     let upcoming = ids
         .iter()
@@ -865,20 +1035,70 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         upcoming.len(),
         player::time((duration / 1000) as u32)
     );
+    let tools = s
+        .pages
+        .queue_tools
+        .then(|| queue_tools(s, l, t, width, upcoming.len(), &ids));
+    let toggle = action(
+        "queue-tools",
+        if s.pages.queue_tools {
+            t.close
+        } else {
+            t.queue_tools
+        },
+        l,
+    )
+    .w(0.)
+    .min_w(0.)
+    .grow(1.)
+    .min_h(48.)
+    .px(6.)
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        s.pages.queue_tools ^= true;
+        s.pages.clear_upcoming = false;
+        s.pages.queue_sort = false;
+        tx.blur();
+    });
     let snapshot = upcoming.to_vec();
-    let save = action("save-upcoming", t.save_upcoming, l)
+    let save = l
+        .queue_command("save-upcoming", t.save_upcoming, &ADD)
         .disabled(snapshot.is_empty())
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.show(Route::Editor(None), tx);
             s.pages.draft.tracks.clone_from(&snapshot);
         });
-    let shuffle = action("shuffle", t.shuffle, l).on_press(State::shuffle_queue);
+    let shuffle = l
+        .queue_command("shuffle", t.shuffle, &crate::look::SHUFFLE)
+        .on_press(State::shuffle_queue);
     let restore = s
         .before_shuffle
         .as_ref()
         .map(|_| action("unshuffle", t.restore_order, l).on_press(State::restore_queue));
     let (more, up, down, remove) = (t.more, t.up, t.down, t.remove);
-    let stacked = width < 270. + 120. * l.scale;
+    let next = t.next_up;
+    let filtering = s.pages.queue_tools
+        && (s.pages.queue_section != 0 || !s.pages.queue_query.text.trim().is_empty());
+    if filtering {
+        if let Some(at) = ids.iter().position(|&i| i == s.selected) {
+            match s.pages.queue_section {
+                1 => ids.truncate(at),
+                2 | 3 => {
+                    ids.drain(..=at);
+                    if s.pages.queue_section == 3 {
+                        let added: std::collections::HashSet<_> =
+                            s.additions.iter().copied().collect();
+                        ids.retain(|i| added.contains(i));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !s.pages.queue_query.text.trim().is_empty() {
+            s.filter_queue(&mut ids, &s.pages.queue_query.text);
+        }
+    }
+    let empty = ids.is_empty();
+    let stacked = width < (if filtering { 184. } else { 236. }) + 96. * l.scale;
     let height = if stacked { l.height + 56. } else { l.height };
     let songs = super::library::track_rows(
         s,
@@ -889,6 +1109,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             let i = ids[at];
             let title = &s.catalog.tracks()[i].title;
             let song = row()
+                .min_h(48.)
                 .center_y()
                 .grow(1.)
                 .min_w(0.)
@@ -896,6 +1117,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
+                .press_on_return()
                 .label(format!("{title} · {more}"))
                 .a11y_selected(i == s.selected)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
@@ -905,27 +1127,42 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         .grow(1.)
                         .min_w(0.)
                         .gap(3.)
-                        .child(l.preference_label(
-                            title,
-                            16.,
-                            600.,
-                            if i == s.selected { l.accent } else { l.primary },
-                        ))
-                        .child(l.preference_label(s.playback_credit(i), 14., 430., l.secondary)),
+                        .child(
+                            l.preference_label(
+                                title,
+                                16.,
+                                600.,
+                                if i == s.selected { l.accent } else { l.primary },
+                            )
+                            .truncate(),
+                        )
+                        .child(
+                            l.preference_label(s.playback_credit(i), 14., 430., l.secondary)
+                                .truncate(),
+                        ),
                 );
             let mut actions = row().gap(4.).center_y();
             let button = |key: String, name: &str, icon| {
                 l.queue_action(key, icon)
                     .role("button")
                     .focusable(true)
+                    .press_on_return()
                     .label(format!("{name} · {title}"))
             };
-            for (name, delta, icon) in [(up, -1, &MOVE_UP), (down, 1, &MOVE_DOWN)] {
-                if let Some(to) = at.checked_add_signed(delta).filter(|&p| p < ids.len()) {
-                    actions = actions.child(
-                        button(format!("move-{at}-{to}"), name, icon)
-                            .on_press(move |s: &mut State| s.edit_queue(|ids| ids.swap(at, to))),
-                    );
+            if filtering && i != s.selected {
+                actions = actions.child(
+                    button(format!("queue-next-{i}"), next, &crate::held::NEXT_UP)
+                        .on_press(move |s: &mut State| s.insert_next(&[i])),
+                );
+            }
+            if !filtering {
+                for (name, delta, icon) in [(up, -1, &MOVE_UP), (down, 1, &MOVE_DOWN)] {
+                    if let Some(to) = at.checked_add_signed(delta).filter(|&p| p < ids.len()) {
+                        actions =
+                            actions.child(button(format!("move-{at}-{to}"), name, icon).on_press(
+                                move |s: &mut State| s.edit_queue(|ids| ids.swap(at, to)),
+                            ));
+                    }
                 }
             }
             if i != s.selected {
@@ -953,7 +1190,18 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .w_full()
         .gap(12.)
         .child(section(&summary, l))
-        .child(l.queue_commands(save, shuffle, restore, width - 36.))
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(toggle)
+                .child(shuffle)
+                .child(save),
+        )
+        .children(restore)
+        .children(tools)
+        .children(empty.then(|| note(t.queue_no_match, l)))
         .child(songs)
 }
 

@@ -14,6 +14,9 @@ use std::{fs, path::Path};
 
 pub(crate) const STORE: &str = "listener-v1";
 pub(crate) const GOAL: &str = "annual-plays-goal";
+pub(crate) const HOURS: &str = "annual-hours-goal";
+pub(crate) const DISTINCT: &str = "annual-discovery-goals";
+mod replay;
 const TOP: usize = 5;
 const PHOTO: u32 = 256;
 /// The card is drawn on this width and exported at 1080 pixels.
@@ -61,6 +64,11 @@ pub(crate) struct Listener {
     /// A recurring target. Zero means the listener has opted out.
     goal: u32,
     goal_draft: TextEdit,
+    hours: u32,
+    hours_draft: TextEdit,
+    distinct: [u32; 3],
+    distinct_draft: [TextEdit; 3],
+    period: Option<replay::Period>,
     chart: Chart,
     all: bool,
     busy: bool,
@@ -74,6 +82,11 @@ impl Listener {
         let photo = self.photo.as_ref().map(|(name, _)| name);
         data.insert(STORE.into(), (&self.name, photo).to_prefs_value().unwrap());
         data.insert(GOAL.into(), self.goal.to_prefs_value().unwrap());
+        data.insert(HOURS.into(), self.hours.to_prefs_value().unwrap());
+        data.insert(
+            DISTINCT.into(),
+            self.distinct.to_vec().to_prefs_value().unwrap(),
+        );
     }
 
     /// Decodes the saved photo, so call it off the UI thread.
@@ -93,6 +106,12 @@ impl Listener {
             name,
             photo,
             goal: data.get(GOAL).and_then(u32::from_prefs_value).unwrap_or(0),
+            hours: data.get(HOURS).and_then(u32::from_prefs_value).unwrap_or(0),
+            distinct: data
+                .get(DISTINCT)
+                .and_then(Vec::<u32>::from_prefs_value)
+                .and_then(|v| v.try_into().ok())
+                .unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -101,7 +120,19 @@ impl Listener {
         self.cancel();
         self.all = false;
         if route == Route::Listener {
+            self.distinct_draft = self.distinct.map(|value| {
+                if value == 0 {
+                    TextEdit::default()
+                } else {
+                    TextEdit::new(value.to_string())
+                }
+            });
             self.draft = TextEdit::new(&self.name);
+            self.hours_draft = if self.hours > 0 {
+                TextEdit::new(self.hours.to_string())
+            } else {
+                TextEdit::default()
+            };
             self.goal_draft = if self.goal == 0 {
                 TextEdit::default()
             } else {
@@ -157,16 +188,17 @@ fn songs(s: &State) -> Vec<usize> {
 }
 
 /// Known artists with their plays, the most played first.
-fn artists(s: &State, songs: &[usize]) -> Vec<(usize, &'static str, u64)> {
+fn artists(s: &State, songs: &[usize], counts: &[u32]) -> Vec<(usize, &'static str, u64)> {
+    let mut positions = std::collections::HashMap::new();
     let mut artists: Vec<(usize, &str, u64)> = Vec::new();
     for &i in songs {
-        let (credit, plays) = (s.catalog.artist_index(i), u64::from(s.play_counts[i]));
-        match artists.iter_mut().find(|artist| artist.0 == credit) {
-            Some(artist) => artist.2 += plays,
-            None if s.catalog.artist(i) != "—" => {
-                artists.push((credit, s.catalog.artist(i), plays));
-            }
-            None => {}
+        let (credit, plays) = (s.catalog.artist_index(i), u64::from(counts[i]));
+        if s.catalog.artist(i) != "—" {
+            let pos = *positions.entry(credit).or_insert_with(|| {
+                artists.push((credit, s.catalog.artist(i), 0));
+                artists.len() - 1
+            });
+            artists[pos].2 += plays;
         }
     }
     artists.sort_by_key(|artist| std::cmp::Reverse(artist.2));
@@ -325,21 +357,90 @@ fn squares(
     grid
 }
 
+fn discoveries(s: &State, now: i32) -> [usize; 3] {
+    use std::collections::HashSet;
+    let year = calendar(now).year;
+    let mut songs = HashSet::new();
+    let mut artists = HashSet::new();
+    let mut albums = HashSet::new();
+    for (date, i, _) in s.listening.recordings().rev().skip_while(|r| r.0 > now) {
+        if calendar(date).year != year {
+            break;
+        }
+        if songs.insert(i) {
+            if s.catalog.artist(i) != "—" {
+                artists.insert(s.catalog.artist_index(i));
+            }
+            let album = girabrani_library::album_key(i);
+            if album.title != "—" {
+                albums.insert(album);
+            }
+        }
+    }
+    [songs.len(), artists.len(), albums.len()]
+}
+
 fn annual_goal(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let goal = s.pages.listener.goal;
-    if goal == 0 {
+    let hours = s.pages.listener.hours;
+    let distinct = s.pages.listener.distinct;
+    if goal == 0 && hours == 0 && distinct == [0; 3] {
         return action("set-goal", t.set_goal, l)
             .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Listener, tx));
     }
-    let (year, plays) = year_to_date(s.listening.days(), today());
-    let unit = t.plays_count[usize::from(goal != 1)];
-    let title = format!("{} {year} · {plays} / {goal} {unit}", t.goal);
-    let fraction = plays.min(u64::from(goal)) as f32 / goal as f32;
+    let heard = s.listening.settled();
+    let now = today();
+    let (year, plays) = year_to_date(&heard, now);
+    let pace = replay::year_fraction(now);
+    let meter = |title: &str, fraction: f32| {
+        let status = if fraction >= 1. {
+            t.goal_pace[2]
+        } else if fraction >= pace {
+            t.goal_pace[1]
+        } else {
+            t.goal_pace[0]
+        };
+        progress(l, width, title, fraction).child(l.home_label(status, 14., 520., l.secondary))
+    };
+    let mut body = col().w_full().gap(16.).key("annual-progress");
+    if goal > 0 {
+        let unit = t.plays_count[usize::from(goal != 1)];
+        let title = format!("{} {year} · {plays} / {goal} {unit}", t.goal);
+        let fraction = plays.min(u64::from(goal)) as f32 / goal as f32;
+        body = body.child(meter(&title, fraction));
+    }
+    if hours > 0 {
+        let ms = heard
+            .iter()
+            .rev()
+            .skip_while(|d| d.date > now)
+            .take_while(|d| calendar(d.date).year == year)
+            .map(|d| u64::from(d.millis))
+            .sum::<u64>();
+        let title = format!("{} {year} · {} / {hours} h", t.goal, time(ms));
+        body = body.child(meter(
+            &title,
+            (ms as f32 / 3_600_000. / hours as f32).min(1.),
+        ));
+    }
+    if distinct != [0; 3] {
+        let counts = discoveries(s, now);
+        for (i, unit) in [t.tracks, t.artists, t.albums].into_iter().enumerate() {
+            let target = distinct[i];
+            if target > 0 {
+                let title = format!("{unit} {year} · {} / {target}", counts[i]);
+                body = body.child(meter(&title, (counts[i] as f32 / target as f32).min(1.)));
+            }
+        }
+    }
+    body
+}
+
+fn progress(l: Layout, width: f32, title: &str, fraction: f32) -> El {
     col()
-        .key("annual-progress")
         .w_full()
-        .gap(10.)
-        .child(l.home_label(&title, 17., 620., l.primary))
+        .gap(8.)
+        .child(l.home_label(title, 17., 620., l.primary).w_full())
         .child(
             row()
                 .w_full()
@@ -365,7 +466,10 @@ fn activity(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         squares(heard, today, columns, [side, gap], [quiet, l.accent])
     } else {
         let mut bars = vec![0_u64; columns];
-        for day in heard.iter().filter(|day| day.date >= start) {
+        for day in heard
+            .iter()
+            .filter(|day| (start..=today).contains(&day.date))
+        {
             bars[week(day.date) as usize] += u64::from(day.plays);
         }
         if chart == Chart::Total {
@@ -413,6 +517,9 @@ fn activity(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .enumerate()
         .map(|(i, value)| {
             l.segment("activity", t.activity_views[i], [i, 3], chart == value)
+                .h(44.)
+                .min_w(44.)
+                .px(12.)
                 .key(format!("activity-{i}"))
                 .on_press(move |s: &mut State| s.pages.listener.chart = value)
         });
@@ -542,7 +649,7 @@ fn ranked(l: Layout, position: usize, picture: El, [title, detail]: [&str; 2], p
         .child(l.home_label(&plays.to_string(), 15., 580., l.accent))
 }
 
-fn top_songs(s: &State, l: Layout, t: &Strings, songs: &[usize]) -> El {
+fn top_songs(s: &State, l: Layout, t: &Strings, songs: &[usize], counts: &[u32]) -> El {
     let all = s.pages.listener.all;
     let shown = if all { songs.len() } else { TOP };
     let rows = songs
@@ -552,7 +659,7 @@ fn top_songs(s: &State, l: Layout, t: &Strings, songs: &[usize]) -> El {
         .map(|(position, &i)| {
             let title = &s.catalog.tracks()[i].title;
             let artist = s.playback_credit(i);
-            let plays = u64::from(s.play_counts[i]);
+            let plays = u64::from(counts[i]);
             let cover = el()
                 .size(42., 42.)
                 .radius(8.)
@@ -583,7 +690,12 @@ fn top_songs(s: &State, l: Layout, t: &Strings, songs: &[usize]) -> El {
         .children(more)
 }
 
-fn top_artists(l: Layout, t: &Strings, artists: &[(usize, &'static str, u64)]) -> El {
+fn top_artists(
+    l: Layout,
+    t: &Strings,
+    artists: &[(usize, &'static str, u64)],
+    previous: &[(usize, &'static str, u64)],
+) -> El {
     let rows = artists
         .iter()
         .take(TOP)
@@ -593,9 +705,20 @@ fn top_artists(l: Layout, t: &Strings, artists: &[(usize, &'static str, u64)]) -
                 .size(42., 42.)
                 .clip_rounded(21.)
                 .pixels(art::portrait(credit));
-            ranked(l, position, portrait, [name, ""], plays)
+            let change = if previous.is_empty() {
+                String::new()
+            } else if let Some(old) = previous.iter().position(|a| a.0 == credit) {
+                format!("{} {}", t.previous_rank, old + 1)
+            } else {
+                t.new_entry.to_owned()
+            };
+            ranked(l, position, portrait, [name, &change], plays)
                 .key(format!("stat-artist-{position}"))
-                .label(format!("{}, {name}, {} {plays}", position + 1, t.played))
+                .label(format!(
+                    "{}, {name}, {} {plays} {change}",
+                    position + 1,
+                    t.played
+                ))
                 .on_press(move |s: &mut State, tx: &mut Tx| library::Page::Artist(name).open(s, tx))
                 .holds(Some(Target::Artist(name)))
         })
@@ -616,7 +739,7 @@ fn chip(key: &str, symbol: &'static rune::Icon, name: &str, l: Layout) -> El {
         .focusable(true)
         .press_on_return()
         .label(name)
-        .min_h(42.)
+        .min_h(44.)
         .px(18.)
         .py(8.)
         .gap(8.)
@@ -632,48 +755,111 @@ fn chip(key: &str, symbol: &'static rune::Icon, name: &str, l: Layout) -> El {
 pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let listener = &s.pages.listener;
     let width = width.min(860. * l.scale.max(1.));
-    let songs = songs(s);
-    let artists = artists(s, &songs);
-    let identity = col()
-        .w_full()
+    let replay = listener
+        .period
+        .map(|period| replay::Summary::new(s, period));
+    let songs = replay.as_ref().map_or_else(|| songs(s), |r| r.order());
+    let counts = replay
+        .as_ref()
+        .map_or(s.play_counts.items.as_slice(), |r| r.counts.as_slice());
+    let artists = artists(s, &songs, counts);
+    let compact = replay.is_some() && width < 620. * l.scale;
+    let profile = if replay.is_some() {
+        row()
+            .center_y()
+            .gap(8.)
+            .children((!compact).then(|| listener.avatar(44., l.accent)))
+            .child(
+                l.home_label(
+                    listener.name(t),
+                    if compact { 17. } else { 20. },
+                    660.,
+                    l.primary,
+                )
+                .min_w(0.)
+                .truncate(),
+            )
+    } else {
+        col()
+            .center()
+            .gap(12.)
+            .child(listener.avatar(72., l.accent))
+            .child(
+                l.home_label(listener.name(t), 25., 680., l.primary)
+                    .align(rune::Align::Center),
+            )
+    };
+    let command = |key, symbol, name| {
+        if compact {
+            l.queue_command(key, name, symbol)
+        } else {
+            chip(key, symbol, name, l)
+        }
+    };
+    let actions = row()
+        .gap(if compact { 6. } else { 10. })
         .center()
-        .gap(12.)
-        .pt(8.)
-        .child(listener.avatar(92., l.accent))
+        .children((replay.is_some() && !songs.is_empty()).then(|| {
+            let target = Target::Replay(std::array::from_fn(|i| songs.get(i).copied()));
+            command("preview-replay", &WAVE, t.playlist_preview)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.preview_replay(target, tx))
+        }))
         .child(
-            l.home_label(listener.name(t), 25., 680., l.primary)
-                .align(rune::Align::Center),
+            command("share-listening", &SHARE, t.share)
+                .disabled(songs.is_empty())
+                .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Card, tx)),
         )
         .child(
-            row()
-                .gap(10.)
-                .center()
-                .child(
-                    chip("share-listening", &SHARE, t.share, l)
-                        .disabled(songs.is_empty())
-                        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Card, tx)),
-                )
-                .child(
-                    chip("edit-listener", &EDIT, t.edit, l)
-                        .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Listener, tx)),
-                ),
+            command("edit-listener", &EDIT, t.edit)
+                .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Listener, tx)),
         );
+    let identity = if replay.is_some() || width >= 620. * l.scale {
+        row()
+            .w_full()
+            .center_y()
+            .gap(if compact { 8. } else { 16. })
+            .child(profile.min_w(0.).grow(1.))
+            .child(actions)
+    } else {
+        col()
+            .w_full()
+            .center()
+            .gap(12.)
+            .pt(8.)
+            .child(profile)
+            .child(actions)
+    };
     let mut body = col()
         .w(width)
-        .gap(26.)
-        .child(identity)
-        .child(metrics(s, l, t, width))
+        .gap(if compact {
+            8.
+        } else if replay.is_some() {
+            16.
+        } else {
+            24.
+        })
+        .child(identity.key("listener-identity"))
+        .child(replay::picker(s, l, t).key("listener-period"));
+    if let Some(summary) = replay {
+        let panel = summary.panel(s, l, t, width, &songs, &artists);
+        return row()
+            .w_full()
+            .center()
+            .child(body.child(panel.key("listener-replay")));
+    }
+    body = body
+        .child(metrics(s, l, t, width).key("listener-metrics"))
         .child(annual_goal(s, l, t, width))
-        .child(activity(s, l, t, width));
+        .child(activity(s, l, t, width).key("listener-activity"));
     if songs.is_empty() {
-        body = body.child(note(t.no_history, l));
+        body = body.child(note(t.no_history, l).key("listener-empty"));
     } else {
         let left = col()
-            .gap(26.)
+            .gap(24.)
             .child(insights(s, l, t, songs.len(), artists.len()));
-        let left_artists = (!artists.is_empty()).then(|| top_artists(l, t, &artists));
-        let right = top_songs(s, l, t, &songs);
-        body = body.child(if width < 620. * l.scale {
+        let left_artists = (!artists.is_empty()).then(|| top_artists(l, t, &artists, &[]));
+        let right = top_songs(s, l, t, &songs, &s.play_counts.items);
+        let rankings = if width < 620. * l.scale {
             left.w_full().child(right).children(left_artists)
         } else {
             row()
@@ -681,8 +867,10 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .gap(36.)
                 .child(left.w(0.).grow(1.).min_w(0.).children(left_artists))
                 .child(col().w(0.).grow(1.).min_w(0.).child(right))
-        });
-        body = body.child(clear(s, l, t));
+        };
+        body = body
+            .child(rankings.key("listener-rankings"))
+            .child(clear(s, l, t).key("listener-history"));
     }
     row().w_full().center().child(body)
 }
@@ -757,9 +945,14 @@ fn parse_goal(text: &str) -> Option<u32> {
     text.parse::<u32>().ok().filter(|&value| value > 0)
 }
 
-pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
+pub(super) fn editor(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let listener = &s.pages.listener;
-    let invalid = parse_goal(&listener.goal_draft.text).is_none();
+    let invalid = parse_goal(&listener.goal_draft.text).is_none()
+        || parse_goal(&listener.hours_draft.text).is_none()
+        || listener
+            .distinct_draft
+            .iter()
+            .any(|d| parse_goal(&d.text).is_none());
     let remove = listener.photo.is_some().then(|| {
         chip("remove-photo", &crate::held::TRASH, t.remove, l).on_press(|s: &mut State| {
             s.pages.listener.photo = None;
@@ -771,14 +964,40 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
         let Some(goal) = parse_goal(&s.pages.listener.goal_draft.text) else {
             return;
         };
+        let Some(hours) = parse_goal(&s.pages.listener.hours_draft.text) else {
+            return;
+        };
+        let [Some(songs), Some(artists), Some(albums)] = s
+            .pages
+            .listener
+            .distinct_draft
+            .each_ref()
+            .map(|d| parse_goal(&d.text))
+        else {
+            return;
+        };
+        s.pages.listener.distinct = [songs, artists, albums];
+        s.pages.listener.hours = hours;
         s.pages.listener.goal = goal;
         let name = s.pages.listener.draft.text.trim();
         s.pages.listener.name = name.chars().take(40).collect();
         s.save_settings();
         s.leave(tx);
     };
+    let group = |fields: Vec<El>| {
+        if width < fields.len() as f32 * 92. * l.scale {
+            col().w_full().gap(12.).children(fields)
+        } else {
+            row()
+                .w_full()
+                .gap(8.)
+                .children(fields.into_iter().map(|f| f.w(0.).grow(1.).min_w(0.)))
+        }
+    };
     col()
         .w_full()
+        .max_w(620.)
+        .self_center()
         .gap(16.)
         .child(
             col()
@@ -806,16 +1025,51 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
         .child(field("listener-name", t.name, &listener.draft, l, |s| {
             &mut s.pages.listener.draft
         }))
-        .child(
+        .child(l.home_label(t.set_goal, 18., 620., l.primary))
+        .child(group(vec![
             field(
                 "annual-goal",
                 t.annual_plays,
                 &listener.goal_draft,
                 l,
                 |s| &mut s.pages.listener.goal_draft,
-            )
-            .child(note(if invalid { t.invalid_goal } else { t.goal_hint }, l)),
+            ),
+            field(
+                "annual-hours",
+                t.annual_hours,
+                &listener.hours_draft,
+                l,
+                |s| &mut s.pages.listener.hours_draft,
+            ),
+        ]))
+        .child(
+            l.preference_label(t.annual_distinct, 15., 550., l.primary)
+                .w_full(),
         )
+        .child(group(vec![
+            field(
+                "annual-tracks",
+                t.tracks,
+                &listener.distinct_draft[0],
+                l,
+                |s| &mut s.pages.listener.distinct_draft[0],
+            ),
+            field(
+                "annual-artists",
+                t.artists,
+                &listener.distinct_draft[1],
+                l,
+                |s| &mut s.pages.listener.distinct_draft[1],
+            ),
+            field(
+                "annual-albums",
+                t.albums,
+                &listener.distinct_draft[2],
+                l,
+                |s| &mut s.pages.listener.distinct_draft[2],
+            ),
+        ]))
+        .child(note(if invalid { t.invalid_goal } else { t.goal_hint }, l))
         .child(
             action("save-listener", t.save, l)
                 .disabled(invalid)
@@ -931,8 +1185,12 @@ pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 fn card(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let k = width / CARD[0];
     let l = Layout { scale: 1., ..l };
-    let songs = songs(s);
-    let artists = artists(s, &songs);
+    let replay = s.pages.listener.period.map(|p| replay::Summary::new(s, p));
+    let songs = replay.as_ref().map_or_else(|| songs(s), |r| r.order());
+    let counts = replay
+        .as_ref()
+        .map_or(s.play_counts.items.as_slice(), |r| r.counts.as_slice());
+    let artists = artists(s, &songs, counts);
     let (ink, quiet) = (Color::srgb(0x16161a), Color::srgb(0x74747c));
     let label = |value: &str, size: f32, weight: f32, tint: Color| {
         l.home_label(value, size * k, weight, tint).truncate()
@@ -1008,16 +1266,23 @@ fn card(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .collect(),
         ));
     let heard = s.listening.days();
-    let grid = (!heard.is_empty()).then(|| {
-        let (columns, gap) = (26, 3. * k);
-        let side = (376. * k + gap) / columns as f32 - gap;
-        let quiet = Color::srgb(0xe9e9ee);
-        squares(heard, today(), columns, [side, gap], [quiet, tint])
-    });
+    let grid = if let Some(ref summary) = replay {
+        Some(summary.banner(l, t, k, tint, quiet))
+    } else {
+        (!heard.is_empty()).then(|| {
+            let (columns, gap) = (26, 3. * k);
+            let side = (376. * k + gap) / columns as f32 - gap;
+            let quiet = Color::srgb(0xe9e9ee);
+            squares(heard, today(), columns, [side, gap], [quiet, tint])
+        })
+    };
     let mut footer = row().w_full().center_y();
-    for (at, (value, name)) in figures(s, t).iter().enumerate() {
+    let values = replay
+        .as_ref()
+        .map_or_else(|| figures(s, t).to_vec(), |r| r.figures(t));
+    for (at, (value, name)) in values.iter().enumerate() {
         // Without days yet, only the plays say something.
-        if at > 0 && heard.is_empty() || at == 1 {
+        if replay.is_none() && (at > 0 && heard.is_empty() || at == 1) {
             continue;
         }
         if at > 0 {
@@ -1084,8 +1349,14 @@ fn card(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 }
 
 #[cfg(feature = "capture")]
-pub(crate) fn preview(s: &mut State) {
+pub(crate) fn preview(s: &mut State, route: &str) {
     s.pages.listener.name = "Commander Chara".into();
+    s.pages.listener.hours = 60;
+    s.pages.listener.distinct = [20, 10, 8];
+    s.pages.listener.goal = 1000;
+    if matches!(route, "replay" | "replay-year" | "held-replay") {
+        s.pages.listener.period = Some(replay::Period::at(today(), route == "replay"));
+    }
     for (i, plays) in [41, 96, 28, 73, 12, 60, 35, 9].into_iter().enumerate() {
         s.play_counts[i] = plays;
     }
@@ -1098,6 +1369,13 @@ pub(crate) fn preview(s: &mut State) {
             .map(|plays| (today - ago, plays, plays * 214_000))
     });
     s.listening.restore(days.collect());
+    let rows = s
+        .listening
+        .days()
+        .iter()
+        .map(|d| (d.date, d.date.rem_euclid(8) as usize, d.plays))
+        .collect();
+    s.listening.restore_recordings(rows, 8);
     // Every dated play is also one of the total.
     let dated: u32 = s.listening.days().iter().map(|day| day.plays).sum();
     s.play_counts[1] += dated.saturating_sub(354);
@@ -1144,16 +1422,30 @@ mod tests {
             });
             rt.frame(0.016);
             tap(&mut rt, "set-goal");
-            rt.update(|s, _| s.pages.listener.goal_draft = TextEdit::new("500"));
+            rt.update(|s, _| {
+                s.pages.listener.goal_draft = TextEdit::new("500");
+                s.pages.listener.hours_draft = TextEdit::new("70");
+                s.pages.listener.distinct_draft = [10, 7, 5].map(|n| TextEdit::new(n.to_string()));
+                s.listening.played(2);
+                s.listening.played(2);
+                assert_eq!(discoveries(s, today()), [1, 1, 1]);
+            });
             rt.frame(0.016);
             tap(&mut rt, "save-listener");
             assert!(rt.find("annual-progress").is_some());
             let mut data = Snapshot::default();
             rt.state.pages.listener.save(&mut data);
             assert_eq!(Listener::load(None, &data).goal, 500);
+            assert_eq!(Listener::load(None, &data).hours, 70);
+            assert_eq!(Listener::load(None, &data).distinct, [10, 7, 5]);
             tap(&mut rt, "edit-listener");
             assert_eq!(rt.state.pages.listener.goal_draft.text, "500");
-            rt.update(|s, _| s.pages.listener.goal_draft = TextEdit::default());
+            assert_eq!(rt.state.pages.listener.hours_draft.text, "70");
+            rt.update(|s, _| {
+                s.pages.listener.goal_draft = TextEdit::default();
+                s.pages.listener.hours_draft = TextEdit::default();
+                s.pages.listener.distinct_draft = Default::default();
+            });
             rt.frame(0.016);
             tap(&mut rt, "save-listener");
             assert!(rt.find("set-goal").is_some());
@@ -1170,12 +1462,12 @@ mod tests {
                     s.style = style;
                     s.play_counts[2] = 9;
                     s.play_counts[4] = 3;
-                    s.listening.played();
+                    s.listening.played(2);
                     s.show(Route::Stats, tx);
                 });
                 rt.frame(0.016);
                 assert_eq!(songs(&rt.state), [2, 4]);
-                let ranked = artists(&rt.state, &[2, 4]);
+                let ranked = artists(&rt.state, &[2, 4], &rt.state.play_counts.items);
                 assert_eq!(ranked[0].1, rt.state.catalog.artist(2));
                 assert_eq!(ranked.iter().map(|artist| artist.2).sum::<u64>(), 12);
                 tap(&mut rt, "share-listening");
@@ -1202,7 +1494,7 @@ mod tests {
         let mut rt = album_runtime(1280., 900., 1.);
         rt.update(|s, tx| {
             s.play_counts[2] = 9;
-            s.listening.played();
+            s.listening.played(2);
             s.show(Route::Stats, tx);
         });
         rt.frame(0.016);

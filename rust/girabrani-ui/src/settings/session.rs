@@ -59,6 +59,7 @@ fn shared(key: &str) -> bool {
             | "lyrics-v1"
             | "positions-v1"
             | "listening-v1"
+            | "replay-v1"
             | "playing-addition"
     ) && !key.starts_with("favorite-")
         && !key.starts_with("rating-")
@@ -204,6 +205,10 @@ impl Save {
             "listening-v1".into(),
             s.listening.save().to_prefs_value().unwrap(),
         );
+        let recordings: Vec<_> = s.listening.recordings().collect();
+        if !recordings.is_empty() {
+            data.insert("replay-v1".into(), recordings.to_prefs_value().unwrap());
+        }
         data.insert(
             TUNING.into(),
             (s.settings.gains, s.settings.offset_ms)
@@ -278,6 +283,13 @@ impl State {
             .and_then(Vec::<(i32, u32, u32)>::from_prefs_value)
         {
             self.listening.restore(days);
+            if let Some(rows) = data
+                .get("replay-v1")
+                .and_then(Vec::<(i32, usize, u32)>::from_prefs_value)
+            {
+                self.listening
+                    .restore_recordings(rows, girabrani_library::track_count());
+            }
         }
         self.repeat = match repeat {
             1 => Repeat::All,
@@ -388,6 +400,8 @@ mod tests {
         s.player.queue_playlist = Some("Sera".into());
         s.settings.auto_fade = 5;
         s.settings.fade_between_albums = true;
+        s.settings.equal_power = true;
+        s.listening.played(2);
         s.settings.manual_fade = 2;
         s.settings.shuffle_mode = 3;
         s.settings.channel_mode = 1;
@@ -402,6 +416,15 @@ mod tests {
             assert_eq!(restored.style, Style::Miuix);
             assert_eq!(restored.settings.auto_fade, 5);
             assert!(restored.settings.fade_between_albums);
+            assert!(restored.settings.equal_power);
+            assert_eq!(
+                restored
+                    .listening
+                    .recordings()
+                    .map(|(_, i, n)| (i, n))
+                    .next(),
+                (key == "first").then_some((2, 1))
+            );
             assert_eq!(restored.settings.manual_fade, 2);
             assert_eq!(restored.settings.shuffle_mode, 3);
             assert_eq!(restored.settings.channel_mode, 1);

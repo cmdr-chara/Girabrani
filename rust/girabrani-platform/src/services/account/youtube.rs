@@ -29,6 +29,16 @@ pub struct Video {
 
 const VIDEO_LIST: &str = "videos?part=snippet,status,contentDetails";
 
+pub fn public_youtube_search(term: String) -> Result<VideoPage, AccountError> {
+    let key = Service::YouTube.public_key().ok_or(Unavailable)?;
+    video_page(
+        None,
+        &VideoFeed::Search(term),
+        None,
+        super::fetch_pages(Service::YouTube, "X-Goog-Api-Key", &key, None),
+    )
+}
+
 impl Account {
     pub fn videos(&self, feed: &VideoFeed, page: Option<&str>) -> Result<VideoPage, AccountError> {
         self.video_page(feed, page, self.fetch())
@@ -38,66 +48,75 @@ impl Account {
         &self,
         feed: &VideoFeed,
         page: Option<&str>,
-        mut fetch: impl FnMut(&Url) -> Result<Value, AccountError>,
+        fetch: impl FnMut(&Url) -> Result<Value, AccountError>,
     ) -> Result<VideoPage, AccountError> {
         if self.service != Service::YouTube {
             return Err(Unavailable);
         }
-        let base = Url::parse(self.service.endpoint()).map_err(|_| Unavailable)?;
-        let mut url = match feed {
-            VideoFeed::Playlist(index) => {
-                let id = self
-                    .link(*index)
-                    .and_then(|link| link.strip_prefix("https://music.youtube.com/playlist?list="))
-                    .filter(|id| identifier(id))
-                    .ok_or(Unavailable)?;
-                let mut url = base
-                    .join("playlistItems?part=snippet,contentDetails")
-                    .map_err(|_| Unavailable)?;
-                url.query_pairs_mut().append_pair("playlistId", id);
-                url
-            }
-            VideoFeed::Search(query) => {
-                let query = query.trim();
-                if query.is_empty() {
-                    return Err(Unavailable);
-                }
-                if query.len() > 512 {
-                    return Err(Limit);
-                }
-                let mut url = base
-                    .join("search?part=snippet&type=video&videoCategoryId=10")
-                    .map_err(|_| Unavailable)?;
-                url.query_pairs_mut().append_pair("q", query);
-                url
-            }
-            VideoFeed::Liked => {
-                let mut url = base.join(VIDEO_LIST).map_err(|_| Unavailable)?;
-                url.query_pairs_mut().append_pair("myRating", "like");
-                url
-            }
-        };
-        url.query_pairs_mut().append_pair("maxResults", "10");
-        if let Some(token) = page {
-            url.query_pairs_mut()
-                .append_pair("pageToken", page_token(token)?);
-        }
-        let response = fetch(&url)?;
-        let items = page_items(&response)?;
-        let next = match &response["nextPageToken"] {
-            Value::Null => None,
-            Value::String(token) if Some(token.as_str()) != page => {
-                Some(page_token(token)?.to_owned())
-            }
-            _ => return Err(Unavailable),
-        };
-        let videos = if matches!(feed, VideoFeed::Liked) {
-            items.iter().map(Video::from_item).collect()
-        } else {
-            feed.hydrate(items, &base, fetch)?
-        };
-        Ok(VideoPage { videos, next })
+        video_page(Some(self), feed, page, fetch)
     }
+}
+
+fn video_page(
+    account: Option<&Account>,
+    feed: &VideoFeed,
+    page: Option<&str>,
+    mut fetch: impl FnMut(&Url) -> Result<Value, AccountError>,
+) -> Result<VideoPage, AccountError> {
+    let base = Url::parse(Service::YouTube.endpoint()).map_err(|_| Unavailable)?;
+    let mut url = match feed {
+        VideoFeed::Playlist(index) => {
+            let id = account
+                .ok_or(Unavailable)?
+                .link(*index)
+                .and_then(|link| link.strip_prefix("https://music.youtube.com/playlist?list="))
+                .filter(|id| identifier(id))
+                .ok_or(Unavailable)?;
+            let mut url = base
+                .join("playlistItems?part=snippet,contentDetails")
+                .map_err(|_| Unavailable)?;
+            url.query_pairs_mut().append_pair("playlistId", id);
+            url
+        }
+        VideoFeed::Search(query) => {
+            let query = query.trim();
+            if query.is_empty() {
+                return Err(Unavailable);
+            }
+            if query.len() > 512 {
+                return Err(Limit);
+            }
+            let mut url = base
+                .join("search?part=snippet&type=video&videoCategoryId=10")
+                .map_err(|_| Unavailable)?;
+            url.query_pairs_mut().append_pair("q", query);
+            url
+        }
+        VideoFeed::Liked => {
+            account.ok_or(Unavailable)?;
+            let mut url = base.join(VIDEO_LIST).map_err(|_| Unavailable)?;
+            url.query_pairs_mut().append_pair("myRating", "like");
+            url
+        }
+    };
+    url.query_pairs_mut().append_pair("maxResults", "10");
+    if let Some(token) = page {
+        url.query_pairs_mut()
+            .append_pair("pageToken", page_token(token)?);
+    }
+    let response = fetch(&url)?;
+    let items = page_items(&response)?;
+    let next = match &response["nextPageToken"] {
+        Value::Null => None,
+        Value::String(token) if Some(token.as_str()) != page => Some(page_token(token)?.to_owned()),
+        _ => return Err(Unavailable),
+    };
+    let videos = if matches!(feed, VideoFeed::Liked) {
+        items.iter().map(Video::from_item).collect()
+    } else {
+        feed.hydrate(items, &base, fetch)?
+    };
+    Ok(VideoPage { videos, next })
 }
 
 impl VideoFeed {

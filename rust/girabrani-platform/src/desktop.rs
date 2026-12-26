@@ -108,6 +108,7 @@ struct OutputConfig {
 
 #[derive(Clone, Copy, Default)]
 struct Crossfade {
+    equal_power: bool,
     automatic_ms: u32,
     manual_ms: u32,
     between_albums: bool,
@@ -270,17 +271,14 @@ impl Output {
                     });
                 let seek = if replace { position } else { seek };
                 current_device = requested;
-                let manual_ms = transitions
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .manual_ms;
+                let fade = *transitions.lock().unwrap_or_else(|e| e.into_inner());
                 if playing
                     && play
                     && !replace
-                    && manual_ms > 0
+                    && fade.manual_ms > 0
                     && let Some(active) = stream.as_mut()
                     && active.index != index
-                    && active.file.skip(index, seek.unwrap_or_default(), manual_ms)
+                    && active.file.skip(index, seek.unwrap_or_default(), fade)
                 {
                     // The callback publishes the change when the first mixed frame is played.
                     continue;
@@ -338,8 +336,15 @@ impl Output {
         *self.effects.lock().unwrap_or_else(|e| e.into_inner()) = effects;
     }
 
-    pub fn set_crossfade(&self, automatic_ms: u32, manual_ms: u32, between_albums: bool) {
+    pub fn set_crossfade(
+        &self,
+        automatic_ms: u32,
+        manual_ms: u32,
+        between_albums: bool,
+        equal_power: bool,
+    ) {
         *self.fades.lock().unwrap_or_else(|e| e.into_inner()) = Crossfade {
+            equal_power,
             automatic_ms,
             manual_ms,
             between_albums,

@@ -56,6 +56,7 @@ impl Deck {
 }
 
 struct Fade {
+    equal_power: bool,
     outgoing: Deck,
     length: u64,
     elapsed: u64,
@@ -65,6 +66,14 @@ enum Packet {
     Sample(Frame),
     Start(usize, u32, Frame),
     End,
+}
+
+fn fade_gains(mix: f32, equal_power: bool) -> (f32, f32) {
+    if equal_power {
+        ((1. - mix).sqrt(), mix.sqrt())
+    } else {
+        (1. - mix, mix)
+    }
 }
 
 struct Preload {
@@ -83,6 +92,7 @@ pub(super) struct Feed {
     /// What the output can switch to when it follows the songs.
     follows: Option<super::Rates>,
     fade_frames: u64,
+    equal_power: bool,
     fade: Option<Fade>,
     awaiting_start: bool,
     first: bool,
@@ -104,6 +114,7 @@ impl Feed {
                 ready: None,
                 follows: None,
                 fade_frames: 0,
+                equal_power: false,
                 fade: None,
                 awaiting_start: false,
                 first: false,
@@ -170,6 +181,7 @@ impl Feed {
             self.ready = ready;
         }
         if let Some(next) = &self.ready {
+            self.equal_power = fade.equal_power;
             // Still preload the next deck when preserving the album boundary.
             self.fade_frames = if index == self.deck.index
                 || (fade.between_albums
@@ -193,7 +205,7 @@ impl Feed {
         }
     }
 
-    pub(super) fn skip(&mut self, index: usize, start_ms: u32, ms: u32) -> bool {
+    pub(super) fn skip(&mut self, index: usize, start_ms: u32, fade: super::Crossfade) -> bool {
         if self.ended || self.awaiting_start {
             return false;
         }
@@ -205,7 +217,10 @@ impl Feed {
         if next.resampler.is_empty() {
             return false;
         }
-        let length = self.fade_length(ms, &next).min(self.deck.remaining);
+        let length = self
+            .fade_length(fade.manual_ms, &next)
+            .min(self.deck.remaining);
+        self.equal_power = fade.equal_power;
         self.switch(next, length);
         true
     }
@@ -215,6 +230,7 @@ impl Feed {
         self.ready = None;
         let outgoing = std::mem::replace(&mut self.deck, next);
         self.fade = (length > 1).then_some(Fade {
+            equal_power: self.equal_power,
             outgoing,
             length,
             elapsed: 0,
@@ -249,8 +265,9 @@ impl Feed {
             if let Some(fade) = &mut self.fade {
                 if let Some(old) = fade.outgoing.sample(old_gain)? {
                     let mix = fade.elapsed as f32 / (fade.length - 1) as f32;
+                    let (outgoing, incoming) = fade_gains(mix, fade.equal_power);
                     for ch in 0..2 {
-                        frame[ch] = old[ch] * (1. - mix) + frame[ch] * mix;
+                        frame[ch] = old[ch] * outgoing + frame[ch] * incoming;
                     }
                     fade.elapsed += 1;
                 } else {
@@ -404,6 +421,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn equal_power_preserves_energy_and_exact_endpoints() {
+        assert_eq!(fade_gains(0., true), (1., 0.));
+        assert_eq!(fade_gains(1., true), (0., 1.));
+        assert_eq!(fade_gains(0.5, false), (0.5, 0.5));
+        for i in 0..=100 {
+            let (a, b) = fade_gains(i as f32 / 100., true);
+            assert!((a * a + b * b - 1.).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn continuous_output_switches_clock_at_the_first_incoming_sample() {
         for rate in [44_100, 48_000, 96_000, 192_000] {
             for (automatic_ms, between_albums, overlap_ms) in
@@ -463,7 +491,16 @@ mod tests {
         feed.prepare(fade, || Some(1));
         feed.prepare(fade, || None);
         assert!(feed.preload.is_none() && feed.ready.is_none());
-        assert!(feed.skip(2, 1500, 500));
+        assert!(feed.skip(
+            2,
+            1500,
+            super::super::Crossfade {
+                manual_ms: 500,
+                equal_power: true,
+                ..Default::default()
+            }
+        ));
+        assert!(feed.fade.as_ref().unwrap().equal_power);
         feed.fill().unwrap();
         let (_, mut processor) = dsp::processor(dsp::Effects::default(), 48000, 0);
         sink.render(&mut [0.0f32; 960], 2, &mut processor);

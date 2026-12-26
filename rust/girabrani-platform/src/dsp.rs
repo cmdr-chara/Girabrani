@@ -14,6 +14,7 @@ pub struct Effects {
     pub preamp: i8,
     pub balance: i8,
     pub width: u8,
+    pub center_cut: u8,
     pub reverb: u8,
 }
 
@@ -50,6 +51,7 @@ struct Filters {
     count: usize,
     channels: [f32; 2],
     width: f32,
+    center_cut: f32,
     wet: f32,
     channel_mode: usize,
     release: f32,
@@ -73,6 +75,7 @@ impl Filters {
                 volume * (1. + balance.min(0.)),
             ],
             width: f32::from(settings.width.min(100)) / 200.,
+            center_cut: f32::from(settings.center_cut.min(100)) / 200.,
             wet: f32::from(settings.reverb.min(100)) / 300.,
             channel_mode: settings.channel_mode,
             release: if settings.limiter {
@@ -215,6 +218,7 @@ impl Processor {
         if f.count == 0
             && f.channels == [1.; 2]
             && f.width == 0.
+            && f.center_cut == 0.
             && f.wet == 0.
             && f.channel_mode == 0
             && f.release == 0.
@@ -231,8 +235,9 @@ impl Processor {
             }
         }
         let side = (frame[0] - frame[1]) * f.width;
-        frame[0] += side;
-        frame[1] -= side;
+        let cut = (frame[0] + frame[1]) * f.center_cut;
+        frame[0] += side - cut;
+        frame[1] -= side + cut;
         if f.wet > 0. {
             let tap = self.delay[self.cursor];
             if self.valid == self.delay.len() {
@@ -249,6 +254,7 @@ impl Processor {
             2 => [frame[1], frame[0]],
             3 => [frame[0]; 2],
             4 => [frame[1]; 2],
+            5 => [(frame[0] - frame[1]) * 0.5; 2],
             _ => frame,
         };
         frame[0] *= f.channels[0];
@@ -269,12 +275,29 @@ impl Processor {
 mod tests {
     use super::*;
     #[test]
+    fn center_cut_preserves_side_and_scales_mono() {
+        for (amount, level) in [(0, 0.5), (50, 0.25), (100, 0.)] {
+            let mut dsp = Processor::new(
+                Effects {
+                    center_cut: amount,
+                    ..Default::default()
+                },
+                48000,
+                0,
+            );
+            assert_eq!(dsp.frame([0.5; 2]), [level; 2]);
+            assert_eq!(dsp.frame([0.5, -0.5]), [0.5, -0.5]);
+        }
+    }
+
+    #[test]
     fn channel_mapping_and_stereo_linked_peak_control() {
         for (mode, expected) in [
             (1, [0.375, 0.375]),
             (2, [0.25, 0.5]),
             (3, [0.5, 0.5]),
             (4, [0.25, 0.25]),
+            (5, [0.125, 0.125]),
         ] {
             let mut dsp = Processor::new(
                 Effects {

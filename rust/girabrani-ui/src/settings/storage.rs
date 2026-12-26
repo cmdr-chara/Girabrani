@@ -41,6 +41,8 @@ fn backup_data(save: session::Save) -> Snapshot {
     data.remove("fonts-v1");
     data.remove(crate::pages::listener::STORE);
     data.remove(crate::pages::listener::GOAL);
+    data.remove(crate::pages::listener::HOURS);
+    data.remove(crate::pages::listener::DISTINCT);
     data.insert("media-v1".into(), media_ids());
     data
 }
@@ -365,6 +367,8 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "replay_gain",
         "auto_fade",
         "fade_between_albums",
+        "equal_power",
+        "center_cut",
         "manual_fade",
         "track_action",
         "queue_start",
