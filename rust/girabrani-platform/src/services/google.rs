@@ -12,7 +12,6 @@ use zeroize::Zeroizing;
 const CLIENT_ID: &str = "GIRABRANI_YOUTUBE_CLIENT_ID";
 const CLIENT_SECRET: &str = "GIRABRANI_YOUTUBE_CLIENT_SECRET";
 const BUILD_CLIENT_ID: Option<&str> = option_env!("GIRABRANI_YOUTUBE_CLIENT_ID");
-const BUILD_CLIENT_SECRET: Option<&str> = option_env!("GIRABRANI_YOUTUBE_CLIENT_SECRET");
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 
 fn client_id(id: &str) -> Option<&str> {
@@ -29,22 +28,16 @@ pub fn configured() -> bool {
     selected_client_id().is_some()
 }
 
-// A runtime override selects its own credential pair, without borrowing the release secret.
-fn selected_client_id() -> Option<(String, bool)> {
+fn selected_client_id() -> Option<String> {
     match std::env::var(CLIENT_ID) {
-        Ok(id) if !id.trim().is_empty() => Some((client_id(&id)?.to_owned(), true)),
-        _ => Some((client_id(BUILD_CLIENT_ID?)?.to_owned(), false)),
+        Ok(id) if !id.trim().is_empty() => Some(client_id(&id)?.to_owned()),
+        _ => Some(client_id(BUILD_CLIENT_ID?)?.to_owned()),
     }
 }
 
 pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Option<String> {
-    let (client, runtime_override) = selected_client_id()?;
-    let secret = if runtime_override {
-        std::env::var(CLIENT_SECRET).ok()
-    } else {
-        BUILD_CLIENT_SECRET.map(str::to_owned)
-    }
-    .map(Zeroizing::new);
+    let client = selected_client_id()?;
+    let secret = std::env::var(CLIENT_SECRET).ok().map(Zeroizing::new);
     let state = nonce()?;
     let verifier = nonce()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
@@ -195,13 +188,13 @@ fn parse_callback(bytes: &[u8], host: &str, expected_state: &str) -> Option<Call
     result
 }
 
-fn exchange(
-    client: &str,
-    secret: Option<&str>,
-    redirect: &str,
-    verifier: &str,
-    code: &str,
-) -> Option<String> {
+fn exchange_form<'a>(
+    client: &'a str,
+    secret: Option<&'a str>,
+    redirect: &'a str,
+    verifier: &'a str,
+    code: &'a str,
+) -> Vec<(&'static str, &'a str)> {
     let mut form = vec![
         ("client_id", client),
         ("redirect_uri", redirect),
@@ -212,6 +205,17 @@ fn exchange(
     if let Some(secret) = secret {
         form.push(("client_secret", secret));
     }
+    form
+}
+
+fn exchange(
+    client: &str,
+    secret: Option<&str>,
+    redirect: &str,
+    verifier: &str,
+    code: &str,
+) -> Option<String> {
+    let form = exchange_form(client, secret, redirect, verifier, code);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
@@ -347,6 +351,27 @@ mod tests {
         }
         let request = b"GET /?state=expected&code=x HTTP/1.1\r\nHost: example.org\r\n\r\n";
         assert!(parse_callback(request, "127.0.0.1:12345", "expected").is_none());
+    }
+
+    #[test]
+    fn token_exchange_relies_on_pkce_and_sends_only_runtime_client_secret() {
+        let redirect = "http://127.0.0.1:12345/";
+        let form = exchange_form("client", None, redirect, "verifier", "code");
+        assert!(form.contains(&("client_id", "client")));
+        assert!(form.contains(&("redirect_uri", redirect)));
+        assert!(form.contains(&("code_verifier", "verifier")));
+        assert!(form.contains(&("code", "code")));
+        assert!(form.contains(&("grant_type", "authorization_code")));
+        assert!(!form.iter().any(|(key, _)| *key == "client_secret"));
+
+        let form = exchange_form(
+            "client",
+            Some("runtime-secret"),
+            redirect,
+            "verifier",
+            "code",
+        );
+        assert!(form.contains(&("client_secret", "runtime-secret")));
     }
 
     #[test]
