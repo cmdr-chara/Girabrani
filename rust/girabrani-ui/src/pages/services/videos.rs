@@ -44,6 +44,13 @@ pub(super) fn destinations(l: Layout, t: &Strings) -> El {
     l.library_actions(vec![
         (&crate::navigation::SEARCH, t.youtube_search, search),
         (&player::HEART_FILLED, t.youtube_likes, liked),
+        (
+            &super::super::ADD,
+            t.youtube_import,
+            row()
+                .key("youtube-import")
+                .on_press(accounts::toggle_import),
+        ),
     ])
 }
 
