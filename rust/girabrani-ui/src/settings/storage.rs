@@ -40,6 +40,7 @@ fn backup_data(save: session::Save) -> Snapshot {
     data.remove("page-designs-v1");
     data.remove("fonts-v1");
     data.remove(crate::pages::listener::STORE);
+    data.remove(crate::pages::listener::GOAL);
     data.insert("media-v1".into(), media_ids());
     data
 }

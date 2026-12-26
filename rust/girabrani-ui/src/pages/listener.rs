@@ -13,6 +13,7 @@ use rune::{
 use std::{fs, path::Path};
 
 pub(crate) const STORE: &str = "listener-v1";
+pub(crate) const GOAL: &str = "annual-plays-goal";
 const TOP: usize = 5;
 const PHOTO: u32 = 256;
 /// The card is drawn on this width and exported at 1080 pixels.
@@ -57,6 +58,9 @@ pub(crate) struct Listener {
     name: String,
     photo: Option<(String, Pixels)>,
     draft: TextEdit,
+    /// A recurring target. Zero means the listener has opted out.
+    goal: u32,
+    goal_draft: TextEdit,
     chart: Chart,
     all: bool,
     busy: bool,
@@ -69,6 +73,7 @@ impl Listener {
     pub(crate) fn save(&self, data: &mut Snapshot) {
         let photo = self.photo.as_ref().map(|(name, _)| name);
         data.insert(STORE.into(), (&self.name, photo).to_prefs_value().unwrap());
+        data.insert(GOAL.into(), self.goal.to_prefs_value().unwrap());
     }
 
     /// Decodes the saved photo, so call it off the UI thread.
@@ -87,6 +92,7 @@ impl Listener {
         Self {
             name,
             photo,
+            goal: data.get(GOAL).and_then(u32::from_prefs_value).unwrap_or(0),
             ..Self::default()
         }
     }
@@ -96,6 +102,11 @@ impl Listener {
         self.all = false;
         if route == Route::Listener {
             self.draft = TextEdit::new(&self.name);
+            self.goal_draft = if self.goal == 0 {
+                TextEdit::default()
+            } else {
+                TextEdit::new(self.goal.to_string())
+            };
         }
     }
 
@@ -186,6 +197,18 @@ fn weekday(date: i32) -> usize {
 
 fn calendar(date: i32) -> rune::LocalTime {
     rune::LocalTime::at_offset(i64::from(date) * 86_400_000, 0)
+}
+
+/// Only dated plays can be attributed to this calendar year.
+fn year_to_date(days: &[Day], today: i32) -> (i32, u64) {
+    let year = calendar(today).year;
+    let first = days.partition_point(|day| calendar(day.date).year < year);
+    let plays = days[first..]
+        .iter()
+        .take_while(|day| day.date <= today)
+        .map(|day| u64::from(day.plays))
+        .sum();
+    (year, plays)
 }
 
 fn figures(s: &State, t: &Strings) -> [(String, &'static str); 5] {
@@ -300,6 +323,32 @@ fn squares(
         grid = grid.child(line);
     }
     grid
+}
+
+fn annual_goal(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let goal = s.pages.listener.goal;
+    if goal == 0 {
+        return action("set-goal", t.set_goal, l)
+            .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Listener, tx));
+    }
+    let (year, plays) = year_to_date(s.listening.days(), today());
+    let unit = t.plays_count[usize::from(goal != 1)];
+    let title = format!("{} {year} · {plays} / {goal} {unit}", t.goal);
+    let fraction = plays.min(u64::from(goal)) as f32 / goal as f32;
+    col()
+        .key("annual-progress")
+        .w_full()
+        .gap(10.)
+        .child(l.home_label(&title, 17., 620., l.primary))
+        .child(
+            row()
+                .w_full()
+                .h(8.)
+                .radius(4.)
+                .fill(l.primary.alpha(0.10))
+                .child(el().size(width * fraction, 8.).radius(4.).fill(l.accent))
+                .inert(),
+        )
 }
 
 fn activity(s: &State, l: Layout, t: &Strings, width: f32) -> El {
@@ -614,6 +663,7 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .gap(26.)
         .child(identity)
         .child(metrics(s, l, t, width))
+        .child(annual_goal(s, l, t, width))
         .child(activity(s, l, t, width));
     if songs.is_empty() {
         body = body.child(note(t.no_history, l));
@@ -699,8 +749,17 @@ fn choose_photo(s: &mut State, tx: &mut Tx) {
     });
 }
 
+fn parse_goal(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    text.parse::<u32>().ok().filter(|&value| value > 0)
+}
+
 pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
     let listener = &s.pages.listener;
+    let invalid = parse_goal(&listener.goal_draft.text).is_none();
     let remove = listener.photo.is_some().then(|| {
         chip("remove-photo", &crate::held::TRASH, t.remove, l).on_press(|s: &mut State| {
             s.pages.listener.photo = None;
@@ -709,6 +768,10 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
         })
     });
     let save = |s: &mut State, tx: &mut Tx| {
+        let Some(goal) = parse_goal(&s.pages.listener.goal_draft.text) else {
+            return;
+        };
+        s.pages.listener.goal = goal;
         let name = s.pages.listener.draft.text.trim();
         s.pages.listener.name = name.chars().take(40).collect();
         s.save_settings();
@@ -743,7 +806,21 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
         .child(field("listener-name", t.name, &listener.draft, l, |s| {
             &mut s.pages.listener.draft
         }))
-        .child(action("save-listener", t.save, l).on_press(save))
+        .child(
+            field(
+                "annual-goal",
+                t.annual_plays,
+                &listener.goal_draft,
+                l,
+                |s| &mut s.pages.listener.goal_draft,
+            )
+            .child(note(if invalid { t.invalid_goal } else { t.goal_hint }, l)),
+        )
+        .child(
+            action("save-listener", t.save, l)
+                .disabled(invalid)
+                .on_press(save),
+        )
 }
 
 fn export(s: &mut State, tx: &mut Tx, width: f32, export: Export) {
@@ -1030,6 +1107,59 @@ pub(crate) fn preview(s: &mut State) {
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn annual_plays_include_leap_day_and_stop_at_today() {
+        let jan_1 = 19_723; // 2024
+        let mut heard = crate::listening::Listening::default();
+        assert_eq!(year_to_date(heard.days(), jan_1), (2024, 0));
+        heard.restore(vec![
+            (jan_1 - 1, 99, 0),
+            (jan_1, 3, 0),
+            (jan_1 + 59, 7, 0),
+            (jan_1 + 365, 2, 0),
+            (jan_1 + 366, 1, 0),
+        ]);
+        assert_eq!(year_to_date(heard.days(), jan_1 + 59), (2024, 10));
+        assert_eq!(year_to_date(heard.days(), jan_1 + 365), (2024, 12));
+        assert_eq!(year_to_date(heard.days(), jan_1 + 366), (2025, 1));
+    }
+
+    #[test]
+    fn annual_goal_is_optional_and_requires_whole_plays() {
+        assert_eq!(parse_goal("  "), Some(0));
+        assert_eq!(parse_goal(" 125 "), Some(125));
+        for invalid in ["0", "-1", "1.5", "ten", "4294967296"] {
+            assert_eq!(parse_goal(invalid), None);
+        }
+    }
+
+    #[test]
+    fn a_goal_can_be_set_before_the_first_play_and_removed() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(390., 900., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.show(Route::Stats, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "set-goal");
+            rt.update(|s, _| s.pages.listener.goal_draft = TextEdit::new("500"));
+            rt.frame(0.016);
+            tap(&mut rt, "save-listener");
+            assert!(rt.find("annual-progress").is_some());
+            let mut data = Snapshot::default();
+            rt.state.pages.listener.save(&mut data);
+            assert_eq!(Listener::load(None, &data).goal, 500);
+            tap(&mut rt, "edit-listener");
+            assert_eq!(rt.state.pages.listener.goal_draft.text, "500");
+            rt.update(|s, _| s.pages.listener.goal_draft = TextEdit::default());
+            rt.frame(0.016);
+            tap(&mut rt, "save-listener");
+            assert!(rt.find("set-goal").is_some());
+            assert_eq!(rt.state.pages.listener.goal, 0);
+        }
+    }
 
     #[test]
     fn the_profile_ranks_songs_and_artists_and_opens_the_card_and_the_editor() {
