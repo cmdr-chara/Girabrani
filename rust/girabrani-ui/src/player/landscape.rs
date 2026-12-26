@@ -80,6 +80,36 @@ impl Turntable {
     }
 }
 
+/// Setup follows the same groove as the player's seek control, without drag targets.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(crate) fn setup_turntable(side: f32, progress: f32, spinning: bool, reduced: bool) -> El {
+    let colors = [0xff491e, 0xffc58e, 0x341208];
+    let radius = side * 0.5;
+    let deck = Turntable::new(radius, [radius, radius]);
+    let needle = deck.groove(progress);
+    let angle = deck.arm(progress) - FRAC_PI_2;
+    let mut line = visuals::groove(colors, side, OUTER)
+        .scale(needle / OUTER)
+        .scale_motion(if reduced {
+            rune::Spring::NONE
+        } else {
+            rune::Spring::new(0.36, 0.08)
+        });
+    if spinning {
+        line = line.looping(rune::LoopSpec::rotation(3.6));
+    }
+    el().size(side, side)
+        .child(crate::branded_record(side, spinning))
+        .child(visuals::glow(colors, side, needle))
+        .child(line)
+        .child(
+            el().absolute(deck.pivot[0], deck.pivot[1])
+                .size(0., 0.)
+                .children(visuals::seek_arm(deck.reach / 0.95, angle, reduced)),
+        )
+        .inert()
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Stage {
     art: Art,
@@ -265,11 +295,12 @@ impl Stage {
         if matches!(self.art, Art::None) {
             heading = heading.child(artwork(s, t, 40.).radius(8.));
         }
-        let mut line = row().w_full().child(
+        let mut line = row().w_full().child(artist_link(
+            s,
             Layout::player_text(credit, 13. * self.scale, 480., ink)
                 .truncate()
                 .min_w(0.),
-        );
+        ));
         if matches!(self.art, Art::Record(_)) {
             let [from, to] = &now.times;
             line = line.child(clock(layout, &format!(" · {from} · {to}")).key("stage-time"));
@@ -288,8 +319,7 @@ impl Stage {
                                 .truncate(),
                         )
                         .child(line),
-                )
-                .inert(),
+                ),
         );
         parts
     }
@@ -335,10 +365,11 @@ impl Stage {
                     .max_lines(2)
                     .wrap_anywhere(),
             )
-            .child(
+            .child(artist_link(
+                s,
                 Layout::player_text(credit, (size * 0.42).max(16.) * self.scale, 490., ink)
                     .truncate(),
-            );
+            ));
         let mut heading = row().w_full().center_y().gap(12.).child(song);
         if !compact {
             heading = heading.child(current_favorite("favorite", s, layout, t));

@@ -81,6 +81,9 @@ fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>)
                 Some(Route::Services) => {
                     Stream::parse(&s.pages.services.link.text).is_some_and(|it| it.link() == url)
                 }
+                None if s.tab == crate::Tab::Library => {
+                    s.pages.artist_sources.current_link() == Some(url.as_str())
+                }
                 None => s.pages.sources.current_link() == Some(url.as_str()),
                 _ => false,
             };

@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 mod actions;
 mod landscape;
 pub(super) use actions::{playback_modes, utilities};
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(crate) use landscape::setup_turntable;
 pub(super) mod motion;
 pub(crate) mod video;
 mod visuals;
@@ -1129,6 +1131,35 @@ struct DetailMotion {
     wave_width: f32,
 }
 
+fn artist_link(s: &State, credit: El) -> El {
+    let name = s.playback_credit(s.selected);
+    let artist = s.catalog.artist(s.selected);
+    if name.trim().is_empty() || name == "—" || s.status == Status::Failed {
+        return credit;
+    }
+    let page = if artist == name {
+        crate::library::Page::Artist(name)
+    } else if girabrani_library::local_track(s.selected)
+        .is_some_and(|track| track.album_artist.as_deref() == Some(name))
+    {
+        crate::library::Page::AlbumArtist(name)
+    } else {
+        return credit;
+    };
+    credit
+        .key("player-artist")
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .press_on_return()
+        .press_fill(Color::WHITE.alpha(0.10))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.player.close();
+            s.settings.open = false;
+            page.open(s, tx);
+        })
+}
+
 fn details(
     s: &State,
     layout: Layout,
@@ -1193,6 +1224,11 @@ fn details(
             super::library::track_album(selected),
             width,
         )
+    };
+    let artist = if motion.lift > 0.9 {
+        artist_link(s, artist)
+    } else {
+        artist
     };
     let mut info = if alternate {
         let action = if s.plain_player() {

@@ -49,7 +49,15 @@ pub fn installed() -> bool {
         })
 }
 
-pub fn install() -> io::Result<()> {
+#[derive(Clone, Copy)]
+pub enum InstallStep {
+    Prepare,
+    Copy,
+    Register,
+}
+
+pub fn install_with_progress(mut progress: impl FnMut(InstallStep)) -> io::Result<()> {
+    progress(InstallStep::Prepare);
     let source = env::current_exe()?;
     #[cfg(target_os = "macos")]
     let source = source
@@ -61,6 +69,7 @@ pub fn install() -> io::Result<()> {
     fs::create_dir_all(parent)?;
     let staging = tempfile::tempdir_in(parent)?;
     let next = staging.path().join("Girabrani.app");
+    progress(InstallStep::Copy);
     #[cfg(target_os = "macos")]
     run(Command::new("/usr/bin/ditto").arg(source).arg(&next))?;
     #[cfg(not(target_os = "macos"))]
@@ -68,7 +77,12 @@ pub fn install() -> io::Result<()> {
         fs::create_dir(&next)?;
         fs::copy(source, next.join(PROGRAM))?;
     }
+    progress(InstallStep::Register);
     replace(&next, &target, env!("CARGO_PKG_VERSION"), register)
+}
+
+pub fn install() -> io::Result<()> {
+    install_with_progress(|_| {})
 }
 
 pub fn launch() -> io::Result<()> {

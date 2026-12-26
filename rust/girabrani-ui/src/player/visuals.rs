@@ -290,12 +290,12 @@ pub(super) fn lit_record(
             picture,
             !reduced,
         ))
-        .child(glow(colors, side, needle))
+        .child(glow(colors, side, needle).blend_mode(rune::BlendMode::Screen))
         .child(groove)
 }
 
 /// Light on the grooves already played, strongest beside the needle.
-fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
+pub(super) fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
     const RIM: f32 = 0.955;
     let light = Color::srgb(colors[1]).mix(Color::WHITE, 0.25);
     let vivid = Color::srgb(colors[0]);
@@ -317,12 +317,11 @@ fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
                 (1., vivid.alpha(0.)),
             ],
         )
-        .blend_mode(rune::BlendMode::Screen)
         .inert()
 }
 
 /// The groove under the needle: the seek bar's wave, closed into a circle.
-fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
+pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
     let ink = Color::srgb(colors[1]).mix(Color::WHITE, 0.72);
     let center = side * 0.5;
     let radius = center * needle;

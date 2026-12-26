@@ -157,6 +157,7 @@ pub(super) struct Pages {
     playlist_transfer: playlists::Transfer,
     services: services::Panel,
     pub(crate) sources: sources::Sources,
+    pub(crate) artist_sources: sources::Sources,
     accounts: services::accounts::Sessions,
     videos: services::videos::Browser,
     track_playlists: std::cell::RefCell<Option<tools::TrackPlaylists>>,

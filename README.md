@@ -155,6 +155,8 @@ Your personal library stays on your device.
 **Home** and **Search** start with local files. Choose YouTube Music, Apple Music, TIDAL or Mixed to browse other sources.
 Press Enter or **Search online** to submit a query. Typing and lyric searches stay local.
 
+Select the artist under the song title in the player to see their local tracks. Opening an artist page also searches connected Apple Music, YouTube Music and TIDAL accounts by artist name. A **Private session** keeps artist browsing local.
+
 | Service | What you can do |
 | :--- | :--- |
 | YouTube Music | Search music videos, browse your channel’s playlists and liked videos, and match playlists to local files. |

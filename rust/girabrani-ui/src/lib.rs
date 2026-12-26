@@ -738,7 +738,13 @@ fn page(
         .px(if mobile_album { 0. } else { 10. })
         .pb(8.0)
         .children(online)
-        .children(list);
+        .children(list)
+        .children(pages::sources::artist_panel(
+            s,
+            page_layout,
+            strings,
+            width - 32.,
+        ));
     let mut viewport = col()
         .key("viewport")
         .w_full()

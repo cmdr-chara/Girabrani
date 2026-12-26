@@ -152,6 +152,8 @@ fn connect(
                     s.pages.accounts.shelves.push(Shelf { service, items });
                     let weak = Arc::downgrade(&account);
                     s.pages.accounts.connected.push(account);
+                    s.pages.artist_sources.reset_results();
+                    sources::load_artist(s);
                     std::thread::spawn(move || {
                         for i in 0..count {
                             let Some(bytes) = weak.upgrade().and_then(|a| a.playlist_artwork(i))
@@ -443,6 +445,8 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
             move |s: &mut State, tx: &mut Tx| {
                 s.pages.accounts.disconnect(service);
                 s.pages.sources.reset_results();
+                s.pages.artist_sources.reset_results();
+                sources::load_artist(s);
                 select(s, tx, None, 0);
             },
         );

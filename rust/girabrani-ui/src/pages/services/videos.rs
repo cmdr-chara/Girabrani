@@ -142,7 +142,16 @@ pub(super) fn thumbnails(handle: rune::AppHandle<State>, page: Arc<VideoPage>, c
                 };
                 let source = weak.clone();
                 handle.update(move |s, _| {
-                    let browser = if catalog {
+                    let browser = if catalog
+                        && s.pages
+                            .artist_sources
+                            .youtube
+                            .page
+                            .as_ref()
+                            .is_some_and(|p| source.ptr_eq(&Arc::downgrade(p)))
+                    {
+                        &mut s.pages.artist_sources.youtube
+                    } else if catalog {
                         &mut s.pages.sources.youtube
                     } else {
                         &mut s.pages.videos
