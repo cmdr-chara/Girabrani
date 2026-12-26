@@ -41,7 +41,7 @@
 
 <p align="center">
   <img src="docs/images/home.webp" width="31%" alt="Home with Blue Hour and recently played songs">
-  <img src="docs/images/queue.webp" width="31%" alt="Queue filters, sort order and the option to alternate artists">
+  <img src="docs/images/queue.webp" width="31%" alt="Queue with Blue Hour selected and six songs up next">
   <img src="docs/images/search.webp" width="31%" alt="Demo search for Luce across YouTube Music, Apple Music and local files">
 </p>
 
@@ -80,7 +80,8 @@ A **Private session** disables these requests. On desktop, **Sync the words** es
 - Sort by **Artist**, then set **Then by** to **Year**. Songs with no year appear last for each artist. The queue keeps its order.
 - In a smart playlist, use **Match all** for favorites rated at least four stars, or **Match any** to combine saved searches without duplicates.
 - Open **Audio information** for a song to see every playlist that includes it. Select a playlist to open it.
-- Tap the album name below the playback controls to open the queue. **Search and organize** shows past, upcoming and manually added tracks. Sort or reverse upcoming tracks, alternate artists, or add up to ten local songs by artist, album or genre. Clearing upcoming tracks requires confirmation.
+- Tap the album name below the playback controls to open the queue. Use the search icon to filter earlier, upcoming or manually added songs.
+- Open **More** in the queue to sort or reverse upcoming tracks, alternate artists or add up to ten similar songs. Clearing upcoming tracks requires confirmation.
 
 </details>
 
