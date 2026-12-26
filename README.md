@@ -19,6 +19,7 @@
 - On Android, tap **Link folder** on first launch or in **Library → Add music** to play songs from their original location. Keep that folder accessible. **Copy folder** saves a private copy, as does **Choose folder** on iOS. Girabrani also copies files when the Android provider cannot grant persistent, seekable access.
 - Both mobile apps scan subfolders, import matching M3U and M3U8 playlists and let you pick individual files.
 - On desktop, drag files, folders and playlists into the window, or use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
+- Once a song is playing, click the **Mini player** icon in the desktop title bar to keep playback controls above other windows. Click the cover to return to Girabrani, or press Esc to close just the mini player.
 - Seek on the waveform. Tap the album name below the controls to open the queue.
 - Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing. Lyrics can also come from LRCLIB, if you turn the search on.
 - In **Search**, type a phrase and choose **Lyrics**. Girabrani searches imported lyrics, embedded tags, enabled desktop sidecar files and previously cached lyrics when allowed. It never sends the phrase online. Select a match to play from the results.
@@ -36,6 +37,7 @@ On Windows and Linux, use Ctrl instead of ⌘.
 | ⌘← and ⌘→ | Previous or next song |
 | ⌘F | Search |
 | ⌘, | Settings |
+| ⌘⇧M | Open or focus the mini player |
 
 ### About the demo
 

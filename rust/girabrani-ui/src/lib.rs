@@ -161,6 +161,8 @@ struct State {
     system_device: Option<String>,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     now_playing: now_playing::Link,
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    mini_window: Option<rune::WindowHandle>,
     status: Status,
     player: player::Player,
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
@@ -382,10 +384,7 @@ impl Layout {
     }
 }
 
-fn content(s: &State, cx: &mut Cx<State>) -> El {
-    if desktop::compact(cx) {
-        cx.titlebar_height(desktop::COMPACT_BAR);
-    }
+fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) {
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
     let song = s.song_theme();
@@ -427,6 +426,15 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         accent: Color::srgb(tokens.accent),
         height: 68.0 + 42.0 * (scale - 1.0),
     };
+    (layout, strings)
+}
+
+fn content(s: &State, cx: &mut Cx<State>) -> El {
+    if desktop::compact(cx) {
+        cx.titlebar_height(desktop::COMPACT_BAR);
+    }
+    let (layout, strings) = appearance(s, cx);
+    let scale = layout.scale;
     let mut player_bar = None;
     let body = if !s.library_ready && s.catalog.tracks().is_empty() {
         el().w_full()

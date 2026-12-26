@@ -813,7 +813,13 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
     )
 }
 
-fn rail(layout: Layout, width: f32, fraction: f32, player: &Player, expansion: f32) -> El {
+pub(super) fn rail(
+    layout: Layout,
+    width: f32,
+    fraction: f32,
+    player: &Player,
+    expansion: f32,
+) -> El {
     let tokens = layout.tokens().player;
     let (w, h) = if player.preview.is_some() {
         (8., 28.)

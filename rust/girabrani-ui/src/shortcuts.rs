@@ -10,6 +10,17 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let first = !tx.key_repeat();
+    if event.mods.cmd
+        && event.mods.shift
+        && !event.mods.alt
+        && event.is_command('m')
+        && s.player.has_session
+    {
+        if first {
+            crate::desktop::mini::open(s, tx);
+        }
+        return true;
+    }
     let plain = event.mods == Mods::default();
     let command = event.mods.cmd && !event.mods.shift && !event.mods.alt;
     match &event.key {

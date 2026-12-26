@@ -11,6 +11,8 @@ use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, icon, row};
 
 #[cfg(target_os = "windows")]
 mod caption;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(super) mod mini;
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
@@ -120,7 +122,13 @@ pub(super) fn window(
     let trailing = caption::WIDTH;
     #[cfg(not(target_os = "windows"))]
     let trailing = inset.trailing;
-    let margin = (inset.leading + 144.).max(trailing + 16.);
+    let show_brand = !compact(cx) && (!s.player.has_session || cx.window_width() >= 760.);
+    let leading = if show_brand {
+        inset.leading + 144.
+    } else {
+        (inset.leading + 12.).max(144.)
+    };
+    let margin = leading.max(trailing + 48.);
     let room = cx.window_width() - 2. * margin;
     let track = s
         .catalog
@@ -150,7 +158,7 @@ pub(super) fn window(
         .window_drag()
         .modal_exempt(true)
         .center_y()
-        .children((!compact).then(|| {
+        .children(show_brand.then(|| {
             row()
                 .pl(inset.leading + 16.)
                 .child(brand(23., 14., ink, accent))
@@ -247,6 +255,10 @@ pub(super) fn window(
                         )
                 })),
         );
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    if !compact && !intro && track.is_some() {
+        bar = bar.child(mini::button(ink, trailing, height));
     }
     #[cfg(target_os = "windows")]
     let bar = bar.child(caption::controls(_t, ink, height, cx.is_maximized()));
