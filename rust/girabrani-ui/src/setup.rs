@@ -276,11 +276,12 @@ mod tests {
             assert!(x > 0. && x < 340. && y > 0. && y < 360.);
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
+            rt.frame(0.016);
             rt.resolve_file_dialog(result).unwrap();
             rt.frame(0.016);
             assert_eq!(rt.state.folder.as_ref(), Some(&selected));
         }
-        rt.state.stage = Stage::Installing(Copy);
+        rt.update(|s, _| s.stage = Stage::Installing(Copy));
         rt.frame(0.016);
         assert!(rt.find("setup-folder").is_none());
     }
