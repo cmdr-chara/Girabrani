@@ -907,8 +907,8 @@ impl Layout {
         view: crate::settings::LyricView,
     ) -> El {
         use crate::settings::LyricView::*;
-        const W: f32 = 94.;
-        const H: f32 = 62.;
+        const W: f32 = 102.;
+        const H: f32 = 70.;
         let colors = self.style.player_colors(image.palette(), true);
         let ink = Color::srgb(colors.primary);
         let cover = |side: f32| {
@@ -936,7 +936,7 @@ impl Layout {
         };
         let frame = row()
             .size(W, H)
-            .clip_rounded(10.)
+            .clip_rounded(22.)
             .gradient(Color::srgb(colors.top), Color::srgb(colors.base))
             .center()
             .gap(10.);
@@ -1083,7 +1083,7 @@ impl Layout {
             }
         };
         let dot = |side: f32| bar(side, side, self.primary);
-        frame.child(
+        let preview = frame.child(
             col()
                 .size(W, 60.)
                 .absolute(0., H - 66.)
@@ -1107,7 +1107,8 @@ impl Layout {
                         .child(dot(13.))
                         .child(dot(7.)),
                 ),
-        )
+        );
+        el().padding(4.).child(preview)
     }
 
     pub fn player_choice(self, key: &str, title: &str, preview: El, selected: bool) -> El {
@@ -1127,13 +1128,7 @@ impl Layout {
             .focusable(true)
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
-            .child(
-                el().padding(4.)
-                    .radius(22.)
-                    .self_center()
-                    .border(2., ring)
-                    .child(preview),
-            )
+            .child(preview.radius(22.).self_center().border(2., ring))
             .child(
                 self.preference_label(
                     title,
