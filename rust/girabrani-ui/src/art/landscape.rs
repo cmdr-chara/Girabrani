@@ -2,6 +2,7 @@
 //! Use the same seed when promoting a thumbnail to the player.
 use super::{Cover, Pixels};
 use girabrani_library::LocalTrack;
+use std::sync::{Arc, Mutex, OnceLock};
 
 type Rgb = [f32; 3];
 const PALETTES: [(Rgb, Rgb, Rgb); 6] = [
@@ -13,9 +14,9 @@ const PALETTES: [(Rgb, Rgb, Rgb); 6] = [
     ([17., 15., 63.], [42., 80., 209.], [255., 146., 106.]),
 ];
 
-pub(super) fn fallback(track: &LocalTrack, preview: bool) -> Cover {
+fn seed(track: &LocalTrack) -> u32 {
     let release = track.album.as_ref().unwrap_or(&track.title);
-    let seed = track
+    track
         .album_artist
         .as_ref()
         .unwrap_or(&track.artist)
@@ -24,14 +25,56 @@ pub(super) fn fallback(track: &LocalTrack, preview: bool) -> Cover {
         .chain(release.bytes())
         .fold(0x811c9dc5_u32, |hash, b| {
             (hash ^ u32::from(b)).wrapping_mul(16777619)
-        });
-    let thumb = render(seed, 128);
-    let full = if preview {
-        Pixels::default()
-    } else {
-        render(seed, 512)
-    };
-    Cover { full, thumb }
+        })
+}
+
+// The render depends only on the seed and size. Share the last print between
+// readers, releasing the lock before drawing either size.
+#[derive(Default)]
+pub(super) struct Cache(Mutex<Arc<Print>>);
+
+#[derive(Default)]
+struct Print {
+    seed: u32,
+    thumb: OnceLock<Pixels>,
+    full: OnceLock<Pixels>,
+}
+
+impl Cache {
+    pub(super) fn cover(&self, track: &LocalTrack, preview: bool) -> Cover {
+        let seed = seed(track);
+        let print = {
+            let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if last.seed != seed {
+                *last = Arc::new(Print {
+                    seed,
+                    ..Default::default()
+                });
+            }
+            Arc::clone(&last)
+        };
+        print.cover(preview)
+    }
+}
+
+impl Print {
+    fn cover(&self, preview: bool) -> Cover {
+        let thumb = self.thumb.get_or_init(|| render(self.seed, 128)).clone();
+        let full = if preview {
+            Pixels::default()
+        } else {
+            self.full.get_or_init(|| render(self.seed, 512)).clone()
+        };
+        Cover { full, thumb }
+    }
+}
+
+pub(super) fn fallback(track: &LocalTrack, preview: bool) -> Cover {
+    Print {
+        seed: seed(track),
+        ..Default::default()
+    }
+    .cover(preview)
 }
 
 fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {

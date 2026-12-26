@@ -135,12 +135,14 @@ pub(super) fn load_with(
     let share = paths.len().div_ceil(workers).max(1);
     let read = std::thread::scope(|scope| {
         let full = Arc::new(std::sync::Mutex::new(FullCover::default()));
+        let landscapes = Arc::default();
         let shares: Vec<_> = paths
             .chunks(share)
             .enumerate()
             .map(|(n, paths)| {
                 let mut covers = CoverCache {
                     shared_full: Some(Arc::clone(&full)),
+                    landscapes: Arc::clone(&landscapes),
                     ..Default::default()
                 };
                 scope.spawn(move || {
@@ -297,10 +299,11 @@ impl FullCover {
 #[derive(Default)]
 pub(super) struct CoverCache {
     shared_full: Option<Arc<std::sync::Mutex<FullCover>>>,
+    landscapes: Arc<landscape::Cache>,
     bytes: Vec<u8>,
     image: Option<Cover>,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    folder: Option<(std::path::PathBuf, Vec<std::path::PathBuf>)>,
+    folder: Option<(std::path::PathBuf, Arc<[std::path::PathBuf]>)>,
 }
 
 impl CoverCache {
@@ -309,9 +312,10 @@ impl CoverCache {
     fn beside(&mut self, track: &std::path::Path, preview: bool) -> Option<Cover> {
         let folder = track.parent()?.join(".");
         if self.folder.as_ref().is_none_or(|(held, _)| *held != folder) {
-            self.folder = Some((folder.clone(), folder_images(&folder)?));
+            self.folder = Some((folder.clone(), folder_images(&folder)?.into()));
         }
-        folder_cover_among(track, &self.folder.as_ref()?.1, preview)
+        let images = Arc::clone(&self.folder.as_ref()?.1);
+        folder_cover_among(track, &images, |bytes| self.decode(bytes, preview))
     }
 
     fn decode(&mut self, bytes: &[u8], preview: bool) -> Option<Cover> {
@@ -368,9 +372,8 @@ pub(super) fn prepare_file(
     // for sidecar images once per track makes a large folder quadratic.
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let decoded = decoded.or_else(|| covers.beside(path, preview));
-    let cover = decoded;
-    let local = cover.is_some();
-    let image = cover.unwrap_or_else(|| landscape::fallback(&track, preview));
+    let local = decoded.is_some();
+    let image = decoded.unwrap_or_else(|| covers.landscapes.cover(&track, preview));
     Ok((track, PreparedCover { image, local }))
 }
 
@@ -533,7 +536,7 @@ pub(super) fn promote(index: usize) {
 fn folder_cover(track: &std::path::Path, preview: bool) -> Option<Cover> {
     let folder = track.parent()?.join(".");
     let images = folder_images(&folder)?;
-    folder_cover_among(track, &images, preview)
+    folder_cover_among(track, &images, |bytes| decode_sized(bytes, preview))
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -553,7 +556,7 @@ fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
 fn folder_cover_among(
     track: &std::path::Path,
     images: &[std::path::PathBuf],
-    preview: bool,
+    mut decode: impl FnMut(&[u8]) -> Option<Cover>,
 ) -> Option<Cover> {
     use std::io::Read;
     let mut candidates = Vec::new();
@@ -595,7 +598,7 @@ fn folder_cover_among(
             .take(8 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        decode_sized(&bytes, preview)
+        decode(&bytes)
     })
 }
 
@@ -626,6 +629,22 @@ fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
     fs::write(folder.join("song.png"), song).unwrap();
     assert_eq!(
         signature(folder_cover(&track, false).unwrap()),
+        signature(decode_cover(song).unwrap())
+    );
+    fs::remove_file(folder.join("Cover.jpg")).unwrap();
+    let full = Arc::default();
+    let reader = || CoverCache {
+        shared_full: Some(Arc::clone(&full)),
+        ..Default::default()
+    };
+    let first = reader().beside(&folder.join("first.flac"), false).unwrap();
+    let second = reader().beside(&folder.join("second.flac"), false).unwrap();
+    assert_eq!(
+        first.full.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap(),
+        second.full.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap()
+    );
+    assert_eq!(
+        signature(reader().beside(&track, false).unwrap()),
         signature(decode_cover(song).unwrap())
     );
     fs::remove_dir_all(folder).unwrap();
@@ -923,6 +942,27 @@ mod tests {
         assert_eq!(cache.decode(bytes, true).unwrap().full.size().0, 0);
         assert_eq!(cache.decode(bytes, false).unwrap().full.size(), (640, 640));
         assert_eq!(cache.decode(bytes, true).unwrap().full.size().0, 0);
+    }
+
+    #[test]
+    fn generated_art_shares_only_the_same_landscape() {
+        let cache = landscape::Cache::default();
+        let mut track = girabrani_library::LocalTrack {
+            album: Some("First".into()),
+            ..Default::default()
+        };
+        let preview = cache.cover(&track, true);
+        assert_eq!(preview.full.size(), (0, 0));
+        let first = cache.cover(&track, false);
+        track.title = "Next song".into();
+        let second = cache.cover(&track, false);
+        let pixels = |image: &Pixels| image.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap();
+        assert_eq!(pixels(&preview.thumb), pixels(&first.thumb));
+        assert_eq!(pixels(&first.full), pixels(&second.full));
+        assert_eq!(cache.cover(&track, true).full.size(), (0, 0));
+        track.album = Some("Other".into());
+        let other = cache.cover(&track, false);
+        assert_ne!(pixels(&first.full), pixels(&other.full));
     }
 
     #[test]
