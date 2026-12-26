@@ -16,13 +16,18 @@ const PROGRAM: &str = "Girabrani.exe";
 #[cfg(target_os = "linux")]
 const PROGRAM: &str = "girabrani";
 
-fn destination() -> io::Result<PathBuf> {
+#[cfg(target_os = "macos")]
+const APP: &str = "Girabrani.app";
+#[cfg(not(target_os = "macos"))]
+const APP: &str = "Girabrani";
+
+pub fn default_folder() -> io::Result<PathBuf> {
     #[cfg(windows)]
-    let path = env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs/Girabrani"));
+    let path = env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs"));
     #[cfg(target_os = "macos")]
-    let path = env::home_dir().map(|p| p.join("Applications/Girabrani.app"));
+    let path = env::home_dir().map(|p| p.join("Applications"));
     #[cfg(target_os = "linux")]
-    let path = env::home_dir().map(|p| p.join(".local/opt/Girabrani"));
+    let path = env::home_dir().map(|p| p.join(".local/opt"));
     path.filter(|p| p.is_absolute())
         .ok_or_else(|| io::ErrorKind::NotFound.into())
 }
@@ -39,14 +44,25 @@ pub fn is_setup() -> bool {
         .is_some_and(|s| s.starts_with("Girabrani-Setup"))
 }
 
+pub fn destination(folder: &Path) -> PathBuf {
+    folder.join(APP)
+}
+
+// Resolve updates from the running copy, including installations on other volumes.
+fn installed_at(exe: &Path) -> io::Result<&Path> {
+    let root = exe
+        .ancestors()
+        .nth(Path::new(PROGRAM).components().count())
+        .filter(|p| p.file_name().is_some_and(|name| name == APP) && p.join(PROGRAM) == exe)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    if fs::read_to_string(marker(root))?.trim() != env!("CARGO_PKG_VERSION") {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(root)
+}
+
 pub fn installed() -> bool {
-    destination()
-        .and_then(|p| p.join(PROGRAM).canonicalize())
-        .is_ok_and(|path| {
-            env::current_exe()
-                .and_then(|exe| exe.canonicalize())
-                .is_ok_and(|exe| exe == path)
-        })
+    env::current_exe().is_ok_and(|exe| installed_at(&exe).is_ok())
 }
 
 #[derive(Clone, Copy)]
@@ -56,18 +72,24 @@ pub enum InstallStep {
     Register,
 }
 
-pub fn install_with_progress(mut progress: impl FnMut(InstallStep)) -> io::Result<()> {
+pub fn install_in(folder: &Path, mut progress: impl FnMut(InstallStep)) -> io::Result<()> {
     progress(InstallStep::Prepare);
+    if !folder.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let source = env::current_exe()?;
     #[cfg(target_os = "macos")]
     let source = source
         .ancestors()
         .nth(3)
         .ok_or(io::ErrorKind::InvalidData)?;
-    let target = destination()?;
-    let parent = target.parent().unwrap();
-    fs::create_dir_all(parent)?;
-    let staging = tempfile::tempdir_in(parent)?;
+    let target = destination(folder);
+    fs::create_dir_all(folder)?;
+    #[cfg(target_os = "macos")]
+    if folder.canonicalize()?.starts_with(source.canonicalize()?) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let staging = tempfile::tempdir_in(folder)?;
     let next = staging.path().join("Girabrani.app");
     progress(InstallStep::Copy);
     #[cfg(target_os = "macos")]
@@ -82,13 +104,13 @@ pub fn install_with_progress(mut progress: impl FnMut(InstallStep)) -> io::Resul
 }
 
 pub fn install() -> io::Result<()> {
-    install_with_progress(|_| {})
+    install_in(&default_folder()?, |_| {})
 }
 
-pub fn launch() -> io::Result<()> {
-    Command::new(destination()?.join(PROGRAM))
-        .spawn()
-        .map(|_| ())
+pub fn launch_in(folder: &Path) -> io::Result<()> {
+    let program = destination(folder).join(PROGRAM);
+    installed_at(&program)?;
+    Command::new(program).spawn().map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
@@ -150,10 +172,8 @@ fn run(command: &mut Command) -> io::Result<()> {
 }
 
 pub fn upgrade(package: Package, version: &str, progress: impl FnMut(u8)) -> io::Result<()> {
-    if !installed() {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let target = destination()?;
+    let exe = env::current_exe()?;
+    let target = installed_at(&exe)?;
     let staging = tempfile::tempdir_in(target.parent().unwrap())?;
     let next = staging.path().join("Girabrani-Setup.app");
     #[cfg(target_os = "macos")]
@@ -187,7 +207,7 @@ pub fn upgrade(package: Package, version: &str, progress: impl FnMut(u8)) -> io:
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(download, fs::Permissions::from_mode(0o755))?;
     }
-    replace(&next, &target, version, |_| Ok(()))
+    replace(&next, target, version, |_| Ok(()))
 }
 
 fn verify(
@@ -247,6 +267,11 @@ fn replace(
         .open(parent.join(".girabrani-install.lock"))?;
     lock.try_lock()?;
     let previous = parent.join(".Girabrani.previous");
+    for path in [target, &previous] {
+        if path.is_symlink() || (path.try_exists()? && !path.join(PROGRAM).is_file()) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+    }
     if !next.join(PROGRAM).is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -303,6 +328,23 @@ mod tests {
         fs::create_dir_all(marker(path).parent().unwrap()).unwrap();
         fs::write(marker(path), version).unwrap();
         fs::write(path.join(PROGRAM), version).unwrap();
+    }
+
+    #[test]
+    fn custom_install_is_recognized_only_from_its_own_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("Musica e app");
+        let target = destination(&folder);
+        build(&target, env!("CARGO_PKG_VERSION"));
+        let exe = target.join(PROGRAM);
+        assert_eq!(installed_at(&exe).unwrap(), target);
+        assert!(installed_at(&folder.join(PROGRAM)).is_err());
+        fs::remove_file(marker(&target)).unwrap();
+        assert!(installed_at(&exe).is_err());
+        let next = tmp.path().join("next");
+        build(&next, "0.2.0");
+        assert!(replace(&next, &target, "0.2.0", |_| Ok(())).is_err());
+        assert!(exe.exists());
     }
 
     #[test]

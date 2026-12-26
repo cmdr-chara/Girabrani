@@ -67,6 +67,8 @@ The interface is available in English and Italian.
 | [OpenHarmony](#harmonyos) · Oniro x86-64 | Install the development-signed HAP on the emulator. Import files with the system picker. This experimental port still lacks keyboard input, background playback and system media controls. |
 | [Web player](#web-player) | [Open the demo](https://cautious-jay-922.convex.site) and invite friends to vote on the next track. |
 
+In the desktop setup, select **Change** to choose a parent folder. Setup creates **Girabrani** inside it (**Girabrani.app** on macOS). Updates apply to the copy you launch.
+
 Girabrani checks GitHub for stable releases at startup. To check again, open **Settings → About Girabrani**.
 On desktop, **Install** downloads the update, checks its size and SHA-256 digest, and applies it for the next launch.
 Mobile and source builds link to the release page.
