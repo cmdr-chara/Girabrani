@@ -31,6 +31,7 @@ pub(crate) fn arriving(words: El, part: &str, song: usize) -> El {
 
 /// A strong ease-out: most of the distance is covered at once, then it settles.
 pub(crate) const SETTLE: rune::Easing = rune::Easing::cubic(0.23, 1., 0.32, 1.);
+pub(crate) const PANEL_SWITCH: rune::Curve = rune::Curve::tween(0.24, SETTLE);
 
 /// Content that replaces what was in the same place. The old content leaves at once, so
 /// two texts never cross, and the new one settles in from `from`.

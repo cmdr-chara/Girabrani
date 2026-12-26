@@ -359,13 +359,6 @@ impl Player {
             .saturating_add(elapsed.min(u32::MAX as u128) as u32)
     }
 
-    fn close(&mut self) {
-        self.preview = None;
-        // Keep the visible panel throughout the descent. The next lift starts
-        // on the cover, without flashing it over lyrics or the queue on release.
-        self.settle(false, 0.0);
-    }
-
     fn reset_panel(&mut self) {
         self.video.editing = false;
         self.tapped_lyric = None;

@@ -769,19 +769,18 @@ impl Layout {
     }
 
     pub fn player_panel(self, panel: El) -> El {
-        let travel = match self.style {
+        let mut travel = match self.style {
             Style::Liquid => rune::Transition::offset(0., 16.),
-            Style::Material => rune::Transition::scale(0.95),
+            Style::Material => rune::Transition::scale(0.975),
             Style::Miuix => rune::Transition::offset(12., 0.),
         };
+        // Keep the first lines readable throughout the handoff.
+        travel.insertion.opacity = 0.45;
         // Only the incoming panel animates. A retained outgoing list would
         // otherwise paint over the new cover or the lyrics.
         panel
-            .transition(travel.combined(rune::Transition::opacity()))
-            .transition_motion(
-                rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
-                rune::Anim::INSTANT,
-            )
+            .transition(travel)
+            .transition_motion(super::PANEL_SWITCH, rune::Anim::INSTANT)
     }
 
     pub fn page_transition(self, reduced: bool) -> rune::Transition {

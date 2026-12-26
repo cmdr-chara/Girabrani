@@ -294,7 +294,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
         );
     let searching = active_tab && s.tab == Tab::Search;
     let shortcut = l
-        .desktop_link(t.search_short, &navigation::SEARCH, searching)
+        .desktop_shortcut(t.search_short, &navigation::SEARCH, searching)
         .key("tab-search")
         .radius(20.)
         .fill(l.primary.alpha(0.065))
@@ -434,7 +434,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             .child(shortcut)
             .child(links)
             .child(
-                l.desktop_link(t.settings, &navigation::SETTINGS, s.settings.open)
+                l.desktop_shortcut(t.settings, &navigation::SETTINGS, s.settings.open)
                     .key("settings")
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         s.pages.clear();
@@ -453,6 +453,7 @@ pub(super) fn panel(
     effects: bool,
     covered: bool,
 ) -> El {
+    let switch = crate::look::PANEL_SWITCH;
     let tab = |key: &str, title: &str, lyrics: bool| {
         let selected = s.desktop_lyrics == lyrics;
         // One pill slides between the two tabs.
@@ -465,7 +466,7 @@ pub(super) fn panel(
                 .key("desktop-tab-pill")
                 .matched("desktop-tab")
                 .matched_in_place()
-                .matched_motion(rune::Curve::tween(0.24, crate::look::SETTLE))
+                .matched_motion(switch)
                 .inert()
         });
         row()
@@ -527,7 +528,12 @@ pub(super) fn panel(
         "desktop-songs-ahead"
     };
     let body = col().key(part).w_full().grow(1.).min_h(0.).child(body);
-    l.desktop_panel(panel.child(crate::look::entering(body, [0., 10.])))
+    // The incoming content follows the selected tab on the same clock.
+    let dx = if s.desktop_lyrics { 12. } else { -12. };
+    let body = body
+        .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
+        .transition_motion(switch, rune::Anim::INSTANT);
+    l.desktop_panel(panel.child(body))
 }
 
 fn queue(s: &State, l: Layout, t: &'static Strings) -> El {
@@ -960,6 +966,29 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_selection_tracks_navigation_and_respects_reduced_motion() {
+        for reduced in [false, true] {
+            let mut rt = album_runtime(1360., 820., 1.);
+            rt.set_system_reduced_motion(reduced);
+            rt.core_mut().enable_motion_needs_cause();
+            tap(&mut rt, "tab-library");
+            rt.frame(0.5);
+            let start = rt.presented("sidebar-selection").unwrap().0[1];
+            tap(&mut rt, "desktop-songs");
+            rt.frame(0.04);
+            let moving = rt.presented("sidebar-selection").unwrap().0[1];
+            rt.frame(0.5);
+            let end = rt.presented("sidebar-selection").unwrap().0[1];
+            assert!(end > start);
+            if reduced {
+                assert_eq!(moving, end);
+            } else {
+                assert!(moving > start && moving < end, "{start} {moving} {end}");
+            }
+        }
+    }
+
+    #[test]
     fn sidebar_hover_stays_secondary_and_local_tracks_replaces_favorites() {
         let mut rt = album_runtime(1360., 820., 1.);
         rt.update(|s, _| {
@@ -978,7 +1007,8 @@ mod tests {
                 .find(|e| e.key.as_deref() == Some(key))
                 .unwrap()
         };
-        let active = entry("desktop-favorites");
+        let active = entry("sidebar-selection");
+        assert_eq!(active.rect, entry("desktop-favorites").rect);
         let hovered = entry("open-music");
         assert!(active.fill.a > 0.);
         assert!(hovered.hover > 0.);

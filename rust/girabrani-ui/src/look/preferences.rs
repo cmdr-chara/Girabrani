@@ -60,10 +60,9 @@ impl Layout {
         };
         // One incoming layer, with no old labels fading over the new rows.
         enter.insertion.opacity = 0.55;
-        content.transition(enter).transition_motion(
-            rune::Curve::tween(0.19, rune::Easing::EASE_OUT),
-            rune::Anim::INSTANT,
-        )
+        content
+            .transition(enter)
+            .transition_motion(super::PANEL_SWITCH, rune::Anim::INSTANT)
     }
 
     pub fn preferences_header(self, title: &str, back: El, nested: bool) -> El {
@@ -1264,21 +1263,29 @@ impl Layout {
     }
 
     pub fn choice_dialog(self, options: El, width: f32, max_height: f32, reduced: bool) -> El {
-        let movement = match self.style {
-            Style::Liquid => rune::Transition::scale(0.97),
-            Style::Material => rune::Transition::scale(0.94),
-            Style::Miuix => rune::Transition::offset(0., 28.),
+        let (enter, exit) = match self.style {
+            Style::Liquid => (rune::Transition::scale(0.97), rune::Transition::scale(0.99)),
+            Style::Material => (rune::Transition::scale(0.95), rune::Transition::scale(0.98)),
+            Style::Miuix => (
+                rune::Transition::offset(0., 24.),
+                rune::Transition::offset(0., 12.),
+            ),
         };
-        let enter = rune::Curve::tween(0.24, super::SETTLE);
-        let exit = rune::Curve::tween(0.14, rune::Easing::EASE_OUT);
-        let animate = |layer: El, effect| {
+        // Fade the entire modal once. A second fade on the dialog itself
+        // would multiply the two opacities and hide its first frames.
+        let mut movement = rune::Transition::asymmetric(enter, exit);
+        movement.insertion.opacity = 1.;
+        let dismiss = rune::Curve::tween(0.14, rune::Easing::EASE_OUT);
+        let animate = |effect| {
             if reduced {
-                layer.mount_whole().transition(rune::Transition::none())
+                col().mount_whole().transition(rune::Transition::none())
             } else {
-                layer.transition(effect).transition_motion(enter, exit)
+                col()
+                    .transition(effect)
+                    .transition_motion(super::PANEL_SWITCH, dismiss)
             }
         };
-        let dialog = animate(col(), movement)
+        let dialog = animate(movement.fade_last(0.01))
             .key("choice-panel")
             .w((width - 32.).min(560.))
             .max_h(max_height)
@@ -1286,7 +1293,7 @@ impl Layout {
             .fill(self.tint.unwrap_or_else(|| self.surface()))
             .padding(10.)
             .child(options);
-        let overlay = animate(col(), rune::Transition::opacity())
+        let overlay = animate(rune::Transition::opacity())
             .w_full()
             .h_full()
             .absolute(0., 0.)

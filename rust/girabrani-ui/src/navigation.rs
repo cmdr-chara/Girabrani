@@ -1133,7 +1133,12 @@ impl DockLayout {
             motion: if settings.reduce_dock_motion || cx.is_reduced_motion() {
                 Spring::NONE
             } else {
-                Spring::new(0.34, dock.bounce)
+                let duration = if layout.style == Style::Liquid {
+                    0.34
+                } else {
+                    0.28
+                };
+                Spring::new(duration, dock.bounce)
             },
         }
     }
@@ -1311,7 +1316,7 @@ impl DockLayout {
                 .a11y_selected(index == selected)
                 .label(name)
                 .focusable(true)
-                .press_scale(1.08)
+                .press_scale(if elastic { 1.08 } else { 1. })
                 .press_scale_snap_reduced_motion(true)
                 .on_press(move |s: &mut State, tx: &mut Tx| destination.select(s, tx))
                 .child(content);
@@ -1372,7 +1377,9 @@ impl DockLayout {
     }
 
     fn button_press(self, size: f32) -> f32 {
-        if self.liquid_glass() && self.glass < 1. {
+        if self.motion == Spring::NONE {
+            1.
+        } else if self.liquid_glass() && self.glass < 1. {
             self.layout.glass_press(size)
         } else {
             1.08

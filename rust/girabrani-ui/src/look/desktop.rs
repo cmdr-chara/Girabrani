@@ -249,6 +249,16 @@ impl Layout {
     }
 
     pub fn desktop_link(self, title: &str, symbol: &'static Icon, active: bool) -> El {
+        self.sidebar_button(title, symbol, active, true)
+    }
+
+    // Search and Settings sit outside the scrolling list. The highlight
+    // should never sweep across the whole window to reach either of them.
+    pub fn desktop_shortcut(self, title: &str, symbol: &'static Icon, active: bool) -> El {
+        self.sidebar_button(title, symbol, active, false)
+    }
+
+    fn sidebar_button(self, title: &str, symbol: &'static Icon, active: bool, slides: bool) -> El {
         let tint = if active { self.accent } else { self.primary };
         let (radius, weight) = match self.style {
             Style::Liquid => (10., 510.),
@@ -276,10 +286,23 @@ impl Layout {
             } else {
                 self.primary.alpha(0.11)
             });
-        let button = if active {
-            button.fill(self.accent.alpha(0.15))
-        } else {
+        let button = if !active {
             button
+        } else if slides {
+            button.child(
+                el().key("sidebar-selection")
+                    .absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .radius(radius)
+                    .fill(self.accent.alpha(0.15))
+                    .matched("sidebar-selection")
+                    .matched_in_place()
+                    .matched_motion(super::PANEL_SWITCH)
+                    .inert(),
+            )
+        } else {
+            button.fill(self.accent.alpha(0.15))
         };
         button
             .child(icon(symbol, 19.).color(if active {

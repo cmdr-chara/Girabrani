@@ -2637,11 +2637,13 @@ mod tests {
             rt.update(|s, _| {
                 s.settings.player_view = settings::PlayerView::Vinyl;
                 s.sync_playback(1, Status::Playing, 2000);
-                s.player.expand();
+                // The opening spring uses wall time, independent of rt.frame's clock.
+                s.player.open = true;
             });
             for _ in 0..240 {
                 rt.frame(0.016);
             }
+            assert!(rt.animating(), "the playing record should turn at {width}");
             let elements = rt.elements();
             let [x, _, w, _] = elements
                 .iter()
