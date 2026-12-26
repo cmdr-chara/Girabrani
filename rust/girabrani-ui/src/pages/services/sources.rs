@@ -243,6 +243,9 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .iter()
             .find(|shelf| shelf.service == service);
         let guest = shelf.is_none() && s.pages.accounts.get(service).is_none();
+        if selected == Source::Mixed && !search && guest {
+            continue;
+        }
         let action = if guest {
             t.connect
         } else if group.is_some() {
@@ -1093,6 +1096,28 @@ mod tests {
         assert_eq!(rt.take_url_requests().len(), 1);
         assert_eq!(rt.state.queue, queue);
         assert!(rt.state.status == status);
+    }
+
+    #[test]
+    fn mixed_home_only_shows_connected_services() {
+        let mut rt = album_runtime(1280., 1200., 1.);
+        rt.update(|s, _| preview(s, "online-home"));
+        rt.frame(0.016);
+        assert!(rt.find("source-list-Apple-0").is_some());
+
+        rt.update(|s, _| {
+            s.pages
+                .accounts
+                .shelves
+                .retain(|shelf| shelf.service == Service::YouTube);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("source-account-Apple").is_none());
+        assert!(rt.find("source-list-YouTube-0").is_some());
+
+        rt.update(|s, tx| choose(s, tx, Source::Online(Service::Apple)));
+        rt.frame(0.016);
+        assert!(rt.find("source-account-Apple").is_some());
     }
 
     #[test]
