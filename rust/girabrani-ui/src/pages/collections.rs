@@ -567,6 +567,9 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                     }
                 },
             ));
+            if !adding {
+                body = body.child(link(Route::Services, l, t));
+            }
             if !adding && girabrani_library::local_count() > 0 {
                 body = body.child(playlists::playlist_action(s, l, t, None));
                 if let Some(message) = s.pages.playlist_transfer.message(t) {

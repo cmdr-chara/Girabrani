@@ -20,6 +20,9 @@ import dev.rune.RuneActivity
 import java.lang.ref.WeakReference
 
 class ProbeActivity : RuneActivity() {
+    private var stream: StreamDialog? = null
+    private var resumed = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Rune starts restoring the catalog while constructing its view.
         System.loadLibrary(nativeLibraryName())
@@ -31,6 +34,36 @@ class ProbeActivity : RuneActivity() {
         super.onStart()
         AudioHost.activity = WeakReference(this)
         AudioHost.attach(applicationContext)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    internal fun showStream(html: String): Boolean {
+        if (!resumed || isFinishing || !hasWindowFocus() || stream != null) return false
+        return runCatching {
+            val dialog = StreamDialog(this)
+            stream = dialog
+            dialog.setOnDismissListener { if (stream === dialog) stream = null }
+            dialog.open(html)
+        }.onFailure {
+            stream?.dismiss()
+            stream = null
+            Log.w("Girabrani", "Could not open embedded player", it)
+        }.isSuccess
+    }
+
+    override fun onPause() {
+        resumed = false
+        closeStream()
+        super.onPause()
+    }
+
+    internal fun closeStream() {
+        stream?.dismiss()
+        stream = null
     }
 
     @Deprecated("RuneActivity routes document results by request code")
@@ -70,12 +103,26 @@ internal fun MediaItem.trackIndex() = mediaId.removePrefix(LOCAL_PREFIX).toIntOr
 
 // Only the process singleton crosses JNI. Rebinding recovers the service's current state.
 object AudioHost : Player.Listener {
-    internal var activity = WeakReference<ProbeActivity>(null)
+    @Volatile internal var activity = WeakReference<ProbeActivity>(null)
     external fun folderResult(requestCode: Int, files: Array<String>?, failed: Boolean, linked: Boolean = false)
     external fun folderActive(requestCode: Int): Boolean
 
     @Volatile internal var linkRequest = -1
         private set
+
+    fun openStream(html: String): Boolean {
+        val host = activity.get() ?: return false
+        if (html.isBlank()) return false
+        fun present(): Boolean {
+            val player = controller?.takeIf { it.isConnected } ?: return false
+            if (player.playWhenReady) player.pause()
+            return !player.playWhenReady && host.showStream(html)
+        }
+        if (Looper.myLooper() == main.looper) return present()
+        return main.post {
+            if (activity.get() === host) present()
+        }
+    }
 
     fun chooseFolder(requestCode: Int, link: Boolean): Boolean = main.post {
         runCatching {
@@ -248,6 +295,7 @@ object AudioHost : Player.Listener {
         }
         if (command.index < 0) return
         if (command.play) {
+            activity.get()?.closeStream()
             if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition(slot)
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
             player.play()
@@ -258,6 +306,9 @@ object AudioHost : Player.Listener {
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (player.playWhenReady && events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+            activity.get()?.closeStream()
+        }
         report(player)
     }
 

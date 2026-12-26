@@ -29,6 +29,7 @@ pub(crate) mod imports;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub(super) mod music;
 mod playlists;
+mod services;
 pub(super) mod tools;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -61,6 +62,7 @@ pub(super) enum Route {
     Card,
     Duplicates,
     Lists,
+    Services,
     List(usize),
     Editor(Option<usize>),
     ListRule,
@@ -113,6 +115,7 @@ pub(super) struct Pages {
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     music: music::Picker,
     playlist_transfer: playlists::Transfer,
+    services: services::Panel,
     track_playlists: std::cell::RefCell<Option<tools::TrackPlaylists>>,
     /// Depths of track information sheets that opened a playlist over the full player.
     pub(super) player_returns: Vec<usize>,
@@ -195,6 +198,7 @@ impl Pages {
         self.current().is_some_and(|route| !route.shows_dock())
     }
     pub fn clear(&mut self) {
+        self.services = Default::default();
         self.motion.cancel();
         self.designs.cancel();
         self.fonts.cancel();
@@ -334,6 +338,7 @@ impl State {
             #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
             Some(Route::OpenMusic) => self.turntable = Default::default(),
             Some(Route::Motion) => self.pages.motion.cancel(),
+            Some(Route::Services) => self.pages.services = Default::default(),
             Some(Route::Design) => self.pages.designs.cancel(),
             Some(Route::Listener | Route::Card) => self.pages.listener.cancel(),
             Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
@@ -413,7 +418,7 @@ impl Route {
             Self::Info(_) | Self::AudioFile(_) | Self::About => &INFO,
             Self::Processing | Self::Eq => &settings::TUNE,
             Self::Output => &SPEAKER,
-            Self::AutoEq => &HEADPHONES,
+            Self::AutoEq | Self::Services => &HEADPHONES,
             Self::Home => &navigation::HOME,
             Self::Delete(_) => &held::TRASH,
             _ => &library::NOTE,
@@ -537,6 +542,7 @@ impl Route {
             Self::Card => t.card,
             Self::Duplicates => t.duplicates,
             Self::Lists => t.playlists,
+            Self::Services => t.services,
             Self::List(_) => t.playlist,
             Self::Editor(None) => t.new_list,
             Self::Editor(Some(_)) => t.edit_playlist,
@@ -929,7 +935,8 @@ pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .px(6.)
         .pb(16.)
         .gap(16.)
-        .child(playlist_shelf(s, l, t, width));
+        .child(playlist_shelf(s, l, t, width))
+        .child(link(Route::Services, &HEADPHONES, None));
     if girabrani_library::local_count() > 0 {
         body = body.child(
             l.library_link(&library::ALBUM, t.folders, None)
@@ -1027,6 +1034,7 @@ fn content(
         Fonts(target) => fonts::page(s, target, l, t),
         Theme => theme::page(s, cx, l, t, width),
         Motion => motion::editor(s, l, t, cx),
+        Services => services::page(s, l, t),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         OpenMusic => music::picker(s, l, t, width),

@@ -128,6 +128,21 @@ pub fn show_output_switcher() -> bool {
     host_action("showOutputSwitcher")
 }
 
+/// Requests a visible player for an app-generated document with one official iframe.
+/// A successful dispatch does not guarantee that the provider allows playback.
+pub fn open_stream(html: &str) -> bool {
+    with_host(|env, host| {
+        let document = env.auto_local(env.new_string(html)?);
+        env.call_method(
+            host,
+            "openStream",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&document)],
+        )?
+        .z()
+    })
+}
+
 pub(super) fn host_action(method: &str) -> bool {
     call_host(method, "()Z", &[])
 }
@@ -141,16 +156,17 @@ pub(super) fn choose_folder(request: i32, link: bool) -> bool {
 }
 
 fn call_host(method: &str, signature: &str, args: &[JValue]) -> bool {
+    with_host(|env, host| env.call_method(host, method, signature, args)?.z())
+}
+
+fn with_host(call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<bool>) -> bool {
     let Some((vm, host)) = HOST.get() else {
         return false;
     };
     let Ok(mut env) = vm.attach_current_thread() else {
         return false;
     };
-    match env
-        .call_method(host.as_obj(), method, signature, args)
-        .and_then(|v| v.z())
-    {
+    match call(&mut env, host.as_obj()) {
         Ok(sent) => sent,
         Err(_) => {
             let _ = env.exception_clear();

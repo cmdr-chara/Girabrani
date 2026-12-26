@@ -653,6 +653,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
             return;
         }
         "lists" => Route::Lists,
+        "services" => Route::Services,
         "list" => Route::List(0),
         "delete" => Route::Delete(0),
         "add" => Route::Add(1),

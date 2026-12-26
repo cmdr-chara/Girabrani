@@ -605,6 +605,16 @@ pub(super) fn empty_library(l: Layout, t: &Strings, width: f32, height: f32) -> 
                 .align(rune::Align::Center),
         )
         .child(add)
+        .child(
+            l.welcome_action(t.services, crate::look::welcome::Tone::Cream)
+                .key("empty-services")
+                .role("button")
+                .label(t.services)
+                .focusable(true)
+                .press_on_return()
+                .w((240. * l.scale).min(width - 48.))
+                .on_press(|s: &mut State, tx: &mut Tx| s.show(crate::pages::Route::Services, tx)),
+        )
 }
 
 pub(super) fn filtered_library(l: Layout, t: &Strings) -> El {

@@ -394,6 +394,10 @@ impl State {
         position: Option<u32>,
         order: &[usize],
     ) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if play {
+            girabrani_platform::services::close_stream();
+        }
         self.output
             .as_ref()
             .is_some_and(|output| output.request_in_order(index, play, position, order))

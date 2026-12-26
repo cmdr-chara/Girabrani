@@ -29,6 +29,14 @@
 - On desktop, **Sync the words** finds when each word is sung in songs whose lyrics lack it. It works on your computer, after a 441 MB download.
 - Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
 
+### Music services
+
+Open **Playlists → Music services** and paste an HTTPS link from YouTube Music, YouTube, Apple Music or TIDAL. Nothing is sent until you choose an action. The official player opens inside Girabrani on macOS, iOS and Android. All desktop platforms can open the service externally. YouTube uses a visible video player. Availability, sign-in, previews and subscriptions depend on the provider. Remote audio isn't downloaded or added to the local queue.
+
+With local music loaded, import a CSV, TSV or TXT export (up to 8 MiB, UTF-8 or UTF-16) with title and artist columns in English or Italian. Matching uses local file metadata, not display overrides. It ignores accents, case and repeated spaces, skips ambiguous, missing and repeated tracks, and opens a draft in source order. ID-only Takeout files lack the metadata required for offline matching. M3U and M3U8 still match by file reference.
+
+For optional public playlist lookup, supply `GIRABRANI_YOUTUBE_API_KEY` (YouTube Data API v3) or `GIRABRANI_APPLE_MUSIC_TOKEN` (Apple Music developer token) in the running app's environment. Don't bundle credentials in the app. **Match playlist from link** fetches metadata only, up to 5,000 items and 100 pages. YouTube uses the video's owner channel as an artist hint; uploads with unrelated channel names may not match. This is not account sync. For private playlists, TIDAL or installs without API configuration, use an exported file instead.
+
 ### Keyboard shortcuts
 
 On Windows and Linux, use Ctrl instead of ⌘.

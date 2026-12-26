@@ -1,6 +1,8 @@
 //! Platform playback and document access.
 use std::sync::Arc;
 
+pub mod services;
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod glass;
 

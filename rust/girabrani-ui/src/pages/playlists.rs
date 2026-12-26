@@ -11,11 +11,13 @@ pub(super) enum Transfer {
     Saved,
     Skipped(usize),
     NoMatch,
+    MissingColumns,
+    Inaccessible,
     Failed,
 }
 
 impl Transfer {
-    fn active(&self, token: &std::sync::Arc<()>) -> bool {
+    pub(super) fn active(&self, token: &std::sync::Arc<()>) -> bool {
         matches!(self, Self::Busy(job) if std::sync::Arc::ptr_eq(job, token))
     }
 
@@ -26,6 +28,8 @@ impl Transfer {
             Self::Saved => t.done.into(),
             Self::Skipped(n) => t.playlist_skipped.replace("%1$d", &n.to_string()),
             Self::NoMatch => t.playlist_no_match.into(),
+            Self::MissingColumns => t.playlist_missing_columns.into(),
+            Self::Inaccessible => t.match_failed.into(),
             Self::Failed => t.file_failed.into(),
         })
     }
@@ -48,7 +52,7 @@ pub(super) fn playlist_action(s: &State, l: Layout, t: &Strings, index: Option<u
     } else {
         (
             entry("import-playlist", t.import_playlist, l),
-            t.import_playlist,
+            t.import_playlist_file,
         )
     };
     button
@@ -59,6 +63,25 @@ pub(super) fn playlist_action(s: &State, l: Layout, t: &Strings, index: Option<u
 }
 
 impl State {
+    pub(super) fn review_playlist(
+        &mut self,
+        name: &str,
+        (tracks, skipped): (Vec<usize>, usize),
+        tx: &mut Tx,
+    ) -> Transfer {
+        if tracks.is_empty() {
+            return Transfer::NoMatch;
+        }
+        self.show(Route::Editor(None), tx);
+        self.pages.draft.tracks = tracks;
+        self.pages.name = TextEdit::new(name);
+        if skipped > 0 {
+            Transfer::Skipped(skipped)
+        } else {
+            Transfer::Idle
+        }
+    }
+
     fn transfer_playlist(&mut self, index: Option<usize>, label: &str, tx: &mut Tx) {
         let Some(handle) = self.handle.clone() else {
             return;
@@ -95,22 +118,14 @@ impl State {
                         return;
                     }
                     s.pages.playlist_transfer = match result {
-                        Err(_) => Transfer::Failed,
+                        Err(status) => status,
                         Ok(None) => Transfer::Saved,
-                        Ok(Some((tracks, _))) if tracks.is_empty() => Transfer::NoMatch,
-                        Ok(Some((tracks, skipped))) => {
-                            s.show(Route::Editor(None), tx);
-                            s.pages.draft.tracks = tracks;
+                        Ok(Some(matches)) => {
                             let name = Path::new(file.name())
                                 .file_stem()
                                 .unwrap_or_default()
                                 .to_string_lossy();
-                            s.pages.name = TextEdit::new(name);
-                            if skipped > 0 {
-                                Transfer::Skipped(skipped)
-                            } else {
-                                Transfer::Idle
-                            }
+                            s.review_playlist(&name, matches, tx)
                         }
                     };
                 });
@@ -119,13 +134,44 @@ impl State {
         if index.is_some() {
             tx.pick_save_file(options.filter("M3U8", &["m3u8"]), answer);
         } else {
-            tx.pick_file(options.filter("M3U", &["m3u", "m3u8"]), answer);
+            tx.pick_file(
+                options.filter(
+                    "M3U / M3U8 / CSV / TSV / TXT",
+                    &["m3u", "m3u8", "csv", "tsv", "txt"],
+                ),
+                answer,
+            );
         }
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn transfer(
+    file: &FileHandle,
+    ids: Option<Vec<usize>>,
+) -> Result<Option<(Vec<usize>, usize)>, Transfer> {
+    let extension = Path::new(file.name())
+        .extension()
+        .and_then(|ext| ext.to_str());
+    if ids.is_none()
+        && extension.is_some_and(|ext| {
+            ["csv", "tsv", "txt"]
+                .iter()
+                .any(|name| ext.eq_ignore_ascii_case(name))
+        })
+    {
+        let reader = file.reader().map_err(|_| Transfer::Failed)?;
+        return girabrani_library::playlist::import(reader)
+            .map(Some)
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::Unsupported => Transfer::MissingColumns,
+                _ => Transfer::Failed,
+            });
+    }
+    transfer_m3u(file, ids).map_err(|_| Transfer::Failed)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+fn transfer_m3u(
     file: &FileHandle,
     ids: Option<Vec<usize>>,
 ) -> std::io::Result<Option<(Vec<usize>, usize)>> {
@@ -137,7 +183,7 @@ fn transfer(
 }
 
 #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-fn transfer(
+fn transfer_m3u(
     file: &FileHandle,
     ids: Option<Vec<usize>>,
 ) -> std::io::Result<Option<(Vec<usize>, usize)>> {
@@ -149,5 +195,23 @@ fn transfer(
             Ok(None)
         }
         None => m3u::import_names(file.reader()?).map(Some),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_exports_use_document_readers_and_explain_missing_metadata() {
+        for name in ["Playlist.CSV", "Playlist.tsv", "Playlist.txt"] {
+            let file = FileHandle::from_bytes(name, b"Title,Artist\n".to_vec());
+            assert!(matches!(transfer(&file, None), Ok(Some((ids, 0))) if ids.is_empty()));
+        }
+        let file = FileHandle::from_bytes("Takeout.csv", b"Video ID,Time Added\nabc,2025".to_vec());
+        assert!(matches!(
+            transfer(&file, None),
+            Err(Transfer::MissingColumns)
+        ));
     }
 }

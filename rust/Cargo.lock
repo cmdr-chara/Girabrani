@@ -928,6 +928,7 @@ dependencies = [
  "jni",
  "rtrb",
  "rune",
+ "serde_json",
  "sha2",
  "souvlaki",
  "tempfile",

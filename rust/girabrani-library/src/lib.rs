@@ -5,6 +5,7 @@ use std::{path::PathBuf, sync::OnceLock};
 
 mod forgiving;
 pub mod m3u;
+pub mod playlist;
 mod text_index;
 pub use forgiving::{Forgiving, fold};
 pub use text_index::TextIndex;
