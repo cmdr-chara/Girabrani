@@ -100,13 +100,7 @@ fn open_browser(s: &mut State, tx: &mut Tx, url: &str, job: std::sync::Weak<()>)
     }
 }
 
-fn connect(
-    s: &mut State,
-    tx: &mut Tx,
-    service: Service,
-    native: bool,
-    client: Option<std::path::PathBuf>,
-) {
+fn connect(s: &mut State, tx: &mut Tx, service: Service, native: bool) {
     let Some(handle) = s.handle.clone() else {
         return;
     };
@@ -122,8 +116,7 @@ fn connect(
         let result = if native {
             let browser = handle.clone();
             let pending = job.clone();
-            service.authorize_with_client(
-                client.as_deref(),
+            service.authorize(
                 move |url| browser.update(move |s, tx| open_browser(s, tx, &url, pending)),
                 || job.strong_count() != 0,
             )
@@ -224,17 +217,16 @@ pub(super) fn match_local(s: &mut State, tx: &mut Tx, service: Service, index: u
 }
 
 fn sign_in(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
-    let pick_client = cfg!(not(any(
+    let desktop_google = cfg!(not(any(
         target_os = "ios",
         target_os = "android",
         target_env = "ohos"
-    ))) && service == Service::YouTube
-        && !service.native_available();
-    let available = pick_client || service.native_available();
-    let native = available && !form.manual;
+    ))) && service == Service::YouTube;
+    let available = service.native_available();
+    let native = (desktop_google || available) && !form.manual;
     let mut body = col().w_full().gap(12.).child(note(t.account_hint, l));
-    if native && pick_client {
-        body = body.child(note(t.google_config, l));
+    if native && !available {
+        body = body.child(note(t.google_unavailable, l));
     }
     if !native {
         let (hint, label) = match service {
@@ -267,38 +259,16 @@ fn sign_in(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
     };
     body = body.child(
         action("account-connect", title, l)
-            .disabled(
-                !native
-                    && (form.token.is_empty()
-                        || (service == Service::Apple && form.developer.is_empty())),
-            )
+            .disabled(if native {
+                !available
+            } else {
+                form.token.is_empty() || (service == Service::Apple && form.developer.is_empty())
+            })
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-                if native && pick_client {
-                    let options = rune::FileDialogOptions {
-                        title: title.into(),
-                        ..Default::default()
-                    }
-                    .filter("OAuth JSON", &["json"]);
-                    let job = Arc::new(());
-                    s.pages.playlist_transfer = Transfer::Busy(job.clone());
-                    tx.open_file(options, move |s: &mut State, result, tx| {
-                        if !active(s, service, &job) {
-                            return;
-                        }
-                        s.pages.playlist_transfer = Transfer::Idle;
-                        match result {
-                            Ok(Some(path)) => connect(s, tx, service, true, Some(path)),
-                            Ok(None) => {}
-                            Err(_) => s.pages.accounts.form.error = Some(AccountError::Unavailable),
-                        }
-                    });
-                    return;
-                }
-                connect(s, tx, service, native, None);
+                connect(s, tx, service, native);
             }),
     );
-    if available {
+    if available || desktop_google {
         body = body.child(
             action(
                 "account-toggle",
@@ -465,6 +435,24 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
+
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    #[test]
+    fn unconfigured_google_sign_in_does_not_start_a_transfer() {
+        if Service::YouTube.native_available() {
+            return;
+        }
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, tx| s.show(Route::Services, tx));
+        rt.frame(0.016);
+        tap(&mut rt, "account-YouTube");
+        rt.frame(0.016);
+        tap(&mut rt, "account-connect");
+        rt.frame(0.016);
+        assert!(matches!(rt.state.pages.playlist_transfer, Transfer::Idle));
+        assert!(rt.find("account-token").is_none());
+        assert!(rt.take_url_requests().is_empty());
+    }
 
     #[test]
     fn manual_apple_credentials_are_not_reused_for_youtube() {

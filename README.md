@@ -203,7 +203,7 @@ Unique local matches appear first when the title and artist match and the durati
 Open **Playlists → Music services → My accounts**. Girabrani keeps a read-only snapshot in memory until you disconnect or quit.
 Reconnect to refresh it or renew an expired token. Disconnecting ends the local session. Browser cookies and account permissions remain with the provider. Revoke access in the provider’s settings.
 
-- **YouTube Music** · Enable YouTube Data API v3 and configure OAuth consent for `youtube.readonly`. On desktop, select **Sign in with Google**, choose the JSON file for your [desktop client](https://developers.google.com/identity/protocols/oauth2/native-app) and grant access in the browser. To skip the file picker, set `GIRABRANI_YOUTUBE_CLIENT_ID` and, if required, `GIRABRANI_YOUTUBE_CLIENT_SECRET`. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the signing certificate’s SHA-1. On iOS and OpenHarmony use an OAuth access token.
+- **YouTube Music** · On desktop builds configured for Google OAuth, select **Sign in with Google** and grant read-only access in your browser. To configure a build, enable YouTube Data API v3, add the `youtube.readonly` scope to the consent screen, and create a Google OAuth [Desktop app client](https://developers.google.com/identity/protocols/oauth2/native-app). Set `GIRABRANI_YOUTUBE_CLIENT_ID` and the matching `GIRABRANI_YOUTUBE_CLIENT_SECRET` in the build environment. Developers can also set the pair when launching the app. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the signing certificate’s SHA-1. On iOS and OpenHarmony use an OAuth access token.
 - **Apple Music** · On macOS 12+ and iOS 15+, [enable MusicKit](https://developer.apple.com/documentation/musickit/using-automatic-token-generation-for-apple-music-api) for the signed app ID. Include `NSAppleMusicUsageDescription` in the app bundle. Manual access requires a developer token and the corresponding Music User Token.
 - **TIDAL** · Use a [user OAuth token](https://developer.tidal.com/documentation/api-sdk/api-sdk-authorization) with `playlists.read` and `r_usr`. Add `search.read` for catalog search. Review [TIDAL’s approval requirements](https://developer.tidal.com/documentation/guidelines/guidelines-developer-guidelines-3_0) before distribution.
 
@@ -288,7 +288,7 @@ Run `ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh` to create an u
 ### HarmonyOS
 
 <details>
-<summary>Build the experimental app for the OpenHarmony emulator (x86-64)</summary>
+<summary>Build the experimental OpenHarmony HAP (x86-64 or ARM64)</summary>
 
 Install the OpenHarmony SDK (API 23) and the [Oniro CLI](https://github.com/eclipse-oniro4openharmony/oniro-app-builder#readme) with its command-line tools. The CLI requires Node.js 20+ and signing requires a JDK.
 Start the [Oniro emulator](https://docs.oniroproject.org/device-development/developer-boards/emulator/) and set `OHOS_SDK` to the API 23 directory containing `native/`.
@@ -298,6 +298,8 @@ cd rust
 rustup target add x86_64-unknown-linux-ohos
 bash bench/harmony.sh
 ```
+
+To build the ARM64 HAP for a compatible OpenHarmony device, install the `aarch64-unknown-linux-ohos` Rust target and run `bash bench/harmony.sh arm64-v8a`. Device installation requires signing for the target device.
 
 The script applies `harmony/rune.patch` to a copy of Rune, because Rune has no HarmonyOS host yet. The HAP is in `harmony/entry/build/default/outputs/default/`. For emulator signing, run `oniro-app sign harmony` once, without committing its changes to `harmony/build-profile.json5`, then build again.
 

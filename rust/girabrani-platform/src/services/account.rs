@@ -151,15 +151,6 @@ impl Service {
         _open: impl FnOnce(String),
         active: impl Fn() -> bool,
     ) -> Result<Account, AccountError> {
-        self.authorize_with_client(None, _open, active)
-    }
-
-    pub fn authorize_with_client(
-        self,
-        _client: Option<&std::path::Path>,
-        _open: impl FnOnce(String),
-        active: impl Fn() -> bool,
-    ) -> Result<Account, AccountError> {
         if !active() {
             return Err(Unauthorized);
         }
@@ -175,7 +166,7 @@ impl Service {
             Self::YouTube => return Err(Unauthorized),
             #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             Self::YouTube => (
-                super::google::authorize(_client, _open, &active).ok_or(Unauthorized)?,
+                super::google::authorize(_open, &active).ok_or(Unauthorized)?,
                 None,
             ),
         };

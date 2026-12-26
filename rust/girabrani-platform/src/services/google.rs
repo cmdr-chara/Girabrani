@@ -10,70 +10,41 @@ use url::{Url, form_urlencoded};
 use zeroize::Zeroizing;
 
 const CLIENT_ID: &str = "GIRABRANI_YOUTUBE_CLIENT_ID";
+const CLIENT_SECRET: &str = "GIRABRANI_YOUTUBE_CLIENT_SECRET";
+const BUILD_CLIENT_ID: Option<&str> = option_env!("GIRABRANI_YOUTUBE_CLIENT_ID");
+const BUILD_CLIENT_SECRET: Option<&str> = option_env!("GIRABRANI_YOUTUBE_CLIENT_SECRET");
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 
-fn setting(name: &str) -> Option<String> {
-    let value = std::env::var(name).ok()?;
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
+fn client_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    let prefix = id.strip_suffix(".apps.googleusercontent.com")?;
+    (!prefix.is_empty()
+        && prefix
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    .then_some(id)
 }
 
 pub fn configured() -> bool {
-    setting(CLIENT_ID).is_some()
+    selected_client_id().is_some()
 }
 
-struct Client {
-    id: String,
-    secret: Option<Zeroizing<String>>,
-}
-
-fn desktop_client(bytes: &[u8]) -> Option<Client> {
-    let mut config: Value = serde_json::from_slice(bytes).ok()?;
-    let installed = config.get_mut("installed")?.as_object_mut()?;
-    let id = installed.get("client_id")?.as_str()?.trim();
-    let prefix = id.strip_suffix(".apps.googleusercontent.com")?;
-    if prefix.is_empty()
-        || !prefix
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-    {
-        return None;
+// A runtime override selects its own credential pair, without borrowing the release secret.
+fn selected_client_id() -> Option<(String, bool)> {
+    match std::env::var(CLIENT_ID) {
+        Ok(id) if !id.trim().is_empty() => Some((client_id(&id)?.to_owned(), true)),
+        _ => Some((client_id(BUILD_CLIENT_ID?)?.to_owned(), false)),
     }
-    let id = id.to_owned();
-    let secret = match installed.remove("client_secret") {
-        Some(Value::String(value)) if !value.is_empty() => Some(Zeroizing::new(value)),
-        None => None,
-        _ => return None,
-    };
-    Some(Client { id, secret })
 }
 
-fn client(path: Option<&std::path::Path>) -> Option<Client> {
-    let Some(path) = path else {
-        return Some(Client {
-            id: setting(CLIENT_ID)?,
-            secret: setting("GIRABRANI_YOUTUBE_CLIENT_SECRET").map(Zeroizing::new),
-        });
-    };
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Option<String> {
+    let (client, runtime_override) = selected_client_id()?;
+    let secret = if runtime_override {
+        std::env::var(CLIENT_SECRET).ok()
+    } else {
+        BUILD_CLIENT_SECRET.map(str::to_owned)
     }
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take(65537).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 65536 {
-        return None;
-    }
-    desktop_client(&bytes)
-}
-
-/// Only take credentials from the file. The OAuth endpoints and redirect are set here.
-pub fn authorize(
-    path: Option<&std::path::Path>,
-    open: impl FnOnce(String),
-    active: &impl Fn() -> bool,
-) -> Option<String> {
-    let Client { id: client, secret } = client(path)?;
+    .map(Zeroizing::new);
     let state = nonce()?;
     let verifier = nonce()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
@@ -87,7 +58,10 @@ pub fn authorize(
     }
     exchange(
         &client,
-        secret.as_ref().map(|s| s.as_str()),
+        secret
+            .as_ref()
+            .map(|secret| secret.trim())
+            .filter(|s| !s.is_empty()),
         &redirect,
         &verifier,
         &code,
@@ -282,15 +256,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_only_installed_google_clients() {
-        let client = desktop_client(br#"{"installed":{"client_id":"123-abc.apps.googleusercontent.com","client_secret":"sample"}}"#).unwrap();
-        assert_eq!(client.id, "123-abc.apps.googleusercontent.com");
-        assert!(client.secret.is_some());
-        assert!(
-            desktop_client(br#"{"web":{"client_id":"123-abc.apps.googleusercontent.com"}}"#)
-                .is_none()
-        );
-        assert!(desktop_client(br#"{"installed":{"client_id":"example.com"}}"#).is_none());
+    fn accepts_only_google_client_id_format() {
+        let id = "123-abc.apps.googleusercontent.com";
+        assert_eq!(client_id(id), Some(id));
+        assert_eq!(client_id("example.com"), None);
+        assert_eq!(client_id(".apps.googleusercontent.com"), None);
+        assert_eq!(client_id("a/b.apps.googleusercontent.com"), None);
     }
 
     #[test]
