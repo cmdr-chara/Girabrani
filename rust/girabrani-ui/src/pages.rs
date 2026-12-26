@@ -7,6 +7,7 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
 mod collections;
 mod desktop;
+pub(crate) mod updates;
 pub(super) use desktop::{desktop_collection, desktop_tool};
 pub(super) mod design;
 pub(super) mod fonts;

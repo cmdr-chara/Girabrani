@@ -32,6 +32,10 @@ mod pages;
 mod player;
 mod search;
 mod settings;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+mod setup;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub use setup::start_setup;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod shortcuts;
 mod strings;
@@ -104,6 +108,7 @@ struct State {
     #[cfg(feature = "capture")]
     baseline: bool,
     pages: pages::Pages,
+    update: pages::updates::Status,
     held: held::Held,
     /// The switch or slider under a finger, by its key.
     /// The transport button held down, counted from the left.
@@ -1419,6 +1424,8 @@ pub fn start() {
         let worker = handle.clone();
         handle.update(move |state, tx| {
             state.handle = Some(worker.clone());
+            #[cfg(not(any(test, feature = "capture")))]
+            pages::updates::check(state, tx);
             #[cfg(all(feature = "capture", target_os = "ios"))]
             if std::env::var_os("GIRABRANI_PAGE").is_some() {
                 album_scene(state, Style::Liquid);

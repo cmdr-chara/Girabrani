@@ -1757,6 +1757,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                 concat!("Girabrani · ", env!("CARGO_PKG_VERSION")),
                 l,
             ))
+            .child(super::updates::panel(s, l, t))
             .child(entry("show-welcome", t.show_welcome, l).on_press(
                 |s: &mut State, tx: &mut Tx| {
                     tx.instant();

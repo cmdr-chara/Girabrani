@@ -2598,6 +2598,13 @@ fn sections(
         body = body.child(explained(rows, layout).key(format!("options-{key}")));
     }
     if overview {
+        use super::pages::updates::Status;
+        if !matches!(
+            s.update,
+            Status::Idle | Status::Checking | Status::Current | Status::Failed
+        ) {
+            body = body.child(super::pages::updates::panel(s, layout, t));
+        }
         body = body
             .child(looks(s, layout, width))
             .child(layout.settings_links(links).key("settings-links"));

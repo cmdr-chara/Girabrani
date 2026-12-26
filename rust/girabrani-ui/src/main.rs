@@ -6,6 +6,10 @@
 
 fn main() {
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    if girabrani_platform::setup::is_setup() {
+        return girabrani_ui::start_setup();
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open"))
         && let Err(error) = open_files()
     {
