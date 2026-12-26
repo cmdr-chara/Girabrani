@@ -52,7 +52,7 @@ On desktop, select **Change** in the installer to choose a parent folder. Setup 
 To replace an earlier build of 0.1.0, run setup again and choose the same parent folder.
 
 Girabrani checks for newer stable versions at startup. To check manually, open **Settings → About Girabrani**.
-On desktop, **Install** downloads the update, checks its size and SHA-256 digest, and updates the running copy for the next launch.
+On desktop, **Install** checks the minisign signature of the release manifest, downloads the update, checks its size and SHA-256 digest from that manifest, and updates the running copy for the next launch.
 Mobile and source builds link to the [release page](https://github.com/cmdr-chara/Girabrani/releases/latest).
 
 </details>
@@ -251,7 +251,24 @@ cargo run --locked --release -p girabrani-ui
 To open an audio file directly, run `cargo run --locked --release -p girabrani-ui -- --open "track.flac"`.
 
 Run `python3 bench/setup.py` from `rust/` to build the offline installer for your desktop OS.
-For a stable release, collect the final desktop installers in `target/`, run `python3 bench/setup.py --manifest target/Girabrani-Setup-*` and upload `target/Girabrani-updates.json` alongside those installers on GitHub.
+
+<details>
+<summary>Sign a stable release</summary>
+
+Desktop updates install only when `Girabrani-updates.json` carries a valid signature from the offline release key.
+The public key is compiled into the binary from `GIRABRANI_UPDATE_PUBKEY`; builds without it link to the release page and never install updates.
+
+1. Once, on your own computer, run `minisign -G -p girabrani-update.pub -s ~/.minisign/girabrani-update.key`.
+   Keep the secret key and its password offline, and never commit or upload them. `.gitignore` excludes `*.key`.
+2. Export the second line of `girabrani-update.pub`, for example `export GIRABRANI_UPDATE_PUBKEY="RWQ..."`, before building every desktop installer with `python3 bench/setup.py`.
+   A new key needs new builds: older installed copies keep trusting only the key they were built with.
+3. Collect the final desktop installers in `target/` and run `python3 bench/setup.py --manifest target/Girabrani-Setup-* --sign ~/.minisign/girabrani-update.key`.
+   The script writes `target/Girabrani-updates.json`, signs it, and checks the signature against `GIRABRANI_UPDATE_PUBKEY`.
+4. Upload the installers, `target/Girabrani-updates.json` and `target/Girabrani-updates.json.minisig` to the GitHub release.
+
+If you edit the manifest after signing, sign it again. A missing, altered or foreign signature makes the update check fail.
+
+</details>
 
 <details>
 <summary>Run tests and benchmark the settings screen</summary>

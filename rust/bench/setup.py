@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import platform
 import plistlib
 import shutil
@@ -51,7 +52,7 @@ def mac_setup(binary, output, version):
         run("ditto", "-c", "-k", "--keepParent", bundle, output)
 
 
-def manifest(version, files, target):
+def manifest(version, files, target, key):
     tag = f"v{version}"
     base = f"https://github.com/cmdr-chara/Girabrani/releases/download/{tag}"
     assets = []
@@ -69,12 +70,23 @@ def manifest(version, files, target):
     output = target / "Girabrani-updates.json"
     output.write_text(json.dumps(release, indent=2) + "\n")
     print(output)
+    if key is None:
+        print("warning: unsigned manifest; the app installs only manifests signed with --sign")
+        return
+    # The secret key stays offline and is never copied into the repository.
+    run("minisign", "-S", "-s", key.expanduser(), "-m", output, "-t", f"Girabrani {tag}")
+    public = os.environ.get("GIRABRANI_UPDATE_PUBKEY")
+    if public:
+        run("minisign", "-V", "-P", public, "-m", output)
+    print(f"{output}.minisig")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", nargs="+", type=Path, metavar="SETUP",
                         help="Generate the update manifest from the final desktop setup files")
+    parser.add_argument("--sign", type=Path, metavar="KEY",
+                        help="Sign the update manifest with this offline minisign secret key")
     args = parser.parse_args()
     system = {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}[platform.system()]
     metadata = json.loads(subprocess.check_output(
@@ -82,7 +94,9 @@ def main():
     version = next(p["version"] for p in metadata["packages"] if p["name"] == "girabrani-ui")
     target = Path(metadata["target_directory"])
     if args.manifest:
-        return manifest(version, args.manifest, target)
+        return manifest(version, args.manifest, target, args.sign)
+    if not os.environ.get("GIRABRANI_UPDATE_PUBKEY"):
+        print("warning: GIRABRANI_UPDATE_PUBKEY is unset; this build never installs updates")
     run("cargo", "build", "--release", "--locked", "--bin", "girabrani-ui")
     host = subprocess.check_output(["rustc", "-vV"], cwd=root, text=True)
     arch = next(line.split()[1].split("-")[0] for line in host.splitlines() if line.startswith("host:"))
