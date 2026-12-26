@@ -25,7 +25,7 @@ PAGES = (
     "ratings", "marks", "stats", "duplicates", "lists", "list", "add", "delete",
     "new", "smart", "track", "trackmarks", "tags", "bulk", "review", "artwork",
     "online", "queue", "info", "file", "processing", "output", "eq", "auto",
-    "profile", "visual", "cast", "lastfm", "custom", "library-data", "backup",
+    "profile", "visual", "services", "youtube", "custom", "library-data", "backup",
     "about", "sound", "player-options", "library-options", "queue-options",
     "settings-search",
 )
