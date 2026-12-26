@@ -1330,19 +1330,24 @@ pub(super) fn sheet(
         height,
     );
     let lyric_view = s.settings.lyric_view;
-    let centered = s.player.panel == Panel::Lyrics && lyric_view.centered();
-    // Centered lyrics use the narrow arrangement at any size, with a wider column of text.
-    let wide = width >= 720.0 && !centered;
+    let listening = s.player.panel == Panel::Lyrics;
+    let centered = listening && lyric_view.centered();
     let showing_panel = s.player.panel != Panel::Cover;
     // A window has room for the tools at its edge, away from the song.
     let railed = width >= ROOMY && height >= 430. && stage.is_none() && !s.plain_player();
     let edge_room = if railed { 116. } else { 0. };
-    let arrangement = if railed && s.player.panel == Panel::Lyrics && lyric_view.wide() {
+    let compact_art = listening
+        && !railed
+        && stage.is_none()
+        && matches!(lyric_view, LyricView::Card | LyricView::Backdrop);
+    let wide = width >= 720.0 && !centered && !compact_art;
+    let arrangement = if railed && listening && lyric_view.custom_art() {
         lyric_view
     } else {
         LyricView::Cover
     };
-    let backdrop = arrangement == LyricView::Backdrop;
+    let backdrop = (compact_art || railed) && listening && lyric_view == LyricView::Backdrop;
+    let compact_card = compact_art && lyric_view == LyricView::Card;
     let hero = tokens.player.immersive && full_bleed && !wide && !showing_panel;
     let palette = if hero {
         art::hero_palette(cover_id)
@@ -1378,7 +1383,6 @@ pub(super) fn sheet(
     let bg = layout.background;
     let tint = Color::srgb(colors.top);
     let split_panel = wide && showing_panel;
-    let listening = s.player.panel == Panel::Lyrics;
     let gap = if split_panel && listening {
         (width * 0.075).clamp(40., 136.)
     } else if width >= 990. {
@@ -1538,7 +1542,10 @@ pub(super) fn sheet(
         (dock.mini_height - tokens.dock.art_size) * 0.5
     };
     let expanded_y = top + 48. + (height - side).max(0.) * 0.5;
-    let height = if showing_panel {
+    let height = if compact_card {
+        // Leave room inside the rounded lower corners for the action row.
+        height - 12.
+    } else if showing_panel {
         height
     } else if !wide {
         // Reserve the final controls layout throughout the gesture.
@@ -1564,7 +1571,7 @@ pub(super) fn sheet(
         } else {
             (info, playback)
         };
-        let visual = if backdrop {
+        let visual = if arrangement == LyricView::Backdrop {
             el().h(0.)
         } else if wide && showing_panel {
             let side = match arrangement {
@@ -1609,14 +1616,25 @@ pub(super) fn sheet(
                 166.
             };
             let panel_height = (height - controls - picker).max(minimum);
-            media(
-                s,
-                layout,
-                strings,
-                text_width,
-                panel_height,
-                s.lyric_effects(cx),
-            )
+            if compact_card {
+                super::lyrics::current(
+                    s,
+                    layout,
+                    strings,
+                    [text_width, panel_height],
+                    s.lyric_effects(cx),
+                )
+                .key("lyrics-panel")
+            } else {
+                media(
+                    s,
+                    layout,
+                    strings,
+                    text_width,
+                    panel_height,
+                    s.lyric_effects(cx),
+                )
+            }
         };
         // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
         let visual = if wide && !vinyl && !backdrop && !reduced && progress == 1. {
@@ -1671,7 +1689,7 @@ pub(super) fn sheet(
                     .offset_motion(rune::Spring::NONE);
                 (Some(info), playback)
             };
-            col()
+            let panel = col()
                 .w(if beside.is_some() {
                     width - 48.
                 } else {
@@ -1689,7 +1707,19 @@ pub(super) fn sheet(
                         .center()
                         .child(visual),
                 )
-                .child(playback)
+                .child(playback);
+            if compact_card {
+                col()
+                    .key("lyrics-card")
+                    .px(12.)
+                    .pb(12.)
+                    .radius(30.)
+                    .fill(layout.background.alpha(0.72))
+                    .border(1., layout.primary.alpha(0.14))
+                    .child(panel)
+            } else {
+                panel
+            }
         } else if wide && !showing_panel {
             let details = col().w(pane).child(info).child(playback);
             let gap = 10. + 30. * grow;
@@ -1840,6 +1870,15 @@ pub(super) fn sheet(
     } else if backdrop {
         background =
             visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
+        if compact_art {
+            // The verses run across the brightest part of the cover in portrait.
+            background = background.child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .fill(Color::BLACK.alpha(0.24)),
+            );
+        }
     } else if alternate || turntable {
         background = visuals::backdrop(
             background,
@@ -2126,13 +2165,20 @@ mod lyric_view_tests {
             for (expected, cinema) in [
                 (LyricView::Verses, false),
                 (LyricView::Cinema, true),
+                (LyricView::Card, true),
+                (LyricView::Backdrop, false),
                 (LyricView::Cover, false),
             ] {
                 tap(&mut rt, "lyric-view");
                 // Only a window offers the arrangements that need its width.
                 assert_eq!(rt.find("lyric-view-3").is_some(), size.0 >= ROOMY);
+                assert_eq!(rt.find("lyric-view-4").is_some(), size.0 >= ROOMY);
                 tap(&mut rt, &format!("lyric-view-{}", expected as usize));
                 assert!(rt.state.settings.lyric_view == expected);
+                assert_eq!(
+                    rt.find("lyrics-card").is_some(),
+                    expected == LyricView::Card && size.0 < ROOMY
+                );
                 assert_eq!(rt.find("cinema-0").is_some(), cinema);
                 assert_eq!(rt.find("lyrics-list").is_some(), !cinema);
                 assert!(rt.find("favorite").is_some());
