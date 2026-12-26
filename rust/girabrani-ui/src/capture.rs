@@ -32,20 +32,19 @@ pub fn measure_dock() {
         let mut samples = Vec::with_capacity(1200);
         for step in 1..=1320 {
             let progress = (60 - (step % 120_i32 - 60).abs()) as f32 / 60.;
+            let dx = progress * (end - x);
             let start = Instant::now();
-            rt.touch(
-                1,
-                TouchPhase::Moved,
-                x + progress * (end - x),
-                y,
-                f64::from(step) * dt,
-            );
+            rt.touch(1, TouchPhase::Moved, x + dx, y, f64::from(step) * dt);
             rt.frame(dt);
             let ns = start.elapsed().as_nanos();
             if step > 120 {
                 samples.push(ns);
             }
-            assert!(rt.state.dock_preview.is_some() || step < 3);
+            // Rune treats the first eight points as a potential tap. Once the
+            // drag starts it must stay captured, even on the return to Home.
+            if step >= 60 || dx > 8. {
+                assert!(rt.state.dock_preview.is_some(), "{style:?} step {step}");
+            }
             assert!(rt.state.tab == Tab::Library && !rt.state.settings.open);
         }
         rt.touch(1, TouchPhase::Ended, x, y, 1321. * dt);

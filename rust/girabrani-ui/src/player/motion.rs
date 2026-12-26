@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SETTLE: Spring = Spring::new(0.46, 0.);
+// Give the cover time to unfold, but clear the library sooner on dismissal.
+fn spring(open: bool) -> Spring {
+    Spring::new(if open { 0.38 } else { 0.32 }, 0.)
+}
 
 // Use the same reversible curve for both ends of the artwork handoff.
 pub(crate) fn reveal(progress: f32, start: f32, end: f32) -> f32 {
@@ -34,11 +37,13 @@ pub(super) enum Motion {
 const FRAMES: Duration = Duration::from_secs(2);
 
 impl Player {
-    fn position(&self) -> f32 {
+    // Gestures and reversals start at the last rendered pose. Only the display
+    // advances the clock, so a late input event cannot move the sheet by itself.
+    fn pose(&self, frame: Option<Instant>) -> (f32, f32) {
         let target = if self.open { 1.0 } else { 0.0 };
         match &self.motion {
-            Motion::Rest => target,
-            Motion::Held(progress) => *progress,
+            Motion::Rest => (target, 0.),
+            Motion::Held(progress) => (*progress, 0.),
             Motion::Settling {
                 clock,
                 from,
@@ -47,18 +52,18 @@ impl Player {
             } => {
                 // A slow first layout must not consume half the spring before
                 // the next frame. Keep normal refresh intervals in real time.
-                let now = Instant::now();
                 let Some((last, elapsed)) = clock.get() else {
-                    return target;
+                    return (target, 0.);
                 };
+                let now = frame.unwrap_or(last);
                 let elapsed = elapsed + (now - last).as_secs_f32().min(1. / 30.);
-                let (value, _) = SETTLE.sample(*from, *velocity, target, elapsed);
+                let (value, speed) = spring(self.open).sample(*from, *velocity, target, elapsed);
                 if (target - value).abs() < 0.0005 {
                     clock.set(None);
-                    target
+                    (target, 0.)
                 } else {
                     clock.set(Some((now, elapsed)));
-                    value.clamp(0.0, 1.0)
+                    (value.clamp(0.0, 1.0), speed)
                 }
             }
         }
@@ -72,8 +77,12 @@ impl Player {
             }
             return target;
         }
-        let progress = self.position();
-        if matches!(self.motion, Motion::Settling { .. }) && progress != target {
+        let frame = match &self.motion {
+            Motion::Settling { clock, .. } if clock.get().is_some() => Some(Instant::now()),
+            _ => None,
+        };
+        let progress = self.pose(frame).0;
+        if frame.is_some() && progress != target {
             // Due already: rebuild on every frame the display draws, at any refresh rate.
             cx.wake_at_wall_time(cx.wall_time());
         }
@@ -96,11 +105,16 @@ impl Player {
         }
     }
 
-    pub(super) fn settle(&mut self, open: bool, velocity: f32) {
-        let from = self.position();
+    pub(super) fn close(&mut self) {
+        self.preview = None;
+        let (from, velocity) = self.pose(None);
+        self.release(false, from, velocity);
+    }
+
+    fn release(&mut self, open: bool, from: f32, velocity: f32) {
         // For critical damping, a faster release than omega * distance crosses
         // the endpoint. Taper the speed near each edge instead of hitting a clamp.
-        let omega = std::f32::consts::TAU / SETTLE.duration;
+        let omega = spring(open).omega();
         self.motion = Motion::Settling {
             clock: Cell::new(Some((Instant::now(), 0.))),
             from,
@@ -111,15 +125,19 @@ impl Player {
     }
 
     pub(crate) fn expand(&mut self) {
-        self.reset_panel();
-        self.settle(true, 0.0);
+        // Reverse a descent with its visible panel still in place.
+        let (from, velocity) = self.pose(None);
+        if self.open || from == 0. {
+            self.reset_panel();
+        }
+        self.release(true, from, velocity);
     }
 
     // Keep the original modal and its pointer capture until release. In particular,
     // mounting a modal over the mini-player mid-drag would cancel its gesture.
     pub(crate) fn drag(&mut self, drag: &mut Drag, travel: f32, tx: &mut Tx) {
         if drag.phase == Phase::Down {
-            drag.data = self.position();
+            drag.data = self.pose(None).0;
             if !self.open && drag.data == 0. {
                 self.reset_panel();
             }
@@ -154,6 +172,46 @@ impl Player {
         } else {
             (velocity / travel).clamp(-4.0, 4.0)
         };
-        self.settle(open, speed);
+        self.release(open, progress, speed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::Panel;
+
+    #[test]
+    fn reversing_a_dismissal_keeps_the_panel_and_its_momentum() {
+        let mut player = Player {
+            open: true,
+            panel: Panel::Lyrics,
+            ..Player::default()
+        };
+        player.close();
+        let start = Instant::now();
+        for frame in 1..=6 {
+            player.pose(Some(start + Duration::from_millis(frame * 16)));
+        }
+        let (position, velocity) = player.pose(None);
+        assert!(position > 0. && position < 1. && velocity < 0.);
+        player.expand();
+        assert!(player.panel == Panel::Lyrics);
+        let (resumed, speed) = player.pose(None);
+        assert!((resumed - position).abs() < 0.0001);
+        assert!((speed - velocity).abs() < 0.0001);
+
+        let settle = |player: &Player, target| {
+            let start = Instant::now();
+            for frame in 1..=90 {
+                player.pose(Some(start + Duration::from_secs_f64(frame as f64 / 120.)));
+            }
+            assert_eq!(player.pose(None), (target, 0.));
+        };
+        settle(&player, 1.);
+        player.close();
+        settle(&player, 0.);
+        player.expand();
+        assert!(player.panel == Panel::Cover);
     }
 }

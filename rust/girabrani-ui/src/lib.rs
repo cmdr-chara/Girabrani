@@ -1396,6 +1396,10 @@ pub fn start() {
             full_size_content: false,
             ..rune::Chrome::DEFAULT
         });
+    // On iOS, Windfoil's GPU-filled glyph masks can disappear after switching
+    // pages or artwork. Use antialiased CoreText-style masks for the whole app.
+    #[cfg(target_os = "ios")]
+    let app = app.font_smoothing(rune::FontSmoothing::Off);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let app = if cfg!(feature = "capture") && std::env::var_os("GIRABRANI_PHONE").is_some() {
         app
