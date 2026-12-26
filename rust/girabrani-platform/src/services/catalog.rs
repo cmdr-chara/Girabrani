@@ -1,6 +1,6 @@
-//! Read public playlist metadata on explicit request, never local file names or audio.
+//! Read playlist metadata on explicit request, never local file names or audio.
+use super::account::{AccountError, Service, fetch_pages};
 use serde_json::Value;
-use std::time::{Duration, Instant};
 use url::Url;
 
 #[derive(Clone)]
@@ -10,6 +10,7 @@ pub struct CatalogPlaylist(Provider);
 enum Provider {
     YouTube(String),
     Apple { store: String, id: String },
+    AppleLibrary(String),
 }
 
 type Track = (String, String);
@@ -19,6 +20,10 @@ type ExtractTrack = fn(&Value) -> Option<Track>;
 impl CatalogPlaylist {
     pub(super) fn youtube(id: &str) -> Self {
         Self(Provider::YouTube(id.into()))
+    }
+
+    pub(super) fn apple_library(id: &str) -> Self {
+        Self(Provider::AppleLibrary(id.into()))
     }
 
     pub(super) fn apple(store: &str, id: &str) -> Self {
@@ -32,6 +37,7 @@ impl CatalogPlaylist {
         let name = match self.0 {
             Provider::YouTube(_) => "GIRABRANI_YOUTUBE_API_KEY",
             Provider::Apple { .. } => "GIRABRANI_APPLE_MUSIC_TOKEN",
+            Provider::AppleLibrary(_) => return None,
         };
         std::env::var(name).ok().filter(|v| !v.trim().is_empty())
     }
@@ -43,95 +49,46 @@ impl CatalogPlaylist {
     /// Run on a worker thread. A failed page never produces a partial draft.
     pub fn tracks(&self) -> Option<Rows> {
         let key = self.credential()?;
-        let (name, value) = match self.0 {
-            Provider::YouTube(_) => ("X-Goog-Api-Key", key),
-            Provider::Apple { .. } => ("Authorization", format!("Bearer {key}")),
+        let (service, name, value) = match self.0 {
+            Provider::YouTube(_) => (Service::YouTube, "X-Goog-Api-Key", key),
+            Provider::Apple { .. } => (Service::Apple, "Authorization", format!("Bearer {key}")),
+            Provider::AppleLibrary(_) => return None,
         };
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .into();
-        let start = Instant::now();
-        self.collect(|url| {
-            if start.elapsed() > Duration::from_secs(60) {
-                return None;
-            }
-            let mut response = agent.get(url.as_str()).header(name, &value).call().ok()?;
-            if response.status() != 200 {
-                return None;
-            }
-            let bytes = response
-                .body_mut()
-                .with_config()
-                .limit(4 * 1024 * 1024)
-                .read_to_vec()
-                .ok()?;
-            serde_json::from_slice(&bytes).ok()
-        })
+        self.collect(fetch_pages(service, name, &value, None)).ok()
     }
 
-    fn collect(&self, mut fetch: impl FnMut(&Url) -> Option<Value>) -> Option<Rows> {
-        let base = match &self.0 {
-            Provider::YouTube(id) => Url::parse(&format!(
-                "https://youtube.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId={id}"
-            )).ok()?,
-            Provider::Apple { store, id } => Url::parse(&format!(
-                "https://api.music.apple.com/v1/catalog/{store}/playlists/{id}/tracks"
-            )).ok()?,
+    pub(super) fn collect(
+        &self,
+        fetch: impl FnMut(&Url) -> Result<Value, AccountError>,
+    ) -> Result<Rows, AccountError> {
+        let (service, url, track): (_, _, ExtractTrack) = match &self.0 {
+            Provider::YouTube(id) => (
+                Service::YouTube,
+                format!(
+                    "https://youtube.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId={id}"
+                ),
+                youtube_track,
+            ),
+            Provider::Apple { store, id } => (
+                Service::Apple,
+                format!("https://api.music.apple.com/v1/catalog/{store}/playlists/{id}/tracks"),
+                apple_track,
+            ),
+            Provider::AppleLibrary(id) => (
+                Service::Apple,
+                format!("https://api.music.apple.com/v1/me/library/playlists/{id}/tracks"),
+                apple_track,
+            ),
         };
-        let mut page = base.clone();
-        let mut seen = std::collections::HashSet::new();
-        let mut rows = Vec::new();
-        for _ in 0..100 {
-            if !seen.insert(page.clone()) {
-                return None;
-            }
-            let response = fetch(&page)?;
-            let (items, next, track): (_, _, ExtractTrack) = match self.0 {
-                Provider::YouTube(_) => ("items", "nextPageToken", youtube_track),
-                Provider::Apple { .. } => ("data", "next", apple_track),
-            };
-            let items = response[items].as_array()?;
-            if items.len() + rows.len() > 5000 {
-                return None;
-            }
-            for item in items {
-                let pair = track(item).unwrap_or_default();
-                if pair.0.len() + pair.1.len() > 4096 {
-                    return None;
-                }
-                rows.push(pair);
-            }
-            if response[next].is_null() {
-                return Some(rows);
-            }
-            let cursor = response[next].as_str()?;
-            if cursor.is_empty() || cursor.len() > 4096 {
-                return None;
-            }
-            page = base.clone();
-            match self.0 {
-                Provider::YouTube(_) => {
-                    page.query_pairs_mut().append_pair("pageToken", cursor);
-                }
-                Provider::Apple { .. } => {
-                    // Rebuild on the original endpoint; never send a token to a returned URL.
-                    let link = base.join(cursor).ok()?;
-                    if link.origin() != base.origin() || link.path() != base.path() {
-                        return None;
-                    }
-                    page.set_query(Some(link.query()?));
-                }
-            }
-        }
-        None
+        service.collect(&url, fetch, |item| {
+            let pair = track(item).unwrap_or_default();
+            (pair.0.len() + pair.1.len() <= 4096).then_some(pair)
+        })
     }
 }
 
 fn apple_track(item: &Value) -> Option<(String, String)> {
-    if item["type"] != "songs" {
+    if item["type"] != "songs" && item["type"] != "library-songs" {
         return None;
     }
     let attrs = &item["attributes"];
@@ -168,9 +125,9 @@ mod tests {
         let rows = list.collect(|url| {
             assert_eq!(url.host_str(), Some("youtube.googleapis.com"));
             if url.query_pairs().any(|(k,v)| k == "pageToken" && v == "abc&x") {
-                Some(json!({"items":[{"snippet":{"title":"Artist - End","videoOwnerChannelTitle":"Artist"}}]}))
+                Ok(json!({"items":[{"snippet":{"title":"Artist - End","videoOwnerChannelTitle":"Artist"}}]}))
             } else {
-                Some(json!({"items":[{"snippet":{"title":"Intro","channelTitle":"Curator","videoOwnerChannelTitle":"Artist - Topic"}},{"snippet":{"title":"Private video","channelTitle":"Curator"}}],"nextPageToken":"abc&x"}))
+                Ok(json!({"items":[{"snippet":{"title":"Intro","channelTitle":"Curator","videoOwnerChannelTitle":"Artist - Topic"}},{"snippet":{"title":"Private video","channelTitle":"Curator"}}],"nextPageToken":"abc&x"}))
             }
         }).unwrap();
         assert_eq!(
@@ -189,9 +146,9 @@ mod tests {
         let rows = list.collect(|url| {
             assert_eq!(url.path(), "/v1/catalog/it/playlists/pl.123/tracks");
             if url.query() == Some("offset=1") {
-                Some(json!({"data":[{"type":"music-videos"}]}))
+                Ok(json!({"data":[{"type":"music-videos"}]}))
             } else {
-                Some(json!({"data":[{"type":"songs","attributes":{"name":"Intro","artistName":"Artist"}}],"next":"?offset=1"}))
+                Ok(json!({"data":[{"type":"songs","attributes":{"name":"Intro","artistName":"Artist"}}],"next":"?offset=1"}))
             }
         }).unwrap();
         assert_eq!(
@@ -212,12 +169,12 @@ mod tests {
                 list.collect(|url| {
                     assert_eq!(url.host_str(), Some("api.music.apple.com"));
                     assert!(url.path().ends_with("/tracks"));
-                    Some(json!({"data":[{}],"next":next}))
+                    Ok(json!({"data":[{}],"next":next}))
                 })
-                .is_none()
+                .is_err()
             );
         }
-        assert!(list.collect(|_| None).is_none());
-        assert!(list.collect(|_| Some(json!({"errors":[]}))).is_none());
+        assert!(list.collect(|_| Err(AccountError::Unavailable)).is_err());
+        assert!(list.collect(|_| Ok(json!({"errors":[]}))).is_err());
     }
 }

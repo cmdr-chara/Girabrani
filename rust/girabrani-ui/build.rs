@@ -1,5 +1,15 @@
 fn main() {
     println!("cargo:rerun-if-changed=../../docs/images/vinyl.png");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Cargo runs a standalone executable. Give it the privacy key normally
+        // supplied by an app bundle, and keep macOS 11 launchable without MusicKit.
+        let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        println!("cargo:rerun-if-changed=Info.plist");
+        println!(
+            "cargo:rustc-link-arg-bin=girabrani-ui=-Wl,-sectcreate,__TEXT,__info_plist,{root}/Info.plist"
+        );
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,MusicKit");
+    }
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_resources();

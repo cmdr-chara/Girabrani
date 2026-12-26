@@ -18,10 +18,15 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import dev.rune.RuneActivity
 import java.lang.ref.WeakReference
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class ProbeActivity : RuneActivity() {
+    internal val youtube = YouTubeAuthorization(this)
     private var stream: StreamDialog? = null
-    private var resumed = false
+    internal var resumed = false
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Rune starts restoring the catalog while constructing its view.
@@ -68,6 +73,10 @@ class ProbeActivity : RuneActivity() {
 
     @Deprecated("RuneActivity routes document results by request code")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode in YOUTUBE_REQUESTS) {
+            youtube.onResult(requestCode, resultCode, data)
+            return
+        }
         if (requestCode !in FOLDER_REQUESTS) {
             super.onActivityResult(requestCode, resultCode, data)
             return
@@ -92,9 +101,15 @@ class ProbeActivity : RuneActivity() {
     }
 
     override fun onStop() {
+        youtube.onStop()
         if (AudioHost.activity.get() === this) AudioHost.activity.clear()
         AudioHost.detach()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        youtube.cancel()
+        super.onDestroy()
     }
 }
 
@@ -109,6 +124,27 @@ object AudioHost : Player.Listener {
 
     @Volatile internal var linkRequest = -1
         private set
+
+    // JNI enters on the import worker. Only the main looper touches the Activity.
+    fun authorizeYouTube(): String? {
+        if (Looper.myLooper() == main.looper) return null
+        val result = CompletableFuture<String?>()
+        val posted = main.post {
+            val host = activity.get()
+            if (host == null) result.complete(null) else host.youtube.begin(result)
+        }
+        if (!posted) return null
+        return try {
+            result.get(2, TimeUnit.MINUTES)
+        } catch (_: TimeoutException) {
+            null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } finally {
+            result.cancel(false)
+        }
+    }
 
     fun openStream(html: String): Boolean {
         val host = activity.get() ?: return false

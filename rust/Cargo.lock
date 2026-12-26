@@ -921,10 +921,13 @@ dependencies = [
 name = "girabrani-platform"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cpal",
+ "getrandom 0.4.4",
  "girabrani-audio",
  "girabrani-core",
  "girabrani-library",
+ "httparse",
  "jni",
  "rtrb",
  "rune",
@@ -936,6 +939,7 @@ dependencies = [
  "url",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
 ]
 

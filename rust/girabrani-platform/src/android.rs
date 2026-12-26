@@ -2,7 +2,7 @@ use super::{Notify, Status};
 use crate::dsp;
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteBuffer, JObject, JValue},
+    objects::{GlobalRef, JByteBuffer, JObject, JString, JValue},
     sys::{jboolean, jint, jobjectArray},
 };
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -128,6 +128,21 @@ pub fn show_output_switcher() -> bool {
     host_action("showOutputSwitcher")
 }
 
+/// Worker thread only. Android waits up to two minutes for YouTube read access.
+/// Use the returned bearer token in memory for the current import.
+pub fn authorize_youtube() -> Option<String> {
+    with_host(|env, host| {
+        let value = env
+            .call_method(host, "authorizeYouTube", "()Ljava/lang/String;", &[])?
+            .l()?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let token = env.auto_local(JString::from(value));
+        Ok(Some(env.get_string(&token)?.into()))
+    })
+}
+
 /// Requests a visible player for an app-generated document with one official iframe.
 /// A successful dispatch does not guarantee that the provider allows playback.
 pub fn open_stream(html: &str) -> bool {
@@ -159,18 +174,18 @@ fn call_host(method: &str, signature: &str, args: &[JValue]) -> bool {
     with_host(|env, host| env.call_method(host, method, signature, args)?.z())
 }
 
-fn with_host(call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<bool>) -> bool {
+fn with_host<T: Default>(call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> T {
     let Some((vm, host)) = HOST.get() else {
-        return false;
+        return T::default();
     };
     let Ok(mut env) = vm.attach_current_thread() else {
-        return false;
+        return T::default();
     };
     match call(&mut env, host.as_obj()) {
-        Ok(sent) => sent,
+        Ok(value) => value,
         Err(_) => {
             let _ = env.exception_clear();
-            false
+            T::default()
         }
     }
 }

@@ -2,6 +2,7 @@
 use super::{Layout, State, art, library, player, settings::entry, strings::Strings};
 use crate::held::{Holds, Target};
 use girabrani_library::{Playlist, Rule, duration_ms};
+use girabrani_platform::services::Service;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
 mod collections;
@@ -63,6 +64,7 @@ pub(super) enum Route {
     Duplicates,
     Lists,
     Services,
+    Account(Service),
     List(usize),
     Editor(Option<usize>),
     ListRule,
@@ -116,6 +118,7 @@ pub(super) struct Pages {
     music: music::Picker,
     playlist_transfer: playlists::Transfer,
     services: services::Panel,
+    accounts: services::accounts::Sessions,
     track_playlists: std::cell::RefCell<Option<tools::TrackPlaylists>>,
     /// Depths of track information sheets that opened a playlist over the full player.
     pub(super) player_returns: Vec<usize>,
@@ -199,6 +202,8 @@ impl Pages {
     }
     pub fn clear(&mut self) {
         self.services = Default::default();
+        self.accounts.reset_form();
+        self.playlist_transfer = playlists::Transfer::Idle;
         self.motion.cancel();
         self.designs.cancel();
         self.fonts.cancel();
@@ -339,6 +344,10 @@ impl State {
             Some(Route::OpenMusic) => self.turntable = Default::default(),
             Some(Route::Motion) => self.pages.motion.cancel(),
             Some(Route::Services) => self.pages.services = Default::default(),
+            Some(Route::Account(_)) => {
+                self.pages.accounts.reset_form();
+                self.pages.services.failed = false;
+            }
             Some(Route::Design) => self.pages.designs.cancel(),
             Some(Route::Listener | Route::Card) => self.pages.listener.cancel(),
             Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
@@ -418,7 +427,7 @@ impl Route {
             Self::Info(_) | Self::AudioFile(_) | Self::About => &INFO,
             Self::Processing | Self::Eq => &settings::TUNE,
             Self::Output => &SPEAKER,
-            Self::AutoEq | Self::Services => &HEADPHONES,
+            Self::AutoEq | Self::Services | Self::Account(_) => &HEADPHONES,
             Self::Home => &navigation::HOME,
             Self::Delete(_) => &held::TRASH,
             _ => &library::NOTE,
@@ -543,6 +552,7 @@ impl Route {
             Self::Duplicates => t.duplicates,
             Self::Lists => t.playlists,
             Self::Services => t.services,
+            Self::Account(service) => service.name(),
             Self::List(_) => t.playlist,
             Self::Editor(None) => t.new_list,
             Self::Editor(Some(_)) => t.edit_playlist,
@@ -1035,6 +1045,7 @@ fn content(
         Theme => theme::page(s, cx, l, t, width),
         Motion => motion::editor(s, l, t, cx),
         Services => services::page(s, l, t),
+        Account(service) => services::accounts::page(s, service, l, t),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         OpenMusic => music::picker(s, l, t, width),

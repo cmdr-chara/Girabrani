@@ -30,6 +30,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.play.services.auth)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
 }

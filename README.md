@@ -31,11 +31,21 @@
 
 ### Music services
 
-Open **Playlists → Music services** and paste an HTTPS link from YouTube Music, YouTube, Apple Music or TIDAL. Nothing is sent until you choose an action. The official player opens inside Girabrani on macOS, iOS and Android. All desktop platforms can open the service externally. YouTube uses a visible video player. Availability, sign-in, previews and subscriptions depend on the provider. Remote audio isn't downloaded or added to the local queue.
+Open **Playlists → Music services → My accounts** and select a provider to browse your playlists without pasting links. Connecting loads a read-only snapshot, not continuous sync. Girabrani keeps it in memory until you disconnect or quit. Reconnect to refresh it or renew an expired token. Disconnecting removes the local session, not the provider’s authorization or browser cookies. Revoke access in the provider's settings.
+
+| Account | Setup | Playlists |
+| --- | --- | --- |
+| YouTube Music | Enable YouTube Data API v3 and configure OAuth consent for `youtube.readonly`. On [desktop](https://developers.google.com/identity/protocols/oauth2/native-app), set `GIRABRANI_YOUTUBE_CLIENT_ID` and, if required, `GIRABRANI_YOUTUBE_CLIENT_SECRET` for a Desktop app. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the SHA-1 of the signing certificate. On iOS use an OAuth access token. | Playlists owned by the signed-in YouTube channel, including private lists available to the API. Not the full YouTube Music catalog. Open or match to local files. |
+| Apple Music | On macOS 12+ and iOS 15+, [enable MusicKit](https://developer.apple.com/documentation/musickit/using-automatic-token-generation-for-apple-music-api) for the signed app ID. Include `NSAppleMusicUsageDescription` in the final app bundle. Manual access requires a developer token and the corresponding Music User Token. | Open library playlists in Apple Music or match to local files. |
+| TIDAL | Enter a [user OAuth access token](https://developer.tidal.com/documentation/api-sdk/api-sdk-authorization) with `playlists.read` and `r_usr`, not client credentials. | Browse owned playlists separately and open them in the official player or TIDAL. No API transfer to local or other services. Review [TIDAL's approval requirements](https://developer.tidal.com/documentation/guidelines/guidelines-developer-guidelines-3_0) before distribution. |
+
+Use **Use a token** for manual authorization when available. Paste only the raw token in the masked field, never a password, refresh token or private signing key. Don't bundle credentials in the app. API tokens are not passed to players. The provider may require separate sign-in or a subscription, restrict private playback, or offer only previews.
+
+Alternatively paste an HTTPS link from YouTube Music, YouTube, Apple Music or TIDAL. Nothing is sent until you choose an action. The official player opens inside Girabrani on macOS, iOS and Android. All desktop platforms can open the service externally. YouTube uses a visible video player. Remote audio isn't downloaded or added to the local queue.
 
 With local music loaded, import a CSV, TSV or TXT export (up to 8 MiB, UTF-8 or UTF-16) with title and artist columns in English or Italian. Matching uses local file metadata, not display overrides. It ignores accents, case and repeated spaces, skips ambiguous, missing and repeated tracks, and opens a draft in source order. ID-only Takeout files lack the metadata required for offline matching. M3U and M3U8 still match by file reference.
 
-For optional public playlist lookup, supply `GIRABRANI_YOUTUBE_API_KEY` (YouTube Data API v3) or `GIRABRANI_APPLE_MUSIC_TOKEN` (Apple Music developer token) in the running app's environment. Don't bundle credentials in the app. **Match playlist from link** fetches metadata only, up to 5,000 items and 100 pages. YouTube uses the video's owner channel as an artist hint; uploads with unrelated channel names may not match. This is not account sync. For private playlists, TIDAL or installs without API configuration, use an exported file instead.
+For optional public playlist lookup by link, supply `GIRABRANI_YOUTUBE_API_KEY` (YouTube Data API v3) or `GIRABRANI_APPLE_MUSIC_TOKEN` (Apple Music developer token) in the running app's environment. Playlist requests fetch metadata only, up to 5,000 items and 100 pages. YouTube uses the video's owner channel as an artist hint; uploads with unrelated channel names may not match.
 
 ### Keyboard shortcuts
 

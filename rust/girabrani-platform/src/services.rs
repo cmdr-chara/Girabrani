@@ -3,6 +3,11 @@ use url::Url;
 
 mod catalog;
 pub use catalog::CatalogPlaylist;
+mod account;
+mod apple;
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+mod google;
+pub use account::{Account, AccountError, Service};
 
 #[cfg(target_vendor = "apple")]
 pub fn close_stream() {

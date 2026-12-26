@@ -13,6 +13,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ios/AlbumPlayer.swift");
     println!("cargo:rerun-if-changed=apple/PlayerGlass.swift");
     println!("cargo:rerun-if-changed=apple/Stream.swift");
+    println!("cargo:rerun-if-changed=apple/AppleMusic.swift");
     println!("cargo:rerun-if-changed=apple/NowPlaying.swift");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     println!("cargo:rerun-if-env-changed=IPHONEOS_DEPLOYMENT_TARGET");
@@ -41,6 +42,7 @@ fn main() {
         .args(["-parse-as-library", "-emit-library", "-static", "-O"])
         .arg("apple/PlayerGlass.swift")
         .arg("apple/Stream.swift")
+        .arg("apple/AppleMusic.swift")
         .arg(if sdk == "macosx" {
             "apple/NowPlaying.swift"
         } else {

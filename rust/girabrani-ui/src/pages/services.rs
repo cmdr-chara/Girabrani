@@ -2,10 +2,12 @@ use super::*;
 use girabrani_platform::services::Stream;
 use playlists::Transfer;
 
+pub(super) mod accounts;
+
 #[derive(Default)]
 pub(super) struct Panel {
     link: TextEdit,
-    failed: bool,
+    pub(super) failed: bool,
 }
 
 fn match_playlist(s: &mut State, tx: &mut Tx) {
@@ -43,6 +45,10 @@ fn open(s: &mut State, tx: &mut Tx, embedded: bool) {
     let Some(stream) = Stream::parse(&s.pages.services.link.text) else {
         return;
     };
+    play(s, tx, stream.link(), embedded);
+}
+
+fn play(s: &mut State, tx: &mut Tx, link: &str, embedded: bool) {
     tx.blur();
     if s.status.active() {
         s.request(s.selected, false);
@@ -54,16 +60,23 @@ fn open(s: &mut State, tx: &mut Tx, embedded: bool) {
     s.pages.services.failed = if embedded {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         {
-            !stream.open()
+            !Stream::parse(link).is_some_and(|stream| stream.open())
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         true
     } else {
-        let url = stream.link().to_owned();
-        tx.open_url_redacted_then(stream.link(), move |s: &mut State, result, _| {
-            if result.is_err()
-                && Stream::parse(&s.pages.services.link.text).is_some_and(|it| it.link() == url)
-            {
+        let url = link.to_owned();
+        tx.open_url_redacted_then(link, move |s: &mut State, result, _| {
+            let current = match s.pages.current() {
+                Some(Route::Account(service)) => {
+                    s.pages.accounts.selected_link(service) == Some(&url)
+                }
+                Some(Route::Services) => {
+                    Stream::parse(&s.pages.services.link.text).is_some_and(|it| it.link() == url)
+                }
+                _ => false,
+            };
+            if result.is_err() && current {
                 s.pages.services.failed = true;
             }
         })
@@ -87,9 +100,10 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings) -> El {
     let mut body = col()
         .w_full()
         .gap(12.)
+        .child(section(t.accounts, l))
+        .child(accounts::links(s, l, t))
         .child(section(t.shared_link, l))
-        .child(l.input_field(input, false).w_full())
-        .child(note("YouTube Music · Apple Music · TIDAL", l));
+        .child(l.input_field(input, false).w_full());
     let stream = Stream::parse(&panel.link.text);
     if let Some(stream) = &stream {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
