@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 use url::Url;
 use zeroize::Zeroizing;
 
+mod youtube;
+pub use youtube::{Video, VideoFeed, VideoPage};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Service {
     YouTube,
@@ -15,6 +18,7 @@ pub enum Service {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
     Unauthorized,
+    Quota,
     Unavailable,
     Limit,
 }
@@ -268,6 +272,51 @@ fn sensitive(value: &str) -> Result<ureq::http::HeaderValue, AccountError> {
     Ok(header)
 }
 
+const MAX_ERROR_BYTES: u64 = 16 * 1024;
+
+fn youtube_quota_error(response: &Value) -> bool {
+    let error = &response["error"];
+    error["status"] == "RESOURCE_EXHAUSTED"
+        || ["errors", "details"]
+            .iter()
+            .filter_map(|&key| error[key].as_array())
+            .flatten()
+            .any(|entry| {
+                matches!(
+                    entry["reason"].as_str(),
+                    Some(
+                        "quotaExceeded"
+                            | "dailyLimitExceeded"
+                            | "rateLimitExceeded"
+                            | "userRateLimitExceeded"
+                            | "QUOTA_EXCEEDED"
+                            | "RATE_LIMIT_EXCEEDED"
+                    )
+                )
+            })
+}
+
+fn response_error(service: Service, status: u16, body: &mut ureq::Body) -> AccountError {
+    match (service, status) {
+        (Service::YouTube, 429) => Quota,
+        (Service::YouTube, 403) => {
+            let error = body
+                .with_config()
+                .limit(MAX_ERROR_BYTES)
+                .read_to_vec()
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            if error.as_ref().is_some_and(youtube_quota_error) {
+                Quota
+            } else {
+                Unauthorized
+            }
+        }
+        (_, 401 | 403) => Unauthorized,
+        _ => Unavailable,
+    }
+}
+
 pub(super) fn fetch_pages<'a>(
     service: Service,
     name: &'static str,
@@ -298,10 +347,9 @@ pub(super) fn fetch_pages<'a>(
             request = request.header("Accept", "application/vnd.api+json");
         }
         let mut response = request.call().map_err(|_| Unavailable)?;
-        match response.status().as_u16() {
-            200 => {}
-            401 | 403 => return Err(Unauthorized),
-            _ => return Err(Unavailable),
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(response_error(service, status, response.body_mut()));
         }
         let bytes = response
             .body_mut()
@@ -317,6 +365,60 @@ pub(super) fn fetch_pages<'a>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn youtube_distinguishes_quota_from_permissions() {
+        for reason in [
+            "quotaExceeded",
+            "dailyLimitExceeded",
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+        ] {
+            let response = json!({"error":{"errors":[{"reason":"forbidden"},{"reason":reason}]}});
+            let mut body = ureq::Body::builder().data(response.to_string());
+            assert_eq!(response_error(Service::YouTube, 403, &mut body), Quota);
+        }
+        for (status, fixture, expected) in [
+            (429, "", Quota),
+            (403, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#, Quota),
+            (
+                403,
+                r#"{"error":{"details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}}"#,
+                Quota,
+            ),
+            (
+                403,
+                r#"{"error":{"errors":[{"reason":"insufficientPermissions"}],"message":"quotaExceeded"}}"#,
+                Unauthorized,
+            ),
+            (403, "invalid JSON", Unauthorized),
+            (
+                401,
+                r#"{"error":{"errors":[{"reason":"authError"}]}}"#,
+                Unauthorized,
+            ),
+            (503, "", Unavailable),
+        ] {
+            let mut body = ureq::Body::builder().data(fixture);
+            assert_eq!(
+                response_error(Service::YouTube, status, &mut body),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn quota_parsing_is_bounded_and_youtube_only() {
+        let fixture = r#"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#;
+        let mut body = ureq::Body::builder().data(fixture);
+        assert_eq!(response_error(Service::Apple, 403, &mut body), Unauthorized);
+        let oversized = " ".repeat(MAX_ERROR_BYTES as usize) + fixture;
+        let mut body = ureq::Body::builder().data(oversized);
+        assert_eq!(
+            response_error(Service::YouTube, 403, &mut body),
+            Unauthorized
+        );
+    }
 
     #[test]
     fn tidal_preserves_owner_filter_and_only_opens_official_playlists() {

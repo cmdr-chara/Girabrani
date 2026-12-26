@@ -25,7 +25,7 @@ impl Sessions {
         self.form = Form::default();
     }
 
-    fn get(&self, service: Service) -> Option<&Arc<Account>> {
+    pub(super) fn get(&self, service: Service) -> Option<&Arc<Account>> {
         self.connected.iter().find(|it| it.service() == service)
     }
 
@@ -134,7 +134,8 @@ fn connect(s: &mut State, tx: &mut Tx, service: Service, native: bool) {
     });
 }
 
-fn match_local(s: &mut State, tx: &mut Tx, service: Service, index: usize) {
+pub(super) fn match_local(s: &mut State, tx: &mut Tx, service: Service, index: usize) {
+    let route = s.pages.current();
     let Some(handle) = s.handle.clone() else {
         return;
     };
@@ -153,13 +154,17 @@ fn match_local(s: &mut State, tx: &mut Tx, service: Service, index: usize) {
             .tracks(index)
             .map(|rows| girabrani_library::playlist::match_tracks(&rows));
         handle.update(move |s, tx| {
-            if !active(s, service, &job) {
+            if s.pages.current() != route || !s.pages.playlist_transfer.active(&job) {
                 return;
             }
             s.pages.playlist_transfer = match result {
                 Ok(matched) => s.review_playlist(&name, matched, tx),
                 Err(error) => {
-                    s.pages.accounts.form.error = Some(error);
+                    if route == Some(Route::YouTube) {
+                        s.pages.videos.error = Some(error);
+                    } else {
+                        s.pages.accounts.form.error = Some(error);
+                    }
                     Transfer::Idle
                 }
             };
@@ -237,6 +242,9 @@ fn library_page(s: &State, account: &Account, l: Layout, t: &Strings) -> El {
     let form = &s.pages.accounts.form;
     let start = form.start;
     let mut body = col().w_full().gap(12.);
+    if service == Service::YouTube {
+        body = body.child(videos::destinations(l, t));
+    }
     if let Some(index) = form.selected
         && let Some(name) = account.playlists().nth(index)
         && let Some(link) = account.link(index)
@@ -296,7 +304,13 @@ fn library_page(s: &State, account: &Account, l: Layout, t: &Strings) -> El {
         .take(PAGE)
         .map(|(i, name)| {
             entry(&format!("account-list-{i}"), name, l)
-                .on_press(move |s: &mut State, tx: &mut Tx| select(s, tx, Some(i), start))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if service == Service::YouTube {
+                        videos::playlist(s, tx, i);
+                    } else {
+                        select(s, tx, Some(i), start);
+                    }
+                })
                 .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
         })
         .collect();
@@ -326,6 +340,7 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
                 AccountError::Unauthorized => t.account_failed,
                 AccountError::Unavailable => t.account_unavailable,
                 AccountError::Limit => t.account_limit,
+                AccountError::Quota => t.youtube_quota,
             },
             l,
         ));
@@ -337,13 +352,18 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
         return body;
     }
     if let Some(account) = accounts.get(service) {
-        body.child(action("account-disconnect", t.disconnect, l).on_press(
+        let disconnect = action("account-disconnect", t.disconnect, l).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.pages.accounts.disconnect(service);
                 select(s, tx, None, 0);
             },
-        ))
-        .child(library_page(s, account, l, t))
+        );
+        let library = library_page(s, account, l, t);
+        if service == Service::YouTube {
+            body.child(library).child(disconnect)
+        } else {
+            body.child(disconnect).child(library)
+        }
     } else {
         body.child(sign_in(&accounts.form, service, l, t))
     }

@@ -31,6 +31,8 @@ pub(crate) mod imports;
 pub(super) mod music;
 mod playlists;
 mod services;
+#[cfg(feature = "capture")]
+pub(super) use services::videos::preview as preview_videos;
 pub(super) mod tools;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -65,6 +67,7 @@ pub(super) enum Route {
     Lists,
     Services,
     Account(Service),
+    YouTube,
     List(usize),
     Editor(Option<usize>),
     ListRule,
@@ -119,6 +122,7 @@ pub(super) struct Pages {
     playlist_transfer: playlists::Transfer,
     services: services::Panel,
     accounts: services::accounts::Sessions,
+    videos: services::videos::Browser,
     track_playlists: std::cell::RefCell<Option<tools::TrackPlaylists>>,
     /// Depths of track information sheets that opened a playlist over the full player.
     pub(super) player_returns: Vec<usize>,
@@ -203,6 +207,7 @@ impl Pages {
     pub fn clear(&mut self) {
         self.services = Default::default();
         self.accounts.reset_form();
+        self.videos = Default::default();
         self.playlist_transfer = playlists::Transfer::Idle;
         self.motion.cancel();
         self.designs.cancel();
@@ -346,6 +351,10 @@ impl State {
             Some(Route::Services) => self.pages.services = Default::default(),
             Some(Route::Account(_)) => {
                 self.pages.accounts.reset_form();
+                self.pages.services.failed = false;
+            }
+            Some(Route::YouTube) => {
+                self.pages.videos = Default::default();
                 self.pages.services.failed = false;
             }
             Some(Route::Design) => self.pages.designs.cancel(),
@@ -553,6 +562,7 @@ impl Route {
             Self::Lists => t.playlists,
             Self::Services => t.services,
             Self::Account(service) => service.name(),
+            Self::YouTube => "YouTube",
             Self::List(_) => t.playlist,
             Self::Editor(None) => t.new_list,
             Self::Editor(Some(_)) => t.edit_playlist,
@@ -1046,6 +1056,7 @@ fn content(
         Motion => motion::editor(s, l, t, cx),
         Services => services::page(s, l, t),
         Account(service) => services::accounts::page(s, service, l, t),
+        YouTube => services::videos::page(s, l, t, width, None),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         OpenMusic => music::picker(s, l, t, width),
@@ -1157,8 +1168,14 @@ pub(super) fn page(
     }
     let margin = ((cx.window_width() - 760.) / 2.).max(0.);
     let cover = r.cover(s);
-    let inner = if cover.is_some() { width } else { width - 36. };
-    let body = content(s, r, cx, l, t, inner);
+    let video_banner = r == YouTube && s.pages.videos.collection();
+    let full_bleed = cover.is_some() || video_banner;
+    let inner = if full_bleed { width } else { width - 36. };
+    let body = if video_banner {
+        services::videos::page(s, l, t, width, Some(top))
+    } else {
+        content(s, r, cx, l, t, inner)
+    };
     let part = col().key(format!("content-{r:?}")).w_full().child(body);
     let body = super::look::swapping(part, s.pages.swapped);
     let mut scroll = col()
@@ -1169,7 +1186,7 @@ pub(super) fn page(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .px(if cover.is_some() { 0. } else { 18. })
+        .px(if full_bleed { 0. } else { 18. })
         .pb(32.)
         .gap(12.);
     let mut inset = 0.;
@@ -1186,7 +1203,7 @@ pub(super) fn page(
             inset = reserved + 8.;
         }
     }
-    let scroll_title = cx.window_height() - top - bottom - inset < 300. * l.scale;
+    let scroll_title = !video_banner && cx.window_height() - top - bottom - inset < 300. * l.scale;
     let scroll = if let Some(id) = cover {
         let release = match r {
             Release(i) => Some(i),
@@ -1221,7 +1238,7 @@ pub(super) fn page(
         .absolute(0., 0.)
         .w_full()
         .h_full()
-        .pt(if cover.is_some() { 0. } else { top + 6. })
+        .pt(if full_bleed { 0. } else { top + 6. })
         .pb(bottom + inset)
         .pl(left + margin)
         .pr(right + margin)
@@ -1239,6 +1256,17 @@ pub(super) fn page(
             }
             true
         });
+    let floating_back = || {
+        l.album_back(t)
+            .key("page-back")
+            .absolute(left + margin + 8., top + 4.)
+            .on_press(State::leave)
+    };
+    if video_banner {
+        return l
+            .shade_status_bar(page.child(scroll.child(body)), top)
+            .child(floating_back());
+    }
     if cover.is_some() {
         let mut viewport = cx.window_height();
         if playlist {
@@ -1279,12 +1307,7 @@ pub(super) fn page(
                 );
             }
         }
-        return page.child(
-            l.album_back(t)
-                .key("page-back")
-                .absolute(left + margin + 8., top + 4.)
-                .on_press(State::leave),
-        );
+        return page.child(floating_back());
     }
     let mut toolbar = l;
     if matches!(r, Editor(_)) && l.style != crate::Style::Liquid && width < 360. {

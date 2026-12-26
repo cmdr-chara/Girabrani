@@ -7,7 +7,9 @@ mod account;
 mod apple;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod google;
-pub use account::{Account, AccountError, Service};
+pub use account::{Account, AccountError, Service, Video, VideoFeed, VideoPage};
+
+mod thumbnails;
 
 #[cfg(target_vendor = "apple")]
 pub fn close_stream() {
@@ -27,6 +29,11 @@ pub struct Stream {
         allow(dead_code)
     )]
     embed: String,
+    #[cfg_attr(
+        not(any(test, target_vendor = "apple", target_os = "android")),
+        allow(dead_code)
+    )]
+    autoplay: bool,
 }
 
 fn number(id: &str) -> bool {
@@ -42,6 +49,18 @@ fn identifier(id: &str) -> bool {
 }
 
 impl Stream {
+    /// Only request playback after an explicit press on a single video.
+    pub fn youtube_video(id: &str) -> Option<Self> {
+        let (link, embed) = Self::video(id)?;
+        Some(Self {
+            name: "YouTube",
+            link: format!("https://www.youtube.com/{link}"),
+            playlist: None,
+            embed: format!("https://www.youtube.com/embed/{embed}"),
+            autoplay: true,
+        })
+    }
+
     pub fn parse(input: &str) -> Option<Self> {
         let input = input.trim();
         if input.len() > 4096 || input.contains('\\') || input.contains(char::is_control) {
@@ -99,6 +118,7 @@ impl Stream {
                 };
                 Some(Self {
                     playlist,
+                    autoplay: false,
                     name: if host == "music.youtube.com" {
                         "YouTube Music"
                     } else {
@@ -133,6 +153,7 @@ impl Stream {
                 Some(Self {
                     playlist: (kind == "playlist").then(|| CatalogPlaylist::apple(store, id)),
                     name: "Apple Music",
+                    autoplay: false,
                     link: format!("https://music.apple.com/{resource}"),
                     embed: format!("https://embed.music.apple.com/{resource}"),
                 })
@@ -151,6 +172,7 @@ impl Stream {
                 Some(Self {
                     playlist: None,
                     name: "TIDAL",
+                    autoplay: false,
                     link: format!("https://tidal.com/browse/{kind}/{id}"),
                     embed: format!("https://embed.tidal.com/{kind}s/{id}"),
                 })
@@ -178,20 +200,25 @@ impl Stream {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     pub fn open(&self) -> bool {
         #[cfg(target_os = "android")]
-        return crate::android::open_stream(&self.html());
+        return crate::android::open_stream(&self.html(), self.autoplay);
         #[cfg(target_vendor = "apple")]
         {
             unsafe extern "C" {
-                fn girabrani_open_stream(html: *const u8, len: usize) -> bool;
+                fn girabrani_open_stream(html: *const u8, len: usize, autoplay: bool) -> bool;
             }
             let html = self.html();
             // The main-thread presenter copies these UTF-8 bytes before returning.
-            unsafe { girabrani_open_stream(html.as_ptr(), html.len()) }
+            unsafe { girabrani_open_stream(html.as_ptr(), html.len(), self.autoplay) }
         }
     }
 
     #[cfg(any(test, target_os = "macos", target_os = "ios", target_os = "android"))]
     fn html(&self) -> String {
+        let (params, permission) = if self.autoplay {
+            ("?autoplay=1&amp;playsinline=1", "autoplay; ")
+        } else {
+            ("", "")
+        };
         let origin = Url::parse(&self.embed)
             .unwrap()
             .origin()
@@ -201,7 +228,7 @@ impl Stream {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src {origin}; base-uri 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <style>html,body,iframe{{background:#111;margin:0;border:0;display:block;width:100%;height:100%}}</style>
-</head><body><iframe title="{}" src="{}" allow="encrypted-media; fullscreen" allowfullscreen
+</head><body><iframe title="{}" src="{}{params}" allow="{permission}encrypted-media; fullscreen" allowfullscreen
 sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe></body></html>"#,
             self.name, self.embed
         )
@@ -211,6 +238,20 @@ sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autoplay_only_on_explicit_video_selection() {
+        let selected = Stream::youtube_video("M7lc1UVf-VE").unwrap();
+        assert!(selected.html().contains("?autoplay=1&amp;playsinline=1"));
+        assert!(selected.html().contains("allow=\"autoplay;"));
+        assert!(
+            !Stream::parse(selected.link())
+                .unwrap()
+                .html()
+                .contains("autoplay")
+        );
+        assert!(Stream::youtube_video("M7lc1UVf-VE?autoplay=1").is_none());
+    }
 
     #[test]
     fn rebuilds_embeds_without_sharing_tracking_parameters() {

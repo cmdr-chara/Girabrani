@@ -22,7 +22,7 @@ internal class StreamDialog(activity: Activity) :
     private var player: WebView? = null
 
     @SuppressLint("SetJavaScriptEnabled") // Official iframe players require JS. No native bridge.
-    fun open(html: String) {
+    fun open(html: String, autoplay: Boolean) {
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setOnApplyWindowInsetsListener { view, insets ->
@@ -48,7 +48,7 @@ internal class StreamDialog(activity: Activity) :
             allowFileAccess = false
             allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            mediaPlaybackRequiresUserGesture = true
+            mediaPlaybackRequiresUserGesture = !autoplay
             javaScriptCanOpenWindowsAutomatically = false
             // Without a WebChromeClient, new windows are rejected instead of replacing the player.
             setSupportMultipleWindows(true)

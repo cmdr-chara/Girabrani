@@ -9,8 +9,9 @@ import UIKit
 private final class StreamView: WKWebView, WKNavigationDelegate {
     private var loadingDocument = true
 
-    init(html: String) {
+    init(html: String, autoplay: Bool) {
         let config = WKWebViewConfiguration()
+        if autoplay { config.mediaTypesRequiringUserActionForPlayback = [] }
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = false
@@ -109,7 +110,7 @@ func closeStream() {
 }
 
 @_cdecl("girabrani_open_stream")
-func openStream(_ bytes: UnsafePointer<UInt8>, _ length: Int) -> Bool {
+func openStream(_ bytes: UnsafePointer<UInt8>, _ length: Int, _ autoplay: Bool) -> Bool {
     guard Thread.isMainThread else { return false }
     let html = String(decoding: UnsafeBufferPointer(start: bytes, count: length), as: UTF8.self)
     return MainActor.assumeIsolated {
@@ -121,7 +122,7 @@ func openStream(_ bytes: UnsafePointer<UInt8>, _ length: Int) -> Bool {
         let sheet = StreamSheet(contentRect: NSRect(origin: .zero, size: size),
                                 styleMask: [.titled], backing: .buffered, defer: false)
         StreamSheet.current = sheet
-        let player = StreamView(html: html)
+        let player = StreamView(html: html, autoplay: autoplay)
         player.frame = NSRect(x: 0, y: 50, width: size.width, height: size.height - 50)
         let close = NSButton(title: "OK", target: sheet, action: #selector(StreamSheet.finish))
         close.keyEquivalent = "\u{1b}"
@@ -131,6 +132,8 @@ func openStream(_ bytes: UnsafePointer<UInt8>, _ length: Int) -> Bool {
         let center = NotificationCenter.default
         center.addObserver(sheet, selector: #selector(StreamSheet.finish),
                            name: NSApplication.didHideNotification, object: nil)
+        center.addObserver(sheet, selector: #selector(StreamSheet.finish),
+                           name: NSWindow.willMiniaturizeNotification, object: parent)
         parent.beginSheet(sheet) { _ in
             center.removeObserver(sheet)
             player.stopPlayback()
@@ -145,7 +148,7 @@ func openStream(_ bytes: UnsafePointer<UInt8>, _ length: Int) -> Bool {
               parent.presentedViewController == nil else { return false }
         let content = StreamController()
         StreamController.current = content
-        let player = StreamView(html: html)
+        let player = StreamView(html: html, autoplay: autoplay)
         player.translatesAutoresizingMaskIntoConstraints = false
         content.view.addSubview(player)
         let area = content.view.safeAreaLayoutGuide

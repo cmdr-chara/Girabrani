@@ -46,13 +46,13 @@ class ProbeActivity : RuneActivity() {
         resumed = true
     }
 
-    internal fun showStream(html: String): Boolean {
+    internal fun showStream(html: String, autoplay: Boolean): Boolean {
         if (!resumed || isFinishing || !hasWindowFocus() || stream != null) return false
         return runCatching {
             val dialog = StreamDialog(this)
             stream = dialog
             dialog.setOnDismissListener { if (stream === dialog) stream = null }
-            dialog.open(html)
+            dialog.open(html, autoplay)
         }.onFailure {
             stream?.dismiss()
             stream = null
@@ -146,13 +146,13 @@ object AudioHost : Player.Listener {
         }
     }
 
-    fun openStream(html: String): Boolean {
+    fun openStream(html: String, autoplay: Boolean): Boolean {
         val host = activity.get() ?: return false
         if (html.isBlank()) return false
         fun present(): Boolean {
             val player = controller?.takeIf { it.isConnected } ?: return false
             if (player.playWhenReady) player.pause()
-            return !player.playWhenReady && host.showStream(html)
+            return !player.playWhenReady && host.showStream(html, autoplay)
         }
         if (Looper.myLooper() == main.looper) return present()
         return main.post {

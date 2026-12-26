@@ -145,14 +145,14 @@ pub fn authorize_youtube() -> Option<String> {
 
 /// Requests a visible player for an app-generated document with one official iframe.
 /// A successful dispatch does not guarantee that the provider allows playback.
-pub fn open_stream(html: &str) -> bool {
+pub fn open_stream(html: &str, autoplay: bool) -> bool {
     with_host(|env, host| {
         let document = env.auto_local(env.new_string(html)?);
         env.call_method(
             host,
             "openStream",
-            "(Ljava/lang/String;)Z",
-            &[JValue::Object(&document)],
+            "(Ljava/lang/String;Z)Z",
+            &[JValue::Object(&document), JValue::Bool(autoplay.into())],
         )?
         .z()
     })

@@ -654,6 +654,10 @@ pub(super) fn preview(state: &mut State, route: &str) {
         }
         "lists" => Route::Lists,
         "services" => Route::Services,
+        "youtube" => {
+            super::pages::preview_videos(state);
+            Route::YouTube
+        }
         "account-tidal" => Route::Account(girabrani_platform::services::Service::Tidal),
         "list" => Route::List(0),
         "delete" => Route::Delete(0),

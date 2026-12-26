@@ -3,6 +3,7 @@ use girabrani_platform::services::Stream;
 use playlists::Transfer;
 
 pub(super) mod accounts;
+pub(super) mod videos;
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -49,6 +50,10 @@ fn open(s: &mut State, tx: &mut Tx, embedded: bool) {
 }
 
 fn play(s: &mut State, tx: &mut Tx, link: &str, embedded: bool) {
+    play_stream(s, tx, link, embedded.then(|| Stream::parse(link)).flatten());
+}
+
+fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>) {
     tx.blur();
     if s.status.active() {
         s.request(s.selected, false);
@@ -57,10 +62,10 @@ fn play(s: &mut State, tx: &mut Tx, link: &str, embedded: bool) {
             return;
         }
     }
-    s.pages.services.failed = if embedded {
+    s.pages.services.failed = if let Some(_stream) = embedded {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         {
-            !Stream::parse(link).is_some_and(|stream| stream.open())
+            !_stream.open()
         }
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         true
@@ -68,6 +73,7 @@ fn play(s: &mut State, tx: &mut Tx, link: &str, embedded: bool) {
         let url = link.to_owned();
         tx.open_url_redacted_then(link, move |s: &mut State, result, _| {
             let current = match s.pages.current() {
+                Some(Route::YouTube) => s.pages.videos.current_link() == Some(url.as_str()),
                 Some(Route::Account(service)) => {
                     s.pages.accounts.selected_link(service) == Some(&url)
                 }
