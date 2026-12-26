@@ -5,7 +5,7 @@
 <h1 align="center">Girabrani</h1>
 
 <p align="center">
-  A local music player for desktop and mobile with word-synced lyrics and smart playlists.
+  A local music player for desktop and mobile with word-synced lyrics, headphone EQ and listening history.
 </p>
 
 <p align="center">
@@ -20,18 +20,32 @@
 
 ## Features
 
-| Library and playback | Lyrics and appearance |
+| Playback and sound | Lyrics and library |
 | :--- | :--- |
-| **Smart playlists** · Combine favorites, star ratings and saved searches. | **Lyric search** · Find a song offline by typing a line you remember. |
-| **Queue** · Alternate artists or add more tracks from the same album. | **Synced lyrics** · Import LRC files, follow each word and tap a line to jump to it. |
-| **Replay** · Save your top songs from any recorded month or year as a playlist. | **Player views** · Choose Classic, Vinyl, Full-screen artwork or Turntable. |
-| **Audio** · Loop a passage, skip silence or crossfade between songs on desktop. | **Themes** · Preview Liquid Glass, Material Glass and Miuix with the same song. |
+| **Vinyl and artwork** · Spin a record on the turntable or let the cover fill the screen. | **Word sync** · Tap a line to seek, follow Japanese lyrics with romaji or generate word timings locally on desktop. |
+| **Headphone EQ** · Choose from over 6,000 AutoEQ profiles and apply the tuning to a 10-band equalizer. | **Replay** · See how your listening changed month by month and save your top songs as a playlist. |
+| **Playback** · Loop a passage, skip silence or crossfade between songs on desktop. | **Lyric search** · Find a song offline by typing a line you remember. |
+| **Queue** · Alternate artists or add more tracks from the same album. | **Smart playlists** · Combine favorites, star ratings and saved searches. |
 
 <p align="center">
-  <img src="docs/images/home.webp" width="31%" alt="Home with Apertura and a row of artists">
-  <img src="docs/images/player.webp" width="31%" alt="Blue Hour with full-screen artwork and playback controls">
-  <img src="docs/images/lyrics.webp" width="31%" alt="A line of Apertura highlighted as the track plays">
+  <img src="docs/images/player.webp" width="31%" alt="Liquid Glass Vinyl player with Blue Hour on the turntable">
+  <img src="docs/images/lyrics.webp" width="31%" alt="Miuix with synced Japanese lyrics and romaji over the cover of Apertura">
+  <img src="docs/images/replay.webp" width="31%" alt="Material Glass yearly Replay with a monthly chart and the most played songs">
 </p>
+<p align="center">
+  <sub>Vinyl in Liquid Glass · Synced lyrics in Miuix · Replay in Material Glass</sub>
+</p>
+
+<details>
+<summary>See Home, queue controls and search across music services</summary>
+
+<p align="center">
+  <img src="docs/images/home.webp" width="31%" alt="Home with Blue Hour and recently played songs">
+  <img src="docs/images/queue.webp" width="31%" alt="Queue filters, sort order and the option to alternate artists">
+  <img src="docs/images/search.webp" width="31%" alt="Demo search for Luce across YouTube Music, Apple Music and local files">
+</p>
+
+</details>
 
 ## Start listening
 
@@ -51,6 +65,7 @@ Android copies files when the provider cannot grant persistent access with seeki
 <details>
 <summary><strong>Find a lyric and sync it to the music</strong></summary>
 
+Import an LRC file to follow the current line and individual words when the file includes their timing.
 **Search → Lyrics** looks through imported lyrics, embedded tags, enabled desktop sidecar files and allowed cached lyrics.
 The search phrase stays on your device. Select a result to play the song.
 
@@ -82,6 +97,7 @@ Choose **Month** or **Year** in Replay to preview up to five top songs. Artist r
 <summary><strong>Adjust playback and analyze a track</strong></summary>
 
 - Seek on the waveform. **Audio analysis** estimates BPM from the first two minutes when it detects a beat.
+- Under **Sound → AutoEQ**, search for your headphones, download the matching profile and select **Apply to 10 bands**.
 - In **Sound**, enable **Skip silence in local files**, or skip a single pause from **Audio analysis**. After analysis, pauses of at least 250 ms followed by audio qualify. Automatic skipping is off by default and respects track endings and A–B loop boundaries.
 - **Reduce center** lowers sounds shared by both stereo channels, including centered instruments and vocals.
 - Desktop crossfades support an equal-power curve and durations up to 15 seconds.
