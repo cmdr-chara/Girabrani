@@ -20,6 +20,9 @@ import dev.rune.RuneActivity
 import java.lang.ref.WeakReference
 
 class ProbeActivity : RuneActivity() {
+    private var stream: StreamDialog? = null
+    private var resumed = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Rune starts restoring the catalog while constructing its view.
         System.loadLibrary(nativeLibraryName())
@@ -31,6 +34,32 @@ class ProbeActivity : RuneActivity() {
         super.onStart()
         AudioHost.activity = WeakReference(this)
         AudioHost.attach(applicationContext)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    internal fun showStream(html: String): Boolean {
+        if (!resumed || isFinishing || !hasWindowFocus() || stream != null) return false
+        return runCatching {
+            val dialog = StreamDialog(this)
+            stream = dialog
+            dialog.setOnDismissListener { if (stream === dialog) stream = null }
+            dialog.open(html)
+        }.onFailure {
+            stream?.dismiss()
+            stream = null
+            Log.w("Girabrani", "Could not open embedded player", it)
+        }.isSuccess
+    }
+
+    override fun onPause() {
+        resumed = false
+        stream?.dismiss()
+        stream = null
+        super.onPause()
     }
 
     @Deprecated("RuneActivity routes document results by request code")
@@ -70,12 +99,21 @@ internal fun MediaItem.trackIndex() = mediaId.removePrefix(LOCAL_PREFIX).toIntOr
 
 // Only the process singleton crosses JNI. Rebinding recovers the service's current state.
 object AudioHost : Player.Listener {
-    internal var activity = WeakReference<ProbeActivity>(null)
+    @Volatile internal var activity = WeakReference<ProbeActivity>(null)
     external fun folderResult(requestCode: Int, files: Array<String>?, failed: Boolean, linked: Boolean = false)
     external fun folderActive(requestCode: Int): Boolean
 
     @Volatile internal var linkRequest = -1
         private set
+
+    fun openStream(html: String): Boolean {
+        val host = activity.get() ?: return false
+        if (html.isBlank()) return false
+        if (Looper.myLooper() == main.looper) return host.showStream(html)
+        return main.post {
+            if (activity.get() === host) host.showStream(html)
+        }
+    }
 
     fun chooseFolder(requestCode: Int, link: Boolean): Boolean = main.post {
         runCatching {
