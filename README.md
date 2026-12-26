@@ -1,39 +1,78 @@
 <p align="center">
-  <img src="docs/images/vinyl.png" width="112" height="112" alt="">
+  <img src="docs/images/vinyl.png" width="80" height="80" alt="">
 </p>
 
 <h1 align="center">Girabrani</h1>
 
 <p align="center">
-  A local music player for desktop and mobile with word-synced lyrics, headphone EQ and listening history.
+  Play your local music on desktop and mobile. Drag the needle to seek or tap a lyric to jump to that line.
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/cmdr-chara/Girabrani/releases/latest">Download Girabrani</a></strong> ·
-  <a href="https://cautious-jay-922.convex.site">Play the web demo</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#start-listening">Start listening</a> ·
-  <a href="#music-services">Music services</a> ·
+  <strong><a href="#download">Download 0.1.0</a></strong> ·
+  <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Turntable-EN.mp4">Watch Turntable (32s)</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
 
-[![Girabrani on desktop with the cover of Apertura by Luce beside the current lyric, “un filo di sole.”](docs/images/desktop.webp)](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Turntable-EN.mp4)
+![Blue Hour by Echo Park in Turntable view. The needle shows the playback position on the record.](docs/images/turntable.webp)
 
-<p align="center">
-  <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Turntable-EN.mp4"><strong>Turntable</strong> · Watch the 32-second film</a> · English, 1080p MP4
-</p>
+## Download
+
+| Download | Install |
+| :--- | :--- |
+| [macOS · Apple Silicon](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-macos-aarch64.zip) | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed and lacks Apple notarization. |
+| [Windows · x64](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-windows-x86_64.exe) | Run the EXE, then open Girabrani from Start. |
+| [Linux · x86-64](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-linux-x86_64) | Make the installer executable and run it. Requires glibc 2.35+ and ALSA. |
+| [Android 13+ · ARM64](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-0.1.0-arm64.apk) | Open the signed APK on your phone and choose **Install**. |
+
+<details>
+<summary><strong>Run the Linux installer from a terminal</strong></summary>
+
+In the folder where you saved the installer, run
+
+```sh
+chmod +x Girabrani-Setup-linux-x86_64
+./Girabrani-Setup-linux-x86_64
+```
+
+</details>
+
+<details>
+<summary><strong>Experimental builds for iOS Simulator and OpenHarmony</strong></summary>
+
+- **iOS Simulator on Apple Silicon** · Extract the [simulator ZIP](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-iOS-Simulator-aarch64.zip) and drag Girabrani onto a running Simulator. Use **Choose folder** to copy songs into the app.
+- **OpenHarmony on Oniro x86-64** · Install the [development-signed HAP](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-OpenHarmony-x86_64.hap) on the emulator. Import files with the system picker. Keyboard input, background playback and system media controls are unavailable.
+
+</details>
+
+<details>
+<summary><strong>Choose an install folder or update an existing copy</strong></summary>
+
+On desktop, select **Change** in the installer to choose a parent folder. Setup creates **Girabrani** inside it (**Girabrani.app** on macOS).
+To replace an earlier build of 0.1.0, run setup again and choose the same parent folder.
+
+Girabrani checks for newer stable versions at startup. To check manually, open **Settings → About Girabrani**.
+On desktop, **Install** downloads the update, checks its size and SHA-256 digest, and updates the running copy for the next launch.
+Mobile and source builds link to the [release page](https://github.com/cmdr-chara/Girabrani/releases/latest).
+
+</details>
+
+## Start listening
+
+Choose **Add music** to start your library. Girabrani is available in English and Italian.
+
+- **Desktop** · Drop files, folders or M3U/M3U8 playlists into the window.
+- **Android** · Use **Link folder** to play files in place or **Copy folder** to keep a private copy. Girabrani copies files if the provider cannot grant persistent access with seeking.
+
+Android and iOS also accept individual files and scan subfolders for music and matching playlists.
+
+Play a song and select its cover to open **Turntable**, the default view. Drag the needle toward the center to move forward or toward the edge to rewind.
+To switch to **Classic**, **Vinyl** or **Full-screen artwork**, open **Player view**. Girabrani remembers your choice.
 
 ## Features
 
-| Playback and sound | Lyrics and library |
-| :--- | :--- |
-| **Vinyl and artwork** · Spin a record on the turntable or let the cover fill the screen. | **Word sync** · Tap a line to seek, follow Japanese lyrics with romaji or generate word timings locally on desktop. |
-| **Headphone EQ** · Choose from over 6,000 AutoEQ profiles and apply the tuning to a 10-band equalizer. | **Replay** · See how your listening changed month by month and save your top songs as a playlist. |
-| **Playback** · Loop a passage, skip silence or crossfade between songs on desktop. | **Lyric search** · Find a song offline by typing a line you remember. |
-| **Queue** · Alternate artists or add more tracks from the same album. | **Smart playlists** · Combine favorites, star ratings and saved searches. |
-
 <p align="center">
-  <img src="docs/images/player.webp" width="31%" alt="Liquid Glass Vinyl player with Blue Hour on the turntable">
+  <img src="docs/images/player.webp" width="31%" alt="Blue Hour in the Vinyl view with Liquid Glass">
   <img src="docs/images/lyrics.webp" width="31%" alt="Miuix with synced Japanese lyrics and romaji over the cover of Apertura">
   <img src="docs/images/replay.webp" width="31%" alt="Material Glass yearly Replay with a monthly chart and the most played songs">
 </p>
@@ -42,7 +81,7 @@
 </p>
 
 <details>
-<summary>See Home, queue controls and search across music services</summary>
+<summary>More screenshots · Home, queue and search</summary>
 
 <p align="center">
   <img src="docs/images/home.webp" width="31%" alt="Home with Blue Hour and recently played songs">
@@ -52,32 +91,17 @@
 
 </details>
 
-## Start listening
+- **Lyrics** · Follow each word, read Japanese lyrics with romaji or find a song offline by typing a line you remember.
+- **Sound** · Apply one of over 6,000 AutoEQ profiles to the 10-band equalizer. Loop a passage, skip silence or crossfade tracks on desktop.
+- **Library** · Build smart playlists from ratings and saved searches. Select an artist to see local tracks and results from [connected services](#music-services).
+- **Replay** · Compare listening habits month by month and save your most played songs as a playlist.
 
-The native app starts with an empty library. Choose **Add music** to bring in your own files.
-The interface is available in English and Italian.
-
-| Platform | Install and add your music |
-| :--- | :--- |
-| [macOS](#desktop) · Apple Silicon | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed. Drag music into the window. |
-| [Windows](#desktop) · x64 | Run the setup EXE and open Girabrani from Start. Drop files, folders or M3U/M3U8 playlists into the window. |
-| [Linux](#desktop) · x86-64 | Run `chmod +x Girabrani-Setup-linux-x86_64` and then `./Girabrani-Setup-linux-x86_64`. Scan a folder from **Add music**. |
-| [Android 13+](#android) · ARM64 | Install the signed APK. Choose **Link folder** to play files in place or **Copy folder** to keep a private copy. |
-| [iOS simulator](#ios-simulator) · Apple Silicon | Extract the ZIP and drag the app onto a running Simulator. Use **Choose folder** to copy songs into the app. |
-| [OpenHarmony](#harmonyos) · Oniro x86-64 | Install the development-signed HAP on the emulator. Import files with the system picker. This experimental port still lacks keyboard input, background playback and system media controls. |
-| [Web player](#web-player) | [Open the demo](https://cautious-jay-922.convex.site) and invite friends to vote on the next track. |
-
-In the desktop setup, select **Change** to choose a parent folder. Setup creates **Girabrani** inside it (**Girabrani.app** on macOS). Updates apply to the copy you launch.
-
-Girabrani checks GitHub for stable releases at startup. To check again, open **Settings → About Girabrani**.
-On desktop, **Install** downloads the update, checks its size and SHA-256 digest, and applies it for the next launch.
-Mobile and source builds link to the release page.
-
-Android and iOS also accept individual files and scan subfolders for music and matching M3U/M3U8 playlists.
-Android copies files when the provider cannot grant persistent access with seeking.
+<sub>The screenshots use fictional artists and releases. The cover art and portraits are AI-generated.</sub>
 
 <details>
 <summary><strong>Find a lyric and sync it to the music</strong></summary>
+
+![Apertura by Luce in Classic view with the current line highlighted beside its cover.](docs/images/desktop.webp)
 
 Import an LRC file to follow the current line and individual words when the file includes their timing.
 **Search → Lyrics** looks through imported lyrics, embedded tags, enabled desktop sidecar files and allowed cached lyrics.
@@ -112,6 +136,7 @@ Choose **Month** or **Year** in Replay to preview up to five top songs. Artist r
 <details>
 <summary><strong>Adjust playback and analyze a track</strong></summary>
 
+- In **Sound → Playback speed**, choose a preset from 0.75× to 2× or use **−** and **+** to adjust the speed in 0.05× steps.
 - Seek on the waveform. **Audio analysis** estimates BPM from the first two minutes when it detects a beat.
 - Under **Sound → AutoEQ**, search for your headphones, download the matching profile and select **Apply to 10 bands**.
 - In **Sound**, enable **Skip silence in local files**, or skip a single pause from **Audio analysis**. After analysis, pauses of at least 250 ms followed by audio qualify. Automatic skipping is off by default and respects track endings and A–B loop boundaries.
@@ -141,16 +166,6 @@ Girabrani shares the title, artist, album, cover and playback position with Now 
 System Media Transport Controls on Windows and MPRIS on Linux (requires a session bus).
 
 </details>
-
-## Web player
-
-[Play the demo album](https://cautious-jay-922.convex.site) and choose **Invite friends** to let guests vote on the next track.
-Audio plays on the host’s device. Each browser gets one vote per track change and can change or withdraw it.
-Queue order breaks ties. [Convex](https://www.convex.dev/) synchronizes votes and the queue for six hours.
-
-The demo uses [eight synthesized instrumentals](rust/girabrani-audio/src/lib.rs) and [original verses](rust/girabrani-library/src/lib.rs).
-The artists and releases in the screenshots and web player are fictional. The cover art and portraits are AI-generated.
-Your personal library stays on your device.
 
 ## Music services
 
@@ -302,35 +317,6 @@ bash bench/ios.sh
 ```
 
 The simulator bundle is at `target/ios/Girabrani.app`.
-
-</details>
-
-### Web
-
-<details>
-<summary>Try a shared room locally</summary>
-
-Install Node.js 24, npm and FFmpeg alongside Rust. A [Mastra](https://mastra.ai/) workflow
-runs the Rust audio generator and FFmpeg to prepare the web album.
-
-```sh
-cd live
-npm ci
-npm run album
-CONVEX_AGENT_MODE=anonymous npm run backend
-```
-
-Once Convex is ready, run `npm run dev` in another terminal in `live/`.
-Open the address Vite prints, start playback and paste the invite link into a private
-browser window on the same computer to vote as a guest.
-
-For a web build, set `VITE_CONVEX_URL` to the backend the browsers can reach and run
-`npm run build` from `live/`. This regenerates the album, checks TypeScript and writes
-the static site to `live/dist/`.
-
-With a Convex cloud project configured in `live/`, run `npm run deploy` to publish
-the room functions and the web player together. Convex Static Hosting supplies
-the production backend URL during the build.
 
 </details>
 
