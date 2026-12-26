@@ -9,6 +9,8 @@ fn main() {
             "cargo:rustc-link-arg-bin=girabrani-ui=-Wl,-sectcreate,__TEXT,__info_plist,{root}/Info.plist"
         );
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,MusicKit");
+        // The Swift playback bridge imports @rpath/libswift_Concurrency.dylib.
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     }
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
