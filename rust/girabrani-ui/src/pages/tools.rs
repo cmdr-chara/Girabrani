@@ -1142,7 +1142,10 @@ fn drag_track(s: &mut State, id: usize, at: usize, len: usize, height: f32, drag
 }
 
 fn swipe_track(s: &mut State, id: usize, drag: &rune::Drag) {
-    s.pages.queue_gesture = if drag.phase == rune::Phase::Up {
+    // Claim horizontal gestures even on the protected row so release cannot open track details.
+    s.pages.queue_gesture = if id == s.selected {
+        QueueGesture::Idle
+    } else if drag.phase == rune::Phase::Up {
         if !drag.cancelled() && -drag.dx > 40. && -drag.dx > drag.dy.abs() {
             QueueGesture::RevealRemove(id)
         } else {
@@ -1295,23 +1298,19 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                                 .truncate(),
                         ),
                 );
-            let song = if i == s.selected {
-                song
-            } else {
-                let offset = match s.pages.queue_gesture {
-                    QueueGesture::Swiping { id, offset } if id == i => offset,
-                    _ => 0.,
-                };
-                row()
-                    .grow(1.)
-                    .min_w(0.)
-                    .key(format!("queue-swipe-{i}"))
-                    .clip_rounded(0.)
-                    .claims_drag_axis(true)
-                    .touch_drag_axis(true)
-                    .on_drag(move |s: &mut State, drag, _| swipe_track(s, i, drag))
-                    .child(song.offset(offset, 0.))
+            let offset = match s.pages.queue_gesture {
+                QueueGesture::Swiping { id, offset } if id == i => offset,
+                _ => 0.,
             };
+            let song = row()
+                .grow(1.)
+                .min_w(0.)
+                .key(format!("queue-swipe-{i}"))
+                .clip_rounded(0.)
+                .claims_drag_axis(true)
+                .touch_drag_axis(true)
+                .on_drag(move |s: &mut State, drag, _| swipe_track(s, i, drag))
+                .child(song.offset(offset, 0.));
             let mut line = row().center_y().child(song);
             if matches!(s.pages.queue_gesture, QueueGesture::RevealRemove(id) if id == i)
                 && i != s.selected

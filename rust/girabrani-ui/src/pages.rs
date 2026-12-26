@@ -1607,15 +1607,21 @@ mod tests {
                 assert!(rt.find("queue-menu").is_none());
             }
             assert_eq!(rt.state.queue, [1, 5, 3, 0, 2]);
-            let (x, y) = rt.find("queue-entry-5").unwrap();
-            rt.touch(2, Started, x, y, 1.);
-            rt.touch(2, Moved, x - 54., y, 1.1);
-            rt.frame(0.016);
-            rt.touch(2, Ended, x - 68., y, 1.2);
-            rt.frame(0.016);
+            for id in [1, 5] {
+                let (x, y) = rt.find(&format!("queue-entry-{id}")).unwrap();
+                rt.touch(2, Started, x, y, 1.);
+                rt.touch(2, Moved, x - 54., y, 1.1);
+                rt.frame(0.016);
+                rt.touch(2, Ended, x - 68., y, 1.2);
+                rt.frame(0.016);
+                assert_eq!(rt.state.pages.current(), Some(Route::Queue));
+                assert!(rt.find("drop-1").is_none());
+            }
             assert_eq!(rt.state.queue, [1, 5, 3, 0, 2]);
             touch_edge(&mut rt, "drop-5", 0.);
             assert_eq!(rt.state.queue, [1, 3, 0, 2]);
+            touch_edge(&mut rt, "queue-entry-1", 0.);
+            assert_eq!(rt.state.pages.current(), Some(Route::Track(1)));
         }
     }
 
