@@ -44,11 +44,11 @@ pub(super) enum ArtworkStyle {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum PlayerView {
-    #[default]
     Classic,
     Vinyl,
     Fullscreen,
     /// A record larger than the window, with an arm that seeks.
+    #[default]
     Turntable,
 }
 
@@ -732,8 +732,10 @@ impl State {
             .copied()
             .unwrap_or_default();
         self.settings.video_blur = get("video_blur").min(BLUR_SCALES.len() - 1);
-        self.settings.player_view = PLAYER_VIEWS
-            .get(get("player_view"))
+        self.settings.player_view = data
+            .get("player_view")
+            .and_then(usize::from_prefs_value)
+            .and_then(|index| PLAYER_VIEWS.get(index))
             .copied()
             .unwrap_or_default();
         self.settings.artwork = ARTWORK_STYLES
@@ -3329,6 +3331,23 @@ mod tests {
         assert_eq!(restored.settings.video_mode, VideoMode::Independent);
         assert!(restored.settings.solid_player_titlebar);
         assert!(restored.settings.hide_video);
+    }
+
+    #[test]
+    fn turntable_is_the_default_but_saved_player_views_take_precedence() {
+        let mut state = State::default();
+        assert!(state.settings.player_view == PlayerView::Turntable);
+        let mut data = Snapshot::default();
+        state.restore(&data);
+        assert!(state.settings.player_view == PlayerView::Turntable);
+        data.insert("player_view".into(), Value::Int(99));
+        state.restore(&data);
+        assert!(state.settings.player_view == PlayerView::Turntable);
+        for (index, view) in PLAYER_VIEWS.into_iter().enumerate() {
+            data.insert("player_view".into(), Value::Int(index as i64));
+            state.restore(&data);
+            assert!(state.settings.player_view == view);
+        }
     }
 
     #[test]
