@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#ab1004">
+  <meta name="description" content="Girabrani is a music player for your own files on macOS, Windows, Linux and Android. Drag the needle, follow lyrics and build playlists.">
+  <title>Girabrani — Drop the needle</title>
+  <link rel="icon" href="assets/vinyl.png">
+  <link rel="preload" href="assets/Anton.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="assets/horizon.webp" as="image">
+  <link rel="stylesheet" href="assets/font.css">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="scroll.js"></script>
+  <link rel="stylesheet" href="assets/label.css?v=2">
+  <script defer src="peaks.js"></script>
+  <script defer src="site.js"></script>
+  <script defer src="assets/three.min.js"></script>
+  <script defer src="turntable.js"></script>
+</head>
+<body>
+  <a class="skip" href="#download">Skip to downloads</a>
+  <main>
+    <div class="story">
+    <section class="opening" aria-label="Girabrani" id="top">
+      <div class="landscape"></div>
+      <header class="rail">
+        <a class="brand" href="#top" aria-label="Girabrani"><img src="assets/mark.png" alt=""></a>
+        <nav aria-label="Main">
+          <a href="#player">Player</a><a href="#download">Downloads</a><a href="#faq">FAQ</a>
+        </nav>
+        <a class="source" href="https://github.com/cmdr-chara/Girabrani"><img src="assets/github.svg" alt="">GitHub <i class="out" aria-hidden="true">↗</i></a>
+        <button class="menu" aria-label="Menu" aria-expanded="false"><span></span><span></span></button>
+      </header>
+      <div class="hero rail">
+        <h1 aria-label="Girabrani"><span>Gira</span><span>brani</span></h1>
+        <div class="headline">
+          <p>A music player for<br>your own collection.</p>
+          <a class="cta" href="#download">Download <i class="down" aria-hidden="true"></i></a>
+        </div>
+        <button class="watch" aria-label="Watch film, 32 seconds">
+          <span class="reel">
+            <video poster="assets/teaser.webp" muted playsinline preload="none" src="assets/trailer.mp4" aria-hidden="true"></video>
+            <i class="play" aria-hidden="true"></i>
+          </span>
+          <span class="film-caption">Watch film <time>0:32</time></span>
+        </button>
+        <div class="stage">
+          <div class="assembly">
+          <div class="plinth">
+            <div class="reflection"></div>
+            <button class="record" type="button" aria-label="Play Hope by Tobu. Drag the record to seek." aria-pressed="false">
+              <span class="grooves"></span>
+              <span class="label"></span>
+              <span class="spindle"></span>
+            </button>
+            <div class="arm" aria-hidden="true">
+              <div class="post"></div><div class="shaft"></div>
+              <div class="pickup"><div class="grip"></div><b></b><b></b></div>
+            </div>
+          </div>
+          <canvas class="model" aria-hidden="true"></canvas>
+          </div>
+          <div class="tip" aria-hidden="true">Give it a spin
+            <svg width="71" height="48" viewBox="0 0 71 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M3 41Q55 48 64 5m-14 9L64 4l4 18"/>
+            </svg>
+          </div>
+        </div>
+      </div>
+      <div class="transport rail" role="group" aria-label="Preview Hope by Tobu">
+        <audio src="assets/hope.mp3" preload="metadata"></audio>
+        <button class="toggle" aria-label="Play Hope by Tobu"><i class="play" aria-hidden="true"></i></button>
+        <a class="track" href="terms.html#music" aria-label="Hope by Tobu, music credits"><strong>Hope</strong><span>Tobu</span></a>
+        <span class="time now">0:00</span>
+        <div class="wave">
+          <canvas aria-hidden="true"></canvas>
+          <span class="cue" aria-hidden="true"></span>
+          <input type="range" aria-label="Playback position" aria-valuetext="0:00 of 0:32" min="0" max="32" value="0" step="0.1">
+        </div>
+        <span class="time end">0:32</span>
+        <div class="level">
+        <button class="mute" aria-label="Mute" aria-pressed="false">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9h4l5-4v14l-5-4H3z"/><path class="sound" d="M16 8q4 4 0 8m3-11q7 7 0 14"/><path class="silent" d="m16 10 5 5m-5 0 5-5"/>
+          </svg>
+        </button>
+          <input class="volume" type="range" aria-label="Volume" min="0" max="100" value="100">
+          <span class="percent" aria-hidden="true">100%</span>
+        </div>
+        <span role="status" class="notice"></span>
+      </div>
+    </section>
+    <section id="player">
+      <div class="rail spread app">
+        <div>
+          <h2>Drop the<br><em>needle.</em></h2>
+          <p>Tap the cover to open the turntable. Drag the needle toward the center to skip ahead, or back to the edge to hear the opening again.</p>
+        </div>
+        <img class="screen" src="assets/turntable.webp" width="1920" height="1080" alt="Girabrani playing Blue Hour on desktop with the needle at one second">
+      </div>
+    </section>
+    </div>
+    <section class="views">
+      <div class="rail spread">
+        <h2>One track. <em>Four views.</em></h2>
+        <div class="phone-stage">
+          <img class="phone" loading="lazy" src="assets/phone.webp" alt="Turntable view on mobile">
+          <img class="phone" loading="lazy" src="assets/player.webp" alt="Vinyl view on mobile">
+          <img class="phone" loading="lazy" src="assets/classic.webp" alt="Classic view on mobile">
+          <img class="phone" loading="lazy" src="assets/full.webp" alt="Full screen view on mobile">
+        </div>
+        <div class="picker">
+          <div class="choices" role="group" aria-label="Preview a player view">
+            <button aria-pressed="true">Turntable</button>
+            <button aria-pressed="false">Vinyl</button>
+            <button aria-pressed="false">Classic</button>
+            <button aria-pressed="false">Full screen</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="words">
+      <div class="rail spread split">
+        <img class="phone" src="assets/lyrics.webp" loading="lazy" alt="Japanese lyrics with romaji for Apertura">
+        <div>
+          <h2><span>Follow</span> <span>every</span> <span>word.</span></h2>
+          <p>Find a song by a lyric you remember. Tap a line to jump to it, then follow each word as it lights up.</p>
+          <p>Use lyrics in your files, add an LRC file or search LRCLIB. You can read Japanese lyrics in romaji, too.</p>
+        </div>
+      </div>
+    </section>
+    <section class="library paper">
+      <div class="rail spread split">
+        <div>
+          <h2>Build your<br><em>next set.</em></h2>
+          <p>Import local files and M3U playlists. Drag tracks into order or let a smart playlist pick your favorites with four stars or more.</p>
+          <p>On desktop you can loop a passage or crossfade into the next track.</p>
+        </div>
+        <div class="pair"><img class="phone" src="assets/home.webp" loading="lazy" alt="Home with recently played music"><img class="phone" src="assets/queue.webp" loading="lazy" alt="Queue with drag handles beside upcoming tracks"></div>
+      </div>
+    </section>
+    <section class="connection">
+      <div class="rail spread split">
+        <h2>Bring your<br>playlists.</h2>
+        <div>
+          <p>Match songs from YouTube Music and Apple Music to files you already own. Save the matches as a local playlist. You can also browse TIDAL playlists and play tracks in the official player.</p>
+          <p>Google sign-in for YouTube is currently limited to test accounts on desktop. Girabrani requests read-only access to YouTube. Your access token and the list of playlists stay in memory until you disconnect or quit.</p>
+          <a class="under" href="privacy.html">Read the privacy policy</a>
+        </div>
+      </div>
+    </section>
+    <section id="download">
+      <div class="rail spread">
+        <div class="intro"><h2>Get Girabrani<span class="stop">.</span></h2><p>Version 0.1.0 · Free for personal use</p></div>
+        <div class="downloads">
+          <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-macos-aarch64.zip"><img src="assets/apple.png" alt=""><strong>macOS</strong><span>Apple Silicon · ZIP</span><i class="down"></i></a>
+          <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-windows-x86_64.exe"><img src="assets/windows.png" alt=""><strong>Windows</strong><span>x86-64 · EXE</span><i class="down"></i></a>
+          <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-linux-x86_64"><img src="assets/linux.png" alt=""><strong>Linux</strong><span>x86-64 · Binary</span><i class="down"></i></a>
+          <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-0.1.0-arm64.apk"><img src="assets/android.png" alt=""><strong>Android</strong><span>13+ ARM64 · APK</span><i class="down"></i></a>
+          <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-iOS-Simulator-aarch64.zip"><img src="assets/apple.png" alt=""><strong>iOS</strong><span>Simulator · Apple Silicon · ZIP</span><i class="down"></i></a>
+          <div class="harmony">
+            <img src="assets/harmonyos.png" alt=""><strong>OpenHarmony</strong>
+            <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-OpenHarmony-x86_64.hap" aria-label="OpenHarmony Oniro x86-64 HAP"><span>Oniro x86-64 · HAP</span><i class="down"></i></a>
+            <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-OpenHarmony-arm64.hap" aria-label="OpenHarmony ARM64 HAP"><span>ARM64 · HAP</span><i class="down"></i></a>
+          </div>
+        </div>
+        <p class="fine">The macOS app has an ad hoc signature and lacks Apple notarization. Both HAPs use development signatures. Physical ARM64 devices are untested. See the <a class="under" href="https://github.com/cmdr-chara/Girabrani#download">installation guide</a>.</p>
+        <details id="sideloading"><summary>iOS sideloading guides</summary>
+          <p>Girabrani 0.1.0 runs in the iOS Simulator on an Apple Silicon Mac. Sideloading on an iPhone or iPad requires a device IPA. This release only includes a simulator ZIP.</p>
+          <p>For apps with a device IPA, see the <a class="under" href="https://ios.cfw.guide/sideloading-apps/#sideload-using-altstore">AltStore guide</a> or the <a class="under" href="https://ios.cfw.guide/sideloading-apps/#sideload-using-sideloadly">Sideloadly guide</a>. Find more options in <a class="under" href="https://fmhy.net/mobile#ios-sideloading">FMHY’s iOS sideloading directory</a>.</p>
+        </details>
+      </div>
+    </section>
+    <section id="faq" class="paper">
+      <div class="rail spread split">
+        <h2>Questions?</h2>
+        <div>
+          <details><summary>Do I need an account?</summary><p>You can play your files, make playlists and read local lyrics offline. Sign in only if you want to connect a music service.</p></details>
+          <details><summary>Can I use my headphones’ EQ profile?</summary><p>Open Sound → AutoEQ. Search for your headphones, download their profile and apply it to the 10-band equalizer.</p></details>
+          <details><summary>How do I update?</summary><p>On desktop, open Settings → About Girabrani to check for new versions. To replace an older copy of 0.1.0, run the latest setup again.</p></details>
+          <details><summary>Where can I get help?</summary><p>Read the <a class="under" href="https://github.com/cmdr-chara/Girabrani#readme">guide</a> or email <a class="under" href="mailto:cmdr-chara@proton.me">cmdr-chara@proton.me</a>.</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="outro">
+    <a href="#top" class="rewind">
+      <span>Back to top
+        <svg viewBox="0 0 100 114" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 106Q65 85 60 9M22 50 60 8l33 45"/>
+        </svg>
+      </span>
+      <div class="return-disc" aria-hidden="true"><i></i></div>
+    </a>
+    <div class="rail links">
+      <a class="brand" href="#top"><img src="assets/mark.png" alt="">Girabrani</a>
+      <a href="privacy.html">Privacy policy</a><a href="terms.html">Terms of service</a><a href="mailto:cmdr-chara@proton.me">Contact</a>
+    </div>
+  </footer>
+  <dialog aria-label="Girabrani short film">
+    <button class="close" aria-label="Close film" autofocus>×</button>
+    <video controls playsinline preload="none" src="assets/film.mp4" aria-label="Girabrani in action, a 32-second film with instrumental music"></video>
+  </dialog>
+</body>
+</html>
