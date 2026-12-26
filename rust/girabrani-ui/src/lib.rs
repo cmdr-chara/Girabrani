@@ -1221,6 +1221,7 @@ fn page(
         root.children(over.map(|route| cover(cx, route)))
     };
     let root = settings::with_picker(root, s, cx, layout, strings, width);
+    let root = root.children(pages::tools::queue_menu(s, cx, layout, strings));
     held::layer(root, s, cx, layout, strings)
 }
 

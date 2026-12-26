@@ -867,7 +867,7 @@ pub(crate) const MOVE_DOWN: rune::Icon = rune::Icon {
     body: r#"<path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
-fn queue_tools(s: &State, l: Layout, t: &Strings, width: f32, count: usize, order: &[usize]) -> El {
+fn queue_search(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let choices = t
         .queue_sections
         .iter()
@@ -885,7 +885,6 @@ fn queue_tools(s: &State, l: Layout, t: &Strings, width: f32, count: usize, orde
             .min_w(44.)
             .on_press(move |s: &mut State| {
                 s.pages.queue_section = i;
-                s.pages.clear_upcoming = false;
             })
         })
         .collect();
@@ -896,49 +895,28 @@ fn queue_tools(s: &State, l: Layout, t: &Strings, width: f32, count: usize, orde
         .color(l.primary)
         .placeholder(t.search, l.secondary)
         .on_edit(|s: &mut State| &mut s.pages.queue_query);
-    let mut body = col()
+    col()
         .w_full()
         .gap(12.)
         .child(l.input_field(input, true).w_full())
-        .child(l.segments(choices).self_center());
-    if matches!(s.pages.queue_section, 1 | 3) || !s.pages.queue_query.text.trim().is_empty() {
-        return body;
-    }
-    if s.can_extend_queue(order) {
-        body = body.child(
-            entry("extend-queue", t.extend_queue, l)
-                .min_h(44.)
-                .on_press(State::extend_queue),
-        );
-    }
-    if count == 0 {
-        return body;
-    }
+        .child(l.segments(choices).self_center())
+}
+
+fn upcoming_tracks(order: &[usize], selected: usize) -> &[usize] {
+    order
+        .iter()
+        .position(|&i| i == selected)
+        .map_or(&[], |at| &order[at + 1..])
+}
+
+fn queue_actions(s: &State, l: Layout, t: &Strings) -> El {
     use girabrani_library::Sort;
+
+    let order = s.queue_order();
+    let count = upcoming_tracks(&order, s.selected).len();
+    let mut items = col().w_full();
     if count > 1 {
-        let label = format!("{} · {}", t.sort, t.upcoming);
-        body = body.child(
-            entry("queue-sort", &label, l)
-                .min_h(44.)
-                .child(
-                    rune::icon(
-                        if s.pages.queue_sort {
-                            &MOVE_UP
-                        } else {
-                            &MOVE_DOWN
-                        },
-                        18.,
-                    )
-                    .color(l.secondary),
-                )
-                .on_press(|s: &mut State| {
-                    s.pages.queue_sort ^= true;
-                    s.pages.clear_upcoming = false;
-                }),
-        );
-    }
-    if count > 1 && s.pages.queue_sort {
-        let mut buttons = Vec::new();
+        items = items.child(section(t.sort_upcoming, l).py(8.));
         for sort in [
             Sort::Title,
             Sort::Artist,
@@ -948,136 +926,165 @@ fn queue_tools(s: &State, l: Layout, t: &Strings, width: f32, count: usize, orde
             Sort::Year,
         ] {
             let key = format!("queue-sort-{}", sort as usize);
-            buttons.push(
-                action(&key, t.order[sort as usize], l)
-                    .min_h(44.)
-                    .on_press(move |s: &mut State| s.organize_upcoming(Some(sort), false)),
-            );
+            items = items.child(entry(&key, t.order[sort as usize], l).min_h(44.).on_press(
+                move |s: &mut State| {
+                    s.organize_upcoming(Some(sort), false);
+                    s.pages.queue_menu = QueueMenu::Closed;
+                },
+            ));
         }
-        buttons.push(
-            action("queue-reverse", t.reverse_sort, l)
-                .min_h(44.)
-                .on_press(|s: &mut State| s.organize_upcoming(None, false)),
-        );
-        buttons.push(
-            action("queue-alternate", t.alternate_artists, l)
-                .min_h(44.)
-                .on_press(|s: &mut State| s.organize_upcoming(None, true)),
-        );
-        let mut iter = buttons.into_iter();
-        let columns = if width >= 620. * l.scale {
-            4
-        } else if width >= 278. * l.scale {
-            2
-        } else {
-            1
-        };
-        while iter.len() > 0 {
-            body = body.child(
-                row().w_full().gap(8.).children(
-                    iter.by_ref()
-                        .take(columns)
-                        .map(|b| b.w(0.).min_w(0.).px(6.).grow(1.)),
-                ),
+        items = items.child(l.divider(16.));
+        for (key, name, alternate) in [
+            ("queue-reverse", t.reverse_sort, false),
+            ("queue-alternate", t.alternate_artists, true),
+        ] {
+            items = items.child(
+                entry(key, name, l)
+                    .min_h(44.)
+                    .on_press(move |s: &mut State| {
+                        s.organize_upcoming(None, alternate);
+                        s.pages.queue_menu = QueueMenu::Closed;
+                    }),
             );
         }
     }
-    if s.pages.clear_upcoming {
-        body.child(note(t.clear_upcoming, l)).child(
-            row()
-                .w_full()
-                .gap(8.)
-                .child(
-                    action("confirm-upcoming", t.remove, l)
-                        .w(0.)
-                        .min_w(0.)
-                        .grow(1.)
-                        .px(6.)
-                        .min_h(44.)
-                        .on_press(|s: &mut State| {
-                            s.clear_upcoming();
-                            s.pages.clear_upcoming = false;
-                        }),
-                )
-                .child(
-                    action("cancel-upcoming", t.close, l)
-                        .w(0.)
-                        .min_w(0.)
-                        .grow(1.)
-                        .px(6.)
-                        .min_h(44.)
-                        .on_press(|s: &mut State| s.pages.clear_upcoming = false),
-                ),
-        )
-    } else {
-        body.child(
+    if s.can_extend_queue(&order) {
+        items = items.child(
+            entry("extend-queue", t.extend_queue, l)
+                .min_h(44.)
+                .on_press(|s: &mut State| {
+                    s.extend_queue();
+                    s.pages.queue_menu = QueueMenu::Closed;
+                }),
+        );
+    }
+    if count > 0 {
+        items = items.child(
             entry("clear-upcoming", t.clear_upcoming, l)
                 .min_h(44.)
-                .on_press(|s: &mut State| s.pages.clear_upcoming = true),
-        )
+                .on_press(|s: &mut State| s.pages.queue_menu = QueueMenu::ConfirmClear),
+        );
     }
+    items
+}
+
+pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings) -> Option<El> {
+    if s.pages.queue_menu == QueueMenu::Closed || s.pages.current() != Some(Route::Queue) {
+        return None;
+    }
+    let close = |s: &mut State| s.pages.queue_menu = QueueMenu::Closed;
+    let [top, right, bottom, left] = crate::safe_area(cx);
+    let height = (cx.window_height() - top - bottom - 48.).max(80.);
+    let content = if s.pages.queue_menu == QueueMenu::ConfirmClear {
+        col()
+            .w_full()
+            .child(section(t.clear_upcoming, l).py(12.))
+            .child(entry("confirm-upcoming", t.remove, l).min_h(44.).on_press(
+                move |s: &mut State| {
+                    s.clear_upcoming();
+                    close(s);
+                },
+            ))
+    } else {
+        queue_actions(s, l, t)
+    };
+    let options = col()
+        .key("queue-menu-scroll")
+        .w_full()
+        .max_h(height - 20.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(content)
+        .child(
+            action("cancel-upcoming", t.close, l)
+                .min_h(44.)
+                .on_press(close),
+        );
+    let width = (cx.window_width() - left - right).min(400. * l.scale);
+    Some(
+        l.choice_dialog(options, width, height, cx.is_reduced_motion())
+            .key("queue-menu")
+            .pt(top + 16.)
+            .pb(bottom + 16.)
+            .modal(false, close)
+            .focus_return("queue-sort")
+            .on_background_press(close)
+            .on_back_gesture(move |s: &mut State, event, _| {
+                if event == rune::BackGestureEvent::Committed {
+                    close(s);
+                }
+                true
+            }),
+    )
 }
 
 fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let mut ids = s.queue_order();
-    // As in PlaybackQueue.upNext, the current song and previous slots are excluded.
-    let upcoming = ids
-        .iter()
-        .position(|&i| i == s.selected)
-        .map_or(&[][..], |at| &ids[at + 1..]);
+    let upcoming = upcoming_tracks(&ids, s.selected);
     let duration = upcoming
         .iter()
         .map(|&i| u64::from(duration_ms(i)))
         .sum::<u64>();
     let summary = format!(
-        "{} · {} · {}",
-        t.upcoming,
+        "{} · {}",
         upcoming.len(),
         player::time((duration / 1000) as u32)
     );
-    let tools = s
-        .pages
-        .queue_tools
-        .then(|| queue_tools(s, l, t, width, upcoming.len(), &ids));
-    let toggle = action(
+    let searching = s.pages.queue_search;
+    let tools = searching.then(|| queue_search(s, l, t, width));
+    let command = |key: &str, name: &str, symbol| {
+        l.queue_action(key.into(), symbol)
+            .size(44., 44.)
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(name)
+            .hover_fill(l.accent.alpha(0.08))
+    };
+    let toggle = command(
         "queue-tools",
-        if s.pages.queue_tools {
-            t.close
+        if searching { t.close } else { t.search_short },
+        if searching {
+            &crate::settings::CLOSE
         } else {
-            t.queue_tools
+            &crate::navigation::SEARCH
         },
-        l,
     )
-    .w(0.)
-    .min_w(0.)
-    .grow(1.)
-    .min_h(48.)
-    .px(6.)
     .on_press(|s: &mut State, tx: &mut Tx| {
-        s.pages.queue_tools ^= true;
-        s.pages.clear_upcoming = false;
-        s.pages.queue_sort = false;
-        tx.blur();
+        s.pages.queue_search ^= true;
+        if s.pages.queue_search {
+            tx.focus("queue-query", false);
+        } else {
+            tx.blur();
+        }
+    });
+    let has_query = searching && !s.pages.queue_query.text.trim().is_empty();
+    let shows_upcoming = !searching || matches!(s.pages.queue_section, 0 | 2);
+    let menu = (shows_upcoming && !has_query).then(|| {
+        command("queue-sort", t.more, &MORE)
+            .disabled(upcoming.is_empty() && !s.can_extend_queue(&ids))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                tx.blur();
+                s.pages.queue_menu = QueueMenu::Actions;
+            })
     });
     let snapshot = upcoming.to_vec();
-    let save = l
-        .queue_command("save-upcoming", t.save_upcoming, &ADD)
+    let save = command("save-upcoming", t.save_upcoming, &ADD)
         .disabled(snapshot.is_empty())
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.show(Route::Editor(None), tx);
             s.pages.draft.tracks.clone_from(&snapshot);
         });
-    let shuffle = l
-        .queue_command("shuffle", t.shuffle, &crate::look::SHUFFLE)
-        .on_press(State::shuffle_queue);
+    let shuffle =
+        command("shuffle", t.shuffle, &crate::look::SHUFFLE).on_press(State::shuffle_queue);
     let restore = s
         .before_shuffle
         .as_ref()
         .map(|_| action("unshuffle", t.restore_order, l).on_press(State::restore_queue));
     let (more, up, down, remove) = (t.more, t.up, t.down, t.remove);
     let next = t.next_up;
-    let filtering = s.pages.queue_tools
-        && (s.pages.queue_section != 0 || !s.pages.queue_query.text.trim().is_empty());
+    let filtering = has_query || (searching && s.pages.queue_section != 0);
     if filtering {
         if let Some(at) = ids.iter().position(|&i| i == s.selected) {
             match s.pages.queue_section {
@@ -1093,7 +1100,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 _ => {}
             }
         }
-        if !s.pages.queue_query.text.trim().is_empty() {
+        if has_query {
             s.filter_queue(&mut ids, &s.pages.queue_query.text);
         }
     }
@@ -1189,15 +1196,22 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     col()
         .w_full()
         .gap(12.)
-        .child(section(&summary, l))
         .child(
             row()
                 .w_full()
-                .gap(8.)
                 .center_y()
+                .child(
+                    col()
+                        .pl(8.)
+                        .grow(1.)
+                        .min_w(0.)
+                        .child(l.preference_label(t.upcoming, 16., 620., l.primary))
+                        .child(l.preference_label(&summary, 14., 480., l.secondary)),
+                )
                 .child(toggle)
                 .child(shuffle)
-                .child(save),
+                .child(save)
+                .children(menu),
         )
         .children(restore)
         .children(tools)

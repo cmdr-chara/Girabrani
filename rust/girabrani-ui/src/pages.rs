@@ -99,13 +99,20 @@ pub(super) enum Route {
     Profile(usize),
 }
 
+#[derive(Default, PartialEq)]
+enum QueueMenu {
+    #[default]
+    Closed,
+    Actions,
+    ConfirmClear,
+}
+
 #[derive(Default)]
 pub(super) struct Pages {
-    queue_tools: bool,
-    queue_sort: bool,
+    queue_search: bool,
+    queue_menu: QueueMenu,
     queue_query: TextEdit,
     queue_section: usize,
-    clear_upcoming: bool,
     pub(super) motion: motion::Covers,
     pub(super) designs: design::Designs,
     pub(super) fonts: fonts::Fonts,
@@ -183,10 +190,11 @@ impl Pages {
 
     #[cfg(feature = "capture")]
     pub(super) fn preview_queue(&mut self, search: bool) {
-        self.queue_tools = true;
-        self.queue_sort = !search;
         if search {
+            self.queue_search = true;
             self.queue_query = TextEdit::new("Luce");
+        } else {
+            self.queue_menu = QueueMenu::Actions;
         }
     }
 
@@ -287,11 +295,10 @@ impl State {
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
             Route::Queue => {
-                self.pages.queue_tools = false;
-                self.pages.queue_sort = false;
+                self.pages.queue_search = false;
+                self.pages.queue_menu = QueueMenu::Closed;
                 self.pages.queue_section = 0;
                 self.pages.queue_query = TextEdit::default();
-                self.pages.clear_upcoming = false;
             }
             Route::Info(_) => {
                 self.pages.track_playlists.take();
@@ -1534,6 +1541,28 @@ mod tests {
     }
 
     #[test]
+    fn queue_menu_dismisses_without_editing_and_sorts_only_upcoming_tracks() {
+        use crate::tests::touch_edge;
+        for (width, height) in [(320., 640.), (390., 844.), (1280., 820.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, tx| {
+                s.queue = vec![3, 1, 5, 0, 2];
+                s.show(Route::Queue, tx);
+            });
+            rt.frame(0.016);
+            touch_edge(&mut rt, "queue-sort", 0.);
+            touch_edge(&mut rt, "clear-upcoming", 0.);
+            touch_edge(&mut rt, "cancel-upcoming", 0.);
+            assert_eq!(rt.state.queue, [3, 1, 5, 0, 2]);
+            touch_edge(&mut rt, "queue-sort", 0.);
+            let title = format!("queue-sort-{}", girabrani_library::Sort::Title as usize);
+            touch_edge(&mut rt, &title, 0.);
+            assert_eq!(rt.state.queue, [3, 1, 0, 2, 5]);
+            assert!(rt.find("queue-menu").is_none());
+        }
+    }
+
+    #[test]
     fn queue_sections_keep_the_current_track_and_remove_only_upcoming_ids() {
         for style in [
             crate::Style::Liquid,
@@ -1548,12 +1577,17 @@ mod tests {
                 s.show(Route::Queue, tx);
             });
             rt.frame(0.016);
-            tap(&mut rt, "queue-tools");
+            assert!(rt.find("queue-query").is_none());
+            assert!(rt.find("queue-reverse").is_none());
             tap(&mut rt, "queue-sort");
             tap(&mut rt, "queue-reverse");
             assert_eq!(rt.state.queue, [3, 1, 2, 0, 5]);
+            assert!(rt.find("queue-reverse").is_none());
+            tap(&mut rt, "queue-sort");
             tap(&mut rt, "queue-alternate");
             assert_eq!(rt.state.queue[..2], [3, 1]);
+            tap(&mut rt, "queue-tools");
+            assert!(rt.ime_area().is_some());
             tap(&mut rt, "queue-section-1");
             assert!(rt.find("queue-entry-3").is_some());
             assert!(rt.find("queue-entry-1").is_none());
@@ -1562,8 +1596,9 @@ mod tests {
             assert!(rt.find("queue-entry-5").is_some());
             assert!(rt.find("queue-entry-2").is_some());
             assert!(rt.find("queue-entry-0").is_none());
-            assert!(rt.find("clear-upcoming").is_none());
+            assert!(rt.find("queue-sort").is_none());
             tap(&mut rt, "queue-section-2");
+            tap(&mut rt, "queue-sort");
             tap(&mut rt, "clear-upcoming");
             assert_eq!(rt.state.queue.len(), 5);
             tap(&mut rt, "confirm-upcoming");
@@ -1571,10 +1606,12 @@ mod tests {
             assert!(rt.state.additions.is_empty());
             rt.state.restore_queue();
             assert_eq!(rt.state.queue, [3, 1]);
+            tap(&mut rt, "queue-sort");
             tap(&mut rt, "extend-queue");
             assert_eq!(rt.state.queue[..2], [3, 1]);
             assert_eq!(rt.state.queue[2], 6);
             assert_eq!(rt.state.queue.len(), 8);
+            tap(&mut rt, "queue-sort");
             assert!(rt.find("extend-queue").is_none());
             assert_eq!(rt.state.selected, 1);
         }
