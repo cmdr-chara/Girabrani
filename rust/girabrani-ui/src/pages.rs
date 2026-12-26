@@ -124,7 +124,8 @@ pub(super) struct Pages {
     pub lists: Vec<Playlist>,
     draft: Playlist,
     previous_rule: Option<Rule>,
-    list_query: TextEdit,
+    rule_index: usize,
+    list_queries: Vec<TextEdit>,
     track_choices: Vec<(usize, bool)>,
     name: TextEdit,
     composer: TextEdit,
@@ -210,7 +211,7 @@ impl State {
         self.show(Route::Editor(None), tx);
         let query = self.search_query.text.trim();
         self.pages.name = TextEdit::new(query);
-        self.pages.list_query = TextEdit::new(query);
+        self.pages.list_queries = vec![TextEdit::new(query)];
         self.pages.draft.rule = Some(Rule::Search(query.into()));
     }
 
@@ -290,10 +291,20 @@ impl State {
                     .map(|i| self.pages.lists[i].clone())
                     .unwrap_or_default();
                 self.pages.name = TextEdit::new(&self.pages.draft.name);
-                self.pages.list_query = match &self.pages.draft.rule {
-                    Some(Rule::Search(query)) => TextEdit::new(query),
-                    _ => TextEdit::default(),
-                };
+                self.pages.rule_index = 0;
+                self.pages.list_queries = self
+                    .pages
+                    .draft
+                    .rule
+                    .as_ref()
+                    .unwrap_or(&Rule::Favorites)
+                    .items()
+                    .iter()
+                    .map(|rule| match rule {
+                        Rule::Search(query) => TextEdit::new(query),
+                        _ => TextEdit::default(),
+                    })
+                    .collect();
             }
             Route::AutoEq => {
                 self.pages.limit = 30;

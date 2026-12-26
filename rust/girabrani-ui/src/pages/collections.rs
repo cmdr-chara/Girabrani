@@ -1,5 +1,7 @@
 use super::*;
 
+mod smart;
+
 fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32) -> El {
     let button = |key: &str, shuffle| {
         let tracks = ids.to_vec();
@@ -410,59 +412,6 @@ fn choice(key: &str, name: &str, l: Layout, selected: bool) -> El {
         .child(l.radio(selected))
 }
 
-fn rule_label(rule: &Rule, t: &Strings) -> &'static str {
-    match rule {
-        Rule::Favorites => t.favorites,
-        Rule::Recent => t.recent,
-        Rule::MostPlayed => t.frequent,
-        Rule::NeverPlayed => t.never_played,
-        Rule::Unrated => t.unrated,
-        Rule::Minimum(_) => t.minimum,
-        Rule::Search(_) => t.saved_query,
-    }
-}
-
-fn rule_picker(s: &State, l: Layout, t: &Strings) -> El {
-    let current = s.pages.draft.rule.as_ref();
-    let mut options = vec![];
-    for (key, rule) in [
-        ("rule-0", Rule::Favorites),
-        ("rule-recent", Rule::Recent),
-        ("rule-frequent", Rule::MostPlayed),
-        ("rule-unplayed", Rule::NeverPlayed),
-        ("rule-unrated", Rule::Unrated),
-        ("rule-minimum", Rule::Minimum(4)),
-        ("rule-search", Rule::Search(String::new())),
-    ] {
-        let selected = current
-            .is_some_and(|active| std::mem::discriminant(active) == std::mem::discriminant(&rule));
-        options.push(
-            choice(key, rule_label(&rule, t), l, selected)
-                .role("radio")
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if !selected {
-                        s.pages.draft.rule = Some(rule.clone());
-                    }
-                    s.leave(tx);
-                }),
-        );
-    }
-    l.preference_group(options, 16.)
-}
-
-fn preview_ids(s: &State) -> Vec<usize> {
-    if matches!(s.pages.draft.rule, Some(Rule::Search(_))) {
-        let query = s.pages.list_query.text.trim();
-        if query.is_empty() {
-            Vec::new()
-        } else {
-            s.matching_tracks(query)
-        }
-    } else {
-        s.playlist_ids(&s.pages.draft)
-    }
-}
-
 fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -> El {
     let draft = &s.pages.draft;
     let mut body =
@@ -486,20 +435,21 @@ fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -
     if let Some(message) = s.pages.playlist_transfer.message(t) {
         body = body.child(note(&message, l).key("playlist-transfer"));
     }
-    let saved_search = matches!(draft.rule, Some(Rule::Search(_)));
-    let query = s.pages.list_query.text.trim();
+    let preview = Playlist {
+        rule: s.pages.edited_rule(),
+        ..Default::default()
+    };
     let valid = !name.is_empty()
         && name.len() <= 256
         && !duplicate
-        && (!saved_search || !query.is_empty() && query.len() <= 256);
+        && (draft.rule.is_none() || preview.rule.is_some());
+    let ids = s.playlist_ids(&preview);
     body = body
         .child(action("save-list", t.save, l).disabled(!valid).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 let mut list = std::mem::take(&mut s.pages.draft);
                 list.name = s.pages.name.text.trim().into();
-                if saved_search {
-                    list.rule = Some(Rule::Search(s.pages.list_query.text.trim().into()));
-                }
+                list.rule = preview.rule.clone();
                 if let Some(i) = index {
                     s.pages.lists[i] = list;
                 } else {
@@ -517,7 +467,10 @@ fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -
                 .on_press(|s: &mut State| {
                     if s.pages.draft.rule.is_some() {
                         if s.pages.draft.tracks.is_empty() {
-                            s.pages.draft.tracks = preview_ids(s);
+                            s.pages.draft.tracks = s.playlist_ids(&Playlist {
+                                rule: s.pages.edited_rule(),
+                                ..Default::default()
+                            });
                         }
                         s.pages.previous_rule = s.pages.draft.rule.take();
                     } else {
@@ -526,54 +479,8 @@ fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -
                 }),
         );
     if let Some(rule) = &draft.rule {
-        body = body.child(section(t.rule, l).key("rule-title")).child(
-            l.preference_group(
-                vec![Route::ListRule.named("choose-rule", rule_label(rule, t), l)],
-                16.,
-            )
-            .key("rule-choice"),
-        );
-        if let Rule::Minimum(_) = rule {
-            let mut ratings = row().w_full().gap(4.).px(10.);
-            for score in 1..=5 {
-                let selected = *rule == Rule::Minimum(score);
-                let color = if selected { l.background } else { l.accent };
-                let fill = if selected {
-                    l.accent
-                } else {
-                    l.accent.alpha(0.1)
-                };
-                ratings = ratings.child(
-                    row()
-                        .key(format!("rule-{score}"))
-                        .role("radio")
-                        .checked(selected)
-                        .focusable(true)
-                        .label(format!("{} · {score}", t.minimum))
-                        .w(0.)
-                        .grow(1.)
-                        .min_h(48.)
-                        .center()
-                        .radius(14.)
-                        .fill(fill)
-                        .on_press(move |s: &mut State| {
-                            s.pages.draft.rule = Some(Rule::Minimum(score))
-                        })
-                        .child(l.preference_label(&score.to_string(), 17., 600., color)),
-                );
-            }
-            body = body.child(ratings.key("minimum-rating"));
-        } else if saved_search {
-            body = body.child(field(
-                "list-query",
-                t.search_short,
-                &s.pages.list_query,
-                l,
-                |s| &mut s.pages.list_query,
-            ));
-        }
-        let ids = preview_ids(s);
         return body
+            .child(smart::controls(s, rule, l, t, width))
             .child(section(&format!("{} · {}", t.tracks, ids.len()), l).key("preview-count"))
             .child(songs(s, l, t, &ids).key("preview-tracks"));
     }
@@ -637,7 +544,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
     let mut body = col().w_full().gap(12.);
     match r {
         Route::Editor(index) => return editor(s, index, l, t, width),
-        Route::ListRule => return rule_picker(s, l, t),
+        Route::ListRule => return smart::picker(s, l, t),
         Route::Lists | Route::Add(_) | Route::AddSelection => {
             let adding = r != Route::Lists;
             let chosen = (r == Route::AddSelection).then(|| s.pages.chosen_tracks());

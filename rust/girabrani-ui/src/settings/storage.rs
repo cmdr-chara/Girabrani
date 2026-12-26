@@ -1,6 +1,6 @@
 //! Versioned library data shares one atomic preference write with the original integer fields.
 use super::*;
-use girabrani_library::{Playlist, Rule, duration_ms};
+use girabrani_library::{MatchMode, Playlist, Rule, duration_ms};
 use rune::{FileDialogOptions, rune_json};
 use std::io::{Read, Write};
 
@@ -79,24 +79,70 @@ impl State {
     }
 }
 
-// Existing v1 lists use integer rules. A saved search stores the query itself.
+// Keep the v1 manual (0), integer and search encodings. Only groups use an
+// array, with the match mode followed by two or more simple rules.
 type SavedList = (String, Vec<usize>, Value);
 
-fn decode_rule(value: &Value) -> Option<Option<Rule>> {
+fn encode_rule(rule: &Rule) -> Value {
+    match rule {
+        Rule::Favorites => Value::Int(6),
+        Rule::Minimum(n) => Value::Int(i64::from(*n)),
+        Rule::Unrated => Value::Int(7),
+        Rule::NeverPlayed => Value::Int(8),
+        Rule::MostPlayed => Value::Int(9),
+        Rule::Recent => Value::Int(10),
+        Rule::Search(query) => Value::String(query.clone()),
+        Rule::Group { mode, rules } => {
+            let tag = match mode {
+                MatchMode::All => "all",
+                MatchMode::Any => "any",
+            };
+            let mut items = vec![Value::String(tag.into())];
+            items.extend(rules.iter().map(encode_rule));
+            Value::Array(items)
+        }
+    }
+}
+
+fn decode_condition(value: &Value) -> Option<Rule> {
     if let Value::String(query) = value {
         return (!query.trim().is_empty() && query.len() <= 256)
-            .then(|| Some(Rule::Search(query.clone())));
+            .then(|| Rule::Search(query.clone()));
     }
     Some(match u8::from_prefs_value(value)? {
-        0 => None,
-        n @ 1..=5 => Some(Rule::Minimum(n)),
-        6 => Some(Rule::Favorites),
-        7 => Some(Rule::Unrated),
-        8 => Some(Rule::NeverPlayed),
-        9 => Some(Rule::MostPlayed),
-        10 => Some(Rule::Recent),
+        n @ 1..=5 => Rule::Minimum(n),
+        6 => Rule::Favorites,
+        7 => Rule::Unrated,
+        8 => Rule::NeverPlayed,
+        9 => Rule::MostPlayed,
+        10 => Rule::Recent,
         _ => return None,
     })
+}
+
+fn decode_rule(value: &Value) -> Option<Option<Rule>> {
+    if let Value::Array(items) = value {
+        let (Value::String(tag), conditions) = items.split_first()? else {
+            return None;
+        };
+        let mode = match tag.as_str() {
+            "all" => MatchMode::All,
+            "any" => MatchMode::Any,
+            _ => return None,
+        };
+        if conditions.len() < 2 {
+            return None;
+        }
+        let rules = conditions
+            .iter()
+            .map(decode_condition)
+            .collect::<Option<_>>()?;
+        return Some(Some(Rule::Group { mode, rules }));
+    }
+    if u8::from_prefs_value(value) == Some(0) {
+        return Some(None);
+    }
+    decode_condition(value).map(Some)
 }
 type SavedTrack = (String, String, String, Option<usize>);
 type Library = (
@@ -168,16 +214,7 @@ impl State {
             .lists
             .iter()
             .map(|list| {
-                let rule = match &list.rule {
-                    None => Value::Int(0),
-                    Some(Rule::Favorites) => Value::Int(6),
-                    Some(Rule::Minimum(n)) => Value::Int(i64::from(*n)),
-                    Some(Rule::Unrated) => Value::Int(7),
-                    Some(Rule::NeverPlayed) => Value::Int(8),
-                    Some(Rule::MostPlayed) => Value::Int(9),
-                    Some(Rule::Recent) => Value::Int(10),
-                    Some(Rule::Search(query)) => Value::String(query.clone()),
-                };
+                let rule = list.rule.as_ref().map_or(Value::Int(0), encode_rule);
                 (&list.name, &list.tracks, rule)
             })
             .collect::<Vec<_>>();
@@ -369,6 +406,62 @@ fn read_backup(input: impl Read) -> Option<Backup> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_backup_keeps_legacy_rules_and_grouped_searches() {
+        assert_eq!(decode_rule(&Value::Int(0)), Some(None));
+        for code in 1..=10 {
+            let value = Value::Int(code);
+            let rule = decode_rule(&value).unwrap().unwrap();
+            assert_eq!(encode_rule(&rule), value);
+        }
+        let mut state = State::default();
+        for (name, rule) in [
+            ("Recent", Rule::Recent),
+            ("Search", Rule::Search("Luce".into())),
+            (
+                "Both",
+                Rule::Group {
+                    mode: MatchMode::All,
+                    rules: vec![Rule::Minimum(3), Rule::Favorites],
+                },
+            ),
+            (
+                "Either",
+                Rule::Group {
+                    mode: MatchMode::Any,
+                    rules: vec![Rule::Search("Blue".into()), Rule::Search("Luce".into())],
+                },
+            ),
+        ] {
+            state.pages.lists.push(Playlist {
+                name: name.into(),
+                tracks: vec![],
+                rule: Some(rule),
+            });
+        }
+        let data = (FORMAT, state.snapshot()).to_prefs_value().unwrap();
+        let bytes = rune_json::to_vec(&data).unwrap();
+        let mut restored = State::default();
+        restored.restore(&read_backup(&bytes[..]).unwrap().data);
+        assert_eq!(restored.pages.lists, state.pages.lists);
+    }
+
+    #[test]
+    fn malformed_groups_are_rejected_as_a_whole() {
+        for json in [
+            r#"["all"]"#,
+            r#"["all", 6]"#,
+            r#"["other", 6, 4]"#,
+            r#"["any", 6, 0]"#,
+            r#"["all", 6, 11]"#,
+            r#"["any", 6, "  "]"#,
+            r#"["all", 6, ["any", 4, 7]]"#,
+        ] {
+            assert_eq!(decode_rule(&rune_json::parse_owned(json).unwrap()), None);
+        }
+    }
+
     #[test]
     fn portable_backup_rejects_invalid_media_ids_and_preserves_old_preferences() {
         let mut s = State::default();

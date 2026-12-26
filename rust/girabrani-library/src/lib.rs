@@ -691,6 +691,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grouped_rules_preserve_order_and_emit_each_song_once() {
+        let resolve = |mode, rules| {
+            let playlist = Playlist {
+                rule: Some(Rule::Group { mode, rules }),
+                ..Default::default()
+            };
+            playlist.resolve(
+                &[true, false, true, true, false],
+                &[4, 0, 5, 2, 0],
+                &[2, 0, 3, 1, 0],
+                &[3, 2, 0],
+                |query| match query {
+                    "Luce" => vec![0, 2, 4],
+                    "Sera" => vec![4, 1],
+                    _ => unreachable!(),
+                },
+            )
+        };
+        assert_eq!(
+            resolve(
+                MatchMode::All,
+                vec![
+                    Rule::Recent,
+                    Rule::Minimum(4),
+                    Rule::Favorites,
+                    Rule::Search("Luce".into())
+                ]
+            ),
+            [2, 0]
+        );
+        assert_eq!(
+            resolve(
+                MatchMode::Any,
+                vec![
+                    Rule::MostPlayed,
+                    Rule::Search("Luce".into()),
+                    Rule::Search("Sera".into())
+                ]
+            ),
+            [2, 0, 3, 4, 1]
+        );
+        assert_eq!(
+            resolve(MatchMode::All, vec![Rule::NeverPlayed, Rule::Unrated]),
+            [1, 4]
+        );
+        assert!(resolve(MatchMode::All, vec![Rule::Minimum(1), Rule::Unrated]).is_empty());
+    }
+
+    #[test]
     fn artist_then_year_keeps_undated_songs_last_within_each_artist() {
         let catalog = Catalog::album();
         let years = ["", "2024", "1995", "", "", "invalid", "2001", ""].map(String::from);
@@ -768,6 +817,13 @@ pub enum Rule {
     MostPlayed,
     Recent,
     Search(String),
+    Group { mode: MatchMode, rules: Vec<Rule> },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MatchMode {
+    All,
+    Any,
 }
 
 impl Playlist {
@@ -777,23 +833,74 @@ impl Playlist {
         ratings: &[u8],
         plays: &[u32],
         recent: &[usize],
-        search: impl FnOnce(&str) -> Vec<usize>,
+        mut search: impl FnMut(&str) -> Vec<usize>,
     ) -> Vec<usize> {
         match &self.rule {
             None => self.tracks.clone(),
-            Some(Rule::Favorites) => (0..saved.len()).filter(|&i| saved[i]).collect(),
-            Some(Rule::Minimum(score)) => (0..ratings.len())
+            Some(rule) => rule.resolve(saved, ratings, plays, recent, &mut search),
+        }
+    }
+}
+
+impl Rule {
+    pub fn items(&self) -> &[Rule] {
+        match self {
+            Self::Group { rules, .. } => rules,
+            rule => std::slice::from_ref(rule),
+        }
+    }
+
+    pub fn items_mut(&mut self) -> &mut [Rule] {
+        match self {
+            Self::Group { rules, .. } => rules,
+            rule => std::slice::from_mut(rule),
+        }
+    }
+
+    fn resolve(
+        &self,
+        saved: &[bool],
+        ratings: &[u8],
+        plays: &[u32],
+        recent: &[usize],
+        search: &mut impl FnMut(&str) -> Vec<usize>,
+    ) -> Vec<usize> {
+        match self {
+            Self::Favorites => (0..saved.len()).filter(|&i| saved[i]).collect(),
+            Self::Minimum(score) => (0..ratings.len())
                 .filter(|&i| ratings[i] >= *score)
                 .collect(),
-            Some(Rule::Unrated) => (0..ratings.len()).filter(|&i| ratings[i] == 0).collect(),
-            Some(Rule::NeverPlayed) => (0..plays.len()).filter(|&i| plays[i] == 0).collect(),
-            Some(Rule::MostPlayed) => {
+            Self::Unrated => (0..ratings.len()).filter(|&i| ratings[i] == 0).collect(),
+            Self::NeverPlayed => (0..plays.len()).filter(|&i| plays[i] == 0).collect(),
+            Self::MostPlayed => {
                 let mut ids: Vec<_> = (0..plays.len()).filter(|&i| plays[i] > 0).collect();
                 ids.sort_by_key(|&i| std::cmp::Reverse(plays[i]));
                 ids
             }
-            Some(Rule::Recent) => recent.to_vec(),
-            Some(Rule::Search(query)) => search(query),
+            Self::Recent => recent.to_vec(),
+            Self::Search(query) => search(query),
+            Self::Group { mode, rules } => {
+                // Preserve the first rule's order, including recency and search sorting.
+                let mut matches = rules
+                    .iter()
+                    .map(|rule| rule.resolve(saved, ratings, plays, recent, search));
+                let mut seen = std::collections::HashSet::new();
+                match mode {
+                    MatchMode::Any => matches.flatten().filter(|&id| seen.insert(id)).collect(),
+                    MatchMode::All => {
+                        let mut ids = matches.next().unwrap_or_default();
+                        for other in matches {
+                            seen.clear();
+                            seen.extend(other);
+                            ids.retain(|id| seen.remove(id));
+                            if ids.is_empty() {
+                                break;
+                            }
+                        }
+                        ids
+                    }
+                }
+            }
         }
     }
 }

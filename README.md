@@ -23,6 +23,9 @@
 - Seek on the waveform. Tap the album name below the controls to open the queue.
 - Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing. Lyrics can also come from LRCLIB, if you turn the search on.
 - In **Search**, type a phrase and choose **Lyrics**. Girabrani searches imported lyrics, embedded tags, enabled desktop sidecar files and previously cached lyrics when allowed. It never sends the phrase online. Select a match to play from the results.
+- Combine rules in a smart playlist. Choose **Match all** for favorites rated at least four stars, for example, or **Match any** to combine two saved searches without duplicate songs.
+- Open **Audio information** to see which playlists include a song. Select a playlist to open it.
+- In the library’s sort menu, choose **Artist**, then set **Then by** to **Year**. Songs without a year come last for each artist. Sorting leaves the current queue alone.
 - On desktop, **Sync the words** finds when each word is sung in songs whose lyrics lack it. It works on your computer, after a 441 MB download.
 - Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
 

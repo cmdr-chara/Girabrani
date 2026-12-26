@@ -575,6 +575,12 @@ pub(super) fn preview(state: &mut State, route: &str) {
             state.settings.preview(route);
             return;
         }
+        "sort-double" => {
+            state.order = girabrani_library::Sort::Artist;
+            state.settings.secondary_sort = Some(girabrani_library::Sort::Year);
+            state.settings.preview("library-options");
+            return;
+        }
         "release" => Route::Release(state.selected),
         "album" if girabrani_library::local_count() > 0 => Route::Release(state.selected),
         "artists" | "albums" | "artist" | "album" | "songs" | "favorites" => {
@@ -693,7 +699,7 @@ pub(super) fn preview(state: &mut State, route: &str) {
         }
         "about" => Route::About,
         "library-data" => Route::Library,
-        "smart" | "smart-search" | "smart-rules" => Route::Editor(Some(1)),
+        "smart" | "smart-search" | "smart-rules" | "smart-multiple" => Route::Editor(Some(1)),
         "select-tracks" => {
             state.pages.select_tracks(&[1, 6, 4, 2]);
             Route::SelectTracks
@@ -771,10 +777,13 @@ pub(super) fn preview(state: &mut State, route: &str) {
         Playlist {
             name: "Mix".into(),
             tracks: vec![],
-            rule: Some(if route == "smart-search" {
-                Rule::Search("Luce".into())
-            } else {
-                Rule::Minimum(4)
+            rule: Some(match route {
+                "smart-search" => Rule::Search("Luce".into()),
+                "smart-multiple" => Rule::Group {
+                    mode: girabrani_library::MatchMode::All,
+                    rules: vec![Rule::Favorites, Rule::Minimum(4)],
+                },
+                _ => Rule::Minimum(4),
             }),
         },
     ];
