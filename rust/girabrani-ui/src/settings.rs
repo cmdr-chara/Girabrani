@@ -1128,6 +1128,7 @@ enum Picker {
     Start,
     ShuffleMode,
     ChannelMode,
+    Speed,
     ReplayGain,
     AutoFade,
     ManualFade,
@@ -1141,6 +1142,14 @@ enum Picker {
     VideoMode,
     Size,
 }
+
+const SPEEDS: [(i8, &str); 5] = [
+    (-25, "0.75×"),
+    (0, "1×"),
+    (25, "1.25×"),
+    (50, "1.5×"),
+    (100, "2×"),
+];
 
 const FADES: [(u32, &str); 10] = [
     (0, ""),
@@ -1166,6 +1175,7 @@ impl Picker {
             Self::Start => t.queue_start,
             Self::ShuffleMode => t.shuffle_mode,
             Self::ChannelMode => t.channel_mode,
+            Self::Speed => t.tempo,
             Self::AutoFade => t.auto_fade,
             Self::ManualFade => t.manual_fade,
             Self::ReplayGain => "ReplayGain",
@@ -1192,6 +1202,7 @@ impl Picker {
             Self::Start => "queue-start",
             Self::ShuffleMode => "shuffle-mode",
             Self::ChannelMode => "channel-mode",
+            Self::Speed => "choose-speed",
             Self::AutoFade => "auto-fade",
             Self::ManualFade => "manual-fade",
             Self::ReplayGain => "replay-gain",
@@ -1219,6 +1230,7 @@ impl Picker {
             Self::Start => t.added_when[index],
             Self::ShuffleMode => t.shuffle_modes[index],
             Self::ChannelMode => t.channels[index],
+            Self::Speed => SPEEDS[index].1,
             Self::AutoFade if index == 0 => t.gapless,
             Self::ManualFade if index == 0 => t.replay_modes[0],
             Self::AutoFade | Self::ManualFade => FADES[index].1,
@@ -1246,6 +1258,11 @@ impl Picker {
             Self::Start => s.settings.queue_start,
             Self::ShuffleMode => s.settings.shuffle_mode,
             Self::ChannelMode => s.settings.channel_mode,
+            // Fine adjustments between presets leave all five choices unchecked.
+            Self::Speed => SPEEDS
+                .iter()
+                .position(|&(delta, _)| delta == s.settings.tempo_delta)
+                .unwrap_or(SPEEDS.len()),
             Self::AutoFade => s.settings.auto_fade,
             Self::ManualFade => s.settings.manual_fade,
             Self::ReplayGain => s.settings.replay_gain,
@@ -1284,6 +1301,7 @@ impl Picker {
             Self::Start => s.settings.queue_start = i,
             Self::ShuffleMode => s.settings.shuffle_mode = i,
             Self::ChannelMode => s.settings.channel_mode = i,
+            Self::Speed => s.settings.tempo_delta = SPEEDS[i].0,
             Self::AutoFade => s.settings.auto_fade = i,
             Self::ManualFade => s.settings.manual_fade = i,
             Self::ReplayGain => s.settings.replay_gain = i,
@@ -1368,6 +1386,33 @@ impl Picker {
             return line;
         }
         let field = match self {
+            Self::Speed => {
+                let speed = format!(
+                    "{}×",
+                    (100 + i16::from(s.settings.tempo_delta)) as f32 / 100.
+                );
+                let value = format!("{} · {speed}", t.tempo);
+                let label = layout
+                    .preference_label(t.tempo, layout.row_font(16.), 470., layout.primary)
+                    .min_w(72. * layout.scale);
+                let button = layout
+                    .speed_button(&speed)
+                    .key(self.key())
+                    .label(&value)
+                    .on_press(move |s: &mut State| s.settings.picker = Some(self));
+                return super::pages::tools::adjustment_row(
+                    layout,
+                    t,
+                    "tempo",
+                    &value,
+                    label,
+                    button,
+                    |s, d| {
+                        s.settings.tempo_delta =
+                            (s.settings.tempo_delta + 5 * d as i8).clamp(-50, 100);
+                    },
+                );
+            }
             Self::Style => Field::Style,
             Self::Order | Self::ThenBy => Field::Value,
             Self::Language => Field::Value,
@@ -1417,6 +1462,7 @@ impl Picker {
                 },
             ),
             Self::ChannelMode => ("channel-mode", t.channels.len()),
+            Self::Speed => ("speed", SPEEDS.len()),
             Self::AutoFade | Self::ManualFade => (self.key(), FADES.len()),
             Self::ReplayGain => ("replay-gain", t.replay_modes.len()),
             Self::Finish => ("finish", t.finishes.len()),
@@ -1527,6 +1573,8 @@ pub(super) fn with_picker(
         layout
     };
     let close = |s: &mut State| s.settings.picker = None;
+    // The scroll viewport clips outward outlines at the edges of the picker.
+    let inset_focus = |item: El| item.focus_ring(2., -3., cx.focus_color());
     let header = row()
         .center_y()
         .w_full()
@@ -1537,14 +1585,14 @@ pub(super) fn with_picker(
                 .grow(1.)
                 .min_w(0.),
         )
-        .child(
+        .child(inset_focus(
             layout
                 .action(el().key("picker-close"), &CLOSE)
                 .focusable(true)
                 .role("button")
                 .label(t.close)
                 .on_press(close),
-        );
+        ));
     let [top, _, bottom, _] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 48.).max(80.);
     let mut options = col()
@@ -1570,7 +1618,7 @@ pub(super) fn with_picker(
     }
     let mut items = picker
         .options(s, layout, t, cx.window_width())
-        .map(|(_, item)| item);
+        .map(|(_, item)| inset_focus(item));
     options = if matches!(picker, Picker::PlayerView) {
         // Keep two pairs together until all four previews fit in one row.
         let mut pair = || row().gap(12.).children(items.by_ref().take(2));
@@ -1600,9 +1648,9 @@ pub(super) fn with_picker(
     };
     if matches!(picker, Picker::Order) {
         if !s.settings.open {
-            options = options.child(Picker::ThenBy.field(s, layout, t, width - 52.));
+            options = options.child(inset_focus(Picker::ThenBy.field(s, layout, t, width - 52.)));
         }
-        options = options.child(reverse_sort(s, t, layout));
+        options = options.child(inset_focus(reverse_sort(s, t, layout)));
     }
     let focus = if matches!(picker, Picker::Order | Picker::ThenBy) && !s.settings.open {
         "sort"
@@ -2102,39 +2150,8 @@ fn sections(
                 );
             }
             Pane::Sound => {
-                let speed = 100 + i16::from(s.settings.tempo_delta);
                 let terms = format!("{} tempo speed velocità", t.tempo);
-                add(
-                    &terms,
-                    super::pages::tools::adjust(
-                        layout,
-                        t,
-                        "tempo",
-                        &format!("{} · {speed}%", t.tempo),
-                        |s, d| {
-                            s.settings.tempo_delta =
-                                (s.settings.tempo_delta + 5 * d as i8).clamp(-50, 100);
-                        },
-                    ),
-                );
-                let presets = [-25i8, 0, 25, 50, 100]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, delta)| {
-                        let name = ["0.75×", "1×", "1.25×", "1.5×", "2×"][i];
-                        layout
-                            .segment("speed", name, [i, 5], s.settings.tempo_delta == delta)
-                            .key(format!("speed-{i}"))
-                            .min_w(44.)
-                            .h(44.)
-                            .px(5.)
-                            .on_press(move |s: &mut State| {
-                                s.settings.tempo_delta = delta;
-                                s.save_settings();
-                            })
-                    })
-                    .collect();
-                add(&terms, layout.segments(presets).self_center());
+                add(&terms, Picker::Speed.field(s, layout, t, width));
                 add(
                     t.auto_skip_silence,
                     toggle(
@@ -2832,6 +2849,27 @@ pub(super) fn desktop(
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
+
+    #[test]
+    fn speed_presets_and_fine_adjustments_share_one_control() {
+        for style in STYLES {
+            let mut rt = album_runtime(360., 780., 1.);
+            rt.update(move |s, _| s.style = style);
+            rt.frame(0.016);
+            tap(&mut rt, "settings");
+            tap(&mut rt, "pane-sound");
+            assert!(rt.find("speed-2").is_none());
+            tap(&mut rt, "tempo-1");
+            assert_eq!(rt.state.settings.tempo_delta, 5);
+            tap(&mut rt, "choose-speed");
+            assert!(Picker::Speed.current(&rt.state) >= SPEEDS.len());
+            tap(&mut rt, "speed-2");
+            assert!(rt.state.settings.picker.is_none());
+            assert_eq!(rt.state.settings.tempo_delta, 25);
+            tap(&mut rt, "tempo--1");
+            assert_eq!(rt.state.settings.tempo_delta, 20);
+        }
+    }
 
     #[test]
     fn closing_settings_restores_the_library_scroll_position() {

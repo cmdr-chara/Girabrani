@@ -88,6 +88,26 @@ pub(crate) fn adjust(
     value: &str,
     update: impl Fn(&mut State, i32) + Copy + 'static,
 ) -> El {
+    let (name, amount) = value.rsplit_once(" · ").unwrap_or((value, ""));
+    let amount = l
+        .preference_label(amount, 15., 600., l.primary)
+        .min_w(58. * l.scale)
+        .align(rune::Align::Center);
+    let label = l
+        .preference_label(name, l.row_font(16.), 470., l.primary)
+        .min_w(144. * l.scale.min(1.5));
+    adjustment_row(l, t, key, value, label, amount, update)
+}
+
+pub(crate) fn adjustment_row(
+    l: Layout,
+    t: &Strings,
+    key: &str,
+    value: &str,
+    label: El,
+    amount: El,
+    update: impl Fn(&mut State, i32) + Copy + 'static,
+) -> El {
     let button = |name: &str, delta: i32| {
         el().key(format!("{key}-{delta}"))
             .size(44., 44.)
@@ -113,16 +133,11 @@ pub(crate) fn adjust(
                 l.primary,
             ))
     };
-    let (name, amount) = value.rsplit_once(" · ").unwrap_or((value, ""));
     let controls = row()
         .center_y()
         .gap(6.)
         .child(button(t.speed_down, -1))
-        .child(
-            l.preference_label(amount, 15., 600., l.primary)
-                .min_w(58. * l.scale)
-                .align(rune::Align::Center),
-        )
+        .child(amount)
         .child(button(t.speed_up, 1));
     row()
         .w_full()
@@ -134,11 +149,7 @@ pub(crate) fn adjust(
         .py(if l.dense { 2. } else { 6. })
         .pl(16.)
         .pr(10.)
-        .child(
-            l.preference_label(name, l.row_font(16.), 470., l.primary)
-                .min_w(144. * l.scale.min(1.5))
-                .grow(1.),
-        )
+        .child(label.grow(1.))
         .child(controls)
 }
 
