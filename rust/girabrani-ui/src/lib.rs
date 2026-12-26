@@ -599,7 +599,10 @@ fn page(
     let title = if landing {
         home_layout.home_page_title(name)
     } else {
-        Layout::panel_text(name, toolbar.page_font(nested), toolbar.primary).wrap_anywhere()
+        text(name)
+            .font(toolbar.page_font(nested))
+            .color(toolbar.primary)
+            .wrap_anywhere()
     };
     let width = cx.window_width() - left - right - margin - trailing;
     let switch = if desktop && !nested {
@@ -832,13 +835,7 @@ fn page(
             tools = tools.child(toolbar.back_button(strings).on_press(library::Page::back));
         }
         {
-            let field = rune::text_input(query, toolbar.search_font());
-            let field = if query.text.is_empty() {
-                field.color(toolbar.primary)
-            } else {
-                Layout::tinted_text(field, toolbar.primary)
-            };
-            let field = field
+            let field = rune::text_input(query, toolbar.search_font())
                 .key("search")
                 .label(if searching {
                     strings.search_short
@@ -846,6 +843,7 @@ fn page(
                     strings.search
                 })
                 .single_line()
+                .color(toolbar.primary)
                 .placeholder(
                     if compact_toolbar || width < 160.0 + 216.0 * scale {
                         strings.search_short
@@ -1394,6 +1392,10 @@ pub fn start() {
             full_size_content: false,
             ..rune::Chrome::DEFAULT
         });
+    // On iOS, Windfoil's GPU-filled glyph masks can disappear after switching
+    // pages or artwork. Use antialiased CoreText-style masks for the whole app.
+    #[cfg(target_os = "ios")]
+    let app = app.font_smoothing(rune::FontSmoothing::Off);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let app = if cfg!(feature = "capture") && std::env::var_os("GIRABRANI_PHONE").is_some() {
         app

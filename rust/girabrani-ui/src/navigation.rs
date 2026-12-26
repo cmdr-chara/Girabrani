@@ -59,7 +59,9 @@ impl Tab {
 }
 
 pub(super) fn section(title: &str, layout: Layout) -> El {
-    Layout::panel_text(title, layout.section_font(), layout.primary)
+    rune::text(title)
+        .font(layout.section_font())
+        .color(layout.primary)
         .wrap_anywhere()
         .px(10.0)
         .py(8.0)

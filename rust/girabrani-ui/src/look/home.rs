@@ -17,7 +17,10 @@ impl Layout {
         if self.style == Style::Miuix {
             font.weight = 400.;
         }
-        Self::panel_text(name, self.home_font(font), self.primary).wrap_anywhere()
+        rune::text(name)
+            .font(self.home_font(font))
+            .color(self.primary)
+            .wrap_anywhere()
     }
 
     pub(crate) fn home_font(self, font: TextStyle) -> TextStyle {
@@ -33,8 +36,10 @@ impl Layout {
     }
 
     pub fn home_label(self, name: &str, size: f32, weight: f32, tint: Color) -> El {
-        let font = self.home_font(TextStyle::new(size * self.scale, weight));
-        Self::panel_text(name, font, tint).wrap_anywhere()
+        rune::text(name)
+            .font(self.home_font(TextStyle::new(size * self.scale, weight)))
+            .color(tint)
+            .wrap_anywhere()
     }
 
     pub fn home_palette(mut self) -> Self {
