@@ -1,64 +1,95 @@
 <p align="center">
-  <img src="docs/images/vinyl.png" width="86" height="86" alt="">
-</p>
-<h1 align="center">Girabrani</h1>
-<p align="center">A local music player with synced lyrics, three visual styles and a shared queue for friends.</p>
-<p align="center">
-  <a href="#desktop">Desktop</a> ·
-  <a href="#android">Android</a> ·
-  <a href="#ios-simulator">iOS simulator</a> ·
-  <a href="https://cautious-jay-922.convex.site">Open web player</a>
+  <img src="docs/images/vinyl.png" width="112" height="112" alt="">
 </p>
 
-| Home | Now playing | Synced lyrics |
-| :---: | :---: | :---: |
-| ![Home with Apertura and a row of artists](docs/images/home.webp) | ![Blue Hour with full-screen artwork and playback controls](docs/images/player.webp) | ![A line of Apertura highlighted as the track plays](docs/images/lyrics.webp) |
+<h1 align="center">Girabrani</h1>
+
+<p align="center">
+  A local music player for desktop and mobile with word-synced lyrics and smart playlists.
+</p>
+
+<p align="center">
+  <strong><a href="https://cautious-jay-922.convex.site">Play the web demo</a></strong> ·
+  <a href="#features">Features</a> ·
+  <a href="#start-listening">Start listening</a> ·
+  <a href="#music-services">Music services</a> ·
+  <a href="#build-from-source">Build from source</a>
+</p>
+
+![Girabrani on desktop with the cover of Apertura by Luce beside the current lyric, “un filo di sole.”](docs/images/desktop.webp)
+
+## Features
+
+| Library and playback | Lyrics and appearance |
+| :--- | :--- |
+| **Smart playlists** · Combine favorites, star ratings and saved searches. | **Lyric search** · Find a song offline by typing a line you remember. |
+| **Queue** · Alternate artists or add more tracks from the same album. | **Synced lyrics** · Import LRC files, follow each word and tap a line to jump to it. |
+| **Replay** · Save your top songs from any recorded month or year as a playlist. | **Player views** · Choose Classic, Vinyl, Full-screen artwork or Turntable. |
+| **Audio** · Loop a passage, skip silence or crossfade between songs on desktop. | **Themes** · Preview Liquid Glass, Material Glass and Miuix with the same song. |
+
+<p align="center">
+  <img src="docs/images/home.webp" width="31%" alt="Home with Apertura and a row of artists">
+  <img src="docs/images/player.webp" width="31%" alt="Blue Hour with full-screen artwork and playback controls">
+  <img src="docs/images/lyrics.webp" width="31%" alt="A line of Apertura highlighted as the track plays">
+</p>
 
 ## Start listening
 
-- On Android, tap **Link folder** on first launch or in **Library → Add music** to play songs from their original location. Keep that folder accessible. **Copy folder** saves a private copy, as does **Choose folder** on iOS. Girabrani also copies files when the Android provider cannot grant persistent, seekable access.
-- Both mobile apps scan subfolders, import matching M3U and M3U8 playlists and let you pick individual files.
-- On desktop, drag files, folders and playlists into the window, or use **Add music** to open files, scan a folder recursively or open an M3U or M3U8 playlist.
-- Once a song is playing, click the **Mini player** icon in the desktop title bar to keep playback controls above other windows. Click the cover to return to Girabrani, or press Esc to close just the mini player.
-- Seek on the waveform. Tap the album name below the controls to open the queue.
-- In the queue, open **Search and organize** to find a song, see earlier, upcoming or manually added tracks, or sort just the upcoming songs. Reverse their order, alternate artists, or add up to ten other local songs by artist, album or genre. Clearing upcoming songs requires confirmation.
-- In **Listening profile**, set yearly goals for plays, hours, distinct songs, artists and albums. Progress is compared with the fraction of the calendar year elapsed. Counts restart in January. Leave a target blank to disable it.
-- Choose **Month** or **Year** for Replay. Browse past periods, preview up to five top songs, play the ranking or save it as a playlist. Artist positions are compared with the preceding calendar period when both have complete rankings. Older history has daily totals but no song breakdown. The library retains up to 100,000 song/day entries. Private sessions do not add plays.
-- **Audio analysis** estimates BPM from the first two minutes when a beat is detectable. **Reduce center** attenuates material shared by both stereo channels, including centered instruments; it does not isolate vocals. Desktop crossfades support an optional equal-power curve and durations up to 15 seconds.
-- Turn on **Skip silence in local files** in sound settings, or skip the current pause from **Audio analysis**. Once the local analysis is ready, pauses of at least 250 ms followed by audio are eligible. Automatic skipping is off by default and leaves the end of the song and A–B loop boundaries intact.
-- Import LRC lyrics, tap a line to jump to it and follow individual words when the file includes their timing. Lyrics can also come from LRCLIB, if you turn the search on.
-- In **Search**, type a phrase and choose **Lyrics**. Girabrani searches imported lyrics, embedded tags, enabled desktop sidecar files and previously cached lyrics when allowed. It never sends the phrase online. Select a match to play from the results.
-- Combine rules in a smart playlist. Choose **Match all** for favorites rated at least four stars, for example, or **Match any** to combine two saved searches without duplicate songs.
-- Open **Audio information** to see which playlists include a song. Select a playlist to open it.
-- In the library’s sort menu, choose **Artist**, then set **Then by** to **Year**. Songs without a year come last for each artist. Sorting leaves the current queue alone.
-- On desktop, **Sync the words** finds when each word is sung in songs whose lyrics lack it. It works on your computer, after a 441 MB download.
-- Preview Liquid Glass, Material Glass and Miuix with the same song. The interface is available in English and Italian.
+The native app starts with an empty library. Choose **Add music** to bring in your own files.
+The interface is available in English and Italian.
 
-### Music services
+| Platform | Add your music |
+| :--- | :--- |
+| [macOS, Windows and Linux](#desktop) | Drag files, folders or M3U/M3U8 playlists into the window. You can also scan a folder from **Add music**. |
+| [Android 13+](#android) | Choose **Link folder** to play files in place or **Copy folder** to keep a private copy. Keep linked folders accessible. |
+| [iOS simulator](#ios-simulator) | Use **Choose folder** to copy songs into the app. |
+| [OpenHarmony emulator](#harmonyos) | Import files with the system picker. This experimental port still lacks keyboard input, background playback and system media controls. |
 
-Use the source picker in **Home** or **Search** to switch between Local (default), YouTube Music, Apple Music, TIDAL and Mixed. Press Enter or **Search online** to send a query to configured services in that view. Typing alone and the Lyrics filter stay local. Mixed keeps YouTube and Apple Music results in separate sections. Unique local matches with the same title, artist and a duration within two seconds appear first; provider results still open the official players. TIDAL is a separate view, not part of Mixed. Browsing never replaces the local playback queue.
+Android and iOS also accept individual files and scan subfolders for music and matching M3U/M3U8 playlists.
+Android copies files when the provider cannot grant persistent access with seeking.
 
-Without signing in, search YouTube music videos with `GIRABRANI_YOUTUBE_API_KEY` or the Apple Music catalog with `GIRABRANI_APPLE_MUSIC_TOKEN` (developer token) in the app environment. `GIRABRANI_APPLE_STOREFRONT` defaults to `it`. Without these credentials, use the provider's web search button. Apple Music may offer previews in its player without a subscription; full catalog playback requires a subscription. These searches do not grant access to personal playlists.
+<details>
+<summary><strong>Find a lyric and sync it to the music</strong></summary>
 
-Open **Playlists → Music services → My accounts** and select a provider to browse your playlists without pasting links. Connecting loads a read-only snapshot, not continuous sync. Girabrani keeps it in memory until you disconnect or quit. Reconnect to refresh it or renew an expired token. Disconnecting removes the local session, not the provider’s authorization or browser cookies. Revoke access in the provider's settings.
+**Search → Lyrics** looks through imported lyrics, embedded tags, enabled desktop sidecar files and allowed cached lyrics.
+The search phrase stays on your device. Select a result to play the song.
 
-| Account | Setup | Playlists |
-| --- | --- | --- |
-| YouTube Music | Enable YouTube Data API v3 and configure OAuth consent for `youtube.readonly`. On [desktop](https://developers.google.com/identity/protocols/oauth2/native-app), set `GIRABRANI_YOUTUBE_CLIENT_ID` and, if required, `GIRABRANI_YOUTUBE_CLIENT_SECRET` for a Desktop app. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the SHA-1 of the signing certificate. On iOS use an OAuth access token. | Playlists owned by the signed-in YouTube channel, including private lists available to the API. Not the full YouTube Music catalog. Open or match to local files. |
-| Apple Music | On macOS 12+ and iOS 15+, [enable MusicKit](https://developer.apple.com/documentation/musickit/using-automatic-token-generation-for-apple-music-api) for the signed app ID. Include `NSAppleMusicUsageDescription` in the final app bundle. Manual access requires a developer token and the corresponding Music User Token. | Open library playlists in Apple Music or match to local files. |
-| TIDAL | Enter a [user OAuth access token](https://developer.tidal.com/documentation/api-sdk/api-sdk-authorization) with `playlists.read` and `r_usr`, plus `search.read` for catalog search, not client credentials. | Browse owned playlists and search tracks separately. Open them in the official player or TIDAL. No API transfer to local or other services. Review [TIDAL's approval requirements](https://developer.tidal.com/documentation/guidelines/guidelines-developer-guidelines-3_0) before distribution. |
+If you enable LRCLIB and a song lacks word timings, Girabrani sends the title, artist, album and duration to look up lyrics.
+A **Private session** disables these requests. On desktop, **Sync the words** estimates word timings locally after a one-time 441 MB model download.
 
-After connecting YouTube, select a playlist, **Liked videos** (all YouTube categories), or **Search YouTube** (music category). Searches run only on submit. Results show up to ten videos per page with thumbnails, titles, channels and durations when available. Select a video to request playback in the visible official player, or use its arrow to open YouTube externally. The provider may require another tap or separate sign-in. Videos that disallow embedding open externally; inaccessible entries stay disabled. Browsing doesn't update likes or change the local queue.
+</details>
 
-Choose **Use a token** for manual authorization when available. Paste only the raw token in the masked field, never a password, refresh token or private signing key. Don't bundle credentials in the app. API tokens are not passed to players. The provider may require separate sign-in or a subscription, restrict private playback, or offer only previews.
+<details>
+<summary><strong>Organize the library and queue</strong></summary>
 
-Alternatively paste an HTTPS link from YouTube Music, YouTube, Apple Music or TIDAL. Nothing is sent until you choose an action. The official player opens inside Girabrani on macOS, iOS and Android. All desktop platforms can open the service externally. YouTube uses a visible video player. Remote audio isn't downloaded or added to the local queue.
+- Sort by **Artist**, then set **Then by** to **Year**. Songs with no year appear last for each artist. The queue keeps its order.
+- In a smart playlist, use **Match all** for favorites rated at least four stars, or **Match any** to combine saved searches without duplicates.
+- Open **Audio information** for a song to see every playlist that includes it. Select a playlist to open it.
+- Tap the album name below the playback controls to open the queue. **Search and organize** shows past, upcoming and manually added tracks. Sort or reverse upcoming tracks, alternate artists, or add up to ten local songs by artist, album or genre. Clearing upcoming tracks requires confirmation.
 
-With local music loaded, import a CSV, TSV or TXT export (up to 8 MiB, UTF-8 or UTF-16) with title and artist columns in English or Italian. Matching uses local file metadata, not display overrides. It ignores accents, case and repeated spaces, skips ambiguous, missing and repeated tracks, and opens a draft in source order. ID-only Takeout files lack the metadata required for offline matching. M3U and M3U8 still match by file reference.
+</details>
 
-For optional public playlist lookup by link, supply `GIRABRANI_YOUTUBE_API_KEY` (YouTube Data API v3) or `GIRABRANI_APPLE_MUSIC_TOKEN` (Apple Music developer token) in the running app's environment. Playlist requests fetch metadata only, up to 5,000 items and 100 pages. YouTube uses the video's owner channel as an artist hint; uploads with unrelated channel names may not match.
+<details>
+<summary><strong>Set listening goals and explore Replay</strong></summary>
 
-### Keyboard shortcuts
+In **Listening profile**, set yearly goals for plays, hours or distinct songs, artists and albums. Progress follows the calendar year and resets in January. Leave a goal blank to disable it.
+
+Choose **Month** or **Year** in Replay to preview up to five top songs. Artist rankings show changes from the previous period when both rankings are complete. The library keeps up to 100,000 song/day entries. Older history may contain only daily totals. Private sessions pause listening history and play counts.
+
+</details>
+
+<details>
+<summary><strong>Adjust playback and analyze a track</strong></summary>
+
+- Seek on the waveform. **Audio analysis** estimates BPM from the first two minutes when it detects a beat.
+- In **Sound**, enable **Skip silence in local files**, or skip a single pause from **Audio analysis**. After analysis, pauses of at least 250 ms followed by audio qualify. Automatic skipping is off by default and respects track endings and A–B loop boundaries.
+- **Reduce center** lowers sounds shared by both stereo channels, including centered instruments and vocals.
+- Desktop crossfades support an equal-power curve and durations up to 15 seconds.
+
+</details>
+
+<details>
+<summary><strong>Keyboard shortcuts and system media controls</strong></summary>
 
 On Windows and Linux, use Ctrl instead of ⌘.
 
@@ -70,24 +101,82 @@ On Windows and Linux, use Ctrl instead of ⌘.
 | ⌘F | Search |
 | ⌘, | Settings |
 | ⌘⇧M | Open or focus the mini player |
+| Esc in the mini player | Close the mini player |
 
-### About the demo
+Start a song and click **Mini player** in the title bar to keep controls above other windows. Click the cover to return to the full player.
+Media keys work even when Girabrani is in the background.
+Girabrani shares the title, artist, album, cover and playback position with Now Playing on macOS,
+System Media Transport Controls on Windows and MPRIS on Linux (requires a session bus).
 
-The native app starts with an empty library. The screenshots and the web player use fictional artists and releases.
-The cover art and artist portraits are AI-generated. Girabrani [synthesizes eight instrumental tracks](rust/girabrani-audio/src/lib.rs)
-and displays [original verses](rust/girabrani-library/src/lib.rs) in time with the music.
+</details>
 
 ## Web player
 
-[Open Girabrani](https://cautious-jay-922.convex.site), play the demo album and choose **Invite friends** to share a room.
-Audio plays on the host’s device. Each browser can cast, change or withdraw one vote per round.
-Rooms expire after six hours.
+[Play the demo album](https://cautious-jay-922.convex.site) and choose **Invite friends** to let guests vote on the next track.
+Audio plays on the host’s device. Each browser gets one vote per track change and can change or withdraw it.
+Queue order breaks ties. [Convex](https://www.convex.dev/) synchronizes votes and the queue for six hours.
 
-For example, if **Dune** gets three votes and **Cenere** gets two, **Dune** plays next.
-Ties follow queue order. Voting starts fresh with each track.
+The demo uses [eight synthesized instrumentals](rust/girabrani-audio/src/lib.rs) and [original verses](rust/girabrani-library/src/lib.rs).
+The artists and releases in the screenshots and web player are fictional. The cover art and portraits are AI-generated.
+Your personal library stays on your device.
 
-The web player uses the eight demo tracks. Your personal library stays on your device.
-[Convex](https://www.convex.dev/) synchronizes the queue and votes.
+## Music services
+
+**Home** and **Search** start with local files. Choose YouTube Music, Apple Music, TIDAL or Mixed to browse other sources.
+Press Enter or **Search online** to submit a query. Typing and lyric searches stay local.
+
+| Service | What you can do |
+| :--- | :--- |
+| YouTube Music | Search music videos, browse your channel’s playlists and liked videos, and match playlists to local files. |
+| Apple Music | Search the catalog, open library playlists in Apple Music and match tracks to local files. |
+| TIDAL | Browse your playlists and search tracks in a separate view. Girabrani opens tracks in the official player and leaves TIDAL playlists on the service. |
+
+<details>
+<summary><strong>Open a link or search a catalog</strong></summary>
+
+Paste an HTTPS link from YouTube Music, YouTube, Apple Music or TIDAL. Girabrani waits for you to choose an action.
+Official players open inside Girabrani on macOS, iOS and Android. All desktop platforms can open links externally.
+Streaming leaves your files and playback queue untouched. Providers may require a separate sign-in, another tap or a subscription. Apple Music may offer previews.
+
+For catalog search without signing in, set the corresponding environment variable before starting the app.
+
+- YouTube Data API v3 uses `GIRABRANI_YOUTUBE_API_KEY`.
+- Apple Music uses a developer token in `GIRABRANI_APPLE_MUSIC_TOKEN`. The storefront defaults to `it`. Set `GIRABRANI_APPLE_STOREFRONT` to change it.
+
+Without these credentials, use the provider’s web search button. **Mixed** groups YouTube and Apple Music results separately.
+Unique local matches appear first when the title and artist match and the durations differ by at most two seconds.
+
+</details>
+
+<details>
+<summary><strong>Connect an account for personal playlists</strong></summary>
+
+Open **Playlists → Music services → My accounts**. Girabrani keeps a read-only snapshot in memory until you disconnect or quit.
+Reconnect to refresh it or renew an expired token. Disconnecting ends the local session. Browser cookies and account permissions remain with the provider. Revoke access in the provider’s settings.
+
+- **YouTube Music** · Enable YouTube Data API v3 and configure OAuth consent for `youtube.readonly`. For a [desktop client](https://developers.google.com/identity/protocols/oauth2/native-app), set `GIRABRANI_YOUTUBE_CLIENT_ID` and, if required, `GIRABRANI_YOUTUBE_CLIENT_SECRET`. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the signing certificate’s SHA-1. On iOS use an OAuth access token.
+- **Apple Music** · On macOS 12+ and iOS 15+, [enable MusicKit](https://developer.apple.com/documentation/musickit/using-automatic-token-generation-for-apple-music-api) for the signed app ID. Include `NSAppleMusicUsageDescription` in the app bundle. Manual access requires a developer token and the corresponding Music User Token.
+- **TIDAL** · Use a [user OAuth token](https://developer.tidal.com/documentation/api-sdk/api-sdk-authorization) with `playlists.read` and `r_usr`. Add `search.read` for catalog search. Review [TIDAL’s approval requirements](https://developer.tidal.com/documentation/guidelines/guidelines-developer-guidelines-3_0) before distribution.
+
+For **Use a token**, paste only the raw access token in the masked field. Keep passwords, refresh tokens and private signing keys out of that field. Keep credentials out of app bundles. Players never receive API tokens.
+
+YouTube shows playlists owned by the signed-in channel, including private lists available to the API. **Liked videos** covers all categories.
+**Search YouTube** returns up to ten music videos per page. Select a video for the visible official player or use the arrow to open YouTube.
+Videos with embedding disabled open externally. Inaccessible entries stay disabled.
+
+</details>
+
+<details>
+<summary><strong>Match a playlist export or public link to local files</strong></summary>
+
+Load your music first. Import a CSV, TSV or TXT file up to 8 MiB, encoded in UTF-8 or UTF-16, with title and artist columns in English or Italian.
+Girabrani compares file metadata, ignoring display overrides, accents, case and repeated spaces. It opens a draft in source order and skips ambiguous, missing and repeated tracks.
+ID-only Takeout exports lack the metadata needed for matching. M3U and M3U8 use file references.
+
+The catalog credentials above also enable public YouTube and Apple Music playlist lookup by link.
+Requests fetch metadata for up to 5,000 items across 100 pages. YouTube uses the owner channel as an artist hint, so uploads under unrelated names may be skipped.
+
+</details>
 
 ## Build from source
 
@@ -100,13 +189,10 @@ git clone https://github.com/cmdr-chara/Girabrani.git
 cd Girabrani
 ```
 
-Start each section from the repository root. Both mobile scripts use Python 3 to collect
+Start each section from the repository root. The Android and iOS scripts use Python 3 to collect
 dependency notices and use the app identifier `dev.cmdrchara.girabrani`.
 
 ### Desktop
-
-<details>
-<summary>Run the player and open local files</summary>
 
 ```sh
 cd rust
@@ -115,11 +201,10 @@ cargo run --locked --release -p girabrani-ui
 
 To open an audio file directly, run `cargo run --locked --release -p girabrani-ui -- --open "track.flac"`.
 
-Start a song to enable media keys and system playback controls, even with the window in the background.
-Girabrani shares the title, artist, album, cover and playback position with Now Playing on macOS,
-System Media Transport Controls on Windows and MPRIS on Linux (requires a session bus).
+<details>
+<summary>Run tests and benchmark the settings screen</summary>
 
-Run `cargo test --locked --workspace` from the same directory to check all seven crates.
+Run `cargo test --locked --workspace` from the same directory to check the Rust workspace.
 
 To measure Settings scrolling, pane changes and search at a simulated 200 Hz, run
 `cargo run --locked --release -p girabrani-ui --features capture -- --bench-settings`.
@@ -141,7 +226,10 @@ rustup target add aarch64-linux-android
 bash bench/android.sh
 ```
 
-The debug APK is in `android/build/outputs/apk/debug/`. Run `ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh` to create an unsigned release APK in `android/build/outputs/apk/release/`. Sign it with your Android signing key before installing.
+The debug APK is in `android/build/outputs/apk/debug/`.
+For an x86-64 emulator, install the `x86_64-linux-android` Rust target and run `ANDROID_ABI=x86_64 bash bench/android.sh`.
+
+Run `ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh` to create an unsigned release APK in `android/build/outputs/apk/release/`. Sign it with your Android signing key before installing.
 
 </details>
 
@@ -150,14 +238,16 @@ The debug APK is in `android/build/outputs/apk/debug/`. Run `ANDROID_ASSEMBLE_TA
 <details>
 <summary>Build the experimental app for the OpenHarmony emulator (x86-64)</summary>
 
-Install the OpenHarmony SDK, API 23, and [`oniro-app`](https://www.npmjs.com/package/@oniroproject/oniro-app). Start the [Oniro emulator](https://docs.oniroproject.org/device-development/developer-boards/emulator/), then run from `rust/`
+Install the OpenHarmony SDK (API 23) and the [Oniro CLI](https://github.com/eclipse-oniro4openharmony/oniro-app-builder#readme) with its command-line tools. The CLI requires Node.js 20+ and signing requires a JDK.
+Start the [Oniro emulator](https://docs.oniroproject.org/device-development/developer-boards/emulator/) and set `OHOS_SDK` to the API 23 directory containing `native/`.
 
 ```sh
+cd rust
 rustup target add x86_64-unknown-linux-ohos
-OHOS_SDK=~/setup-ohos-sdk/linux/23 bash bench/harmony.sh
+bash bench/harmony.sh
 ```
 
-The script applies `harmony/rune.patch` to a copy of Rune, because Rune has no HarmonyOS host yet. The HAP is in `harmony/entry/build/default/outputs/default/`. Emulators refuse unsigned apps: run `oniro-app sign harmony` once, without committing its changes to `harmony/build-profile.json5`, then build again. The keyboard, background playback and system media controls are not connected yet.
+The script applies `harmony/rune.patch` to a copy of Rune, because Rune has no HarmonyOS host yet. The HAP is in `harmony/entry/build/default/outputs/default/`. For emulator signing, run `oniro-app sign harmony` once, without committing its changes to `harmony/build-profile.json5`, then build again.
 
 </details>
 
@@ -166,7 +256,7 @@ The script applies `harmony/rune.patch` to a copy of Rune, because Rune has no H
 <details>
 <summary>Build the experimental app on Apple Silicon</summary>
 
-On a Mac with Xcode and the simulator SDK, run
+On a Mac with Xcode and the simulator SDK, build the bundle with the following commands.
 
 ```sh
 cd rust
