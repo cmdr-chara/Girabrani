@@ -1030,11 +1030,12 @@ impl DockLayout {
         self.layout.style == Style::Miuix && self.blur > 0. && self.glass < 1.
     }
 
-    /// Dark glass turns pale over bright covers, so labels softer than white need more light.
+    /// Keep secondary labels and active tabs distinct from the artwork behind the dock.
     pub fn ink(self, color: Color) -> Color {
         if self.layout.dark && (self.floats() || self.frosted()) {
-            // Material's accents are pale already.
-            color.mix(Color::WHITE, if self.layout.tonal { 0.2 } else { 0.55 })
+            color.mix(Color::WHITE, if self.layout.tonal { 0.65 } else { 0.55 })
+        } else if self.floats() {
+            color.mix(Color::BLACK, 0.50)
         } else if self.frosted() {
             // Covers show through light frost, which eats into the accent's contrast.
             color.mix(Color::BLACK, 0.25)
@@ -1081,19 +1082,12 @@ impl DockLayout {
         if self.glass == 1. {
             return base.radius(radius).fill(tint);
         }
-        // Darken bright art under the desktop timeline while respecting glass density.
+        // Keep a contrast floor even when the user opts for clearer glass.
         let blur_scale = self.blur / tokens.blur * self.density(1.);
         let panel = super::lens::surface(base, self.layout.dark, radius, self.stacked, blur_scale);
-        let opacity = self.density(if self.tab_height == 0. {
-            0.42
-        } else if self.layout.theme.is_some() {
-            0.2
-        } else {
-            0.
-        });
-        if opacity == 0. {
-            return panel;
-        }
+        let opacity = self
+            .density(if self.layout.dark { 0.64 } else { 0.42 })
+            .max(0.32);
         panel.child(
             el().absolute(0., 0.)
                 .w_full()
@@ -1165,7 +1159,10 @@ impl DockLayout {
             return self.layout.tonal_glass(
                 base,
                 radius,
-                tone.alpha(self.density(if self.stacked { 0.5 } else { 0.3 })),
+                tone.alpha(
+                    self.density(if self.layout.dark { 0.76 } else { 0.56 })
+                        .max(0.4),
+                ),
             );
         }
         let mut panel = base.radius(radius);
@@ -1412,7 +1409,9 @@ impl DockLayout {
 
     fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {
         let layout = self.layout;
-        let fill = if self.blur == 0.0 || layout.style == Style::Material {
+        let fill = if self.floats() && layout.tonal && layout.dark {
+            layout.accent.alpha(0.10)
+        } else if self.blur == 0.0 || layout.style == Style::Material {
             layout.accent.alpha(0.15)
         } else {
             layout.primary.alpha(0.10)

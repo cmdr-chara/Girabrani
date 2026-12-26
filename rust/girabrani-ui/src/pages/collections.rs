@@ -667,8 +667,14 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             body = body.child(commands(vec![delete], l));
         }
         Route::Delete(i) => {
+            let destructive = rune::Color::srgb(l.tokens().destructive);
+            let confirm = Layout {
+                primary: destructive,
+                accent: destructive,
+                ..l
+            };
             body = body.child(section(&s.pages.lists[i].name, l)).child(
-                action("confirm-delete", t.confirm, l).on_press(
+                action("confirm-delete", t.confirm, confirm).on_press(
                     move |s: &mut State, tx: &mut Tx| {
                         s.pages.lists.remove(i);
                         s.pages.motion.remove_list(i, s.pages.lists.len());

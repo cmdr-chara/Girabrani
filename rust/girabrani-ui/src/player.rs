@@ -907,6 +907,8 @@ fn seek_drag(s: &mut State, drag: &mut rune::Drag, tx: &mut rune::Tx, fraction: 
     }
 }
 
+const FORMAT_TARGET: f32 = 44.;
+
 /// What the song is made of, with a wave when it is lossless. Opens the details.
 fn quality_badge(s: &State, l: Layout, t: &Strings, text: impl FnOnce(&str) -> El) -> El {
     use super::pages::{Route, format};
@@ -921,8 +923,10 @@ fn quality_badge(s: &State, l: Layout, t: &Strings, text: impl FnOnce(&str) -> E
         .role("button")
         .label(format!("{} · {detail}", t.audio_format))
         .focusable(true)
+        .press_on_return()
         .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(Route::Format(s.selected), tx))
-        .min_w(0.)
+        .min_w(FORMAT_TARGET)
+        .min_h(FORMAT_TARGET)
         .center_y()
         .gap(5.)
         .children(

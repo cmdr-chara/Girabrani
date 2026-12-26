@@ -1560,6 +1560,40 @@ mod tests {
         assert!(rt.panic_report().is_none());
     }
 
+    pub(super) fn touch_edge(rt: &mut rune::Runtime<State>, key: &str, offset: f32) {
+        use rune::TouchPhase;
+        let (x, y) = rt.find(key).unwrap();
+        rt.touch(1, TouchPhase::Started, x, y + offset, 0.);
+        rt.touch(1, TouchPhase::Ended, x, y + offset, 0.1);
+        rt.frame(0.016);
+        assert!(rt.panic_report().is_none());
+    }
+
+    #[test]
+    fn format_edges_open_details_without_seeking() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for (width, height) in [(320., 700.), (390., 844.)] {
+                for offset in [-21., 21.] {
+                    let mut rt = album_runtime(width, height, 1.);
+                    rt.update(move |s, tx| {
+                        tx.instant();
+                        s.style = style;
+                        s.sync_playback(1, Status::Paused, 8500);
+                        s.player.expand();
+                    });
+                    rt.frame(0.016);
+                    touch_edge(&mut rt, "audio-format", offset);
+                    assert_eq!(rt.state.player.elapsed(), 8500);
+                    assert_eq!(
+                        rt.state.pages.current(),
+                        Some(pages::Route::Format(1)),
+                        "{style:?} {width} {offset}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn search_and_editor_carets_stay_centered_at_both_text_scales() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {

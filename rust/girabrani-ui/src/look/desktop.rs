@@ -126,6 +126,24 @@ impl Layout {
 
     /// One action on a panel: icon, name and, at the end, its current value.
     pub fn tool_row(self, button: El, symbol: &'static Icon, name: &str, value: &str) -> El {
+        let labels = row()
+            .w(0.)
+            .grow(1.)
+            .min_w(0.)
+            .flex_wrap()
+            .center_y()
+            .gap(4.)
+            .py(6.)
+            .child(
+                self.home_label(name, 15.5, 550., self.primary)
+                    .min_w(120. * self.scale.min(1.3))
+                    .grow(1.),
+            )
+            .children((!value.is_empty()).then(|| {
+                self.home_label(value, 14.5, 480., self.primary.alpha(0.72))
+                    .min_w(0.)
+                    .shrink()
+            }));
         button
             .role("button")
             .focusable(true)
@@ -145,16 +163,7 @@ impl Layout {
             .hover_fill(self.primary.alpha(0.08))
             .press_fill(self.primary.alpha(0.14))
             .child(icon(symbol, 21.).color(self.primary.alpha(0.72)))
-            .child(
-                self.home_label(name, 15.5, 550., self.primary)
-                    .grow(1.)
-                    .min_w(0.),
-            )
-            .children((!value.is_empty()).then(|| {
-                self.home_label(value, 14.5, 480., self.primary.alpha(0.62))
-                    .truncate()
-                    .align(rune::Align::End)
-            }))
+            .child(labels)
     }
 
     /// A command as wide as its name.

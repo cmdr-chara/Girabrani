@@ -407,6 +407,7 @@ impl Layout {
     pub fn category_line(self, width: f32) -> usize {
         let roomy = width >= 600. * self.scale.max(1.);
         match self.style {
+            Style::Liquid if roomy && width < 720. * self.scale.max(1.) => 2,
             _ if roomy => 4,
             Style::Liquid => 1,
             Style::Miuix if width >= 330. * self.scale => 4,

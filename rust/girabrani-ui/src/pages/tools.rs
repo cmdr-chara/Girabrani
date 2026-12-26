@@ -114,8 +114,20 @@ pub(crate) fn adjust(
             ))
     };
     let (name, amount) = value.rsplit_once(" · ").unwrap_or((value, ""));
+    let controls = row()
+        .center_y()
+        .gap(6.)
+        .child(button(t.speed_down, -1))
+        .child(
+            l.preference_label(amount, 15., 600., l.primary)
+                .min_w(58. * l.scale)
+                .align(rune::Align::Center),
+        )
+        .child(button(t.speed_up, 1));
     row()
         .w_full()
+        .flex_wrap()
+        .justify_end()
         .min_h(l.row_height())
         .center_y()
         .gap(6.)
@@ -124,16 +136,10 @@ pub(crate) fn adjust(
         .pr(10.)
         .child(
             l.preference_label(name, l.row_font(16.), 470., l.primary)
-                .min_w(0.)
+                .min_w(144. * l.scale.min(1.5))
                 .grow(1.),
         )
-        .child(button(t.speed_down, -1))
-        .child(
-            l.preference_label(amount, 15., 600., l.primary)
-                .min_w(58. * l.scale)
-                .align(rune::Align::Center),
-        )
-        .child(button(t.speed_up, 1))
+        .child(controls)
 }
 
 pub(crate) fn effects(s: &State, l: Layout, t: &Strings) -> [(&'static str, El); 4] {

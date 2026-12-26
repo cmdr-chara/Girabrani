@@ -166,7 +166,8 @@ pub(crate) fn desktop_tool(
 /// Everything to do with one song: its cover, four shortcuts, and the rest as two lists.
 pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings, width: f32) -> El {
     use crate::{look, navigation, player as song, settings};
-    let narrow = width < 600. * l.scale;
+    // Leave room for the cover and two action columns, including their icons.
+    let narrow = width < 684. * l.scale.max(1.);
     let side = (width * 0.25).clamp(220., 260.);
     let title = &s.catalog.tracks()[i].title;
     let summary = col()

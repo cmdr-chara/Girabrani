@@ -12,6 +12,7 @@ pub enum Style {
 pub struct Tokens {
     pub name: &'static str,
     pub accent: u32,
+    pub destructive: u32,
     pub background: u32,
     pub cover_radius: f32,
     pub group_radius: f32,
@@ -115,6 +116,7 @@ impl Style {
             Self::Liquid => Tokens {
                 name: "Liquid Glass",
                 accent: if dark { 0xff7186 } else { 0xc8173c },
+                destructive: if dark { 0xff8091 } else { 0xb81333 },
                 background: if dark { 0x17161c } else { 0xf2f2f7 },
                 cover_radius: 10.0,
                 group_radius: 22.0,
@@ -149,6 +151,7 @@ impl Style {
             Self::Material => Tokens {
                 name: "Material Glass",
                 accent: if dark { 0xb3c6fc } else { 0x435b91 },
+                destructive: if dark { 0xffb4ab } else { 0xba1a1a },
                 background: if dark { 0x0c192c } else { 0xf4f6ff },
                 cover_radius: 18.0,
                 group_radius: 28.0,
@@ -183,6 +186,7 @@ impl Style {
             Self::Miuix => Tokens {
                 name: "Miuix",
                 accent: if dark { 0x80b9ff } else { 0x1460d1 },
+                destructive: if dark { 0xff8585 } else { 0xb81724 },
                 background: if dark { 0x101114 } else { 0xf6f6f8 },
                 cover_radius: 7.0,
                 group_radius: 16.0,

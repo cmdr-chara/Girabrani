@@ -136,6 +136,7 @@ fn heading(rule: &Rule, l: Layout, t: &Strings, width: f32) -> El {
         .enumerate()
         .map(|(i, (key, value))| {
             l.segment("rule-mode", t.match_rules[i], [i, 2], *mode == value)
+                .min_h(44.)
                 .key(key)
                 .on_press(move |s: &mut State| {
                     if let Some(Rule::Group { mode, .. }) = &mut s.pages.draft.rule {
@@ -238,7 +239,7 @@ mod tests {
     use super::*;
     use crate::{
         Style,
-        tests::{album_runtime, tap},
+        tests::{album_runtime, tap, touch_edge},
     };
 
     #[test]
@@ -299,7 +300,7 @@ mod tests {
             assert!(rt.find("detail-0").is_some());
             assert!(rt.find("detail-1").is_none());
             assert!(rt.find("detail-2").is_none());
-            tap(&mut rt, "match-any");
+            touch_edge(&mut rt, "match-any", -21.);
             assert!(rt.find("detail-1").is_some());
             assert!(rt.find("detail-2").is_some());
             tap(&mut rt, "save-list");
@@ -320,7 +321,7 @@ mod tests {
             tap(&mut rt, "playlist-0");
             tap(&mut rt, "edit-list");
             assert_eq!(rt.state.pages.list_queries[1].text, "Luce");
-            tap(&mut rt, "match-all");
+            touch_edge(&mut rt, "match-all", 21.);
             assert!(rt.find("detail-2").is_none());
             rt.update(|s, _| s.ratings[2] = 4);
             rt.frame(0.016);

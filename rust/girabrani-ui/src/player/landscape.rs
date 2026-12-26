@@ -181,6 +181,9 @@ impl Stage {
     ) -> Option<Self> {
         let room = (width - 2. * EDGE).min(480.);
         let mut controls = 180. + 84. * layout.scale;
+        if !s.settings.hide_format {
+            controls += FORMAT_TARGET - 16. * layout.scale.min(1.25);
+        }
         if actions::stacked_transport(layout, room) {
             controls += 56.;
         }
