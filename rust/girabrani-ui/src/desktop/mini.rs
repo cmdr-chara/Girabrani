@@ -80,7 +80,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if l.glass || l.tonal {
         base = l.player_backdrop(base, cover);
     }
-    s.schedule_progress(cx, false);
+    let width = 272.;
+    s.schedule_progress(cx, false, Some(width));
     let total = girabrani_library::duration_ms(s.selected);
     let value = s
         .player
@@ -105,7 +106,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(8.)
         .child(details)
         .child(label(&player::time(value / 1000), 13., 550., l.secondary));
-    let width = 272.;
     let slider = player::seek_slider(t, value, total)
         .key("mini-seek")
         .disabled(total == 0)

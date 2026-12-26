@@ -300,9 +300,20 @@ impl State {
             && self.player.preview.is_none()
     }
 
-    pub(super) fn schedule_progress(&self, cx: &mut Cx<State>, sidebar: bool) {
+    pub(super) fn schedule_progress(&self, cx: &mut Cx<State>, sidebar: bool, rail: Option<f32>) {
         if self.status == Status::Playing && self.player.preview.is_none() {
-            let mut delay = if self.settings.skip_silence { 60 } else { 250 };
+            let mut delay = if self.settings.skip_silence {
+                60
+            } else if let Some(width) = rail
+                && !sidebar
+                && !self.player.open
+                && self.player.segment.is_none()
+            {
+                self.player
+                    .dock_delay(girabrani_library::duration_ms(self.selected), width)
+            } else {
+                250
+            };
             if sidebar || (self.player.open && self.player.panel != Panel::Queue) {
                 let position = self
                     .player
@@ -344,6 +355,20 @@ impl State {
 }
 
 impl Player {
+    // Wake for the next displayed second or one point of seek-bar movement.
+    // Keep the usual 250 ms cadence for short tracks and very wide bars.
+    fn dock_delay(&self, duration_ms: u32, width: f32) -> u64 {
+        let speed = (100 + i16::from(self.tempo_delta)) as u64;
+        let step = u64::from(duration_ms) * 100 / speed / width.ceil().max(1.) as u64;
+        if step <= 250 {
+            return 250;
+        }
+        let next_second = 1000 - u64::from(self.elapsed() % 1000);
+        (next_second * 100)
+            .div_ceil(speed)
+            .clamp(16, step.min(1000))
+    }
+
     #[cfg(feature = "capture")]
     pub(super) fn queue_scene(&mut self) {
         self.open = true;
@@ -697,6 +722,20 @@ fn media(
         return layout.player_panel(queue);
     }
     cover(s, strings, layout, side)
+}
+
+#[test]
+fn dock_wakes_for_the_clock_and_short_tracks() {
+    let mut player = Player::default();
+    assert_eq!(player.dock_delay(600_000, 400.), 1000);
+    assert_eq!(player.dock_delay(200_000, 400.), 500);
+    assert_eq!(player.dock_delay(30_000, 400.), 250);
+    player.position_ms = 1750;
+    player.tempo_delta = 100;
+    assert_eq!(player.dock_delay(30_000, 400.), 250);
+    assert_eq!(player.dock_delay(600_000, 400.), 125);
+    player.tempo_delta = -50;
+    assert_eq!(player.dock_delay(600_000, 400.), 500);
 }
 
 #[test]

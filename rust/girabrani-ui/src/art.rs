@@ -134,12 +134,16 @@ pub(super) fn load_with(
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let share = paths.len().div_ceil(workers).max(1);
     let read = std::thread::scope(|scope| {
+        let full = Arc::new(std::sync::Mutex::new(FullCover::default()));
         let shares: Vec<_> = paths
             .chunks(share)
             .enumerate()
             .map(|(n, paths)| {
+                let mut covers = CoverCache {
+                    shared_full: Some(Arc::clone(&full)),
+                    ..Default::default()
+                };
                 scope.spawn(move || {
-                    let mut covers = CoverCache::default();
                     let inspect = |(i, path): (usize, &std::path::PathBuf)| {
                         let at = n * share + i;
                         match prepare_track(at, path, &mut covers) {
@@ -272,10 +276,27 @@ pub(super) struct PreparedCover {
     local: bool,
 }
 
-// Folder imports and restores visit album tracks together. Keep only the last
-// encoded cover, and compare bytes so distinct covers on the same album survive.
+// The first TRACKS full covers are immutable. Parallel readers can share a
+// decode, but must release the lock before rasterizing unrelated images.
+#[derive(Default)]
+struct FullCover {
+    bytes: Vec<u8>,
+    image: Arc<OnceLock<Option<Cover>>>,
+}
+
+impl FullCover {
+    fn slot(&mut self, bytes: &[u8]) -> Arc<OnceLock<Option<Cover>>> {
+        if self.bytes != bytes {
+            self.bytes = bytes.to_vec();
+            self.image = Arc::default();
+        }
+        Arc::clone(&self.image)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CoverCache {
+    shared_full: Option<Arc<std::sync::Mutex<FullCover>>>,
     bytes: Vec<u8>,
     image: Option<Cover>,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -294,7 +315,17 @@ impl CoverCache {
     }
 
     fn decode(&mut self, bytes: &[u8], preview: bool) -> Option<Cover> {
-        if self.bytes != bytes || !preview {
+        if !preview && let Some(full) = &self.shared_full {
+            let slot = full.lock().unwrap_or_else(|e| e.into_inner()).slot(bytes);
+            return slot.get_or_init(|| decode_cover(bytes)).clone();
+        }
+        // Keep only the last encoded image per reader for previews and serial imports.
+        let needs_full = !preview
+            && self
+                .image
+                .as_ref()
+                .is_none_or(|image| image.full.size().0 == 0);
+        if self.bytes != bytes || needs_full {
             self.bytes.clear();
             self.bytes.extend_from_slice(bytes);
             self.image = decode_sized(bytes, preview);
@@ -600,6 +631,7 @@ fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+#[derive(Clone)]
 pub(crate) struct Cover {
     pub full: Pixels,
     pub thumb: Pixels,
@@ -875,6 +907,38 @@ pub fn large(index: usize) -> &'static Pixels {
 mod tests {
     use super::*;
     use girabrani_themes::Style;
+
+    #[test]
+    fn only_identical_encoded_covers_share_a_decode() {
+        let mut full = FullCover::default();
+        let first = full.slot(&[50, 0, 0]);
+        assert!(Arc::ptr_eq(&first, &full.slot(&[50, 0, 0])));
+        assert!(!Arc::ptr_eq(&first, &full.slot(&[51, 0, 0])));
+    }
+
+    #[test]
+    fn serial_import_can_upgrade_a_thumbnail() {
+        let bytes = WELCOME_ART[0];
+        let mut cache = CoverCache::default();
+        assert_eq!(cache.decode(bytes, true).unwrap().full.size().0, 0);
+        assert_eq!(cache.decode(bytes, false).unwrap().full.size(), (640, 640));
+        assert_eq!(cache.decode(bytes, true).unwrap().full.size().0, 0);
+    }
+
+    #[test]
+    fn parallel_readers_reuse_full_pixels() {
+        let full = Arc::default();
+        let reader = || CoverCache {
+            shared_full: Some(Arc::clone(&full)),
+            ..Default::default()
+        };
+        let first = reader().decode(WELCOME_ART[0], false).unwrap().full;
+        let second = reader().decode(WELCOME_ART[0], false).unwrap().full;
+        assert_eq!(
+            first.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap(),
+            second.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap()
+        );
+    }
 
     fn luminance(rgb: u32) -> f32 {
         let linear = |shift: u32| {

@@ -915,7 +915,6 @@ fn page(
     if s.benchmark {
         return page.child(viewport.child(list));
     }
-    s.schedule_progress(cx, show_queue && s.desktop_lyrics && !s.player.open);
     let tool = desktop::tool(s, cx);
     // A panel floats over the page it was opened from.
     let mut pages = s.pages.stack.iter().rev().map(|(route, _)| *route);
@@ -974,6 +973,11 @@ fn page(
     if under && dock.shrinks() && s.dock_scroll.small {
         dock.shrink();
     }
+    s.schedule_progress(
+        cx,
+        show_queue && s.desktop_lyrics && !s.player.open,
+        desktop.then(|| dock.wave_width()),
+    );
     let travel = (cx.window_height() - bottom - clearance - dock.height()).max(1.0);
     let progress = s.player.progress(cx, dock.motion == rune::Spring::NONE);
     if layout.metal || s.settings.previews_metal() {
