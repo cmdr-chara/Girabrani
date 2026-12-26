@@ -199,6 +199,8 @@ pub struct Strings {
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     pub open_playlist: &'static str,
     pub import_playlist: &'static str,
+    pub import_playlist_file: &'static str,
+    pub playlist_missing_columns: &'static str,
     pub export_playlist: &'static str,
     pub playlist_skipped: &'static str,
     pub playlist_no_match: &'static str,
@@ -775,9 +777,11 @@ pub const IT: Strings = Strings {
     folders: "Cartelle",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     open_playlist: "Apri playlist M3U",
-    import_playlist: "Importa playlist M3U / M3U8",
+    import_playlist: "Importa playlist da file",
+    import_playlist_file: "Importa playlist M3U, M3U8, CSV, TSV o TXT",
+    playlist_missing_columns: "Scegli un file con le colonne titolo e artista. I soli ID di YouTube Takeout non bastano per trovare i brani locali.",
     export_playlist: "Esporta playlist M3U8",
-    playlist_skipped: "Brani fuori dalla raccolta o non disponibili · %1$d",
+    playlist_skipped: "Brani saltati · %1$d",
     playlist_no_match: "Brani della playlist non trovati. Aggiungi la cartella con i file audio e riprova.",
     open_music: "Aggiungi musica",
     #[cfg(any(
@@ -1367,9 +1371,11 @@ pub const EN: Strings = Strings {
     folders: "Folders",
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     open_playlist: "Open M3U playlist",
-    import_playlist: "Import M3U / M3U8 playlist",
+    import_playlist: "Import playlist from file",
+    import_playlist_file: "Import M3U, M3U8, CSV, TSV or TXT playlist",
+    playlist_missing_columns: "Choose a file with title and artist columns. YouTube Takeout IDs alone cannot identify local tracks.",
     export_playlist: "Export M3U8 playlist",
-    playlist_skipped: "Unavailable songs or songs outside this collection · %1$d",
+    playlist_skipped: "Skipped tracks · %1$d",
     playlist_no_match: "Playlist tracks not found. Add the folder containing the audio files and try again.",
     open_music: "Add music",
     #[cfg(any(
