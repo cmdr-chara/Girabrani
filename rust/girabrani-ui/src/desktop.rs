@@ -134,7 +134,7 @@ pub(super) fn window(
         .catalog
         .tracks()
         .get(s.selected)
-        .filter(|_| s.player.has_session && room >= 160.);
+        .filter(|_| s.player.has_session && !s.youtube_active() && room >= 160.);
     let accent = if visibility > 0. && track.is_some() && !l.own_color() {
         l.album_palette(s.cover_id(s.selected)).accent
     } else {

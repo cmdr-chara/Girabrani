@@ -188,7 +188,10 @@ pub(super) const EMBEDS: bool = cfg!(any(
 
 fn watch(s: &mut State, tx: &mut Tx, index: usize, external: bool) {
     let browser = &mut s.pages.videos;
-    let Some(video) = browser.page.as_ref().and_then(|p| p.videos.get(index)) else {
+    let Some(page) = browser.page.clone() else {
+        return;
+    };
+    let Some(video) = page.videos.get(index) else {
         return;
     };
     let Some(stream) = video.id.as_deref().and_then(Stream::youtube_video) else {
@@ -197,7 +200,28 @@ fn watch(s: &mut State, tx: &mut Tx, index: usize, external: bool) {
     let link = stream.link().to_owned();
     browser.link = Some(link.clone());
     let inside = EMBEDS && video.embeddable && !external;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if inside {
+        let images = browser.images.clone();
+        return play_in_player(s, tx, page, index, images);
+    }
     play_stream(s, tx, &link, inside.then_some(stream));
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(super) fn play_in_player(
+    s: &mut State,
+    tx: &mut Tx,
+    page: Arc<VideoPage>,
+    index: usize,
+    images: Vec<Option<art::Sleeve>>,
+) {
+    if pause_local(s, tx) {
+        s.player.preview = None;
+        s.player.youtube = player::youtube::Session::new(page, index, images);
+        s.pages.services.failed = s.player.youtube.is_none();
+        tx.wake_at(0.);
+    }
 }
 
 pub(super) fn video_row(

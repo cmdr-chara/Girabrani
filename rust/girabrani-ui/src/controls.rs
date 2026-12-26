@@ -495,6 +495,11 @@ impl State {
     }
 
     pub(super) fn seek(&mut self, position_ms: u32) {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(session) = &self.player.youtube {
+            session.seek(position_ms);
+            return;
+        }
         let target = position_ms.min(girabrani_library::duration_ms(self.selected));
         self.command(self.selected, self.status.active(), Some(target));
     }
@@ -644,7 +649,14 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
     let expanded = !matches!(transport, Transport::Compact | Transport::Desktop);
     let plain = matches!(transport, Transport::Fullscreen(_));
     let tokens = layout.tokens();
-    let playing = s.status.active();
+    let playing = s.transport_playing();
+    let can_skip = || {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(session) = &s.player.youtube {
+            return session.next().is_some();
+        }
+        s.step(Step::Next).is_some()
+    };
     let full = &tokens.player;
     let (side, play_width, gap) = match transport {
         Transport::Fullscreen(width) => {
@@ -833,7 +845,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             .role("button")
             .label(name)
             .focusable(true)
-            .disabled(step == Some(Step::Next) && s.step(Step::Next).is_none())
+            .disabled(step == Some(Step::Next) && !can_skip())
             .press_fill(layout.accent.alpha(0.17))
             .press_scale(if shifts {
                 1.
@@ -844,13 +856,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             })
             .press_scale_snap_reduced_motion(true)
             .mount_whole()
-            .on_press(move |s: &mut State| {
-                if let Some(step) = step {
-                    s.press_skip(step);
-                } else {
-                    s.request(s.selected, !s.status.active());
-                }
-            })
+            .on_press(move |s: &mut State| s.transport_press(step))
             .child(glyph)
     };
     let mut actions = row().gap(gap).center_y();

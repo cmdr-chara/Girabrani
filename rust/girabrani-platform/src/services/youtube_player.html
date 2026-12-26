@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https://www.youtube.com; script-src 'unsafe-inline' https://www.youtube.com; style-src 'unsafe-inline'; base-uri 'none'">
+<style>
+html,body,iframe { background:#111; margin:0; border:0; display:block; width:100%; height:100% }
+</style>
+</head>
+<body>
+<iframe id="video" title="YouTube" src="https://www.youtube.com/embed/VIDEO_ID?playsinline=1&amp;enablejsapi=1&amp;autoplay=1"
+ allow="autoplay; encrypted-media; fullscreen" allowfullscreen
+ sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>
+<script>
+let player;
+let ready = false;
+let failed = false;
+function onYouTubeIframeAPIReady() {
+    player = new YT.Player("video", {
+        events: {
+            onReady() { ready = true; },
+            onError() { failed = true; }
+        }
+    });
+}
+function progress() {
+    if (failed) return [-2, 0, 0];
+    if (!ready) return [-1, 0, 0];
+    return [player.getPlayerState(), player.getCurrentTime(), player.getDuration()];
+}
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="failed=true"></script>
+</body>
+</html>

@@ -10,11 +10,13 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let first = !tx.key_repeat();
+    let online = s.youtube_active();
     if event.mods.cmd
         && event.mods.shift
         && !event.mods.alt
         && event.is_command('m')
         && s.player.has_session
+        && !online
     {
         if first {
             crate::desktop::mini::open(s, tx);
@@ -27,27 +29,27 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         // A control reached from the keyboard keeps Space, focus left by a click does not.
         Key::Text(text) if text == " " && plain => {
             let on_control = tx.focused().is_some() && tx.focus_visible();
-            if tx.text_focused() || on_control || s.catalog.tracks().is_empty() {
+            if tx.text_focused() || on_control || (!online && s.catalog.tracks().is_empty()) {
                 return false;
             }
             if first {
-                s.request(s.selected, !s.status.active());
+                s.transport_press(None);
             }
         }
         Key::Left | Key::Right if command => {
-            if tx.text_focused() || s.catalog.tracks().is_empty() {
+            if tx.text_focused() || (!online && s.catalog.tracks().is_empty()) {
                 return false;
             }
             drop_pointer_focus(tx);
             if first {
-                s.press_skip(if event.key == Key::Left {
+                s.transport_press(Some(if event.key == Key::Left {
                     Step::Previous
                 } else {
                     Step::Next
-                });
+                }));
             }
         }
-        _ if command && event.is_command('f') => {
+        _ if command && !online && event.is_command('f') => {
             if first {
                 s.player.open = false;
                 Tab::Search.select(s, tx);
@@ -55,7 +57,7 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 tx.focus("search", false);
             }
         }
-        _ if command && event.is_command(',') => {
+        _ if command && !online && event.is_command(',') => {
             if first && !s.settings.open {
                 s.player.open = false;
                 settings::show_overview(s, tx);
@@ -72,11 +74,11 @@ pub(super) fn fallback(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         || tx.text_focused()
         || s.welcome.is_some()
         || s.held.is_open()
-        || s.catalog.tracks().is_empty()
+        || (!s.youtube_active() && s.catalog.tracks().is_empty())
     {
         return false;
     }
-    let now = s.player.elapsed();
+    let now = s.transport_elapsed();
     s.seek(match event.key {
         Key::Left => now.saturating_sub(SEEK_MS),
         Key::Right => now.saturating_add(SEEK_MS),

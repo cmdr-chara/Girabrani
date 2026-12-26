@@ -467,6 +467,11 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let (layout, strings) = appearance(s, cx);
     let scale = layout.scale;
     let mut player_bar = None;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(session) = &s.player.youtube {
+        let body = session.sheet(s, cx, layout, strings);
+        return desktop::window(s, cx, layout, strings, body, None);
+    }
     let body = if !s.library_ready && s.catalog.tracks().is_empty() {
         col()
             .w_full()
@@ -1322,6 +1327,8 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let redraw = player::youtube::poll(s, now, tx) | redraw;
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let redraw = s.turntable.poll(now, tx) | redraw;
     #[cfg(any(

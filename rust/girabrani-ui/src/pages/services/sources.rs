@@ -743,7 +743,10 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
     };
     let mut embedded = !external && videos::EMBEDS;
     if service == Service::YouTube {
-        let Some(v) = src.youtube.page.as_ref().and_then(|p| p.videos.get(i)) else {
+        let Some(page) = src.youtube.page.clone() else {
+            return;
+        };
+        let Some(v) = page.videos.get(i) else {
             return;
         };
         let Some(video) = v.id.as_deref().and_then(Stream::youtube_video) else {
@@ -751,6 +754,11 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
         };
         stream = video;
         embedded &= v.embeddable;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if embedded {
+            let images = src.youtube.images.clone();
+            return videos::play_in_player(s, tx, page, i, images);
+        }
     }
     let link = stream.link().to_owned();
     src.link = Some(link.clone());
