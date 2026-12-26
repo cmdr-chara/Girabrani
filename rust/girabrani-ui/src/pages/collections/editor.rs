@@ -1,5 +1,5 @@
 use super::*;
-use crate::look;
+use crate::{Style, look};
 use rune::{Color, Icon, TextStyle, icon};
 
 const SPARKLES: Icon = Icon {
@@ -21,16 +21,22 @@ pub(super) fn save(l: Layout, t: &Strings, valid: bool) -> El {
     } else {
         Color::WHITE
     };
+    let radius = if l.style == Style::Miuix { 16. } else { 24. };
     let face = if l.glass && valid {
         crate::lens::surface(el().size(48., 48.), l.dark, 24., false, 1.)
             .child(el().size(48., 48.).radius(24.).fill(fill.alpha(0.94)))
+    } else if l.tonal && valid {
+        l.tonal_glass(el().size(48., 48.), radius, fill.alpha(0.92))
     } else {
-        el().size(48., 48.).radius(24.).fill(fill)
+        el().size(48., 48.)
+            .radius(radius)
+            .continuous_corners()
+            .fill(fill)
     };
     el().key("save-list")
         .size(48., 48.)
         .center()
-        .radius(24.)
+        .radius(radius)
         .role("button")
         .label(t.save)
         .help(t.save)
@@ -42,7 +48,34 @@ pub(super) fn save(l: Layout, t: &Strings, valid: bool) -> El {
         .child(icon(&look::CHECK, 24.).absolute(12., 12.).color(ink))
 }
 
-pub(super) fn identity(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize]) -> El {
+pub(super) fn summary(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    ids: &[usize],
+    switch: El,
+) -> El {
+    let identity = identity(s, l, t, width, ids);
+    let body = col().w_full().gap(20.);
+    match l.style {
+        Style::Liquid => body
+            .child(identity)
+            .child(l.settings_group(vec![switch], 16.)),
+        Style::Miuix => body
+            .pt(8.)
+            .child(l.settings_group(vec![identity, l.divider(16.), switch], 16.)),
+        Style::Material => body.pt(8.).child(
+            col()
+                .w_full()
+                .gap(4.)
+                .child(identity)
+                .child(switch.corners([8., 8., 28., 28.]).fill(l.surface())),
+        ),
+    }
+}
+
+fn identity(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize]) -> El {
     let side = (width * 0.28).clamp(72., 112.);
     let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
     let mut art = el().size(side, side);
@@ -58,9 +91,14 @@ pub(super) fn identity(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usi
                 .inert(),
         );
     }
-    let art = art.child(l.playlist_art(&covers, side, 20.).continuous_corners());
+    let (radius, weight) = match l.style {
+        Style::Liquid => (20., 700.),
+        Style::Miuix => (14., 560.),
+        Style::Material => (side * 0.30, 620.),
+    };
+    let art = art.child(l.playlist_art(&covers, side, radius).continuous_corners());
     let scale = l.scale.min(1.4);
-    let name = rune::text_input(&s.pages.name, TextStyle::new(26. * scale, 700.))
+    let name = rune::text_input(&s.pages.name, TextStyle::new(26. * scale, weight))
         .key("list-name")
         .single_line()
         .label(t.name)
@@ -88,18 +126,44 @@ pub(super) fn identity(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usi
             l.preference_label(&library::track_summary(ids, t), 14., 480., l.secondary)
                 .pt(8.),
         );
-    row()
+    let summary = row()
         .key("list-name-field")
         .w_full()
-        .pt(12.)
-        .px(4.)
-        .gap(20.)
         .center_y()
         .child(art)
-        .child(title)
+        .child(title);
+    match l.style {
+        Style::Liquid => summary.pt(12.).px(4.).gap(20.),
+        Style::Miuix => summary.padding(16.).gap(16.),
+        Style::Material => {
+            let radius = 28.;
+            let panel = summary.padding(16.).gap(16.);
+            let tint = l.container();
+            let panel = if l.tonal {
+                l.tonal_glass(panel, radius, tint.alpha(0.78))
+            } else {
+                panel.fill(tint)
+            };
+            panel.corners([radius, radius, 8., 8.])
+        }
+    }
 }
 
 pub(super) fn toggle(l: Layout, t: &Strings) -> El {
+    let face = el().size(32., 32.).center();
+    let symbol = icon(&SPARKLES, 24.);
+    let mark = match l.style {
+        Style::Liquid => face
+            .radius(8.)
+            .continuous_corners()
+            .gradient(Color::srgb(0xb582ff), Color::srgb(0x6640da))
+            .child(symbol.color(Color::WHITE)),
+        Style::Miuix => face.child(symbol.color(l.accent)),
+        Style::Material => face
+            .radius(16.)
+            .fill(l.container())
+            .child(symbol.color(l.accent)),
+    };
     row()
         .key("smart")
         .w_full()
@@ -110,14 +174,7 @@ pub(super) fn toggle(l: Layout, t: &Strings) -> El {
         .center_y()
         .label(t.smart)
         .focusable(true)
-        .child(
-            el().size(32., 32.)
-                .radius(8.)
-                .continuous_corners()
-                .center()
-                .gradient(Color::srgb(0xb582ff), Color::srgb(0x6640da))
-                .child(icon(&SPARKLES, 24.).color(Color::WHITE)),
-        )
+        .child(mark)
         .child(
             l.preference_label(t.smart, 16., 520., l.primary)
                 .grow(1.)
@@ -125,10 +182,18 @@ pub(super) fn toggle(l: Layout, t: &Strings) -> El {
         )
 }
 
+fn star_color(l: Layout) -> Color {
+    if l.style == Style::Material {
+        l.accent
+    } else {
+        Color::srgb(0xf5a000)
+    }
+}
+
 pub(super) fn rule_row(key: &str, name: &str, item: Option<&Rule>, l: Layout) -> El {
     let (symbol, color) = match item {
         Some(Rule::Favorites) => (&player::HEART_FILLED, l.accent),
-        Some(Rule::Minimum(_)) => (&player::SAVED, Color::srgb(0xf5a000)),
+        Some(Rule::Minimum(_)) => (&player::SAVED, star_color(l)),
         Some(Rule::Unrated) => (&player::STAR, l.secondary),
         Some(Rule::Search(_)) => (&crate::navigation::SEARCH, l.secondary),
         Some(Rule::MostPlayed) => (&STATS, l.accent),
@@ -137,7 +202,7 @@ pub(super) fn rule_row(key: &str, name: &str, item: Option<&Rule>, l: Layout) ->
         None => (&ADD, l.accent),
     };
     let ink = if item.is_some() { l.primary } else { l.accent };
-    row()
+    let row = row()
         .key(key)
         .w_full()
         .min_h(56.)
@@ -151,8 +216,21 @@ pub(super) fn rule_row(key: &str, name: &str, item: Option<&Rule>, l: Layout) ->
         .radius(16.)
         .press_fill(l.primary.alpha(0.06))
         .child(icon(symbol, 24.).color(color))
-        .child(l.preference_label(name, 17., 500., ink).min_w(0.))
-        .children(item.map(|_| icon(&library::CHEVRON, 14.).color(l.secondary.alpha(0.7))))
+        .child(
+            l.preference_label(
+                name,
+                if l.style == Style::Liquid { 17. } else { 16. },
+                500.,
+                ink,
+            )
+            .min_w(0.),
+        );
+    let row = if l.style == Style::Miuix {
+        row.child(el().grow(1.))
+    } else {
+        row
+    };
+    row.children(item.map(|_| icon(&library::CHEVRON, 14.).color(l.secondary.alpha(0.7))))
 }
 
 pub(super) fn remove(key: String, l: Layout) -> El {
@@ -172,26 +250,41 @@ pub(super) fn remove(key: String, l: Layout) -> El {
 
 pub(super) fn star(on: bool, l: Layout) -> El {
     let color = if on {
-        Color::srgb(0xf5a000)
+        star_color(l)
     } else {
         l.secondary.alpha(0.3)
     };
-    icon(&player::SAVED, 34.).color(color)
+    let symbol = if !on && l.style == Style::Material {
+        &player::STAR
+    } else {
+        &player::SAVED
+    };
+    icon(symbol, 34.).color(color)
+}
+
+pub(super) fn heading(name: &str, l: Layout) -> El {
+    match l.style {
+        Style::Liquid => l.preference_label(name, 21., 680., l.primary).px(4.),
+        Style::Material => l.preference_label(name, 20., 600., l.primary).px(8.),
+        Style::Miuix => l.preference_label(name, 17., 540., l.secondary).px(12.),
+    }
 }
 
 pub(super) fn preview(s: &State, l: Layout, t: &Strings, ids: &[usize]) -> El {
-    let header = l
-        .preference_label(t.playlist_preview, 21., 680., l.primary)
-        .key("preview-count")
-        .px(4.);
+    let header = heading(t.playlist_preview, l).key("preview-count");
     let tracks = if ids.is_empty() {
         note(t.empty, l).py(12.)
     } else {
         songs(s, l, t, ids).py(4.)
     };
+    let tracks = if l.style == Style::Liquid || ids.is_empty() {
+        l.settings_group(vec![tracks], 0.)
+    } else {
+        tracks
+    };
     col()
         .w_full()
         .gap(12.)
         .child(header)
-        .child(l.settings_group(vec![tracks], 0.).key("preview-tracks"))
+        .child(tracks.key("preview-tracks"))
 }

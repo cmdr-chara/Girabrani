@@ -105,34 +105,14 @@ fn rule_key(name: &str, index: usize) -> String {
 }
 
 fn ratings(index: usize, minimum: u8, l: Layout, t: &Strings) -> El {
-    let liquid = l.style == crate::Style::Liquid;
-    let mut ratings = if liquid {
-        row().pl(44.).pb(8.)
-    } else {
-        row().w_full().gap(4.).px(10.)
-    };
+    let mut ratings = row().pl(44.).pb(8.);
     for score in 1..=5 {
         let selected = minimum == score;
-        let button = if liquid {
+        ratings = ratings.child(
             el().w(44.)
                 .press_scale(0.88)
                 .press_scale_snap_reduced_motion(true)
-                .child(liquid::star(score <= minimum, l))
-        } else {
-            let color = if selected { l.background } else { l.accent };
-            let fill = if selected {
-                l.accent
-            } else {
-                l.accent.alpha(0.1)
-            };
-            el().w(0.)
-                .grow(1.)
-                .radius(14.)
-                .fill(fill)
-                .child(l.preference_label(&score.to_string(), 17., 600., color))
-        };
-        ratings = ratings.child(
-            button
+                .child(editor::star(score <= minimum, l))
                 .key(rule_key(&format!("rule-{score}"), index))
                 .role("radio")
                 .checked(selected)
@@ -147,13 +127,7 @@ fn ratings(index: usize, minimum: u8, l: Layout, t: &Strings) -> El {
 }
 
 fn heading(rule: &Rule, l: Layout, t: &Strings, width: f32) -> El {
-    let title = |name| {
-        if l.style == crate::Style::Liquid {
-            l.preference_label(name, 21., 680., l.primary).px(4.)
-        } else {
-            section(name, l)
-        }
-    };
+    let title = |name| editor::heading(name, l);
     let Rule::Group { mode, .. } = rule else {
         return title(t.rule);
     };
@@ -171,23 +145,22 @@ fn heading(rule: &Rule, l: Layout, t: &Strings, width: f32) -> El {
         });
     let title = title(t.rules);
     let modes = l.segments(choices.collect());
-    let liquid = l.style == crate::Style::Liquid;
-    let inline = if liquid {
-        68. + 208. * l.scale
+    let inline = if l.style == crate::Style::Material {
+        92. + 208. * l.scale
     } else {
-        120. + 240. * l.scale
+        68. + 208. * l.scale
     };
     if width < inline {
         col()
             .w_full()
             .gap(8.)
             .child(title)
-            .child(row().px(if liquid { 4. } else { 12. }).child(modes))
+            .child(row().px(4.).child(modes))
     } else {
         row()
             .w_full()
             .center_y()
-            .pr(if liquid { 4. } else { 12. })
+            .pr(4.)
             .child(title.grow(1.))
             .child(modes)
     }
@@ -195,32 +168,24 @@ fn heading(rule: &Rule, l: Layout, t: &Strings, width: f32) -> El {
 
 pub(super) fn controls(s: &State, rule: &Rule, l: Layout, t: &Strings, width: f32) -> El {
     let rules = rule.items();
-    let liquid = l.style == crate::Style::Liquid;
-    let mut grouped = Vec::new();
-    let mut body = col()
-        .w_full()
-        .gap(if liquid { 12. } else { 8. })
-        .child(heading(rule, l, t, width).key("rule-title"));
+    let mut grouped = Vec::with_capacity(rules.len() + 1);
     for (index, item) in rules.iter().enumerate() {
         let label = rule_label(item, t);
         let key = rule_key("choose-rule", index);
-        let choose = if liquid {
-            liquid::rule_row(&key, label, Some(item), l)
-        } else {
-            entry(&key, label, l).child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
-        }
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.pages.rule_index = index;
-            s.show(Route::ListRule, tx);
-        });
+        let choose = editor::rule_row(&key, label, Some(item), l).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.pages.rule_index = index;
+                s.show(Route::ListRule, tx);
+            },
+        );
         let mut line = row()
             .w_full()
             .center_y()
             .child(el().min_w(0.).grow(1.).child(choose));
         if rules.len() > 1 {
             let key = format!("remove-rule-{index}");
-            let remove = if liquid {
-                liquid::remove(key, l)
+            let remove = if l.style == crate::Style::Liquid {
+                editor::remove(key, l)
             } else {
                 l.queue_action(key, &crate::settings::CLOSE)
             };
@@ -246,39 +211,26 @@ pub(super) fn controls(s: &State, rule: &Rule, l: Layout, t: &Strings, width: f3
                     .placeholder(t.search_short, l.secondary)
                     .on_edit_opt(move |s: &mut State| s.pages.list_queries.get_mut(index));
                 let field = l.input_field(input, true).w_full();
-                Some(if liquid {
-                    col().w_full().px(16.).pb(12.).child(field)
-                } else {
-                    field
-                })
+                Some(col().w_full().px(16.).pb(12.).child(field))
             }
             _ => None,
         };
         let key = rule_key("rule-choice", index);
-        if liquid {
-            grouped.push(col().key(key).w_full().child(line).children(detail));
-        } else {
-            body = body
-                .child(l.preference_group(vec![line], 16.).key(key))
-                .children(detail);
-        }
+        grouped.push(col().key(key).w_full().child(line).children(detail));
     }
     let next = rules.len();
-    let add = if liquid {
-        liquid::rule_row("add-rule", t.add_rule, None, l)
-    } else {
-        entry("add-rule", t.add_rule, l).child(rune::icon(&ADD, 20.).color(l.accent))
-    }
-    .on_press(move |s: &mut State, tx: &mut Tx| {
-        s.pages.rule_index = next;
-        s.show(Route::ListRule, tx);
-    });
-    if liquid {
-        grouped.push(add);
-        body.child(l.settings_group(grouped, 52.))
-    } else {
-        body.child(add)
-    }
+    let add = editor::rule_row("add-rule", t.add_rule, None, l).on_press(
+        move |s: &mut State, tx: &mut Tx| {
+            s.pages.rule_index = next;
+            s.show(Route::ListRule, tx);
+        },
+    );
+    grouped.push(add);
+    col()
+        .w_full()
+        .gap(12.)
+        .child(heading(rule, l, t, width).key("rule-title"))
+        .child(l.settings_group(grouped, 52.))
 }
 
 #[cfg(test)]
@@ -290,30 +242,32 @@ mod tests {
     };
 
     #[test]
-    fn liquid_confirmation_stays_available_after_scrolling_the_draft() {
-        for width in [320., 430., 1280.] {
-            let mut rt = album_runtime(width, 560., 1.);
-            rt.update(|s, tx| {
-                s.style = Style::Liquid;
-                s.show(Route::Editor(None), tx);
-            });
-            rt.frame(0.016);
-            tap(&mut rt, "save-list");
-            assert!(rt.state.pages.lists.is_empty());
-            tap(&mut rt, "edit-list-name");
-            rt.paste("Notte");
-            rt.frame(0.016);
-            tap(&mut rt, "smart");
-            tap(&mut rt, "choose-rule");
-            tap(&mut rt, "rule-minimum");
-            tap(&mut rt, "rule-5");
-            let save = rt.find("save-list").unwrap();
-            rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 600.));
-            rt.frame(0.016);
-            assert_eq!(rt.find("save-list"), Some(save));
-            tap(&mut rt, "save-list");
-            assert_eq!(rt.state.pages.lists[0].name, "Notte");
-            assert_eq!(rt.state.pages.lists[0].rule, Some(Rule::Minimum(5)));
+    fn confirmation_stays_available_after_scrolling_the_draft() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for width in [320., 430., 1280.] {
+                let mut rt = album_runtime(width, 560., 1.);
+                rt.update(move |s, tx| {
+                    s.style = style;
+                    s.show(Route::Editor(None), tx);
+                });
+                rt.frame(0.016);
+                tap(&mut rt, "save-list");
+                assert!(rt.state.pages.lists.is_empty());
+                tap(&mut rt, "edit-list-name");
+                rt.paste("Notte");
+                rt.frame(0.016);
+                tap(&mut rt, "smart");
+                tap(&mut rt, "choose-rule");
+                tap(&mut rt, "rule-minimum");
+                tap(&mut rt, "rule-5");
+                let save = rt.find("save-list").unwrap();
+                rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 600.));
+                rt.frame(0.016);
+                assert_eq!(rt.find("save-list"), Some(save));
+                tap(&mut rt, "save-list");
+                assert_eq!(rt.state.pages.lists[0].name, "Notte");
+                assert_eq!(rt.state.pages.lists[0].rule, Some(Rule::Minimum(5)));
+            }
         }
     }
 

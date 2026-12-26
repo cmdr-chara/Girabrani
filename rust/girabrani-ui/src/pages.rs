@@ -1267,16 +1267,23 @@ pub(super) fn page(
                 .on_press(State::leave),
         );
     }
-    let header = l.preferences_header(
+    let mut toolbar = l;
+    if matches!(r, Editor(_)) && l.style != crate::Style::Liquid && width < 360. {
+        toolbar.scale *= 20. / 26.;
+    }
+    let header = toolbar.preferences_header(
         title,
         l.back_button(t).key("page-back").on_press(State::leave),
         true,
     );
     page = page.child(
-        header.children(
-            collections::confirmation(s, r, l, t)
-                .map(|button| button.pin(None, Some(8.), Some(16.), None)),
-        ),
+        header.children(collections::confirmation(s, r, l, t).map(|button| {
+            if l.style == crate::Style::Liquid {
+                button.pin(None, Some(8.), Some(16.), None)
+            } else {
+                button
+            }
+        })),
     );
     let page = page.child(scroll.child(body));
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
