@@ -19,10 +19,11 @@ pub(super) enum Step {
 
 /// Wide windows put the words beside the artwork. Narrow ones stack them.
 #[derive(Clone, Copy)]
-struct Frame {
+pub(super) struct Frame {
     width: f32,
     height: f32,
-    wide: bool,
+    pub(super) wide: bool,
+    pub(super) layer_masks: bool,
 }
 
 impl Frame {
@@ -39,6 +40,10 @@ impl Frame {
             width,
             height,
             wide,
+            // Rune's first Windows frame can run on the CPU before an adapter is
+            // available. A layer mask forces a GPU surface even on GPU-less hosts.
+            layer_masks: !cfg!(windows)
+                || (cx.gpu_adapter_info().is_some() && !crate::navigation::software_renderer(cx)),
         }
     }
 
@@ -211,7 +216,12 @@ fn wheel(s: &State, f: Frame, height: f32, center: f32, side: f32) -> El {
         covers.push((slot, index, cover(s, index)));
     }
     let turn = (s.welcome_pull / (side * 0.62)).clamp(-1., 1.);
-    design::crate_wheel([f.art_width(), height], side, center, turn, covers)
+    let wheel = design::crate_wheel([f.art_width(), height], side, center, turn, covers);
+    if f.layer_masks {
+        wheel.mask_fade_y(0.13, 0.12)
+    } else {
+        wheel
+    }
 }
 
 /// Rolls under a finger, or with a tap above and below the front sleeve.
@@ -485,7 +495,7 @@ fn preview(s: &State, l: Layout, t: &Strings, f: Frame, room: f32) -> El {
     };
     let top = if full { 0. } else { 24. };
     let mut players = el().size(width, h + top * 2.5).clip_rounded(0.).inert();
-    if !full {
+    if !full && f.layer_masks {
         players = players.mask_fade_x(0.12, 0.12);
     }
     let reach: &[isize] = if full {
@@ -515,7 +525,7 @@ fn preview(s: &State, l: Layout, t: &Strings, f: Frame, room: f32) -> El {
                 artwork(s, index),
                 credits(s, t, index),
                 [w, h],
-                full,
+                f,
             )
             .key(key)
             .absolute((width - w) * 0.5 + place * step, top)
