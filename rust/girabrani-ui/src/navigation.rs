@@ -176,12 +176,20 @@ fn featured(
     };
     let words = [title, artist, context];
     let card = if spotlight {
-        l.home_hero(words, s.cover_id(i), size, symbol, action)
+        let seconds = girabrani_library::duration_ms(i) / 1000;
+        let duration = if seconds > 0 {
+            crate::player::time(seconds)
+        } else {
+            String::new()
+        };
+        l.home_hero(words, s.cover_id(i), size, symbol, &duration)
     } else {
         l.featured_track(words, s.cover_id(i), size, symbol, action)
     };
     card.role("button")
         .focusable(true)
+        .tab_always(spotlight)
+        .press_on_return()
         .label(format!("{context}, {title}, {artist}, {action}"))
         .on_press(move |s: &mut State| {
             if pause && s.selected == i {
@@ -330,7 +338,13 @@ fn arrows(l: Layout, t: &Strings, shelf: &'static str, stride: f32) -> El {
 }
 
 /// What opens Home, then the new albums and the songs to explore.
-fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize]) -> [Vec<El>; 3] {
+fn listening_shelves(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    [width, height]: [f32; 2],
+    ids: &[usize],
+) -> [Vec<El>; 3] {
     let mut opening = Vec::new();
     let mut recent = Vec::new();
     if !s.settings.hide_recent {
@@ -381,31 +395,43 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
         let room = width - 32.;
         let opener =
             |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
-        if l.style == Style::Liquid && !l.wide_home(width) {
-            let [w, h] = l.listening_size(room, recent.len());
-            let cards =
-                row()
-                    .key("home-listening")
-                    .children(recent.iter().map(|&i| {
-                        featured_song(s, l, t, [w, h], i, title).key(format!("{prefix}-{i}"))
-                    }));
-            opening.push(
-                col()
-                    .w_full()
-                    .key("listening-shelf")
-                    .gap(10.)
-                    .child(l.home_title(title))
-                    .child(l.shelf(cards)),
-            );
+        let quick = |&i: &usize| {
+            let title = &s.catalog.tracks()[i].title;
+            l.quick_pick(s.cover_id(i), title, s.playback_credit(i))
+                .key(format!("{prefix}-{i}"))
+                .tab_always(l.style == Style::Liquid)
+                .press_on_return()
+                .on_press(move |s: &mut State| s.select_track(i, None))
+                .holds(Some(Target::Track(i)))
+        };
+        let heading = if history { t.recent } else { t.tracks };
+        if l.style == Style::Liquid {
+            let first = featured(s, l, t, [room, height], first, title, true)
+                .key(format!("{prefix}-{first}"));
+            let mut group = col().key("listening-shelf").w_full().gap(16.).child(first);
+            if !rest.is_empty() {
+                let columns = (room / (162. * l.scale))
+                    .floor()
+                    .clamp(1., 4.)
+                    .min(rest.len() as f32);
+                let cell = (room + 12.) / columns - 12.;
+                let rows = rest
+                    .iter()
+                    .map(|i| quick(i).w(cell).fill(l.home_surface()))
+                    .collect();
+                let title = if history { t.recent_short } else { heading };
+                group = group.child(shelf(
+                    l,
+                    t,
+                    [title, "home-listening"],
+                    [width, cell + 12.],
+                    rows,
+                ));
+            }
+            opening.push(group);
         } else if l.wide_home(width) {
-            // Wider windows get a taller card, so the artwork is not cut to a strip.
-            let liquid = l.style == Style::Liquid;
-            let height = if liquid {
-                (room * 0.32).clamp(286., 340.)
-            } else {
-                (room * 0.36).clamp(344., 460.)
-            };
-            let side = (room * if liquid { 0.32 } else { 0.38 }).clamp(220., 340.);
+            let height = (room * 0.36).clamp(344., 460.);
+            let side = (room * 0.38).clamp(220., 340.);
             let size = [
                 if rest.is_empty() {
                     room
@@ -414,21 +440,9 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
                 },
                 height,
             ];
-            let first =
-                featured(s, l, t, size, first, title, liquid).key(format!("{prefix}-{first}"));
-            let mut line = row().w_full().gap(24.).child(first);
+            let mut line = row().w_full().gap(24.).child(opener(size));
             if !rest.is_empty() {
-                let rows = rest
-                    .iter()
-                    .map(|&i| {
-                        let title = &s.catalog.tracks()[i].title;
-                        l.quick_pick(s.cover_id(i), title, s.playback_credit(i))
-                            .key(format!("{prefix}-{i}"))
-                            .on_press(move |s: &mut State| s.select_track(i, None))
-                            .holds(Some(Target::Track(i)))
-                    })
-                    .collect();
-                let heading = if history { t.recent } else { t.tracks };
+                let rows = rest.iter().map(quick).collect();
                 line = line.child(l.quick_picks(heading, rows).w(side).key("listening-shelf"));
             }
             opening.push(line);
@@ -488,6 +502,11 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
         shelf(l, t, names, [width, side + 12.], songs).key("explore-shelf")
     });
     if releases.len() > 1 && !s.hides_home(Section::Albums) {
+        let side = if l.style == Style::Liquid {
+            side.min((width - 20.) / 3. - 12.).clamp(94., 136.)
+        } else {
+            side
+        };
         let mut albums = Vec::new();
         for &i in &releases {
             let key = super::library::album_key(i);
@@ -511,13 +530,14 @@ fn listening_shelves(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize
     [opening, Vec::new(), explore.into_iter().collect()]
 }
 
-pub(super) fn home(s: &State, layout: Layout, strings: &Strings, width: f32) -> El {
+pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]: [f32; 2]) -> El {
     use super::pages::Route;
     let ids: Vec<_> = s.library_ids().collect();
     if ids.is_empty() {
         return super::library::filtered_library(layout, strings);
     }
-    let [opening, mut albums, explore] = listening_shelves(s, layout, strings, width, &ids);
+    let [opening, mut albums, explore] =
+        listening_shelves(s, layout, strings, [width, height], &ids);
     if let Some((i, years)) = girabrani_library::release_anniversary()
         && s.visible_in_library(i)
     {

@@ -724,7 +724,12 @@ fn page(
             cx.window_height() - top - bottom,
         ))
     } else if s.tab == Tab::Home {
-        Some(navigation::home(s, home_layout, strings, width))
+        Some(navigation::home(
+            s,
+            home_layout,
+            strings,
+            [width, cx.window_height() - top - bottom],
+        ))
     } else if searching && query.text.trim().is_empty() {
         Some(navigation::artists(s, layout, strings, width))
     } else if mobile_artist && spotlight.is_some() {
@@ -844,6 +849,11 @@ fn page(
             None,
         )
     } else if landing {
+        let heading = if home && s.pages.sources.local_only() {
+            pages::sources::source_button(s, home_layout, strings, width - 32., true)
+        } else {
+            heading
+        };
         let mut actions = row().gap(8.).center_y();
         if home && s.pages.sources.includes_local() && s.library_ids().next().is_some() {
             let shuffle = el()
@@ -1043,7 +1053,12 @@ fn page(
     } else if desktop || overview || spotlight.is_some() || searching {
         viewport = viewport.scroll_edge_fade(16.);
     } else if home {
-        viewport = viewport.scroll_edge_fade(28.);
+        let fade = if layout.style == Style::Liquid && s.pages.sources.local_only() {
+            8.
+        } else {
+            28.
+        };
+        viewport = viewport.scroll_edge_fade(fade);
     }
     let clearance =
         if short_youtube || bottom > 0.0 || ((mobile_album || browser.is_some()) && dock.stacked) {
@@ -1099,7 +1114,10 @@ fn page(
         // The native host draws edge to edge, including behind the IME.
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
-    } else if youtube_browse || ((mobile_album || mobile_library) && dock.stacked) {
+    } else if youtube_browse
+        || (home && !nested && s.pages.sources.local_only() && layout.style == Style::Liquid)
+        || ((mobile_album || mobile_library) && dock.stacked)
+    {
         reserved + 8.
     } else if dock.floats() || dock.frosted() {
         list = list.pb(reserved + 16.);

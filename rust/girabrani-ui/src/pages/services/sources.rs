@@ -56,6 +56,10 @@ struct Group {
 }
 
 impl Sources {
+    pub(crate) fn local_only(&self) -> bool {
+        self.selected == Source::Local
+    }
+
     pub(crate) fn youtube_only(&self) -> bool {
         self.selected == Source::Online(Service::YouTube)
     }
@@ -132,44 +136,31 @@ fn picker(s: &State, l: Layout, t: &Strings) -> El {
     commands(options, l)
 }
 
-pub(crate) fn panel(
-    s: &State,
-    l: Layout,
-    t: &Strings,
-    width: f32,
-    settings: Option<El>,
-    short: bool,
-) -> El {
+pub(crate) fn source_button(s: &State, l: Layout, t: &Strings, width: f32, heading: bool) -> El {
     let src = &s.pages.sources;
-    let selected = src.selected;
-    let search = s.tab == Tab::Search;
-    let music_home = !search && src.youtube_only();
-    let compact = music_home && width < 340. * l.scale;
-    let online = selected != Source::Local && (!search || s.search_filter != Filter::Lyrics);
-    let name = selected.name(t);
-    let radius = match l.style {
-        Style::Liquid => 24.,
-        Style::Material => 16.,
-        Style::Miuix => 12.,
-    };
+    let compact = heading && width < 340. * l.scale;
+    let name = src.selected.name(t);
     let toggle = row()
         .key("source-picker")
         .role("button")
         .focusable(true)
-        .tab_always(music_home)
+        .tab_always(heading)
         .press_on_return()
         .label(format!("{}: {name}", t.source))
         .min_h(44.)
         .min_w(0.)
         .center_y()
         .gap(8.)
-        .radius(radius)
+        .radius(source_radius(l))
         .press_fill(l.accent.alpha(0.22))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.pages.sources.picker ^= true;
+            if s.pages.sources.picker && s.pages.sources.local_only() && s.tab == Tab::Home {
+                tx.scroll_to_instant("viewport", 0., 0.);
+            }
             tx.blur();
         });
-    let toggle = if music_home {
+    let toggle = if heading {
         let size = if compact {
             17.
         } else if width < 400. * l.scale {
@@ -199,11 +190,50 @@ pub(crate) fn panel(
             .child(rune::icon(&library::NOTE, 16.).color(l.accent))
             .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
     };
-    let toggle = toggle.child(
+    toggle.child(
         rune::icon(&library::CHEVRON, 12.)
             .color(l.secondary)
             .rotate(if src.picker { -FRAC_PI_2 } else { FRAC_PI_2 }),
-    );
+    )
+}
+
+fn source_radius(l: Layout) -> f32 {
+    match l.style {
+        Style::Liquid => 24.,
+        Style::Material => 16.,
+        Style::Miuix => 12.,
+    }
+}
+
+pub(crate) fn panel(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    settings: Option<El>,
+    short: bool,
+) -> El {
+    let src = &s.pages.sources;
+    let selected = src.selected;
+    let search = s.tab == Tab::Search;
+    let music_home = !search && src.youtube_only();
+    let compact = music_home && width < 340. * l.scale;
+    let online = selected != Source::Local && (!search || s.search_filter != Filter::Lyrics);
+    if !search && src.local_only() {
+        return if src.picker {
+            col()
+                .w_full()
+                .px(6.)
+                .gap(8.)
+                .pb(12.)
+                .child(picker(s, l, t))
+                .child(note(t.mixed_hint, l))
+        } else {
+            el().h(0.)
+        };
+    }
+    let radius = source_radius(l);
+    let toggle = source_button(s, l, t, width, music_home);
     let mut bar = row()
         .w_full()
         .center_y()

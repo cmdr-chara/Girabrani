@@ -317,88 +317,172 @@ fn track_button(base: El, filter: Filter, index: usize, video: &Video) -> El {
 
 fn pick(
     l: Layout,
-    side: f32,
-    short: bool,
+    [width, height]: [f32; 2],
+    lead: bool,
     index: usize,
     video: &Video,
     image: Option<&art::Sleeve>,
 ) -> El {
-    let inset = if short { 10. } else { 16. };
-    let size = if short { 14. } else { 18. };
-    let lines = if short { 1 } else { 2 };
-    let caption = (size * lines as f32 * 1.4 + 22.) * l.scale + inset;
-    let height = side * if short { 0.49 } else { 0.72 } + caption;
+    let large = lead && width >= 400. * l.scale;
+    let inset = if large {
+        24.
+    } else if lead {
+        16.
+    } else {
+        12.
+    };
+    let title = if large {
+        30.
+    } else if lead {
+        22.
+    } else {
+        16.
+    };
+    let radius = match l.style {
+        Style::Material => 26.,
+        Style::Miuix => 12.,
+        Style::Liquid if lead => 22.,
+        Style::Liquid => 16.,
+    };
     let tone = image.map_or(l.accent, |cover| {
         Color::srgb(cover.palette.vinyl_colors()[0])
     });
-    let base = tone.mix(Color::BLACK, 0.62);
-    let radius = if short { 12. } else { 18. };
+    let base = tone.mix(Color::srgb(0x080913), 0.86);
     let mut tile = col()
-        .size(side, height)
+        .size(width, height)
         .clip_rounded(radius)
         .continuous_corners()
+        .hover_group()
         .fill(base);
     if let Some(image) = image {
-        let fade = (height - caption) / height;
-        tile = tile
-            .child(
-                el().absolute(0., 0.)
-                    .size(side, height - caption + 28.)
-                    .pixels_fit(&image.pixels, SurfaceFit::Fill)
-                    .inert(),
-            )
-            .child(
-                el().absolute(0., 0.)
-                    .w_full()
-                    .h_full()
-                    .linear_gradient(
-                        std::f32::consts::PI,
-                        [
-                            (0., base.alpha(0.)),
-                            (fade * 0.52, base.alpha(0.)),
-                            (fade, base.alpha(0.93)),
-                            (fade + 0.08, base),
-                            (1., base),
-                        ],
-                    )
-                    .inert(),
-            );
+        tile = tile.child(
+            el().absolute(0., 0.)
+                .size(width, height)
+                .pixels_fit(&image.pixels, SurfaceFit::Fill)
+                .group_scale(1.045)
+                .group_motion(rune::Spring::new(0.3, 0.), rune::Spring::new(0.3, 0.))
+                .inert(),
+        );
     }
-    // Give mixed-script titles the same foreground, including the Apple font fallback.
+    let fade = el()
+        .absolute(0., 0.)
+        .size(width, height)
+        .linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0., base.alpha(0.02)),
+                (0.22, base.alpha(0.06)),
+                (if height < 230. { 0.43 } else { 0.58 }, base.alpha(0.82)),
+                (1., base),
+            ],
+        )
+        .inert();
     let on_art = Layout {
         primary: Color::WHITE,
         ..l
     };
-    let play = if short { 28. } else { 36. };
-    tile = tile
-        .child(
-            el().pin(None, Some(12.), Some(12.), None)
-                .size(play, play)
-                .radius(play / 2.)
-                .center()
-                .fill(Color::WHITE.alpha(0.94))
-                .child(icon(&PLAYER_PLAY, play * 0.62).color(base)),
-        )
-        .child(el().grow(1.))
-        .child(
-            col()
-                .w_full()
-                .px(inset)
-                .pb(inset)
-                .gap(4.)
-                .child(
-                    on_art
-                        .video_title(video.display_title(), size, 680.)
-                        .max_lines(lines),
-                )
-                .child(
-                    on_art
-                        .video_title(video.display_channel(), if short { 12. } else { 14. }, 460.)
-                        .opacity(0.82)
-                        .max_lines(1),
-                ),
+    let play = if large {
+        56.
+    } else if lead {
+        44.
+    } else {
+        30.
+    };
+    let button = || {
+        el().size(play, play)
+            .radius(play / 2.)
+            .center()
+            .fill(Color::WHITE.alpha(0.96))
+            .shadow(2., 8., Color::BLACK.alpha(0.18))
+            .child(icon(&PLAYER_PLAY, play * 0.56).color(base))
+    };
+    let mut top = row().w_full().center_y();
+    if !lead {
+        top = top.child(button());
+    }
+    if let Some(seconds) = video.duration.filter(|&value| value > 0) {
+        top = top.child(el().grow(1.)).child(
+            el().px(8.)
+                .py(4.)
+                .radius(8.)
+                .fill(Color::BLACK.alpha(0.68))
+                .child(l.home_label(&player::time(seconds as u32), 12., 620., Color::WHITE)),
         );
-    track_button(tile, Filter::Picks, index, video)
+    }
+    let caption = col()
+        .min_w(0.)
+        .grow(1.)
+        .gap(4.)
+        .child(
+            on_art
+                .video_title(video.display_title(), title, 710.)
+                .max_lines(if lead { 3 } else { 2 }),
+        )
+        .child(
+            on_art
+                .video_title(video.display_channel(), if lead { 15. } else { 13. }, 500.)
+                .opacity(0.87)
+                .max_lines(1),
+        );
+    let foot = row().w_full().gap(12.).center_y().child(caption);
+    let foot = if lead { foot.child(button()) } else { foot };
+    track_button(
+        tile.padding(inset)
+            .child(fade)
+            .child(top)
+            .child(el().grow(1.))
+            .child(foot),
+        Filter::Picks,
+        index,
+        video,
+    )
+}
+
+/// Keep a full page of recommendations together as the listener swipes.
+/// The lead and supporting covers all use positions in the same playback queue.
+fn spread(width: f32, scale: f32, count: usize, card: impl Fn(usize, [f32; 2], bool) -> El) -> El {
+    let wide = width >= 600. * scale;
+    let full = width >= 840. * scale;
+    let gap = 12.;
+    let small = (width * 0.19).clamp(136. * scale, 218. * scale);
+    let height = small * 2. + gap;
+    let mut page = if wide { row() } else { col() }.w(width).gap(gap);
+    let lead_width = if !wide || count == 1 {
+        width
+    } else if full && count > 3 {
+        (width - gap) * 0.48
+    } else {
+        (width - gap) * 0.61
+    };
+    let lead_height = if wide {
+        height
+    } else {
+        let top = (width * 0.5).clamp(178. * scale, 300. * scale);
+        // Match the preceding pages when the final track has a page to itself.
+        if count == 1 { top + gap + small } else { top }
+    };
+    page = page.child(card(0, [lead_width, lead_height], true));
+    if count == 1 {
+        return page;
+    }
+    let rest_width = if wide {
+        width - lead_width - gap
+    } else {
+        width
+    };
+    let columns = if full && count > 3 || !wide { 2 } else { 1 };
+    let mut rest = col().gap(gap).w(rest_width);
+    for first in (1..count).step_by(columns) {
+        let n = columns.min(count - first);
+        let w = (rest_width + gap) / n as f32 - gap;
+        let h = if wide && count == 2 { height } else { small };
+        let mut line = row().gap(gap).w_full();
+        for i in first..first + n {
+            line = line.child(card(i, [w, h], false));
+        }
+        rest = rest.child(line);
+    }
+    page.child(rest)
 }
 
 fn recent_row(l: Layout, index: usize, item: &Listen) -> El {
@@ -495,7 +579,13 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
     let mut body = col()
         .key("youtube-home")
         .w_full()
-        .gap(if short { 6. } else { 16. })
+        .gap(if short {
+            6.
+        } else if width < 600. {
+            8.
+        } else {
+            16.
+        })
         .on_mount(load);
     if recent || picks.is_some() || home.liked.page.is_some() || home.liked.error.is_some() {
         let mut filters = row()
@@ -543,32 +633,41 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
     }
     if matches!(active, Filter::All | Filter::Picks) {
         if let Some(page) = picks {
-            let wide = l.wide_home(width) && !short;
-            let columns = ((width + 12.) / (216. * l.scale.max(1.))).floor().max(2.);
-            let side = if short {
-                (width * 0.6).clamp(160., 224.)
-            } else if wide {
-                (width + 12.) / columns - 12.
+            let scale = l.scale.max(1.);
+            let per_page = if short {
+                1
+            } else if width >= 840. * scale {
+                5
             } else {
-                (width * 0.64).clamp(196., 270.)
+                3
             };
-            let cards = home
-                .picks(page, s.settings.private_session)
-                .into_iter()
-                .enumerate()
-                .map(|(position, i)| {
+            let order = home.picks(page, s.settings.private_session);
+            let step = if short {
+                (width * 0.74).clamp(180., 300.) + 12.
+            } else {
+                width + 12.
+            };
+            let cards = order.chunks(per_page).enumerate().map(|(group, picks)| {
+                let card = |offset: usize, size, lead| {
+                    let i = picks[offset];
                     pick(
                         l,
-                        side,
-                        short,
-                        position,
+                        size,
+                        lead,
+                        group * per_page + offset,
                         &page.videos[i],
                         home.liked.images[i].as_ref(),
                     )
-                });
+                };
+                if short {
+                    card(0, [step - 12., 162. * scale], false)
+                } else {
+                    spread(width, scale, picks.len(), card)
+                }
+            });
             let shelf = l
                 .shelf(row().key("youtube-picks").children(cards))
-                .scroll_edge_fade(if wide { 0. } else { 16. })
+                .scroll_edge_fade(if short { 16. } else { 0. })
                 .on_scroll_offset_state(|s: &mut State, pos, tx| {
                     let edges = (pos.offset[0] < 1., pos.max[0] - pos.offset[0] < 1.);
                     let home = &mut s.pages.youtube_home;
@@ -585,8 +684,7 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
                     .w_full()
                     .center_y()
                     .child(l.home_title(t.for_you).grow(1.).min_w(0.));
-                if wide && page.videos.len() > columns as usize {
-                    let step = width + 12.;
+                if page.videos.len() > per_page {
                     heading = heading
                         .child(page_button(l, t, false, step, home.at_start))
                         .child(page_button(l, t, true, step, home.at_end));
