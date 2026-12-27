@@ -1,12 +1,17 @@
 //! Full-window lyric compositions. Only the playhead drives the camera,
 //! lettering and envelope, so a seek reconstructs the complete frame.
-use super::{Cue, Layout, LyricView, State, artwork, interlude, lettering, note};
+use self::phrase::{Phrase, ease};
+use super::{Cue, Layout, LyricView, State, artwork, interlude, note};
+
 use crate::{art, controls, pages::tools, player, strings::Strings};
 use rune::{
     Align, BackGestureEvent, Color, Cx, El, LineCap, Path, Shape, Spring, SurfaceFit, col, el, row,
     text,
 };
 use std::f32::consts::{PI, TAU};
+
+mod choreography;
+mod phrase;
 
 struct Scene {
     style: LyricView,
@@ -32,7 +37,7 @@ impl Scene {
         // Pan within the square sleeve, keeping the title printed at the
         // bottom of many covers outside the central type area.
         if let Some(pixels) = artwork(s) {
-            let size = w.max(h) * (1.12 + 0.05 * (self.time * 0.32).sin() + self.bass * 0.08);
+            let size = w.max(h) * (1.17 + 0.08 * (self.time * 0.32).sin() + self.bass * 0.10);
             let x = (w - size) * (0.5 + 0.21 * (self.time * 0.17).sin());
             let y = (h - size) * (0.33 + 0.22 * (self.time * 0.23).sin());
             field = field.child(
@@ -66,10 +71,11 @@ impl Scene {
         ));
         match self.style {
             LyricView::Prism => {
-                field.child(super::prism(s, self.layout, [w, h], 0.5 + 0.5 * drift))
+                let phase = 0.5 + 0.38 * drift + 0.12 * self.treble;
+                field.child(super::prism(s, self.layout, [w, h], phase))
             }
             LyricView::Grooves => {
-                let side = w.min(h) * 1.32;
+                let side = w.min(h) * (1.28 + self.bass * 0.15);
                 field.child(
                     el().size(side, side)
                         .absolute((w - side) / 2., (h - side) / 2.)
@@ -81,18 +87,33 @@ impl Scene {
                 )
             }
             LyricView::Eclipse => {
-                let size = w.min(h) * 0.84;
+                let size = w.min(h) * (0.79 + self.bass * 0.09);
                 let radius = size / 2.;
+                let (sin, cos) = (self.time * 0.65).sin_cos();
+                let rim = radius * (0.04 + self.treble * 0.15);
+                let corona = el()
+                    .absolute(w / 2. - radius + cos * rim, h / 2. - radius + sin * rim)
+                    .size(size, size)
+                    .radius(radius)
+                    .fill(self.light.mix(self.ink, 0.38))
+                    .shadow(0., 28. + 52. * self.treble, self.light);
                 let disk = el()
                     .size(size, size)
                     .absolute(w / 2. - radius, h / 2. - radius)
                     .radius(radius)
                     .border(1., self.ink.alpha(0.76))
-                    .shadow(0., 36. + self.bass * 72., self.light)
-                    .fill(Color::BLACK.alpha(0.82));
-                field.child(disk)
+                    .fill(Color::BLACK.alpha(0.93));
+                field.child(corona).child(disk)
             }
             LyricView::Film => {
+                let strip = h.min(w * 0.82) * (0.24 + 0.045 * self.bass);
+                let progress = (self.time * 0.42).fract();
+                field = field.child(
+                    super::scenery::film(s, self.layout, w, strip, progress)
+                        .absolute(0., h * 0.31 - strip * 0.5)
+                        .opacity(0.75 + 0.25 * self.treble)
+                        .opacity_motion(Spring::NONE),
+                );
                 let height = h * 0.115;
                 let mut strips = Path::new();
                 let pitch = (h * 0.043).clamp(14., 36.);
@@ -115,6 +136,55 @@ impl Scene {
                     LineCap::Round,
                     self.ink.alpha(0.56),
                 )))
+            }
+            LyricView::Echo => {
+                let mut rings = Shape::new();
+                for i in 0..6 {
+                    let age = (self.time * 0.33 + i as f32 / 6.).fract();
+                    let radius = w.min(h) * (age * 0.76 + 0.08 * self.bass);
+                    let mut path = Path::new();
+                    for j in 0..=96 {
+                        let (sin, cos) = (j as f32 * TAU / 96.).sin_cos();
+                        let point = [w * 0.5 + radius * cos, h * 0.5 + radius * sin];
+                        path = if j == 0 {
+                            path.move_to(point)
+                        } else {
+                            path.line_to(point)
+                        };
+                    }
+                    let intensity = (PI * age).sin() * (0.15 + 0.32 * self.treble);
+                    rings = rings.stroke_path(
+                        &path,
+                        1. + 4. * self.bass,
+                        LineCap::Round,
+                        self.ink.alpha(intensity),
+                    );
+                }
+                field.child(self.layer().shape(rings))
+            }
+            LyricView::Spotlight => {
+                for side in [-1., 1.] {
+                    let x = 0.5 + side * 0.42 * (self.time * 0.76).cos();
+                    let y = 0.5 + side * 0.34 * (self.time * 1.15).sin();
+                    let radius = w.min(h) * (0.39 + self.bass * 0.41);
+                    field = field.child(
+                        self.layer().radial_gradient(
+                            [x, y],
+                            radius,
+                            [
+                                (
+                                    0.,
+                                    self.light
+                                        .mix(self.ink, 0.26)
+                                        .alpha(0.49 + self.treble * 0.28),
+                                ),
+                                (0.63, self.light.alpha(0.3)),
+                                (1., Color::TRANSPARENT),
+                            ],
+                        ),
+                    );
+                }
+                field
             }
             _ => field,
         }
@@ -141,15 +211,19 @@ impl Scene {
                 } else {
                     [0.; 2]
                 };
-                let swell = low * (1. - depth) + high * depth;
+                let swell = (low * (1. - depth) + high * depth) * 1.45;
                 if circular {
                     let angle = t * TAU + self.time * 0.14 + depth * 0.18;
                     let (sin, cos) = angle.sin_cos();
                     let point = |r: f32| [w * 0.5 + cos * r * side, h * 0.5 + sin * r * side];
                     let inner = match self.style {
-                        LyricView::Eclipse => 0.424,
+                        LyricView::Eclipse => 0.41 + self.bass * 0.045,
                         LyricView::Grooves => 0.35 + depth * 0.16,
-                        _ => 0.24 + depth * 0.24 + 0.055 * (angle * 6. + self.time).sin(),
+                        _ => {
+                            0.22 + depth * 0.24
+                                + 0.055 * (angle * 6. + self.time).sin()
+                                + self.bass * 0.08
+                        }
                     };
                     path = path
                         .move_to(point(inner))
@@ -158,7 +232,7 @@ impl Scene {
                     let flow = (TAU * t + depth * 3.2 + self.time * 0.8).sin();
                     let crest = (TAU * 3. * t - self.time * 1.1 + depth * 4.).cos();
                     let y =
-                        h * (0.81 + depth * 0.1 + flow * 0.055 + crest * (0.012 + 0.13 * swell));
+                        h * (0.81 + depth * 0.1 + flow * 0.055 + crest * (0.012 + 0.16 * swell));
                     let point = [t * w, y];
                     path = if i == 0 {
                         path.move_to(point)
@@ -197,13 +271,11 @@ impl Scene {
         ))
     }
 
-    fn type_line(&self, words: &str, y: f32, size: f32, color: Color, italic: bool) -> El {
+    fn type_line(&self, words: &str, y: f32, size: f32, color: Color) -> El {
         let style = self.layout.verse_font(64., 850.);
-        let style = if italic { style.italic() } else { style };
         let width = rune::text::measure(words, &[], style, None).0.max(1.);
         let size = size.min(self.w * 0.86 * 64. / width).max(12.);
         let font = self.layout.verse_font(size, 850.);
-        let font = if italic { font.italic() } else { font };
         let label = text(words)
             .font(font)
             .color(color)
@@ -216,233 +288,83 @@ impl Scene {
             .child(label)
     }
 
-    /// Lay the three sections of the line along one moving crest. Use a
-    /// vertical arc when each word needs the full width of the window.
-    fn tide(&self, pieces: [&str; 3], pulse: f32) -> El {
-        let mut face = self.layer();
-        let portrait = self.w < self.h;
-        let unit = if portrait {
-            self.w * 0.24
+    fn verse(&self, s: &State, cue: &Cue, now: i64, travel: f32) -> El {
+        let line = cue.line;
+        let words = if self.effects
+            && !s.settings.line_only
+            && let Some(phrase) = Phrase::new(cue, now)
+        {
+            self.lettering(&phrase, travel)
         } else {
-            self.w.min(2. * self.h) * 0.117
+            self.type_line(
+                &line.text,
+                self.h * (0.5 + 0.22 * travel),
+                self.h * 0.15,
+                self.ink,
+            )
         };
-        let mut path = Path::new();
-        let point = |t: f32| {
-            let angle = t * TAU - self.time * 1.6;
-            let lift = angle.sin() * (0.058 + self.bass * 0.069);
-            if portrait {
-                [self.w * (0.5 + lift), self.h * (0.16 + t * 0.68)]
-            } else {
-                [self.w * t, self.h * (0.47 + lift)]
-            }
-        };
-        for i in 0..=96 {
-            let p = point(i as f32 / 96.);
-            path = if i == 0 {
-                path.move_to(p)
-            } else {
-                path.line_to(p)
-            };
+        let mut verse = self.layer().child(words);
+        if let Some(note) = note(s, line) {
+            verse = verse.child(self.type_line(
+                note,
+                self.h * (0.87 + 0.06 * travel),
+                self.h * 0.038,
+                Color::WHITE,
+            ));
         }
-        face = face.child(self.layer().shape(Shape::new().stroke_path(
-            &path,
-            1.5,
-            LineCap::Round,
-            self.ink.alpha(0.42),
-        )));
-        for (i, piece) in pieces.iter().enumerate() {
-            if piece.is_empty() {
-                continue;
-            }
-            let t = [0.18, 0.5, 0.82][i];
-            let [x, y] = point(t);
-            let active = i == 1;
-            let font = self.layout.verse_font(64., 820.).italic();
-            let width = rune::text::measure(piece, &[], font, None).0.max(1.);
-            let room = self.w * if portrait { 0.74 } else { 0.28 };
-            let weight = if active {
-                1. + 0.12 * (pulse * PI).sin()
-            } else {
-                0.48
-            };
-            let size = (unit * weight).min(room * 64. / width).max(12.);
-            let ink = if active {
-                self.ink
-            } else {
-                self.ink.alpha(0.84)
-            };
-            let label = text(*piece)
-                .font(self.layout.verse_font(size, 820.).italic())
-                .color(ink)
-                .align(Align::Center)
-                .w_full()
-                .text_shadow(0., 4., 15., Color::BLACK);
-            face = face.child(
-                el().size(room + 6., size * 1.5)
-                    .absolute(x - room / 2. - 3., y - size * 0.75)
-                    .center()
-                    .rotate(0.14 * (t * TAU - self.time * 1.6).cos())
-                    .rotate_motion(Spring::NONE)
-                    .child(label),
-            );
-        }
-        face
-    }
-
-    fn lettering(&self, line: &str, word: &str, pulse: f32) -> El {
-        // focus_word returns a slice of this exact line. Use its byte position
-        // rather than searching for the first occurrence of a repeated word.
-        let Some(range) = line.substr_range(word) else {
-            return self.type_line(line, self.h * 0.5, self.h * 0.15, self.ink, false);
-        };
-        let before = line[..range.start].trim();
-        let after = line[range.end..].trim();
-        let (w, h) = (self.w, self.h);
-        let base = (w * 0.24).min(h * 0.24);
-        let rise = (pulse * PI).sin();
-        let zoom = 1. + self.bass * 0.15 + rise * 0.05;
-        let mut face = self.layer();
-        let dim = self.ink.alpha(0.84);
-        let y = h * 0.49;
-        let mut gap = base * 0.91;
-        let mut shift = w * 0.065;
-        match self.style {
-            LyricView::Echo => {
-                gap = base * 1.19;
-                for i in (1..=4).rev() {
-                    let d = i as f32;
-                    let shift = base * (0.065 + 0.043 * rise) * d;
-                    face = face.child(
-                        self.type_line(
-                            word,
-                            y - shift,
-                            base * zoom,
-                            self.light.alpha(0.8 - d * 0.14),
-                            true,
-                        )
-                        .offset(-shift * 0.52, 0.)
-                        .offset_motion(Spring::NONE),
-                    );
-                }
-                face = face.child(self.type_line(word, y, base * zoom, self.ink, true));
-            }
-            LyricView::Film => {
-                let exposed = line[..range.end].trim();
-                return face
-                    .child(self.type_line(
-                        &exposed.to_uppercase(),
-                        h * 0.69,
-                        base * 0.65,
-                        self.ink,
-                        true,
-                    ))
-                    .child(self.type_line(after, h * 0.8, base * 0.21, dim, false));
-            }
-            LyricView::Tide => return self.tide([before, word, after], pulse),
-            LyricView::Eclipse => {
-                let lift = base * 0.12 * (1. - pulse).powi(3);
-                return face
-                    .child(self.type_line(word, y + lift, base * zoom, self.ink, false))
-                    .child(self.type_line(line, y + base * 0.78, base * 0.22, dim, false));
-            }
-            LyricView::Prism => {
-                let tilt = -0.15 + 0.035 * rise;
-                for (i, part) in [before, word, after].iter().enumerate() {
-                    if part.is_empty() {
-                        continue;
-                    }
-                    let active = i == 1;
-                    let y = h * 0.5 + (i as f32 - 1.) * base * 0.91;
-                    let size = if active { base * zoom } else { base * 0.54 };
-                    let tone = if active { self.ink } else { dim };
-                    let label = self
-                        .type_line(&part.to_uppercase(), y, size, tone, active)
-                        .rotate(tilt)
-                        .rotate_motion(Spring::NONE);
-                    face = face.child(label);
-                }
-                return face;
-            }
-            LyricView::Spotlight => {
-                shift = 0.;
-                let travel = (1. - (pulse * 4.).min(1.)).powi(3);
-                let size = base * zoom * (1. - travel * 0.32);
-                face = face.child(
-                    self.type_line(word, y + travel * base * 0.38, size, self.ink, false)
-                        .rotate(-0.055 * travel)
-                        .rotate_motion(Spring::NONE),
-                );
-            }
-            _ => {
-                face = face.child(self.type_line(word, y, base * zoom, self.ink, false));
-            }
-        }
-        if !before.is_empty() {
-            let prev = self
-                .type_line(before, h * 0.49 - gap, base * 0.43, dim, true)
-                .offset(-shift, 0.)
-                .offset_motion(Spring::NONE);
-            face = face.child(prev);
-        }
-        if !after.is_empty() {
-            let next = self
-                .type_line(after, h * 0.49 + gap, base * 0.43, dim, false)
-                .offset(shift, 0.)
-                .offset_motion(Spring::NONE);
-            face = face.child(next);
-        }
-        face
+        verse
+            .opacity(1. - travel * travel)
+            .opacity_motion(Spring::NONE)
     }
 }
 
 fn composition(s: &State, scene: &Scene, ms: u32) -> El {
-    let lines = s.lines();
-    let position = ms.saturating_add_signed(-s.settings.offset_ms);
-    let current = girabrani_lyrics::active(lines, position);
-    let cue = current.map(|i| Cue::at(lines, i));
-    let active = cue.filter(|cue| {
-        !cue.line.text.is_empty()
-            && cue.line.start_ms.is_some()
-            && current
-                .and_then(|i| interlude(lines, i, position))
-                .is_none()
-    });
     let mut surface = scene.layer().child(scene.background(s));
-    if scene.style != LyricView::Film {
+    if matches!(
+        scene.style,
+        LyricView::Grooves | LyricView::Sunburst | LyricView::Eclipse | LyricView::Tide
+    ) {
         surface = surface.child(scene.traces(s, ms));
+    }
+    if scene.style == LyricView::Tide {
+        surface = surface.child(scene.wave());
     }
     if scene.effects {
         surface = surface.child(scene.sparks());
     }
-    if let Some(cue) = active {
-        let line = cue.line;
-        let phase = cue.fraction(i64::from(position));
-        let focus = lettering::focus_word(line, position, phase);
-        if scene.effects
-            && !s.settings.line_only
-            && let Some((word, pulse)) = focus
-        {
-            surface = surface.child(scene.lettering(&line.text, word, pulse));
-        } else {
-            surface = surface.child(scene.type_line(
-                &line.text,
-                scene.h * 0.5,
-                scene.h * 0.15,
-                scene.ink,
-                false,
-            ));
-        }
-        if let Some(note) = note(s, line) {
-            surface = surface.child(scene.type_line(
-                note,
-                scene.h * 0.87,
-                scene.h * 0.038,
-                Color::WHITE,
-                false,
-            ));
+    let lines = s.lines();
+    let position = ms.saturating_add_signed(-s.settings.offset_ms);
+    let Some(index) = girabrani_lyrics::active(lines, position) else {
+        return surface;
+    };
+    let cue = Cue::at(lines, index);
+    let now = i64::from(position);
+    // Overlap verses for at most 310 ms. Sample the departing verse at
+    // the boundary, so jumping backwards needs no saved animation state.
+    let mut travel = 0.;
+    if scene.effects {
+        let duration = cue.end.saturating_sub(cue.start).max(1);
+        let elapsed = now.saturating_sub(cue.start);
+        travel = 1. - ease(elapsed as f32 / (duration as f32 * 0.42).min(310.));
+        if travel > 0. && index > 0 {
+            let previous = Cue::at(lines, index - 1);
+            let before = position.saturating_sub(elapsed as u32).saturating_sub(1);
+            if !previous.line.text.is_empty() && interlude(lines, index - 1, before).is_none() {
+                surface = surface.child(scene.verse(s, &previous, cue.start, travel - 1.));
+            }
         }
     }
-    surface
+    if cue.line.text.is_empty() || interlude(lines, index, position).is_some() {
+        return surface;
+    }
+    if scene.effects
+        && let Some(end) = cue.line.words.last().and_then(|word| word.end_ms)
+        && end.saturating_sub(now) < 240
+        && interlude(lines, index, position.saturating_add(240)).is_some()
+    {
+        travel -= ease(1. - end.saturating_sub(now) as f32 / 240.);
+    }
+    surface.child(scene.verse(s, &cue, now, travel))
 }
 
 fn controls(s: &State, scene: &Scene, cx: &Cx<State>, t: &Strings, ms: u32) -> El {
@@ -529,7 +451,15 @@ pub(crate) fn view(
         .min(girabrani_library::duration_ms(s.selected));
     let effects = s.lyric_effects(cx);
     let [bass, treble] = if effects {
-        tools::dynamics(s, ms)
+        // Short, causal envelope: a fast attack and two decaying taps.
+        // Always read from the source to make pauses and scrubs repeatable.
+        let [low, high] = tools::dynamics(s, ms);
+        let [low1, high1] = tools::dynamics(s, ms.saturating_sub(40));
+        let [low2, high2] = tools::dynamics(s, ms.saturating_sub(80));
+        [
+            (low + 0.6 * low1 + 0.4 * low2).min(1.),
+            (1.4 * high + 0.7 * high1 + 0.4 * high2).min(1.),
+        ]
     } else {
         [0.; 2]
     };
