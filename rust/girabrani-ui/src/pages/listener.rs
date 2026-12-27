@@ -614,7 +614,7 @@ fn insights(s: &State, l: Layout, t: &Strings, songs: usize, artists: usize) -> 
         .w_full()
         .gap(8.)
         .child(l.home_label(t.insights, 17., 620., l.primary))
-        .child(l.preference_group(rows, inset))
+        .child(l.settings_group(rows, inset))
 }
 
 /// One ranked line: position, picture, names and plays.
@@ -686,7 +686,7 @@ fn top_songs(s: &State, l: Layout, t: &Strings, songs: &[usize], counts: &[u32])
         .w_full()
         .gap(8.)
         .child(l.home_label(t.most_songs, 17., 620., l.primary))
-        .child(l.preference_group(rows, 0.))
+        .child(l.settings_group(rows, 0.))
         .children(more)
 }
 
@@ -727,7 +727,7 @@ fn top_artists(
         .w_full()
         .gap(8.)
         .child(l.home_label(t.most_artists, 17., 620., l.primary))
-        .child(l.preference_group(rows, 0.))
+        .child(l.settings_group(rows, 0.))
 }
 
 /// A command with its icon, for the few that belong together under a heading.

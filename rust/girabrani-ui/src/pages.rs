@@ -504,6 +504,31 @@ impl Route {
         }
     }
 
+    /// The card that opens the page on a phone, as in the sections of Settings.
+    fn intro(self, t: &Strings) -> Option<(&'static rune::Icon, u32, &'static str)> {
+        let (color, about) = match self {
+            Self::Home => (0xe07619, 0),
+            Self::Library => (0x3479d8, 1),
+            Self::Output => (0x2979cb, 2),
+            Self::AutoEq => (0x168980, 3),
+            Self::Backup => (0x3971c8, 4),
+            Self::Services => (0xd33875, 5),
+            Self::Processing => (0xef5345, 6),
+            Self::Theme => (0x7150df, 7),
+            _ => return None,
+        };
+        let symbol = match self {
+            Self::Theme => &super::look::PALETTE,
+            _ => self.symbol(),
+        };
+        Some((symbol, color, t.page_about[about]))
+    }
+
+    /// Pages of Settings that leave the player and the tabs in reach on a phone.
+    pub(super) fn keeps_dock(self) -> bool {
+        self.fits_settings() && !matches!(self, Self::Eq | Self::Visual | Self::Editor(_))
+    }
+
     fn cover(self, s: &State) -> Option<usize> {
         match self {
             Self::List(i) => s
@@ -675,7 +700,7 @@ fn note(value: &str, l: Layout) -> El {
 }
 
 fn section(title: &str, l: Layout) -> El {
-    super::navigation::section(title, l).px(16.)
+    l.settings_heading(title)
 }
 
 fn action(key: &str, name: &str, l: Layout) -> El {
@@ -703,7 +728,7 @@ fn fact(name: &str, value: &str, ink: rune::Color, l: Layout) -> El {
 /// list them on their cards.
 fn facts(items: Vec<El>, l: Layout, width: f32) -> El {
     if l.style != crate::Style::Liquid {
-        return l.preference_group(items, 16.);
+        return l.settings_group(items, 16.);
     }
     let columns = ((width / (180. * l.scale)) as usize).clamp(1, 2);
     let mut grid = col().w_full().gap(6.);
@@ -715,7 +740,7 @@ fn facts(items: Vec<El>, l: Layout, width: f32) -> El {
         }
         grid = grid.child(line);
     }
-    grid
+    l.settings_group(vec![grid.py(6.)], 0.)
 }
 
 /// A page about one song. A wide panel keeps the cover beside it, a phone above it.
@@ -812,13 +837,8 @@ pub(super) fn routes(l: Layout, t: &Strings, items: &[Route]) -> El {
     commands(items.iter().map(|&r| link(r, l, t)).collect(), l)
 }
 
-/// Icons set rows apart, so Liquid draws no lines between them.
 fn commands(rows: Vec<El>, l: Layout) -> El {
-    if l.style == crate::Style::Liquid {
-        col().w_full().children(rows)
-    } else {
-        l.preference_group(rows, 51.)
-    }
+    l.settings_group(rows, 51.)
 }
 
 fn link(r: Route, l: Layout, t: &Strings) -> El {
@@ -1290,11 +1310,26 @@ pub(super) fn page(
             .key("collection-banner"),
         )
     } else if scroll_title {
-        scroll.child(section(r.title(t), l).key("scroll-title").px(0.))
+        scroll.child(
+            super::navigation::section(r.title(t), l)
+                .key("scroll-title")
+                .px(0.),
+        )
     } else {
         scroll
     };
-    let title = if scroll_title { "" } else { r.title(t) };
+    let intro = r
+        .intro(t)
+        .filter(|_| !scroll_title && l.style == crate::Style::Liquid);
+    let title = if scroll_title || intro.is_some() {
+        ""
+    } else {
+        r.title(t)
+    };
+    let scroll = scroll.children(intro.map(|(symbol, color, about)| {
+        l.section_intro(symbol, color, r.title(t), about)
+            .key("section-intro")
+    }));
     let mut page = col()
         .absolute(0., 0.)
         .w_full()

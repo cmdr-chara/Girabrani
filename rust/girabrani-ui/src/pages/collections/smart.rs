@@ -93,7 +93,7 @@ pub(super) fn picker(s: &State, l: Layout, t: &Strings) -> El {
                 }),
         );
     }
-    l.preference_group(options, 16.)
+    l.settings_group(options, 16.)
 }
 
 fn rule_key(name: &str, index: usize) -> String {

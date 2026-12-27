@@ -72,7 +72,7 @@ fn autoeq(s: &State, l: Layout, t: &Strings) -> El {
         .collect();
     body = body
         .child(section(&format!("AutoEQ · {count}"), l).key("model-count"))
-        .child(l.preference_group(entries, 16.).key("model-results"));
+        .child(l.settings_group(entries, 16.).key("model-results"));
     if count > s.pages.limit {
         body = body.child(
             action("more-models", t.browse, l).on_press(|s: &mut State| s.pages.limit += 30),
@@ -304,7 +304,7 @@ pub(super) fn equalizer(s: &State, l: Layout, t: &Strings, width: f32, height: f
             .gap(18.)
             .child(chips)
             .child(graph)
-            .child(l.preference_group(vec![lock], 16.));
+            .child(l.settings_group(vec![lock], 16.));
     }
     let header = row()
         .w_full()
@@ -566,7 +566,7 @@ fn rate_picker(s: &State, l: Layout, t: &Strings) -> El {
         .w_full()
         .gap(10.)
         .child(section(&device.name, l))
-        .child(l.preference_group(choices, 16.))
+        .child(l.settings_group(choices, 16.))
 }
 
 impl State {
@@ -861,6 +861,23 @@ fn backup(s: &State, l: Layout, t: &Strings) -> El {
             .child(
                 entry("discard-backup", t.close, l).on_press(|s: &mut State| s.pages.backup = None),
             );
+    }
+    if l.style == crate::Style::Liquid {
+        let rows = [
+            ("export", t.export_data, true, &MOVE_UP),
+            ("import", t.import_data, false, &MOVE_DOWN),
+        ];
+        let rows = rows.map(|(key, name, export, symbol)| {
+            let button = row()
+                .key(key)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.transfer(tx, export));
+            command(button, symbol, name, l)
+        });
+        body = body.child(commands(rows.into(), l));
+        if let Some(success) = s.pages.transfer {
+            body = body.child(note(if success { t.done } else { t.file_failed }, l));
+        }
+        return body;
     }
     for (key, name, export) in [
         ("export", t.export_data, true),
@@ -1686,7 +1703,7 @@ fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 )),
         )
         .child(super::updates::panel(s, l, t).max_w(320.).self_center())
-        .child(l.preference_group(vec![welcome, github, licenses], 51.));
+        .child(l.settings_group(vec![welcome, github, licenses], 51.));
     if expanded {
         body = body
             .child(
@@ -1768,7 +1785,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
         }),
         Processing => {
             let body = body.child(section("PCM 2.0", l));
-            let body = body.child(l.preference_group(
+            let body = body.child(l.settings_group(
                 effects(s, l, t).into_iter().map(|(_, item)| item).collect(),
                 16.,
             ));
@@ -1835,15 +1852,14 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                         .on_press(move |s: &mut State| s.choose_device(name.clone()))
                     })
                     .collect();
-                body = body.child(l.preference_group(choices, 16.));
+                body = body.child(l.settings_group(choices, 16.));
                 if let Some(device) = s.selected_output() {
                     let label = rate_label(s.output_rate(), device, t);
                     body = body
                         .child(section(t.sample_rate, l))
-                        .child(l.preference_group(
-                            vec![OutputRate.named("output-rate", &label, l)],
-                            16.,
-                        ))
+                        .child(
+                            l.settings_group(vec![OutputRate.named("output-rate", &label, l)], 16.),
+                        )
                         .child(note(t.output_eq, l));
                 }
                 body.child(

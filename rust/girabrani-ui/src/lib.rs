@@ -11,7 +11,7 @@ pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "capture")]
-pub use capture::{measure_dock, measure_library, measure_settings};
+pub use capture::{measure_dock, measure_library, measure_phone, measure_settings};
 mod controls;
 mod desktop;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -1011,6 +1011,10 @@ fn page(
         .filter(|route| {
             route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
         });
+    // On a phone the pages of Settings keep the dock, like its sections.
+    let settings_page = s.pages.current().filter(|route| {
+        !desktop && s.pages.all_in_settings() && s.settings.open && route.keeps_dock()
+    });
     let desktop_collection = desktop && browser.is_some();
     let dock_layout = if let Some(route) = browser {
         let palette = route.palette(s, layout);
@@ -1272,8 +1276,22 @@ fn page(
         let prefs = settings::desktop(s, cx, layout, strings, area, reserved);
         root = root.child(prefs).child(bar);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, reserved, dock).child(bar);
-        root = root.child(prefs);
+        let prefs = settings::page(s, cx, layout, strings, width, reserved, dock);
+        root = if let Some(route) = settings_page {
+            let palette = route.palette(s, layout);
+            let page = pages::page(
+                s,
+                route,
+                cx,
+                palette,
+                strings,
+                width,
+                Some((dock, reserved)),
+            );
+            root.child(prefs).child(page.child(bar))
+        } else {
+            root.child(prefs.child(bar))
+        };
     } else {
         root = root.child(bar);
     }
@@ -1288,10 +1306,12 @@ fn page(
             None,
         )
     };
-    let mut over = s
-        .pages
-        .current()
-        .filter(|_| tool.is_none() && browser.is_none() && !desktop::in_settings(s, cx));
+    let mut over = s.pages.current().filter(|_| {
+        tool.is_none()
+            && browser.is_none()
+            && settings_page.is_none()
+            && !desktop::in_settings(s, cx)
+    });
     // It stays below while the player closes too.
     let root = if progress > 0. && s.pages.all_in_settings() || desktop::behind_player(s) {
         root.children(over.take().map(|route| cover(cx, route)))
@@ -1302,6 +1322,7 @@ fn page(
         let (sheet, header) = player::sheet(s, cx, dock, strings, margin, travel, progress);
         if s.pages.current().is_none()
             || browser.is_some()
+            || settings_page.is_some()
             || tool.is_some()
             || desktop::in_settings(s, cx)
             || desktop::behind_player(s)

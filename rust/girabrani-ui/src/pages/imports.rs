@@ -999,20 +999,12 @@ fn transfer(job: &Job, l: Layout, t: &Strings) -> El {
         .fill(l.surface())
         .child(l.preference_label(&title, 17., 640., l.primary));
     if state.total > 0 && !state.closed {
-        let size = format!("{:.1} MB", state.bytes as f64 / 1_000_000.);
         panel = panel
             .child(
-                row()
+                crate::label(&state.name, 14. * l.scale, 480., l.secondary)
+                    .truncate()
                     .w_full()
-                    .gap(8.)
-                    .center_y()
-                    .child(
-                        crate::label(&state.name, 14. * l.scale, 480., l.secondary)
-                            .truncate()
-                            .min_w(0.)
-                            .grow(1.),
-                    )
-                    .child(crate::label(&size, 14. * l.scale, 480., l.secondary)),
+                    .min_w(0.),
             )
             .child(
                 row()

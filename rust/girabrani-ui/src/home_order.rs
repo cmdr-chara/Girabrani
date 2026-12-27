@@ -239,7 +239,7 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings) -> El {
                 .child(grip)
                 .child(el().grow(1.).min_w(0.).child(switch))
         });
-    l.preference_group(rows.collect(), 52.)
+    l.settings_group(rows.collect(), 52.)
 }
 
 #[cfg(test)]
