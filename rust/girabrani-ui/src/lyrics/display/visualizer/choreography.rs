@@ -1,255 +1,745 @@
+//! Eight constructions. In each one the verse and the sleeve share an edge:
+//! a groove, a waterline, a beam, a limb, a frame or a fold.
 use super::phrase::{Phrase, Word, ease};
-use super::{LyricView, Scene};
-use rune::{Align, Color, El, Gradient, LineCap, Path, Shape, Spring, el, row, text};
+use super::{Act, LyricView, Scene};
+use rune::{
+    BlendMode, Color, El, LineCap, Path, Pixels, Shape, Spring, SurfaceFit, TextStyle, el, text,
+};
 use std::f32::consts::{PI, TAU};
 
-impl Scene {
-    // Film develops the caption in place. Spotlight keeps the line breaks
-    // fixed so the light can travel through a sustained syllable.
-    fn caption(&self, phrase: &Phrase, travel: f32) -> El {
-        let film = self.style == LyricView::Film;
-        let width = self.w * 0.88;
-        let height = self.h * if film { 0.31 } else { 0.57 };
-        let mut font = self.layout.verse_font(64., 850.);
-        if film {
-            font = font.italic();
-        }
-        let mut total = 0.;
-        let mut widest: f32 = 1.;
-        let labels: Vec<_> = phrase
-            .words
-            .iter()
-            .map(|word| {
-                let label = if film {
-                    word.text.to_uppercase()
-                } else {
-                    word.text.to_string()
-                };
-                let units = rune::text::measure(&label, &[], font, None).0 / 64.;
-                widest = widest.max(units);
-                total += units + 0.24;
-                label
-            })
-            .collect();
-        let size = (width * height / (total * 1.95))
-            .sqrt()
-            .min(width * 0.96 / widest)
-            .min(self.w.min(self.h) * if film { 0.13 } else { 0.17 });
-        let mut font = self.layout.verse_font(size, 850.);
-        if film {
-            font = font.italic();
-        }
-        let mut caption = row().w(width).flex_wrap().justify_center().gap(size * 0.19);
-        for (i, (word, label)) in phrase.words.iter().zip(labels).enumerate() {
-            let lift = word.lift(phrase.now);
-            let delay = i as f32 / phrase.words.len() as f32;
-            let stagger = travel * delay;
-            let mut glyphs = text(label)
-                .font(font)
-                .text_shadow(0., 4., 12., Color::BLACK.alpha(0.65))
-                .text_gradient(self.sweep(word, phrase.now, travel));
-            if film {
-                glyphs = glyphs
-                    .rotate_x(travel * 1.3 + stagger * 0.6)
-                    .rotate_x_motion(Spring::NONE)
-                    .offset(0., size * (stagger * 0.25 - lift * 0.09));
-            } else {
-                glyphs = glyphs
-                    .text_shadow(0., 0., size * 0.32, self.ink.alpha(lift * 0.58))
-                    .scale(1. + lift * 0.045)
-                    .scale_motion(Spring::NONE)
-                    .offset(0., size * (stagger * 0.25 - lift * 0.13));
-            }
-            caption = caption.child(glyphs.offset_motion(Spring::NONE));
-        }
-        // Keep the two captions apart without reflowing either. The film
-        // sprockets leave less room, so shrink faster and travel less.
-        let (anchor, stride, shrink) = if film {
-            (0.65, 0.67, 0.90)
-        } else {
-            (0.48, 0.84, 0.72)
-        };
-        let center = self.h * anchor + height * travel * stride;
-        el().absolute(self.w * 0.06, center - height / 2.)
-            .size(width, height)
-            .scale(1. - travel.abs() * shrink)
-            .scale_motion(Spring::NONE)
-            .center()
-            .child(caption)
+/// A verse broken into lines at the largest size that fits its box.
+struct Setting {
+    size: f32,
+    /// Left edge, top edge and width of every word.
+    words: Vec<[f32; 3]>,
+}
+
+impl Setting {
+    fn center(&self, i: usize) -> [f32; 2] {
+        let [x, y, w] = self.words[i.min(self.words.len() - 1)];
+        [x + w * 0.5, y + self.size * 0.52]
     }
 
-    fn sweep(&self, word: &Word, now: i64, travel: f32) -> Gradient {
-        let progress = word.progress(now);
-        // Compensate for the whole verse fading in at the same time.
-        let pending = self.ink.alpha(0.53 + 0.36 * ease(travel * 2.));
-        if progress <= 0. {
-            return Gradient::horizontal(pending, pending);
+    /// The point between two words that the camera is crossing.
+    fn focus(&self, cursor: f32) -> ([f32; 2], f32) {
+        let i = cursor.max(0.) as usize;
+        let t = (cursor - i as f32).clamp(0., 1.);
+        let (a, b) = (self.center(i), self.center(i + 1));
+        let width = |i: usize| self.words[i.min(self.words.len() - 1)][2];
+        (
+            [mix(a[0], b[0], t), mix(a[1], b[1], t)],
+            mix(width(i), width(i + 1), t),
+        )
+    }
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// A stable value in 0..1 for the crop or the tone of a numbered piece.
+fn scatter(seed: i64) -> f32 {
+    (seed as f64 * 0.618_033_988_75).rem_euclid(1.) as f32
+}
+
+fn disc([x, y]: [f32; 2], radius: f32) -> El {
+    el().absolute(x - radius, y - radius)
+        .size(radius * 2., radius * 2.)
+        .clip_rounded(radius)
+}
+
+fn wedge([x, y]: [f32; 2], radius: f32, from: f32, to: f32) -> Path {
+    let steps = ((to - from).abs() * 24.).ceil().max(2.) as usize;
+    let mut path = Path::new().move_to([x, y]);
+    for i in 0..=steps {
+        let (sin, cos) = mix(from, to, i as f32 / steps as f32).sin_cos();
+        path = path.line_to([x + sin * radius, y - cos * radius]);
+    }
+    path.close()
+}
+
+impl Scene {
+    fn face(&self, size: f32) -> TextStyle {
+        self.layout.verse_font(size, 780.).lh(size * 1.04)
+    }
+
+    fn units(&self, label: &str) -> f32 {
+        rune::text::measure(label, &[], self.face(100.), None)
+            .0
+            .max(1.)
+            / 100.
+    }
+
+    fn wide(&self) -> bool {
+        self.w >= self.h
+    }
+
+    fn set(&self, phrase: &Phrase, [x, y, w, h]: [f32; 4], limit: f32) -> Setting {
+        const LEADING: f32 = 1.;
+        const SPACE: f32 = 0.24;
+        let units: Vec<_> = phrase.words.iter().map(|w| self.units(w.text)).collect();
+        let mut size = limit;
+        let (rows, count) = loop {
+            let (mut row, mut at) = (0, 0.);
+            let mut fits = true;
+            let rows: Vec<_> = units
+                .iter()
+                .map(|&unit| {
+                    if at > 0. && (at + unit) * size > w {
+                        row += 1;
+                        at = 0.;
+                    }
+                    fits &= unit * size <= w;
+                    let place = (row, at);
+                    at += unit + SPACE;
+                    place
+                })
+                .collect();
+            let count = row + 1;
+            if (fits && count as f32 * size * LEADING <= h) || size < 12. {
+                break (rows, count as f32);
+            }
+            size *= 0.95;
+        };
+        let top = y + (h - count * size * LEADING) * 0.5;
+        Setting {
+            size,
+            words: rows
+                .iter()
+                .zip(units)
+                .map(|(&(row, at), unit)| {
+                    [
+                        x + at * size,
+                        top + row as f32 * size * LEADING,
+                        unit * size,
+                    ]
+                })
+                .collect(),
         }
-        if progress >= 1. {
-            return Gradient::horizontal(self.ink, self.ink);
+    }
+
+    fn glyphs(&self, label: &str, size: f32, color: Color) -> El {
+        text(label.to_string()).font(self.face(size)).color(color)
+    }
+
+    fn word(&self, label: &str, setting: &Setting, i: usize, color: Color) -> El {
+        let [x, y, w] = setting.words[i];
+        let size = setting.size;
+        el().absolute(x, y)
+            .size(w + size, size * 1.1)
+            .child(self.glyphs(label, size, color))
+    }
+
+    /// One printing of the verse. Every surface repeats the same positions.
+    fn printing(&self, act: &Act, setting: &Setting, color: Color, rest: f32) -> El {
+        let mut layer = self.layer();
+        for (i, word) in act.phrase.words.iter().enumerate() {
+            let heard = ease(word.progress(act.phrase.now) * 3.);
+            let ink = color.alpha(mix(rest, 1., heard) * act.presence());
+            layer = layer.child(self.word(word.text, setting, i, ink));
         }
-        let edge = progress * 1.2 - 0.1;
-        Gradient::linear_deg(
-            90.,
-            [
-                (edge - 0.12, self.ink),
-                (edge, Color::WHITE),
-                (edge + 0.12, pending),
-            ],
+        layer
+    }
+
+    fn sleeve(&self, art: Option<&Pixels>, [x, y, w, h]: [f32; 4]) -> El {
+        let field = el().absolute(x, y).size(w, h).fill(self.light);
+        match art {
+            Some(art) => field.pixels_fit(art, SurfaceFit::Fill),
+            None => field,
+        }
+    }
+
+    pub(super) fn stage(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        match self.style {
+            LyricView::Prism => self.registration(art, act),
+            LyricView::Echo => self.recession(art, act),
+            LyricView::Tide => self.waterline(art, act),
+            LyricView::Spotlight => self.beam(art, act),
+            LyricView::Eclipse => self.transit(art, act),
+            LyricView::Film => self.gate(art, act),
+            LyricView::Sunburst => self.fan(art, act),
+            _ => self.groove(art, act),
+        }
+    }
+
+    /// The verse is cut into the record and turns under a fixed needle.
+    fn groove(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        let reach = self.h.min(self.w * 1.25);
+        let hub = [self.w * 0.5, self.h * 0.5 + reach * 0.56];
+        let radius = reach * 0.72;
+        let size = reach * 0.17;
+        let black = self.night.mix(Color::BLACK, 0.55);
+        let mut stage = self
+            .layer()
+            .fill(self.light.mix(Color::BLACK, 0.12))
+            .child(disc(hub, radius * 1.36).fill(black));
+        let mut cuts = Shape::new();
+        for ring in 0..30 {
+            let depth = ring as f32 / 29.;
+            let r = radius * mix(0.52, 1.33, depth);
+            // Leave the land around the lettering uncut.
+            if (r - radius).abs() < size * 0.62 {
+                continue;
+            }
+            let mut path = Path::new();
+            for i in 0..=120 {
+                let angle = mix(-1.65, 1.65, i as f32 / 120.);
+                let [low, high] = self.level((depth * 900. + (angle + 1.65) * 420.) as usize);
+                let wobble = (angle * 46. + self.time * 5. + depth * 9.).sin() * low
+                    + (angle * 118. - self.time * 8.).sin() * high * 0.6;
+                let r = r + wobble * radius * 0.012;
+                let (sin, cos) = angle.sin_cos();
+                let point = [hub[0] + sin * r, hub[1] - cos * r];
+                path = if i == 0 {
+                    path.move_to(point)
+                } else {
+                    path.line_to(point)
+                };
+            }
+            let ink = self
+                .pale
+                .alpha(0.13 + 0.30 * self.level((depth * 900.) as usize)[0]);
+            cuts = cuts.stroke_path(&path, 1.3, LineCap::Round, ink);
+        }
+        let label = radius * 0.47;
+        stage = stage.child(self.layer().shape(cuts)).child(
+            disc(hub, label)
+                .child(self.sleeve(art, [0., 0., label * 2., label * 2.]))
+                .rotate(self.time * 0.5)
+                .rotate_motion(Spring::NONE),
+        );
+        if let Some(act) = act {
+            stage = stage.child(self.engraving(act, hub, radius, size));
+        }
+        // The headshell points at the syllable being played.
+        let tip = [hub[0], hub[1] - radius - size * 0.74];
+        let lift = size * 0.05 * self.bass;
+        let arm = Path::new()
+            .move_to([tip[0], tip[1] - lift])
+            .line_to([tip[0] + size * 0.24, tip[1] - size * 0.52 - lift])
+            .line_to([self.w * 1.02, -size * 0.6]);
+        let point = Path::new()
+            .move_to([tip[0], tip[1] - lift])
+            .line_to([tip[0] + size * 0.24, tip[1] - size * 0.52 - lift]);
+        stage.child(
+            self.layer().shape(
+                Shape::new()
+                    .stroke_path(&arm, size * 0.075, LineCap::Round, self.pale)
+                    .stroke_path(&point, size * 0.2, LineCap::Round, self.pale),
+            ),
         )
     }
 
-    fn crest(&self, t: f32) -> [f32; 2] {
-        let wave = (TAU * t - self.time * 1.65).sin() * (0.067 + 0.074 * self.bass);
-        if self.w < self.h {
-            [self.w * (0.5 + wave), self.h * (0.12 + 0.69 * t)]
-        } else {
-            [self.w * t, self.h * (0.48 + wave)]
+    fn engraving(&self, act: &Act, hub: [f32; 2], radius: f32, size: f32) -> El {
+        let space = 0.3 * size;
+        let mut starts = Vec::new();
+        let mut at = 0.;
+        for word in &act.phrase.words {
+            let width = self.units(word.text) * size;
+            starts.push((at, width));
+            at += width + space;
         }
-    }
-
-    pub(super) fn wave(&self) -> El {
-        let mut path = Path::new().move_to(self.crest(0.));
-        for i in 1..=96 {
-            path = path.line_to(self.crest(i as f32 / 96.));
+        // Follow the syllable, not the middle of the word.
+        let mut needle = 0.;
+        for (i, (word, &(start, width))) in act.phrase.words.iter().zip(&starts).enumerate() {
+            let next = starts.get(i + 1).map_or(start + width, |next| next.0);
+            needle += (next - start) * word.progress(act.phrase.now);
         }
-        self.layer().shape(Shape::new().stroke_path(
-            &path,
-            1.5,
-            LineCap::Round,
-            self.ink.alpha(0.42),
-        ))
-    }
-
-    pub(super) fn lettering(&self, phrase: &Phrase, travel: f32) -> El {
-        if matches!(self.style, LyricView::Spotlight | LyricView::Film) {
-            return self.caption(phrase, travel);
-        }
-        let mut face = self.layer();
-        let (w, h) = (self.w, self.h);
-        let side = w.min(h);
-        let portrait = w < h;
-        for (i, word) in phrase.words.iter().enumerate() {
-            let motion = i as f32 - phrase.cursor + travel;
-            let distance = motion.abs();
-            if distance >= 2. {
-                continue;
+        let turn = (act.enter - act.leave) * 1.5;
+        let mut layer = self.layer();
+        for (word, (start, width)) in act.phrase.words.iter().zip(starts) {
+            let mut glyphs: Vec<String> = Vec::new();
+            for c in word.text.chars() {
+                match glyphs.last_mut() {
+                    Some(last)
+                        if matches!(c, '\u{0300}'..='\u{036f}' | '\u{200d}' | '\u{fe0f}') =>
+                    {
+                        last.push(c);
+                    }
+                    _ => glyphs.push(c.to_string()),
+                }
             }
-            let near = 1. - ease(distance);
-            let lift = word.lift(phrase.now);
-            let strength = near * (0.65 + 0.35 * lift);
-            let pulse = (PI * word.progress(phrase.now)).sin();
-            let size = side * (0.086 + 0.149 * strength + 0.017 * pulse);
-            let mut alpha = (1. - ease(distance - 1.)) * (0.7 + 0.3 * strength);
-            let mut tilt = 0.;
-            let mut turn = 0.;
-            let room;
-            let (x, y) = match self.style {
-                LyricView::Grooves => {
-                    // The type rides the tangent of the record.
-                    let angle = motion * 0.68 + (self.time * 0.8).sin() * 0.07;
-                    tilt = angle * 0.36;
-                    let drift = 0.17 * (1. - angle.cos());
-                    room = w * (0.86 - drift * 2.);
-                    (w * (0.49 + drift), h * 0.48 + side * 0.38 * angle.sin())
-                }
-                LyricView::Prism => {
-                    let facet = if i % 2 == 0 { -1. } else { 1. };
-                    tilt = -0.12 + 0.035 * lift;
-                    turn = facet * (1. - near) * 0.75 + travel;
-                    let dx = facet * (0.07 + 0.105 * (1. - near));
-                    room = w * (0.88 - 2. * dx.abs());
-                    (w * (0.5 + dx), h * 0.48 + side * 0.24 * motion)
-                }
-                LyricView::Tide => {
-                    let t = 0.5 + 0.32 * motion;
-                    tilt = 0.14 * (t * TAU - self.time * 1.65).cos();
-                    room = w * if portrait { 0.68 } else { 0.294 };
-                    let [x, y] = self.crest(t);
-                    (x, y)
-                }
-                LyricView::Echo => {
-                    tilt = -0.07;
-                    room = w * 0.74;
-                    (w * (0.5 + motion * 0.10), h * 0.49 + side * 0.285 * motion)
-                }
-                LyricView::Eclipse => {
-                    // Fade towards the rim as the word leaves the centre.
-                    let angle = motion * 0.86;
-                    alpha *= 1. - 0.58 * ease(distance);
-                    room = side * (0.74 - 0.24 * distance.min(1.));
-                    let x = w * 0.5 + side * 0.13 * (angle * 2.).sin();
-                    (x, h * 0.5 + side * 0.36 * angle.sin())
-                }
-                LyricView::Sunburst => {
-                    let angle = motion * 1.08;
-                    tilt = angle.sin() * 0.62;
-                    room = w * (0.24 + 0.39 * near.powi(3));
-                    let x = w * (0.5 + 0.365 * angle.sin());
-                    (x, h * 0.41 + side * 0.34 * (1. - angle.cos()))
-                }
-                _ => unreachable!("caption and non-animated styles are handled separately"),
-            };
-            let italic = matches!(
-                self.style,
-                LyricView::Tide | LyricView::Echo | LyricView::Prism
-            );
-            let mut style = self.layout.verse_font(64., 850.);
-            if italic {
-                style = style.italic();
-            }
-            let label = if self.style == LyricView::Prism {
-                word.text.to_uppercase()
-            } else {
-                word.text.to_string()
-            };
-            let width = rune::text::measure(&label, &[], style, None).0.max(1.);
-            let size = size.min(room * 64. / width);
-            if self.style == LyricView::Tide && !portrait {
-                // Allow for the italic overhang and the tilt of the wave.
-                let margin = x.min(w - x) - (width * size / 128. + size * 0.16);
-                if margin <= 0. {
+            let advances: Vec<_> = glyphs.iter().map(|g| self.units(g) * size).collect();
+            let fit = width / advances.iter().sum::<f32>().max(1.);
+            let mut x = start;
+            for (glyph, advance) in glyphs.iter().zip(advances) {
+                let middle = x + advance * fit * 0.5;
+                x += advance * fit;
+                let angle = (middle - needle) / radius + turn;
+                if angle.abs() > 1.6 {
                     continue;
                 }
-                alpha *= ease(margin / (w * 0.055));
+                let played = ease((needle - middle) / (size * 0.5) + 0.5);
+                let ink = self
+                    .pale
+                    .mix(self.light.mix(Color::WHITE, 0.25), 1. - played);
+                let (sin, cos) = angle.sin_cos();
+                let side = size * 1.3;
+                layer = layer.child(
+                    el().absolute(
+                        hub[0] + sin * radius - side / 2.,
+                        hub[1] - cos * radius - side / 2.,
+                    )
+                    .size(side, side)
+                    .center()
+                    .rotate(angle)
+                    .rotate_motion(Spring::NONE)
+                    .child(self.glyphs(glyph, size, ink)),
+                );
             }
-            let mut font = self.layout.verse_font(size, 850.);
-            if italic {
-                font = font.italic();
-            }
-            let mut glyphs = text(label)
-                .font(font)
-                .align(Align::Center)
-                .color(self.ink.mix(Color::WHITE, lift))
-                .text_shadow(0., 4., 14., Color::BLACK.alpha(0.68));
-            if self.style == LyricView::Echo {
-                let spread = size * near * (0.045 + 0.057 * pulse + 0.065 * self.treble);
-                for copy in (1..=4).rev() {
-                    let depth = copy as f32;
-                    let shift = depth * spread;
-                    glyphs = glyphs.text_shadow(
-                        -shift,
-                        -shift * 0.84,
-                        depth * 0.6,
-                        self.light
-                            .mix(self.ink, 0.24)
-                            .alpha(near * (0.88 - depth * 0.16)),
+        }
+        layer
+    }
+
+    /// Three colour plates on paper meet when their word is sung.
+    fn registration(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        let (w, h) = (self.w, self.h);
+        let edge = w.min(h) * 0.07;
+        let (print, copy) = if self.wide() {
+            let side = (h * 0.84).min(w * 0.44);
+            (
+                [w - side - edge, (h - side) * 0.5, side, side],
+                [edge, h * 0.12, w - side - edge * 2.7, h * 0.76],
+            )
+        } else {
+            let side = (w - edge * 2.).min(h * 0.44);
+            (
+                [w - side - edge, edge * 1.6, side, side],
+                [
+                    edge,
+                    side + edge * 2.6,
+                    w - edge * 2.,
+                    h - side - edge * 4.2,
+                ],
+            )
+        };
+        let print = if act.is_none() {
+            let side = (h * 0.84).min(w * 0.74);
+            [(w - side) * 0.5, (h - side) * 0.5, side, side]
+        } else {
+            print
+        };
+        let slip = print[2] * (0.012 + 0.075 * self.bass);
+        let setting = act.map(|act| self.set(&act.phrase, copy, h * 0.26));
+        let mut sheet = self.layer().fill(self.paper);
+        for (i, ink) in self.plates.into_iter().enumerate() {
+            let (sin, cos) = (i as f32 * TAU / 3. + self.time * 0.35).sin_cos();
+            let mut plate = self.layer().child(
+                self.sleeve(art, print)
+                    .offset(cos * slip, sin * slip)
+                    .offset_motion(Spring::NONE)
+                    .child(
+                        el().absolute(0., 0.)
+                            .size(print[2], print[3])
+                            .fill(ink)
+                            .blend_mode(BlendMode::Screen),
+                    ),
+            );
+            if let (Some(act), Some(setting)) = (act, &setting) {
+                for (j, word) in act.phrase.words.iter().enumerate() {
+                    let wait = ease(1. - (act.phrase.cursor - j as f32 + 1.));
+                    let gap = setting.size
+                        * (wait * 0.045
+                            + act.enter * 0.5
+                            + act.leave * 0.5
+                            + word.lift(act.phrase.now) * self.treble * 0.05);
+                    plate = plate.child(
+                        self.word(word.text, setting, j, ink.alpha(act.presence()))
+                            .offset(cos * gap, sin * gap)
+                            .offset_motion(Spring::NONE),
                     );
                 }
             }
-            face = face.child(
-                el().absolute(x - room * 0.55, y - size * 0.75)
-                    .size(room * 1.1, size * 1.5)
-                    .center()
-                    .rotate(tilt)
-                    .rotate_motion(Spring::NONE)
-                    .rotate_y(turn)
-                    .rotate_y_motion(Spring::NONE)
-                    .opacity(alpha)
-                    .opacity_motion(Spring::NONE)
-                    .child(glyphs),
+            sheet = sheet.child(plate.blend_mode(BlendMode::Multiply));
+        }
+        sheet
+    }
+
+    /// Every word leaves a smaller room inside the current one.
+    fn recession(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        const STEP: f32 = 0.64;
+        let cursor = act.map_or(self.time * 0.8, |act| act.phrase.cursor);
+        let first = cursor.floor() as i64 + 1;
+        let mut stage = self.layer().fill(self.night);
+        for i in (first - 7..=first).rev() {
+            let depth = cursor - i as f32;
+            let scale = STEP.powf(depth);
+            let (w, h) = (self.w * scale, self.h * scale);
+            // Older rooms repeat an older beat.
+            let [low, high] = self.level((depth.max(0.) * 130.) as usize);
+            let x = (self.w - w) * mix(0.86, 1., low * 0.5);
+            let y = (self.h - h) * mix(0.12, 0.02, high);
+            let tone = [self.night, self.light, self.pale][i.rem_euclid(3) as usize];
+            let strength = [0.62, 0.52, 0.7][i.rem_euclid(3) as usize];
+            let mut room = el()
+                .absolute(x, y)
+                .size(w, h)
+                .clip_rounded(0.)
+                .child(self.sleeve(art, [0., 0., w, h]))
+                .child(el().absolute(0., 0.).size(w, h).fill(tone.alpha(strength)));
+            if let Some(act) = act
+                && let Some(word) = usize::try_from(i)
+                    .ok()
+                    .and_then(|i| act.phrase.words.get(i))
+            {
+                let size = (h * 0.31).min(w * 0.9 / self.units(word.text));
+                let ink = if i.rem_euclid(3) == 2 {
+                    self.night
+                } else {
+                    Color::WHITE
+                };
+                room = room.child(
+                    el().absolute(w * 0.04, h * 0.98 - size * 1.1)
+                        .size(w, size * 1.1)
+                        .child(self.glyphs(word.text, size, ink.alpha(act.presence()))),
+                );
+            }
+            stage = stage.child(
+                room.opacity(ease(1. + depth.min(0.)))
+                    .opacity_motion(Spring::NONE),
             );
         }
-        face
+        stage
+    }
+
+    /// The verse floods from below. The sleeve exists only under the surface.
+    fn waterline(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        let (w, h) = (self.w, self.h);
+        let level = act.map_or(0.46, |act| {
+            mix(0.94, 0.06, ease(act.progress)) + act.leave * 0.4 * (1. - act.progress)
+        });
+        let side = w.max(h) * 1.06;
+        let mut below = self
+            .layer()
+            .child(self.sleeve(
+                art,
+                [
+                    (w - side) * (0.5 + 0.4 * (self.time * 0.3).sin()),
+                    (h - side) * 0.3,
+                    side,
+                    side,
+                ],
+            ))
+            .child(
+                self.layer()
+                    .fill(self.night.alpha(if act.is_some() { 0.34 } else { 0. })),
+            );
+        let mut above = self.layer().fill(self.paper);
+        if let Some(act) = act {
+            let edge = w.min(h) * 0.06;
+            let area = [edge, edge * 1.3, w - edge * 2., h - edge * 2.6];
+            let setting = self.set(&act.phrase, area, h * 0.42);
+            below = below.child(self.printing(act, &setting, Color::WHITE, 0.6));
+            above = above.child(self.printing(act, &setting, self.night, 0.5));
+        }
+        let mut water = Path::new().move_to([-8., h + 8.]);
+        for i in 0..=96 {
+            let t = i as f32 / 96.;
+            let [low, high] = self.level(((1. - t) * 1400.) as usize);
+            let swell = (t * TAU * 1.4 - self.time * 1.9).sin() * (0.018 + 0.085 * low)
+                + (t * TAU * 4.6 + self.time * 2.6).sin() * (0.004 + 0.03 * high);
+            water = water.line_to([t * (w + 16.) - 8., h * level + h.min(w * 1.1) * swell]);
+        }
+        let water = water.line_to([w + 8., h + 8.]).close();
+        let above = above
+            .child(
+                self.layer()
+                    .shape(Shape::new().fill_path(&water, Color::BLACK))
+                    .blend_mode(BlendMode::DstOut),
+            )
+            .layer_opacity(0.999);
+        below.child(above)
+    }
+
+    /// A hard-edged beam turns the verse from chalk to ink.
+    fn beam(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        let (w, h) = (self.w, self.h);
+        let side = w.min(h);
+        let room = self.night.mix(Color::BLACK, 0.5);
+        let mut stage = self.layer().fill(room);
+        let Some(act) = act else {
+            let center = [
+                w * (0.5 + 0.16 * (self.time * 0.7).sin()),
+                h * (0.5 + 0.06 * (self.time * 1.1).cos()),
+            ];
+            let radius = side * (0.3 + 0.16 * self.bass);
+            let window = [radius - center[0], radius - center[1], w, h];
+            return stage.child(disc(center, radius).child(self.sleeve(art, window)));
+        };
+        let edge = side * 0.09;
+        let area = [edge, edge * 1.4, w - edge * 2., h - edge * 2.8];
+        let setting = self.set(&act.phrase, area, h * 0.3);
+        stage = stage.child(self.printing(act, &setting, self.pale, 0.5));
+        let (center, width) = setting.focus(act.phrase.cursor);
+        let radius =
+            (width * 0.56).max(setting.size * 0.72) * (1. + 0.16 * self.bass) * act.presence();
+        if radius < 1. {
+            return stage;
+        }
+        let mut lit = self.layer().fill(self.light.mix(Color::WHITE, 0.3));
+        for (i, word) in act.phrase.words.iter().enumerate() {
+            lit = lit.child(self.word(word.text, &setting, i, room));
+        }
+        stage.child(
+            disc(center, radius).child(
+                el().absolute(radius - center[0], radius - center[1])
+                    .size(w, h)
+                    .child(lit),
+            ),
+        )
+    }
+
+    /// The moon crosses the sleeve once per verse. Type changes at its limb.
+    fn transit(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        let (w, h) = (self.w, self.h);
+        let sky = self.night.mix(Color::BLACK, 0.35);
+        let radius = w.min(h) * (0.43 + 0.035 * self.bass);
+        let sun = if self.wide() {
+            [w * 0.64, h * 0.5]
+        } else {
+            [w * 0.56, h * 0.4]
+        };
+        let phase = act.map_or_else(
+            || 0.5 - 0.5 * (self.time * 0.5 + 0.4).sin(),
+            |act| act.progress,
+        );
+        let path = mix(-2.15, 2.15, phase);
+        let moon = [sun[0] + radius * path * 0.94, sun[1] - radius * path * 0.34];
+        let setting = act.map(|act| {
+            let edge = w.min(h) * 0.075;
+            let area = [edge, edge * 1.4, w - edge * 2., h - edge * 2.8];
+            self.set(&act.phrase, area, h * 0.3)
+        });
+        let verse = |color: Color, rest: f32| match (act, &setting) {
+            (Some(act), Some(setting)) => self.printing(act, setting, color, rest),
+            _ => self.layer(),
+        };
+        let window = |[x, y]: [f32; 2], r: f32, content: El| {
+            disc([x, y], r).child(el().absolute(r - x, r - y).size(w, h).child(content))
+        };
+        let wash = if act.is_some() { 0.64 } else { 0. };
+        let day = self
+            .layer()
+            .child(self.sleeve(
+                art,
+                [sun[0] - radius, sun[1] - radius, radius * 2., radius * 2.],
+            ))
+            .child(self.layer().fill(self.paper.alpha(wash)))
+            .child(verse(sky, 0.76));
+        let night = self.layer().fill(sky).child(verse(self.paper, 0.5));
+        self.layer()
+            .fill(sky)
+            .child(verse(self.paper, 0.5))
+            .child(window(sun, radius, day))
+            .child(window(moon, radius * 1.01, night))
+    }
+
+    /// The claw pulls one word into the gate, then holds it still.
+    fn gate(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        let (w, h) = (self.w, self.h);
+        let margin = (w * 0.075).clamp(30., 92.);
+        let frame = [
+            w - margin * 2.,
+            if self.wide() { h * 0.8 } else { h * 0.44 },
+        ];
+        let pitch = frame[1] + h * 0.035;
+        let cursor = act.map_or_else(
+            || {
+                let t = self.time * 1.6;
+                t.floor() + ease((t.fract() - 0.72) / 0.28)
+            },
+            |act| act.reel(),
+        );
+        let weave = self.bass * h * 0.008 * (self.time * 31.).sin();
+        let base = self.night.mix(Color::BLACK, 0.72);
+        let mut stage = self.layer().fill(base);
+        let middle = cursor.round() as i64;
+        for i in middle - 2..=middle + 2 {
+            let top = (h - frame[1]) * 0.5 + (i as f32 - cursor) * pitch + weave;
+            if top > h || top + frame[1] < 0. {
+                continue;
+            }
+            let (label, seed) = act.map_or((None, i), |act| act.frame(i));
+            let zoom = 1.05 + 1.5 * scatter(seed);
+            let side = frame[0].max(frame[1]) * zoom;
+            let x = (frame[0] - side) * scatter(seed.wrapping_mul(3) + 1);
+            let y = (frame[1] - side) * mix(0.1, 0.62, scatter(seed.wrapping_mul(7) + 2));
+            let mut cell = el()
+                .absolute(margin, top)
+                .size(frame[0], frame[1])
+                .clip_rounded(w.min(h) * 0.018)
+                .child(self.sleeve(art, [x, y, side, side]));
+            if let Some(label) = label {
+                let size = (frame[1] * 0.5).min(frame[0] * 0.9 / self.units(label));
+                cell = cell
+                    .child(
+                        el().absolute(0., 0.)
+                            .size(frame[0], frame[1])
+                            .fill(base.alpha(0.5)),
+                    )
+                    .child(
+                        el().absolute(0., (frame[1] - size * 1.1) * 0.5)
+                            .size(frame[0], size * 1.1)
+                            .center()
+                            .child(self.glyphs(label, size, Color::WHITE)),
+                    );
+            }
+            stage = stage.child(cell);
+        }
+        let hole = [margin * 0.34, margin * 0.46];
+        let step = pitch / (pitch / (margin * 0.86)).round();
+        let shift = (-cursor * pitch + weave).rem_euclid(step);
+        let mut holes = Shape::new();
+        for i in -1..=(h / step).ceil() as i32 {
+            let y = i as f32 * step + shift;
+            for x in [margin * 0.33, w - margin * 0.33 - hole[0]] {
+                holes = holes.rounded_rect([x, y, hole[0], hole[1]], hole[0] * 0.24, self.paper);
+            }
+        }
+        stage.child(self.layer().shape(holes))
+    }
+
+    /// A paper fan folds one word shut as it opens the next over the sleeve.
+    fn fan(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
+        let (w, h) = (self.w, self.h);
+        let pivot = [w * 0.5, h * if self.wide() { 1.12 } else { 0.98 }];
+        let reach = if self.wide() { h * 1.04 } else { h * 0.84 };
+        let tones = [
+            self.light,
+            self.paper,
+            self.night.mix(self.light, 0.35),
+            self.light.mix(Color::WHITE, 0.35),
+        ];
+        let shut = 0.23;
+        let open = if self.wide() { 1.02 } else { 0.78 };
+        let (cursor, spin) = act.map_or((self.time * 0.9, 0.), |act| {
+            (act.phrase.cursor, (act.enter - act.leave) * 0.6)
+        });
+        let middle = cursor.floor() as i64;
+        let near = |i: i64| ease(1. - (i as f32 - cursor).abs());
+        let width = |i: i64| mix(shut, open, near(i));
+        // Lay the folds outwards from the pair either side of the camera.
+        let mut edge = -width(middle) * 0.5 - (cursor - middle as f32) * (shut + open) * 0.5;
+        for i in middle - 9..middle {
+            edge -= width(i);
+        }
+        let side = w.max(h);
+        let mut stage = self
+            .layer()
+            .fill(self.night)
+            .child(self.sleeve(art, [(w - side) * 0.5, (h - side) * 0.34, side, side]));
+        if act.is_some() {
+            stage = stage.child(self.layer().fill(self.night.alpha(0.5)));
+        }
+        let mut folds = Shape::new();
+        let mut words = self.layer();
+        for i in middle - 9..=middle + 10 {
+            let (from, to) = (edge + spin, edge + width(i) + spin);
+            edge += width(i);
+            if to < -PI * 0.75 || from > PI * 0.75 {
+                continue;
+            }
+            let [low, high] = self.level(((i as f32 - cursor).abs() * 110.) as usize);
+            let radius = reach * (0.86 + 0.13 * low + 0.05 * high);
+            let tone = tones[i.rem_euclid(4) as usize];
+            let shown = near(i);
+            folds = folds
+                .fill_path(
+                    &wedge(pivot, side * 2., from, to),
+                    self.night.mix(tone, 0.16).alpha(1. - shown),
+                )
+                .fill_path(
+                    &wedge(pivot, radius, from, to),
+                    tone.alpha(1. - shown * if act.is_some() { 0.8 } else { 0.96 }),
+                );
+            let Some(act) = act else { continue };
+            let Some(word) = usize::try_from(i)
+                .ok()
+                .and_then(|i| act.phrase.words.get(i))
+            else {
+                continue;
+            };
+            let angle = (from + to) * 0.5;
+            let r = reach * 0.68;
+            let chord = 2. * r * ((to - from) * 0.5).min(1.2).sin() * 0.88;
+            let size = (reach * 0.3).min(chord / self.units(word.text));
+            let pale = i.rem_euclid(4) == 1 || i.rem_euclid(4) == 3;
+            let ink = if pale { self.night } else { Color::WHITE };
+            let (sin, cos) = angle.sin_cos();
+            // A word the window would cut fades out before it reaches the edge.
+            let x = pivot[0] + sin * r;
+            let half = (cos.abs() * size * self.units(word.text) + sin.abs() * size) * 0.5;
+            let room = ((x.min(w - x) - half) / (size * 0.5)).clamp(0., 1.);
+            let ink = ink
+                .mix(Color::WHITE, shown)
+                .alpha(act.presence() * room.max(shown));
+            words = words.child(
+                el().absolute(
+                    pivot[0] + sin * r - chord * 0.6,
+                    pivot[1] - cos * r - size * 0.6,
+                )
+                .size(chord * 1.2, size * 1.2)
+                .center()
+                .rotate(angle)
+                .rotate_motion(Spring::NONE)
+                .child(self.glyphs(word.text, size, ink)),
+            );
+        }
+        stage = stage.child(self.layer().shape(folds));
+        stage.child(words)
+    }
+
+    /// Scripts that need one shaped run, and listeners who avoid motion.
+    pub(super) fn still(&self, words: &str, note: Option<&str>) -> El {
+        let size = self.w.min(self.h);
+        let units = self.units(words);
+        let size = (self.w * 0.86 * self.h * 0.5 / (units * 1.35))
+            .sqrt()
+            .clamp(18., size * 0.15);
+        let mut panel = rune::col()
+            .size(self.w, self.h)
+            .center()
+            .gap(size * 0.4)
+            .child(
+                self.glyphs(words, size, Color::WHITE)
+                    .w(self.w * 0.86)
+                    .wrap()
+                    .align(rune::Align::Center),
+            );
+        if let Some(note) = note {
+            panel = panel.child(
+                self.glyphs(note, (size * 0.45).max(16.), Color::WHITE)
+                    .w(self.w * 0.8)
+                    .wrap()
+                    .align(rune::Align::Center),
+            );
+        }
+        self.layer().fill(self.night.alpha(0.74)).child(panel)
+    }
+}
+
+impl<'a> Act<'a> {
+    pub(super) fn presence(&self) -> f32 {
+        (1. - self.enter) * (1. - self.leave)
+    }
+
+    /// Cross half a frame on each side of the cut between two verses.
+    fn reel(&self) -> f32 {
+        let last = self.phrase.words.len() as f32 - 1.;
+        let start = 0.5 * (1. - ease((self.phrase.now - self.start) as f32 / 140.));
+        let end = 0.5 * ease(1. - (self.end - self.phrase.now) as f32 / 140.);
+        self.phrase.cursor.min(last) - start + end
+    }
+
+    fn frame(&self, i: i64) -> (Option<&'a str>, i64) {
+        let words: &[Word<'a>] = &self.phrase.words;
+        let count = words.len() as i64;
+        if i < 0 {
+            (self.before.filter(|_| i == -1), self.start / 10 + i)
+        } else if i >= count {
+            (self.after.filter(|_| i == count), self.end / 10 + i - count)
+        } else {
+            (Some(words[i as usize].text), self.start / 10 + i)
+        }
     }
 }

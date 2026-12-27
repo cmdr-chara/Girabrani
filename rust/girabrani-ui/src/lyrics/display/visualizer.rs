@@ -1,14 +1,11 @@
-//! Full-window lyric compositions. Only the playhead drives the camera,
-//! lettering and envelope, so a seek reconstructs the complete frame.
+//! Full-window lyric compositions. Every frame is rebuilt from the playhead,
+//! so pausing holds it and seeking either way lands on the same picture.
 use self::phrase::{Phrase, ease};
 use super::{Cue, Layout, LyricView, State, artwork, interlude, note};
 
 use crate::{art, controls, pages::tools, player, strings::Strings};
-use rune::{
-    Align, BackGestureEvent, Color, Cx, El, LineCap, Path, Shape, Spring, SurfaceFit, col, el, row,
-    text,
-};
-use std::f32::consts::{PI, TAU};
+use rune::{Align, BackGestureEvent, Color, ColorMatrix, Cx, El, Spring, col, el, row, text};
+use std::f32::consts::PI;
 
 mod choreography;
 mod phrase;
@@ -21,9 +18,26 @@ struct Scene {
     time: f32,
     bass: f32,
     treble: f32,
-    ink: Color,
+    /// Two bands every 40 ms, from now backwards.
+    history: Vec<[f32; 2]>,
     light: Color,
+    pale: Color,
+    paper: Color,
+    night: Color,
+    plates: [Color; 3],
     effects: bool,
+}
+
+/// One verse with its way in and out. Two verses never share the stage.
+struct Act<'a> {
+    phrase: Phrase<'a>,
+    start: i64,
+    end: i64,
+    progress: f32,
+    enter: f32,
+    leave: f32,
+    before: Option<&'a str>,
+    after: Option<&'a str>,
 }
 
 impl Scene {
@@ -31,340 +45,75 @@ impl Scene {
         el().absolute(0., 0.).size(self.w, self.h).inert()
     }
 
-    fn background(&self, s: &State) -> El {
-        let (w, h) = (self.w, self.h);
-        let mut field = self.layer().fill(self.layout.background);
-        // Pan within the square sleeve, keeping the title printed at the
-        // bottom of many covers outside the central type area.
-        if let Some(pixels) = artwork(s) {
-            let size = w.max(h) * (1.17 + 0.08 * (self.time * 0.32).sin() + self.bass * 0.10);
-            let x = (w - size) * (0.5 + 0.21 * (self.time * 0.17).sin());
-            let y = (h - size) * (0.33 + 0.22 * (self.time * 0.23).sin());
-            field = field.child(
-                el().absolute(x, y)
-                    .size(size, size)
-                    .pixels_fit(pixels, SurfaceFit::Fill),
-            );
-        }
-        field = field
-            .child(
-                self.layer()
-                    .fill(Color::BLACK.alpha(0.54 - self.bass * 0.08)),
-            )
-            .child(self.layer().radial_gradient(
-                [0.5, 0.42],
-                w.max(h) * 0.65,
-                [
-                    (0., Color::TRANSPARENT),
-                    (0.72, Color::BLACK.alpha(0.45)),
-                    (1., Color::BLACK.alpha(0.94)),
-                ],
-            ));
-        let drift = (self.time * 0.42).sin();
-        field = field.child(self.layer().radial_gradient(
-            [0.48 + 0.32 * drift, 0.5],
-            w.min(h) * 0.73,
-            [
-                (0., self.light.alpha(0.09 + self.treble * 0.38)),
-                (1., Color::TRANSPARENT),
-            ],
-        ));
-        match self.style {
-            LyricView::Prism => {
-                let phase = 0.5 + 0.38 * drift + 0.12 * self.treble;
-                field.child(super::prism(s, self.layout, [w, h], phase))
-            }
-            LyricView::Grooves => {
-                let side = w.min(h) * (1.28 + self.bass * 0.15);
-                field.child(
-                    el().size(side, side)
-                        .absolute((w - side) / 2., (h - side) / 2.)
-                        .pixels(art::record())
-                        .radius(side / 2.)
-                        .rotate(self.time * 0.42)
-                        .rotate_motion(Spring::NONE)
-                        .opacity(0.65),
-                )
-            }
-            LyricView::Eclipse => {
-                let size = w.min(h) * (0.79 + self.bass * 0.09);
-                let radius = size / 2.;
-                let (sin, cos) = (self.time * 0.65).sin_cos();
-                let rim = radius * (0.04 + self.treble * 0.15);
-                let corona = el()
-                    .absolute(w / 2. - radius + cos * rim, h / 2. - radius + sin * rim)
-                    .size(size, size)
-                    .radius(radius)
-                    .fill(self.light.mix(self.ink, 0.38))
-                    .shadow(0., 28. + 52. * self.treble, self.light);
-                let disk = el()
-                    .size(size, size)
-                    .absolute(w / 2. - radius, h / 2. - radius)
-                    .radius(radius)
-                    .border(1., self.ink.alpha(0.76))
-                    .fill(Color::BLACK.alpha(0.93));
-                field.child(corona).child(disk)
-            }
-            LyricView::Film => {
-                let strip = h.min(w * 0.82) * (0.24 + 0.045 * self.bass);
-                let progress = (self.time * 0.42).fract();
-                field = field.child(
-                    super::scenery::film(s, self.layout, w, strip, progress)
-                        .absolute(0., h * 0.31 - strip * 0.5)
-                        .opacity(0.75 + 0.25 * self.treble)
-                        .opacity_motion(Spring::NONE),
-                );
-                let height = h * 0.115;
-                let mut strips = Path::new();
-                let pitch = (h * 0.043).clamp(14., 36.);
-                for i in -1..=(w / pitch).ceil() as i32 {
-                    let x = (i as f32 - (self.time * 1.4).fract()) * pitch;
-                    for y in [height * 0.73, h - height * 0.73] {
-                        strips = strips.move_to([x, y]).line_to([x + pitch * 0.53, y]);
-                    }
-                }
-                for y in [0., h - height] {
-                    field = field.child(
-                        el().size(w, height)
-                            .absolute(0., y)
-                            .fill(Color::BLACK.alpha(0.86)),
-                    );
-                }
-                field.child(self.layer().shape(Shape::new().stroke_path(
-                    &strips,
-                    pitch * 0.32,
-                    LineCap::Round,
-                    self.ink.alpha(0.56),
-                )))
-            }
-            LyricView::Echo => {
-                let mut rings = Shape::new();
-                for i in 0..6 {
-                    let age = (self.time * 0.33 + i as f32 / 6.).fract();
-                    let radius = w.min(h) * (age * 0.76 + 0.08 * self.bass);
-                    let mut path = Path::new();
-                    for j in 0..=96 {
-                        let (sin, cos) = (j as f32 * TAU / 96.).sin_cos();
-                        let point = [w * 0.5 + radius * cos, h * 0.5 + radius * sin];
-                        path = if j == 0 {
-                            path.move_to(point)
-                        } else {
-                            path.line_to(point)
-                        };
-                    }
-                    let intensity = (PI * age).sin() * (0.15 + 0.32 * self.treble);
-                    rings = rings.stroke_path(
-                        &path,
-                        1. + 4. * self.bass,
-                        LineCap::Round,
-                        self.ink.alpha(intensity),
-                    );
-                }
-                field.child(self.layer().shape(rings))
-            }
-            LyricView::Spotlight => {
-                for side in [-1., 1.] {
-                    let x = 0.5 + side * 0.42 * (self.time * 0.76).cos();
-                    let y = 0.5 + side * 0.34 * (self.time * 1.15).sin();
-                    let radius = w.min(h) * (0.39 + self.bass * 0.41);
-                    field = field.child(
-                        self.layer().radial_gradient(
-                            [x, y],
-                            radius,
-                            [
-                                (
-                                    0.,
-                                    self.light
-                                        .mix(self.ink, 0.26)
-                                        .alpha(0.49 + self.treble * 0.28),
-                                ),
-                                (0.63, self.light.alpha(0.3)),
-                                (1., Color::TRANSPARENT),
-                            ],
-                        ),
-                    );
-                }
-                field
-            }
-            _ => field,
-        }
-    }
-
-    /// Draw the recent amplitude history around the sleeve or along the horizon.
-    fn traces(&self, s: &State, ms: u32) -> El {
-        let (w, h) = (self.w, self.h);
-        let side = w.min(h);
-        let mut lines = Shape::new();
-        let circular = matches!(
-            self.style,
-            LyricView::Sunburst | LyricView::Eclipse | LyricView::Grooves
-        );
-        let layers = if self.style == LyricView::Tide { 9 } else { 3 };
-        for layer in 0..layers {
-            let depth = layer as f32 / layers as f32;
-            let mut path = Path::new();
-            for i in 0..=144 {
-                let t = i as f32 / 144.;
-                let age = ((t - 0.5).abs() * 3200. + depth * 420.) as u32;
-                let [low, high] = if self.effects {
-                    tools::dynamics(s, ms.saturating_sub(age))
-                } else {
-                    [0.; 2]
-                };
-                let swell = (low * (1. - depth) + high * depth) * 1.45;
-                if circular {
-                    let angle = t * TAU + self.time * 0.14 + depth * 0.18;
-                    let (sin, cos) = angle.sin_cos();
-                    let point = |r: f32| [w * 0.5 + cos * r * side, h * 0.5 + sin * r * side];
-                    let inner = match self.style {
-                        LyricView::Eclipse => 0.41 + self.bass * 0.045,
-                        LyricView::Grooves => 0.35 + depth * 0.16,
-                        _ => {
-                            0.22 + depth * 0.24
-                                + 0.055 * (angle * 6. + self.time).sin()
-                                + self.bass * 0.08
-                        }
-                    };
-                    path = path
-                        .move_to(point(inner))
-                        .line_to(point(inner + 0.01 + swell * 0.22));
-                } else {
-                    let flow = (TAU * t + depth * 3.2 + self.time * 0.8).sin();
-                    let crest = (TAU * 3. * t - self.time * 1.1 + depth * 4.).cos();
-                    let y =
-                        h * (0.81 + depth * 0.1 + flow * 0.055 + crest * (0.012 + 0.16 * swell));
-                    let point = [t * w, y];
-                    path = if i == 0 {
-                        path.move_to(point)
-                    } else {
-                        path.line_to(point)
-                    };
-                }
-            }
-            let ink = self
-                .ink
-                .mix(self.light, depth)
-                .alpha((0.54 - depth * 0.45) + self.treble * 0.28);
-            lines = lines.stroke_path(&path, (side * 0.002).clamp(1., 2.6), LineCap::Round, ink);
-        }
-        self.layer().shape(lines)
-    }
-
-    fn sparks(&self) -> El {
-        let mut paths = Path::new();
-        let (w, h) = (self.w, self.h);
-        for i in 0..98 {
-            let seed = i as f32;
-            let angle = seed * 2.39996 + self.time * 0.04;
-            let (sin, cos) = angle.sin_cos();
-            let depth = (seed * 0.137 + self.time * (0.09 + 0.03 * seed.cos())).fract();
-            let radius = 0.18 + depth * depth * 0.6;
-            let length = (0.001 + 0.016 * self.treble + 0.008 * self.bass) * depth;
-            let p = |r| [w * (0.5 + cos * r), h * (0.5 + sin * r)];
-            paths = paths.move_to(p(radius)).line_to(p(radius + length));
-        }
-        self.layer().shape(Shape::new().stroke_path(
-            &paths,
-            1.6,
-            LineCap::Round,
-            self.ink.alpha(0.68),
-        ))
-    }
-
-    fn type_line(&self, words: &str, y: f32, size: f32, color: Color) -> El {
-        let style = self.layout.verse_font(64., 850.);
-        let width = rune::text::measure(words, &[], style, None).0.max(1.);
-        let size = size.min(self.w * 0.86 * 64. / width).max(12.);
-        let font = self.layout.verse_font(size, 850.);
-        let label = text(words)
-            .font(font)
-            .color(color)
-            .align(Align::Center)
-            .w_full()
-            .text_shadow(0., 3., 16., Color::BLACK.alpha(0.46));
-        el().size(self.w, size * 1.5)
-            .absolute(0., y - size * 0.75)
-            .center()
-            .child(label)
-    }
-
-    fn verse(&self, s: &State, cue: &Cue, now: i64, travel: f32) -> El {
-        let line = cue.line;
-        let words = if self.effects
-            && !s.settings.line_only
-            && let Some(phrase) = Phrase::new(cue, now)
-        {
-            self.lettering(&phrase, travel)
-        } else {
-            self.type_line(
-                &line.text,
-                self.h * (0.5 + 0.22 * travel),
-                self.h * 0.15,
-                self.ink,
-            )
-        };
-        let mut verse = self.layer().child(words);
-        if let Some(note) = note(s, line) {
-            verse = verse.child(self.type_line(
-                note,
-                self.h * (0.87 + 0.06 * travel),
-                self.h * 0.038,
-                Color::WHITE,
-            ));
-        }
-        verse
-            .opacity(1. - travel * travel)
-            .opacity_motion(Spring::NONE)
+    fn level(&self, age: usize) -> [f32; 2] {
+        let last = self.history.len() - 1;
+        let at = (age as f32 / 40.).min(last as f32);
+        let (i, t) = (at as usize, at.fract());
+        let (a, b) = (self.history[i], self.history[(i + 1).min(last)]);
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
     }
 }
 
 fn composition(s: &State, scene: &Scene, ms: u32) -> El {
-    let mut surface = scene.layer().child(scene.background(s));
-    if matches!(
-        scene.style,
-        LyricView::Grooves | LyricView::Sunburst | LyricView::Eclipse | LyricView::Tide
-    ) {
-        surface = surface.child(scene.traces(s, ms));
-    }
-    if scene.style == LyricView::Tide {
-        surface = surface.child(scene.wave());
-    }
-    if scene.effects {
-        surface = surface.child(scene.sparks());
-    }
+    let art = artwork(s);
     let lines = s.lines();
     let position = ms.saturating_add_signed(-s.settings.offset_ms);
-    let Some(index) = girabrani_lyrics::active(lines, position) else {
-        return surface;
+    let current = girabrani_lyrics::active(lines, position)
+        .filter(|&i| !lines[i].text.is_empty() && interlude(lines, i, position).is_none());
+    let Some(index) = current else {
+        return scene.stage(art, None);
     };
     let cue = Cue::at(lines, index);
     let now = i64::from(position);
-    // Overlap verses for at most 310 ms. Sample the departing verse at
-    // the boundary, so jumping backwards needs no saved animation state.
-    let mut travel = 0.;
-    if scene.effects {
-        let duration = cue.end.saturating_sub(cue.start).max(1);
-        let elapsed = now.saturating_sub(cue.start);
-        travel = 1. - ease(elapsed as f32 / (duration as f32 * 0.42).min(310.));
-        if travel > 0. && index > 0 {
-            let previous = Cue::at(lines, index - 1);
-            let before = position.saturating_sub(elapsed as u32).saturating_sub(1);
-            if !previous.line.text.is_empty() && interlude(lines, index - 1, before).is_none() {
-                surface = surface.child(scene.verse(s, &previous, cue.start, travel - 1.));
-            }
-        }
+    let aside = note(s, cue.line);
+    let phrase = Phrase::new(&cue, now).filter(|_| scene.effects && !s.settings.line_only);
+    let Some(phrase) = phrase else {
+        return scene
+            .stage(art, None)
+            .child(scene.still(&cue.line.text, aside));
+    };
+    // Close before the cut and open after it, from the playhead alone.
+    let sung = cue.line.words.last().and_then(|word| word.end_ms);
+    let end = sung
+        .filter(|&end| end > now && interlude(lines, index, end.max(0) as u32 + 1).is_some())
+        .unwrap_or(cue.end);
+    let ramp = (end.saturating_sub(cue.start) as f32 * 0.2).clamp(1., 170.);
+    let act = Act {
+        phrase,
+        start: cue.start,
+        end,
+        progress: cue.fraction(now),
+        enter: 1. - ease(now.saturating_sub(cue.start) as f32 / ramp),
+        leave: 1. - ease(end.saturating_sub(now) as f32 / ramp),
+        before: index
+            .checked_sub(1)
+            .and_then(|i| lines[i].text.split_whitespace().last()),
+        after: lines
+            .get(index + 1)
+            .and_then(|line| line.text.split_whitespace().next()),
+    };
+    let mut stage = scene.stage(art, Some(&act));
+    if let Some(aside) = aside {
+        let size = (scene.w.min(scene.h) * 0.032).max(15.);
+        stage = stage.child(
+            row()
+                .w(scene.w)
+                .absolute(0., scene.h - size * 3.4)
+                .justify_center()
+                .inert()
+                .child(
+                    text(aside)
+                        .font(scene.layout.verse_font(size, 600.))
+                        .color(scene.paper)
+                        .align(Align::Center)
+                        .px(size * 0.8)
+                        .py(size * 0.4)
+                        .fill(scene.night)
+                        .radius(size * 0.5),
+                ),
+        );
     }
-    if cue.line.text.is_empty() || interlude(lines, index, position).is_some() {
-        return surface;
-    }
-    if scene.effects
-        && let Some(end) = cue.line.words.last().and_then(|word| word.end_ms)
-        && end.saturating_sub(now) < 240
-        && interlude(lines, index, position.saturating_add(240)).is_some()
-    {
-        travel -= ease(1. - end.saturating_sub(now) as f32 / 240.);
-    }
-    surface.child(scene.verse(s, &cue, now, travel))
+    stage
 }
 
 fn controls(s: &State, scene: &Scene, cx: &Cx<State>, t: &Strings, ms: u32) -> El {
@@ -389,7 +138,7 @@ fn controls(s: &State, scene: &Scene, cx: &Cx<State>, t: &Strings, ms: u32) -> E
     };
     let exit = button("exit-visualizer", t.back).on_press(|s: &mut State| s.player.back());
     let switch = button("next-visualizer", t.lyric_views[scene.style as usize])
-        .child(crate::label("  ›", 19., 600., scene.ink))
+        .child(crate::label("  ›", 19., 600., scene.pale))
         .on_press(|s: &mut State| {
             let views = crate::settings::LYRIC_VIEWS;
             let start = s.player.visualizer.unwrap_or(LyricView::Spotlight) as usize;
@@ -465,11 +214,19 @@ pub(crate) fn view(
     };
     let [vivid, highlight, _] = art::palette(s.cover_id(s.selected)).vinyl_colors();
     let light = Color::srgb(vivid);
-    let ink = Color::srgb(highlight)
-        .mix(light, 0.42)
-        .mix(Color::WHITE, 0.73);
+    let pale = Color::srgb(highlight)
+        .mix(light, 0.25)
+        .mix(Color::WHITE, 0.62);
+    // Three inks whose overprint is close to black.
+    let turn = |angle| ColorMatrix::hue_rotate(angle).apply(light);
+    let history = (0..36)
+        .map(|i| match (effects, ms.checked_sub(i * 40)) {
+            (true, Some(at)) => tools::dynamics(s, at),
+            _ => [0.; 2],
+        })
+        .collect();
     layout.primary = Color::WHITE;
-    layout.accent = ink;
+    layout.accent = pale;
     layout.dark = true;
     let scene = Scene {
         style,
@@ -479,8 +236,12 @@ pub(crate) fn view(
         time: if effects { ms as f32 / 1000. } else { 0. },
         bass,
         treble,
-        ink,
+        history,
         light,
+        pale,
+        paper: light.mix(Color::WHITE, 0.87),
+        night: light.mix(Color::BLACK, 0.84),
+        plates: [light, turn(0.7), turn(-2.4)],
         effects,
     };
     let stage = el()
@@ -494,7 +255,12 @@ pub(crate) fn view(
         .absolute(0., 0.)
         .clip_rounded(0.)
         .on_press(|s: &mut State| s.player.visualizer_controls ^= true)
-        .child(composition(s, &scene, ms));
+        .child(
+            composition(s, &scene, ms)
+                // The playhead already interpolates every value.
+                .motion(Spring::NONE)
+                .instant_changes(),
+        );
     let mut root = el()
         .key("visualizer")
         .absolute(0., 0.)

@@ -393,7 +393,8 @@ impl State {
                 }
             }
             if self.player.open && self.player.visualizer.is_some() && self.lyric_effects(cx) {
-                delay = delay.min(33);
+                // Due already: the scene moves on every frame the display draws.
+                delay = 0;
             }
             cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
         } else if self.player.open
