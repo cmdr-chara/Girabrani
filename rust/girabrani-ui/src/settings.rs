@@ -2766,7 +2766,7 @@ pub(super) fn page(
             }
             true
         })
-        .child(layout.preferences_content(content, pane.is_some(), cx.is_reduced_motion()));
+        .child(layout.page_content(content, pane.is_some(), cx.is_reduced_motion()));
     let background = Color::srgb(layout.tokens().background);
     page.fill(background)
 }

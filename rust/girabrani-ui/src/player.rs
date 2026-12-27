@@ -100,6 +100,8 @@ pub(super) struct Player {
     position_ms: u32,
     started: Option<Instant>,
     spin: std::cell::RefCell<Option<visuals::Spin>>,
+    pub(super) pressing: rune::Latest<([u32; 3], rune::Pixels)>,
+    record: Option<([u32; 3], rune::Pixels)>,
     /// The Visualizer is on screen and moving, so every display frame rebuilds it.
     pub(super) scene_moving: std::cell::Cell<bool>,
     spin_offset_ms: u32,
@@ -1681,6 +1683,19 @@ pub(super) fn sheet(
         && effects
         && extent >= width * 0.72
         && layout.scale <= 1.2;
+    // Material has a hard lower edge. Measure the controls independently of
+    // the photo, including wrapped credits and the live lyric preview.
+    let material_cover = immersive && layout.style == girabrani_themes::Style::Material;
+    let extent = if material_cover {
+        let space = cx
+            .layout_size("material-player-controls")
+            .map_or(side, |[_, controls]| {
+                (height - controls - ART_GAP).max(side)
+            });
+        extent.min(top + 48. + space)
+    } else {
+        extent
+    };
     #[cfg(target_os = "android")]
     s.player
         .dark_header
@@ -1852,10 +1867,7 @@ pub(super) fn sheet(
         let visual = if wide && !alternate && !backdrop && !reduced && progress == 1. {
             visual
                 .matched("listening-cover")
-                .matched_motion(rune::Curve::tween(
-                    0.38,
-                    rune::Easing::cubic(0.5, 0., 0.1, 1.),
-                ))
+                .matched_motion(crate::look::PANEL_SWITCH)
         } else {
             visual
         };
@@ -2014,13 +2026,17 @@ pub(super) fn sheet(
                 .child(row().w_full().child(visual))
                 .child(col().w(pane).child(info).child(playback))
         } else {
+            let mut controls = col().w(pane).child(info).child(playback);
+            if material_cover {
+                controls = controls.key("material-player-controls");
+            }
             col()
                 .w(pane)
                 .min_h(height)
                 .self_center()
                 .gap(if alternate { 8. } else { ART_GAP })
                 .child(col().w_full().grow(1.0).center().child(visual))
-                .child(col().w(pane).child(info).child(playback))
+                .child(controls)
         };
         let body = if matches!(arrangement, LyricView::Center | LyricView::Card) {
             col().w_full().min_h(height).center().child(main)
@@ -2105,10 +2121,10 @@ pub(super) fn sheet(
                 .h_full()
                 .fill(Color::BLACK.alpha(0.55)),
         );
-    } else if fullscreen && wide {
-        background =
-            visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
-    } else if backdrop {
+    } else if fullscreen && !wide {
+        // The moving cover itself fills the sheet, including behind the controls.
+        background = background.fill(bg);
+    } else if fullscreen || backdrop {
         background =
             visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
         if compact_art {
@@ -2179,16 +2195,13 @@ pub(super) fn sheet(
         return (video::cinema(root, strings), sheet_header);
     }
     if fullscreen && !wide {
-        let size = reveal(width);
-        let y = ((top + 48. + side * 0.5 - width * 0.5).max(0.)) * grow;
+        // Grow out of the mini sleeve to the window edges, beyond the safe area.
+        let x = (left + inset) * (1. - grow);
         root = root.child(
-            el().size(size, size)
-                .absolute(left + art_x(width), tokens.dock.art_inset * compact + y)
-                .clip_fade(0., size * 0.17 * grow, 0., size * 0.22 * grow)
-                .child(
-                    artwork(s, strings, size)
-                        .corners(tokens.dock.art_corners.map(|v| v * (1. - grow))),
-                )
+            artwork(s, strings, reveal(cx.window_width()))
+                .h(reveal(cx.window_height()))
+                .absolute(x, mini_y * compact)
+                .corners(tokens.dock.art_corners.map(|v| v * (1. - grow)))
                 .inert(),
         );
     } else if immersive {
@@ -2216,8 +2229,10 @@ pub(super) fn sheet(
                     .inert(),
             );
     }
-    if fullscreen && s.settings.hide_controls_panel {
-        // The continuous scrim protects the controls even on bright covers.
+    if fullscreen && (!wide || s.settings.hide_controls_panel) {
+        // Shade the system icons and controls while keeping the artwork visible.
+        let plain = s.settings.hide_controls_panel;
+        let controls_start = ((top + side + 48.) / cx.window_height()).min(0.88);
         root = root.child(
             el().absolute(0., 0.)
                 .w_full()
@@ -2225,13 +2240,14 @@ pub(super) fn sheet(
                 .linear_gradient(
                     std::f32::consts::PI,
                     [
-                        (0., Color::TRANSPARENT),
-                        ((top + side * 0.65) / cx.window_height(), Color::TRANSPARENT),
+                        (0., Color::BLACK.alpha(0.48)),
+                        (0.16, Color::TRANSPARENT),
+                        (controls_start * 0.7, Color::TRANSPARENT),
                         (
-                            (top + side + 48.) / cx.window_height(),
-                            Color::BLACK.alpha(0.58),
+                            controls_start,
+                            Color::BLACK.alpha(if plain { 0.62 } else { 0.12 }),
                         ),
-                        (1., Color::BLACK.alpha(0.38)),
+                        (1., Color::BLACK.alpha(0.62)),
                     ],
                 )
                 .opacity(expanded)
@@ -2253,7 +2269,7 @@ pub(super) fn sheet(
                     .opacity_motion(rune::Spring::NONE)
                     .transition(rune::Transition::opacity())
                     .transition_motion(
-                        rune::Curve::tween(0.26, rune::Easing::EASE_OUT),
+                        crate::look::PANEL_SWITCH,
                         rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
                     ),
             );
@@ -2315,7 +2331,7 @@ pub(super) fn sheet(
         let edge = if showing_panel {
             inset + tokens.dock.art_size
         } else if fullscreen && !wide {
-            art_x(width) + reveal(width)
+            (left + inset) * (1. - grow) - left + reveal(cx.window_width())
         } else if immersive {
             art_x(art_width) + reveal(art_width)
         } else if wide {

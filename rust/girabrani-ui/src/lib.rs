@@ -1179,9 +1179,9 @@ fn page(
     let mut root = el()
         .w_full()
         .h_full()
-        // Settings covers the tab. Retain its scroll and input state without
-        // laying out and painting the whole library under every settings frame.
-        .child(page.hidden(s.settings.open || desktop_collection));
+        // Keep scroll and input state, but skip layout and painting under an
+        // opaque page. The player needs the original geometry while dragging.
+        .child(page.hidden(s.settings.open || browser.is_some()));
     // The page fades in over its own color, never over a bare window.
     root = root.fill(if desktop_collection {
         dock_layout.background
@@ -1296,7 +1296,7 @@ fn page(
                 width,
                 Some((dock, reserved)),
             );
-            root.child(prefs).child(page.child(bar))
+            root.child(prefs.hidden(true)).child(page.child(bar))
         } else {
             root.child(prefs.child(bar))
         };
@@ -1337,7 +1337,7 @@ fn page(
         {
             *player_bar = Some(header);
         }
-        root.child(sheet)
+        root.child(sheet.hidden(over.is_some()))
     } else if desktop_collection {
         root.on_escape(State::leave)
     } else if nested && browser.is_none() && !s.settings.open {
@@ -1408,6 +1408,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         tx.animated();
     }
     let redraw = s.player.scene_moving.get()
+        | s.player.poll_record()
         | s.poll_lyric_search()
         | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
@@ -1440,6 +1441,10 @@ pub fn start() {
     #[cfg(feature = "capture")]
     let started = std::time::Instant::now();
     let spec = AppSpec::<State> {
+        setup: Some(|s, waker| {
+            s.player.pressing =
+                rune::Latest::new(waker).debounce(std::time::Duration::from_millis(60));
+        }),
         poll: Some(poll),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         on_key: Some(shortcuts::fallback),
@@ -2692,6 +2697,58 @@ mod tests {
         tap(&mut rt, "player-next");
         assert_eq!(rt.state.selected, 1);
         assert_eq!(rt.state.status, Status::Paused);
+    }
+
+    #[test]
+    fn material_classic_keeps_the_playing_title_below_the_photo() {
+        for (width, height) in [(360., 800.), (390., 866.), (430., 956.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, _| {
+                s.style = Style::Material;
+                s.settings.artwork = settings::ArtworkStyle::FullBleed;
+                s.settings.player_view = settings::PlayerView::Classic;
+                s.sync_playback(1, Status::Playing, 8500);
+                s.player.open = true;
+            });
+            rt.frame(0.016);
+            let elements = rt.elements();
+            let rect = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+                    .rect
+            };
+            let [_, top, _, size] = rect("player-art");
+            let title = rect("song-title-1")[1];
+            assert!(
+                title >= top + size + 12.,
+                "{width}: photo ends at {}, title at {title}",
+                top + size
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_art_fills_the_phone_with_or_without_the_controls_panel() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for plain in [false, true] {
+                let mut rt = album_runtime(390., 866., 1.);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.settings.player_view = settings::PlayerView::Fullscreen;
+                    s.settings.hide_controls_panel = plain;
+                    s.player.open = true;
+                });
+                rt.frame(0.016);
+                let art = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some("player-art"))
+                    .unwrap();
+                assert_eq!(art.rect, [0., 0., 390., 866.], "{style:?} {plain}");
+            }
+        }
     }
 
     #[test]

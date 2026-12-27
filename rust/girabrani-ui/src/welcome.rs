@@ -1236,7 +1236,7 @@ fn scene(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
                 ),
         );
     }
-    let sheet = l.preferences_content(sheet, !opening, cx.is_reduced_motion());
+    let sheet = l.page_content(sheet, !opening, cx.is_reduced_motion());
     let has_bar = bar.is_some();
     col()
         .key("welcome")

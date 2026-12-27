@@ -1080,7 +1080,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         )
         .size(disc, disc)
         .radius(disc * 0.5)
-        .pixels(&super::art::pressed(colors))
+        .pixels(&super::art::small_record(colors))
         .inert();
     let mut info = row()
         .key("expand")

@@ -782,17 +782,6 @@ impl Layout {
             .transition(travel)
             .transition_motion(super::PANEL_SWITCH, rune::Anim::INSTANT)
     }
-
-    pub fn page_transition(self, reduced: bool) -> rune::Transition {
-        if reduced {
-            return rune::Transition::none();
-        }
-        let edge = match self.style {
-            Style::Material => rune::Edge::Bottom,
-            Style::Liquid | Style::Miuix => rune::Edge::Trailing,
-        };
-        rune::Transition::move_edge(edge).fade_last(0.01)
-    }
 }
 
 /// How lit each letter of a word is while it is being sung, as the light crosses it.

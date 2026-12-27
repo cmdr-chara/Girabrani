@@ -48,7 +48,7 @@ impl Layout {
         )
     }
 
-    pub fn preferences_content(self, content: El, nested: bool, reduced: bool) -> El {
+    pub fn page_content(self, content: El, nested: bool, reduced: bool) -> El {
         if reduced {
             return content.mount_whole().transition(rune::Transition::none());
         }
@@ -1121,7 +1121,7 @@ impl Layout {
             PlayerView::Fullscreen => frame.child(cover(W, H).absolute(0., 0.)).child(
                 el().size(W, 96.)
                     .absolute(0., H - 96.)
-                    .gradient(base.alpha(0.), base),
+                    .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.68)),
             ),
             PlayerView::Classic if artwork == ArtworkStyle::FullBleed => {
                 frame.child(cover(W, 100.).absolute(0., 0.)).child(
@@ -1180,21 +1180,26 @@ impl Layout {
                 )
             }
         };
-        let dot = |side: f32| bar(side, side, self.primary);
+        let ink = if view == PlayerView::Fullscreen {
+            Color::WHITE
+        } else {
+            self.primary
+        };
+        let dot = |side: f32| bar(side, side, ink);
         let preview = frame.child(
             col()
                 .size(W, 60.)
                 .absolute(0., H - 66.)
                 .px(10.)
                 .gap(5.)
-                .child(bar(50., 6., self.primary))
-                .child(bar(33., 4., self.primary.alpha(0.55)))
+                .child(bar(50., 6., ink))
+                .child(bar(33., 4., ink.alpha(0.55)))
                 .child(
                     el().size(W - 20., 3.)
                         .mt(4.)
                         .radius(2.)
-                        .fill(self.primary.alpha(0.25))
-                        .child(bar(28., 3., self.primary)),
+                        .fill(ink.alpha(0.25))
+                        .child(bar(28., 3., ink)),
                 )
                 .child(
                     row()

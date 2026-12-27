@@ -601,7 +601,7 @@ impl Layout {
             .child(
                 el().absolute(0., 0.)
                     .size(disc, disc)
-                    .pixels(&art::pressed(art::palette(cover).vinyl_colors())),
+                    .pixels(&art::small_record(art::palette(cover).vinyl_colors())),
             )
             .child(
                 el().size(label, label)

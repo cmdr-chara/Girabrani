@@ -1334,7 +1334,8 @@ pub(super) fn page(
         l.section_intro(symbol, color, r.title(t), about)
             .key("section-intro")
     }));
-    let mut page = col()
+    let mut page = l
+        .page_content(col(), true, cx.is_reduced_motion())
         .absolute(0., 0.)
         .w_full()
         .h_full()
@@ -1343,7 +1344,6 @@ pub(super) fn page(
         .pl(left + margin)
         .pr(right + margin)
         .key("secondary-page")
-        .transition(l.page_transition(cx.is_reduced_motion()))
         .fill(if r.shows_dock() || r.wears_song(s, l).is_some() {
             l.background
         } else {

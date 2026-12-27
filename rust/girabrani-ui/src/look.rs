@@ -23,15 +23,12 @@ pub(crate) fn arriving(words: El, part: &str, song: usize) -> El {
     words
         .key(format!("{part}-{song}"))
         .transition(enter)
-        .transition_motion(
-            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
-            rune::Anim::INSTANT,
-        )
+        .transition_motion(PANEL_SWITCH, rune::Anim::INSTANT)
 }
 
 /// A strong ease-out: most of the distance is covered at once, then it settles.
 pub(crate) const SETTLE: rune::Easing = rune::Easing::cubic(0.23, 1., 0.32, 1.);
-pub(crate) const PANEL_SWITCH: rune::Curve = rune::Curve::tween(0.24, SETTLE);
+pub(crate) const PANEL_SWITCH: rune::Curve = rune::Curve::tween(0.18, SETTLE);
 
 /// Content that replaces what was in the same place. The old content leaves at once, so
 /// two texts never cross, and the new one settles in from `from`.
@@ -40,7 +37,7 @@ pub(crate) fn entering(content: El, from: [f32; 2]) -> El {
         .transition(
             rune::Transition::offset(from[0], from[1]).combined(rune::Transition::opacity()),
         )
-        .transition_motion(rune::Curve::tween(0.26, SETTLE), rune::Anim::INSTANT)
+        .transition_motion(PANEL_SWITCH, rune::Anim::INSTANT)
 }
 
 /// A page's content. It enters only in place of another page's, and always leaves at once.

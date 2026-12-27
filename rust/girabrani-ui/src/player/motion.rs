@@ -5,10 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Give the cover time to unfold, but clear the library sooner on dismissal.
-fn spring(open: bool) -> Spring {
-    Spring::new(if open { 0.38 } else { 0.32 }, 0.)
-}
+// Preserve drag velocity and use the same response in both directions.
+const SHEET: Spring = Spring::new(0.18, 0.);
 
 // Use the same reversible curve for both ends of the artwork handoff.
 pub(crate) fn reveal(progress: f32, start: f32, end: f32) -> f32 {
@@ -57,7 +55,7 @@ impl Player {
                 };
                 let now = frame.unwrap_or(last);
                 let elapsed = elapsed + (now - last).as_secs_f32().min(1. / 30.);
-                let (value, speed) = spring(self.open).sample(*from, *velocity, target, elapsed);
+                let (value, speed) = SHEET.sample(*from, *velocity, target, elapsed);
                 if (target - value).abs() < 0.0005 {
                     clock.set(None);
                     (target, 0.)
@@ -115,7 +113,7 @@ impl Player {
     fn release(&mut self, open: bool, from: f32, velocity: f32) {
         // For critical damping, a faster release than omega * distance crosses
         // the endpoint. Taper the speed near each edge instead of hitting a clamp.
-        let omega = spring(open).omega();
+        let omega = SHEET.omega();
         self.motion = Motion::Settling {
             clock: Cell::new(Some((Instant::now(), 0.))),
             from,
