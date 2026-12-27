@@ -6,6 +6,7 @@ local.properties
 .env
 .env.*
 *.keystore
+*.key
 *.jks
 *.p12
 *.mobileprovision
