@@ -188,6 +188,8 @@ struct State {
     collection: library::Page,
     album_scrolled: bool,
     dock_scroll: navigation::DockScroll,
+    #[cfg(target_os = "android")]
+    home_edges: std::sync::OnceLock<[rune::Live<f32>; 2]>,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
     desktop_move: Option<desktop::Move>,
@@ -1193,11 +1195,28 @@ fn page(
     } else {
         ["home", "library", "search"][s.tab as usize]
     };
+    let content = viewport.child(list);
+    #[cfg(target_os = "android")]
+    let content = if local_home && !empty {
+        let widths = if dock.floats() || dock.frosted() {
+            [16., reserved * 0.5]
+        } else if idle_home {
+            [52.; 2]
+        } else {
+            [8.; 2]
+        };
+        let edges = s
+            .home_edges
+            .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
+        home_layout.fade_home_edges(content, s.cover_id(s.selected), widths, edges.clone())
+    } else {
+        content
+    };
     let page = look::entering(
         el().key(format!("surface-{surface}"))
             .w_full()
             .h_full()
-            .child(page.child(viewport.child(list))),
+            .child(page.child(content)),
         [0., 10.],
     );
     let page = page.hidden(s.settings.open || browser.is_some());

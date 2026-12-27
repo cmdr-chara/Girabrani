@@ -12,6 +12,49 @@ pub(crate) const SHUFFLE: Icon = Icon {
 const HOVER: rune::Spring = rune::Spring::new(0.32, 0.);
 
 impl Layout {
+    /// Fade over the viewport instead of isolating each card that crosses
+    /// an edge. Only the two gradient opacities change during a scroll.
+    #[cfg(target_os = "android")]
+    pub fn fade_home_edges(
+        self,
+        viewport: El,
+        cover: usize,
+        [top, bottom]: [f32; 2],
+        [start, end]: [rune::Live<f32>; 2],
+    ) -> El {
+        let bg = self.home_background();
+        let [above, below] = if self.style == Style::Liquid && self.theme.is_none() {
+            let at = self.aura_colors(cover, bg);
+            [at(0.9), at(0.5)]
+        } else {
+            [bg; 2]
+        };
+        let header = el()
+            .pin(Some(0.), Some(0.), Some(0.), None)
+            .h(top)
+            .gradient(above, above.alpha(0.))
+            .live_opacity(&start)
+            .inert();
+        let footer = el()
+            .pin(Some(0.), None, Some(0.), Some(0.))
+            .h(bottom)
+            .gradient(below.alpha(0.), below)
+            .live_opacity(&end)
+            .inert();
+        // Match ScrollFade::strength, including the hard edge at rest.
+        let viewport = viewport.scroll_edge_fade(0.).on_scroll_offset(move |pos| {
+            start.set((pos.offset[1] / 15.).clamp(0., 1.));
+            end.set(((pos.max[1] - pos.offset[1]) / 15.).clamp(0., 1.));
+        });
+        col()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .child(viewport)
+            .child(header)
+            .child(footer)
+    }
+
     pub fn home_page_title(self, name: &str) -> El {
         let mut font = self.page_font(false);
         if self.style == Style::Miuix {
@@ -314,24 +357,30 @@ impl Layout {
 
     pub fn home_cover(self, id: usize, side: f32, title: &str, credit: &str) -> El {
         let radius = self.tokens().cover_radius.min(side * 0.14);
-        let art = el()
-            .size(side, side)
-            .clip_rounded(radius)
-            .continuous_corners()
-            .child(
-                el().size(side, side)
-                    .absolute(0., 0.)
+        let base = el().size(side, side);
+        let image = el().size(side, side).absolute(0., 0.);
+        let art = if cfg!(target_os = "android") {
+            base.child(
+                image
+                    .pixels(art::home_tile(id))
+                    .radius(radius)
+                    .continuous_corners(),
+            )
+        } else {
+            base.clip_rounded(radius).continuous_corners().child(
+                image
                     .pixels(art::tile(id))
                     .group_scale(1.05)
                     .group_motion(HOVER, HOVER),
             )
-            .child(
-                el().size(side, side)
-                    .absolute(0., 0.)
-                    .radius(radius)
-                    .border(1., self.primary.alpha(0.08))
-                    .inert(),
-            );
+        }
+        .child(
+            el().size(side, side)
+                .absolute(0., 0.)
+                .radius(radius)
+                .border(1., self.primary.alpha(0.08))
+                .inert(),
+        );
         col()
             .w(side)
             .hover_group()
@@ -958,6 +1007,17 @@ impl Layout {
         } else {
             side / 2.
         };
+        let photo = el().size(side, side).pixels(art::portrait_tile(credit));
+        let photo = if cfg!(target_os = "android") {
+            photo.radius(radius)
+        } else {
+            el().size(side, side).clip_rounded(radius).child(
+                photo
+                    .absolute(0., 0.)
+                    .group_scale(1.06)
+                    .group_motion(HOVER, HOVER),
+            )
+        };
         col()
             .w(side)
             .gap(8.)
@@ -966,15 +1026,7 @@ impl Layout {
             .focusable(true)
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
-            .child(
-                el().size(side, side).clip_rounded(radius).child(
-                    el().size(side, side)
-                        .absolute(0., 0.)
-                        .pixels(art::portrait(credit))
-                        .group_scale(1.06)
-                        .group_motion(HOVER, HOVER),
-                ),
-            )
+            .child(photo)
             .child(
                 self.home_label(name, 14., 550., self.primary)
                     .w_full()

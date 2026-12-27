@@ -240,14 +240,14 @@ fn for_you(s: &State, t: &Strings, index: usize) -> [ForYou; 2] {
         ForYou {
             kind: t.album,
             name: super::library::album_key(index).title,
-            image: art::large(s.release_cover(index)),
+            image: art::home_tile(s.release_cover(index)),
             round: false,
             index,
         },
         ForYou {
             kind: t.artist,
             name: t.artist_name(s.catalog.artist(index)),
-            image: art::portrait(s.catalog.artist_index(index)),
+            image: art::portrait_tile(s.catalog.artist_index(index)),
             round: true,
             index,
         },

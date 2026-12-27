@@ -289,6 +289,8 @@ pub fn inspect_track(
 }
 
 pub(super) struct PreparedCover {
+    #[cfg(target_os = "android")]
+    home: Option<Pixels>,
     image: Cover,
     local: bool,
 }
@@ -394,7 +396,33 @@ fn prepare_file(
     let decoded = decoded.or_else(|| covers.beside(path, preview));
     let local = decoded.is_some();
     let image = decoded.unwrap_or_else(|| covers.landscapes.cover(&track, preview));
-    Ok((track, PreparedCover { image, local }))
+    Ok((
+        track,
+        PreparedCover {
+            #[cfg(target_os = "android")]
+            home: if preview {
+                None
+            } else {
+                home_thumbnail(&image.full)
+            },
+            image,
+            local,
+        },
+    ))
+}
+
+// Only the first TRACKS originals keep full-size art. Prepare a smaller copy
+// on the reader thread so scrolling them into view doesn't upload 640px each.
+#[cfg(target_os = "android")]
+static HOME_TILES: [OnceLock<Pixels>; TRACKS] = [const { OnceLock::new() }; TRACKS];
+
+#[cfg(target_os = "android")]
+fn home_thumbnail(full: &Pixels) -> Option<Pixels> {
+    const SIDE: u32 = 320;
+    full.with_rgba(|w, h, bytes| {
+        let rgba = rune::downsample_rgba(w, h, bytes, SIDE, SIDE).ok()?;
+        Some(Pixels::from_rgba(SIDE, SIDE, rgba))
+    })?
 }
 
 pub(super) fn install_original(index: usize, cover: PreparedCover) {
@@ -403,6 +431,10 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
         slot.local.get_or_init(|| ());
     }
     if index < TRACKS {
+        #[cfg(target_os = "android")]
+        if let Some(tile) = cover.home {
+            HOME_TILES[index].get_or_init(|| tile);
+        }
         slot.full.get_or_init(|| cover.image.full);
     }
     slot.thumb.get_or_init(|| cover.image.thumb);
@@ -507,6 +539,8 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
             };
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             let cover = cover.unwrap_or_else(|| PreparedCover {
+                #[cfg(target_os = "android")]
+                home: None,
                 image: landscape::fallback(track, i >= TRACKS),
                 local: false,
             });
@@ -546,6 +580,16 @@ fn pending_preview(index: usize) -> Option<&'static Pixels> {
     }
     static PLACEHOLDER: OnceLock<Pixels> = OnceLock::new();
     Some(PLACEHOLDER.get_or_init(|| landscape::fallback(&Default::default(), true).thumb))
+}
+
+pub(super) fn home_tile(index: usize) -> &'static Pixels {
+    #[cfg(target_os = "android")]
+    if index < girabrani_library::local_count()
+        && let Some(image) = HOME_TILES.get(index).and_then(OnceLock::get)
+    {
+        return image;
+    }
+    large(index)
 }
 
 /// Album tiles are much larger than song rows. Upgrade only the visible grid
@@ -1009,12 +1053,20 @@ pub fn pivot() -> &'static Pixels {
 }
 
 pub fn portrait(credit: usize) -> &'static Pixels {
+    artist_image(credit, large)
+}
+
+pub(super) fn portrait_tile(credit: usize) -> &'static Pixels {
+    artist_image(credit, home_tile)
+}
+
+fn artist_image(credit: usize, load: fn(usize) -> &'static Pixels) -> &'static Pixels {
     if let Some(&i) = ARTIST_COVERS
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .get(credit)
     {
-        return large(i);
+        return load(i);
     }
     #[cfg(any(test, feature = "capture"))]
     {
