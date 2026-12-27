@@ -14,7 +14,7 @@ const MOON: Icon = Icon {
     view: 24.,
     body: r#"<path fill="currentColor" d="M14.5 3.2A9 9 0 1 0 20.8 15.6A7 7 0 0 1 14.5 3.2Z"/>"#,
 };
-pub(super) const QUEUE: Icon = Icon {
+pub(crate) const QUEUE: Icon = Icon {
     name: "player-queue",
     view: 24.,
     body: r#"<path d="M3 6h11M3 12h11M3 18h7.5M18.7 17.6v-8l2.7-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16.6" cy="17.6" r="2.1" fill="currentColor"/>"#,

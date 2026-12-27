@@ -27,18 +27,9 @@ impl Layout {
         (28. + full.clamp(0., 1.) * 26.) * self.scale.min(1.4)
     }
 
-    fn spine_gap(self) -> f32 {
-        match self.style {
-            Style::Liquid => 3.,
-            Style::Material => 6.,
-            Style::Miuix => 5.,
-        }
-    }
-
-    /// A record standing on a shelf. Pulled out, it shows its cover beside the spine.
-    pub(crate) fn spine(self, spine: &Spine, height: f32) -> El {
-        let thick = self.spine_width(spine.full);
-        let [vivid, light, dark] = art::palette(spine.cover).vinyl_colors().map(Color::srgb);
+    /// The card a sleeve is printed on, and the ink that reads on it.
+    pub(crate) fn card(self, cover: usize) -> (Color, Color) {
+        let [vivid, light, dark] = art::palette(cover).vinyl_colors().map(Color::srgb);
         let paper = match self.style {
             Style::Liquid => vivid.mix(dark, 0.42),
             Style::Material => vivid.mix(light, 0.22),
@@ -49,6 +40,112 @@ impl Layout {
         } else {
             Color::WHITE
         };
+        (paper, ink)
+    }
+
+    pub(crate) fn strip_height(self, full: f32) -> f32 {
+        (42. + full.clamp(0., 1.) * 26.) * self.scale.max(1.)
+    }
+
+    /// A record lying in a pile: the whole row, its words, and their ink.
+    pub(crate) fn strip(self, spine: &Spine, held: bool) -> (El, El, Color) {
+        let height = self.strip_height(spine.full);
+        let (paper, on_paper) = self.card(spine.cover);
+        // HyperOS keeps its plain cards, with the color on the edge.
+        let banded = self.style == Style::Miuix;
+        let ink = if banded { self.primary } else { on_paper };
+        let radius = match self.style {
+            Style::Liquid => 6.,
+            Style::Material => 16.,
+            Style::Miuix => 12.,
+        };
+        let mut item = row()
+            .w_full()
+            .h(height)
+            .center_y()
+            .clip_rounded(radius)
+            .hover_group();
+        item = if banded {
+            item.fill(self.primary.alpha(if held { 0.12 } else { 0.05 }))
+                .child(el().size(8., height).fill(paper).inert())
+        } else {
+            item.fill(paper)
+        };
+        if self.style == Style::Liquid {
+            item = item.child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h(height)
+                    .linear_gradient(
+                        std::f32::consts::PI,
+                        [
+                            (0., Color::WHITE.alpha(0.28)),
+                            (0.10, Color::WHITE.alpha(0.08)),
+                            (0.55, Color::WHITE.alpha(0.)),
+                            (1., Color::BLACK.alpha(0.20)),
+                        ],
+                    )
+                    .inert(),
+            );
+        }
+        if held {
+            item = item.shadow(6., 18., Color::BLACK.alpha(0.35));
+        }
+        // The sleeve slides out from the edge under the pointer.
+        let cover = el()
+            .key("cover")
+            .animated_width(if spine.open { height } else { 0. }, SLIDE)
+            .shrink_by(0.)
+            .h(height)
+            .clip_rounded(0.)
+            .inert()
+            .children(spine.open.then(|| {
+                el().absolute(0., 0.)
+                    .size(height, height)
+                    .pixels(art::sleeve(spine.cover))
+            }));
+        let words = row()
+            .grow(1.)
+            .min_w(0.)
+            .h_full()
+            .center_y()
+            .pl(12.)
+            .gap(8.)
+            .child(
+                self.home_label(spine.title, 14., 680., ink)
+                    .truncate()
+                    .min_w(0.),
+            )
+            .child(
+                self.home_label(spine.credit, 12.5, 460., ink.alpha(0.86))
+                    .truncate()
+                    .w(0.)
+                    .grow(1.),
+            );
+        (item.child(cover), words, ink)
+    }
+
+    /// Up to four sleeves of a playlist, standing side by side.
+    pub(crate) fn thin_spines(self, covers: &[usize]) -> El {
+        row().gap(2.).children(covers.iter().map(|&cover| {
+            el().size(7., 34.)
+                .radius(if self.style == Style::Liquid { 2. } else { 3.5 })
+                .fill(self.card(cover).0)
+        }))
+    }
+
+    pub(crate) fn spine_gap(self) -> f32 {
+        match self.style {
+            Style::Liquid => 3.,
+            Style::Material => 6.,
+            Style::Miuix => 5.,
+        }
+    }
+
+    /// A record standing on a shelf. Pulled out, it shows its cover beside the spine.
+    pub(crate) fn spine(self, spine: &Spine, height: f32) -> El {
+        let thick = self.spine_width(spine.full);
+        let (paper, ink) = self.card(spine.cover);
         let radius = match self.style {
             Style::Liquid => 5.,
             Style::Material => (thick * 0.5).min(18.),

@@ -190,6 +190,8 @@ struct State {
     dock_scroll: navigation::DockScroll,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
+    desktop_hover: Option<usize>,
+    desktop_move: Option<desktop::Move>,
     desktop_verse: Option<lyrics::ScrollPosition>,
     history: Vec<library::Visit>,
     order: girabrani_library::Sort,
@@ -622,6 +624,7 @@ fn page(
     // and the detail pane. In a narrower window lend Settings that column.
     let show_queue = desktop
         && !empty
+        && !s.settings.hide_queue
         && !(youtube_browse && !s.status.active() && !preferences)
         && (!preferences || available - margin - queue_width >= 760. * scale.max(1.));
     let trailing = if desktop && !show_queue {
@@ -2919,9 +2922,9 @@ mod tests {
         let mut rt = album_runtime(1280., 820., 1.);
         tap(&mut rt, "settings");
         assert!(rt.find("preferences").is_some() && rt.find("desktop-queue").is_some());
-        tap(&mut rt, "desktop-artists");
+        tap(&mut rt, "desktop-favorites");
         assert!(!rt.state.settings.open);
-        assert!(rt.state.collection == library::Page::Artists);
+        assert!(rt.state.collection == library::Page::Favorites);
         tap(&mut rt, "settings");
         tap(&mut rt, "tab-home");
         assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);

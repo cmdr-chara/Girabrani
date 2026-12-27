@@ -13,6 +13,8 @@ use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, icon, row};
 mod caption;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod mini;
+mod queue;
+pub(super) use queue::{Move, toggle};
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
@@ -399,12 +401,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             .pt(20.)
             .pb(6.),
     );
-    for (page, key, symbol) in [
-        (Page::Artists, "desktop-artists", &library::ARTIST),
-        (Page::Albums, "desktop-albums", &library::ALBUM),
-        (Page::Songs, "desktop-songs", &library::NOTE),
-        (Page::Favorites, "desktop-favorites", &player::HEART),
-    ] {
+    for (page, key, symbol) in [(Page::Favorites, "desktop-favorites", &player::HEART)] {
         let active = (page == Page::Albums && matches!(active_route, Some(Route::Release(_))))
             || (active_tab
                 && s.tab == Tab::Library
@@ -462,6 +459,14 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                 .take(4)
                 .map(|id| s.cover_id(id))
                 .collect();
+            // The list being played stands out of the row.
+            let playing =
+                s.status.active() && s.player.queue_playlist.as_deref() == Some(list.name.as_str());
+            let art = if covers.is_empty() {
+                l.playlist_art(&covers, 32., 6.)
+            } else {
+                l.thin_spines(&covers)
+            };
             links = links.child(
                 row()
                     .w_full()
@@ -478,12 +483,22 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                     .press_fill(l.accent.alpha(0.14))
                     .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx))
                     .holds(Some(Target::List(i)))
-                    .child(l.playlist_art(&covers, 32., 6.))
                     .child(
-                        l.home_label(&list.name, 14., 480., l.primary)
-                            .truncate()
-                            .grow(1.)
-                            .min_w(0.),
+                        art.min_w(34.)
+                            .offset(if playing { 7. } else { 0. }, 0.)
+                            .offset_motion(crate::look::PANEL_SWITCH),
+                    )
+                    .child(
+                        l.home_label(
+                            &list.name,
+                            14.,
+                            if playing { 680. } else { 480. },
+                            if playing { l.accent } else { l.primary },
+                        )
+                        .pl(if playing { 7. } else { 0. })
+                        .truncate()
+                        .grow(1.)
+                        .min_w(0.),
                     ),
             );
         }
@@ -582,7 +597,7 @@ pub(super) fn panel(
             .key("desktop-lyrics")
         }
     } else {
-        queue(s, l, t)
+        queue::panel(s, l, t, width - 24., height - 94., [effects, covered])
     };
     let part = if s.desktop_lyrics {
         "desktop-words"
@@ -596,159 +611,6 @@ pub(super) fn panel(
         .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
         .transition_motion(switch, rune::Anim::INSTANT);
     l.desktop_panel(panel.child(body))
-}
-
-fn queue(s: &State, l: Layout, t: &'static Strings) -> El {
-    let queue = s.displayed_queue();
-    let summary = row()
-        .w_full()
-        .center_y()
-        .pl(8.)
-        .child(
-            l.home_label(&library::track_summary(&queue, t), 13., 530., l.secondary)
-                .grow(1.)
-                .min_w(0.),
-        )
-        .child(
-            el().min_h(48.)
-                .px(8.)
-                .center()
-                .radius(14.)
-                .key("desktop-manage")
-                .role("button")
-                .focusable(true)
-                .label(t.manage)
-                .hover_fill(l.primary.alpha(0.07))
-                .press_fill(l.accent.alpha(0.14))
-                .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Queue, tx))
-                .child(l.home_label(t.manage, 14., 580., l.accent)),
-        );
-    let offset = s.desktop_queue_offset;
-    let list = scroll_area()
-        .key("desktop-queue-list")
-        .on_mount_any(move |tx| tx.scroll_to_y_f64("desktop-queue-list", offset))
-        .on_scroll_offset_state(|s: &mut State, pos, tx| {
-            s.desktop_queue_offset = pos.offset[1].into();
-            tx.live_only();
-        });
-    let current = queue.iter().position(|&i| i == s.selected);
-    let list = library::track_rows(
-        s,
-        list,
-        queue.into(),
-        (l.height - 7.).max(61.),
-        move |group, s, position, ids| {
-            let i = ids[position];
-            let heading = if s.selected == i {
-                Some(("desktop-current", t.now_playing, None))
-            } else if position == 0 && current.is_some() {
-                Some(("desktop-earlier", t.earlier, current))
-            } else if current.map_or(0, |at| at + 1) == position {
-                Some(("desktop-upcoming", t.upcoming, Some(ids.len() - position)))
-            } else {
-                None
-            };
-            let section = if let Some((key, title, size)) = heading {
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.)
-                    .key(key)
-                    .px(8.)
-                    .pt(if position == 0 { 8. } else { 18. })
-                    .pb(8.)
-                    .child(l.home_label(title, 18., 700., l.primary).grow(1.).min_w(0.))
-                    .children(size.map(|n| l.home_label(&n.to_string(), 13., 560., l.secondary)))
-            } else {
-                l.divider(60.)
-            };
-            group.child(
-                col()
-                    .w_full()
-                    .gap(2.)
-                    .pb(2.)
-                    .key(format!("desktop-entry-{i}"))
-                    .child(section)
-                    .child(queue_track(s, l, t, i)),
-            )
-        },
-    );
-    col()
-        .key("desktop-queue")
-        .min_h(0.)
-        .grow(1.)
-        .w_full()
-        .child(list)
-        .child(l.divider(8.))
-        .child(summary)
-}
-
-fn queue_track(s: &State, l: Layout, t: &Strings, i: usize) -> El {
-    let selected = s.selected == i;
-    let name = &s.catalog.tracks()[i].title;
-    let artist = s.playback_credit(i);
-    let side = if selected { 54. } else { 42. };
-    let info = col()
-        .grow(1.)
-        .min_w(0.)
-        .gap(3.)
-        .child(
-            l.home_label(
-                name,
-                if selected { 16. } else { 14. },
-                620.,
-                if selected { l.accent } else { l.primary },
-            )
-            .truncate(),
-        )
-        .child(l.home_label(artist, 13., 440., l.secondary).truncate());
-    let button = row()
-        .grow(1.)
-        .min_w(0.)
-        .min_h(52.)
-        .center_y()
-        .pl(8.)
-        .py(if selected { 10. } else { 7. })
-        .gap(10.)
-        .role("button")
-        .focusable(true)
-        .label(format!("{name}, {artist}"))
-        .key(format!("desktop-track-{i}"))
-        .on_press(move |s: &mut State| {
-            if selected {
-                s.player.expand()
-            } else {
-                s.request(i, !s.settings.pause_on_select)
-            }
-        })
-        .child(
-            el().size(side, side)
-                .radius(7.)
-                .pixels(art::sleeve(s.cover_id(i))),
-        )
-        .child(info)
-        .child(
-            l.home_label(
-                &player::time(girabrani_library::duration_ms(i) / 1000),
-                12.,
-                500.,
-                l.secondary,
-            )
-            .key(format!("desktop-duration-{i}")),
-        );
-    let item = row()
-        .w_full()
-        .key(format!("desktop-item-{i}"))
-        .center_y()
-        .hover_fill(l.accent.alpha(0.11))
-        .press_fill(l.accent.alpha(0.17))
-        .child(button)
-        .child(
-            pages::more(i, l, t)
-                .size(38., 42.)
-                .key(format!("desktop-more-{i}")),
-        );
-    l.queue_row(item, selected)
 }
 
 #[cfg(all(
@@ -1037,7 +899,7 @@ mod tests {
             tap(&mut rt, "tab-library");
             rt.frame(0.5);
             let start = rt.presented("sidebar-selection").unwrap().0[1];
-            tap(&mut rt, "desktop-songs");
+            tap(&mut rt, "desktop-favorites");
             rt.frame(0.04);
             let moving = rt.presented("sidebar-selection").unwrap().0[1];
             rt.frame(0.5);
@@ -1246,7 +1108,7 @@ mod tests {
         assert!(rt.panic_report().is_none());
         assert!(rt.scroll_offset_f64("desktop-queue-list").unwrap().1 > 500.);
         assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 0.);
-        assert!(rt.find("desktop-track-1").is_none());
+        assert!(rt.find("desktop-track-2").is_none());
         assert_eq!(rt.find("result-0"), Some(first));
     }
 
@@ -1297,7 +1159,7 @@ mod tests {
         });
         rt.frame(0.016);
         assert!(rt.find("desktop-earlier").is_some());
-        assert!(rt.find("desktop-duration-1").is_some());
+        assert!(rt.find("desktop-duration-2").is_some());
         tap(&mut rt, "explore-strip-forward");
         for _ in 0..30 {
             rt.frame(0.016);
@@ -1329,7 +1191,8 @@ mod tests {
             s.output = Some(crate::Output::new(Arc::new(|_, _, _| {})));
         });
         rt.frame(0.016);
-        tap(&mut rt, "desktop-artists");
+        rt.update(|s, tx| Page::Artists.open(s, tx));
+        rt.frame(0.016);
         tap(&mut rt, "credit-Echo Park");
         tap(&mut rt, "play-artist");
         assert!(!rt.state.player.open);

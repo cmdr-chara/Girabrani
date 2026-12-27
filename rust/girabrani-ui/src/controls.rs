@@ -628,7 +628,7 @@ impl DockLayout {
         let theme = self.mini_theme();
         let actions = match self.transport() {
             _ if self.stacked => 16., // Extra padding around the stacked title.
-            Transport::Desktop => 6. * 48. + 6.,
+            Transport::Desktop => 7. * 48. + 6.,
             _ => 2. * 48. + 6.,
         };
         let width =
@@ -902,6 +902,14 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         .child(repeat.hover_fill(hover))
 }
 
+fn dock_buttons(s: &State, dock: DockLayout, strings: &Strings) -> El {
+    let actions = buttons(s, dock.layout, strings, dock.transport());
+    if dock.transport() != Transport::Desktop || s.youtube_active() {
+        return actions;
+    }
+    actions.child(crate::desktop::toggle(s, dock.layout, strings))
+}
+
 fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
     if s.status == Status::Failed {
         strings.failed
@@ -1007,7 +1015,7 @@ pub(super) fn lifted_transport(
     } else {
         mini_info(s, dock, strings)
     };
-    let actions = buttons(s, layout, strings, dock.transport());
+    let actions = dock_buttons(s, dock, strings);
     let panel = if dock.stacked {
         col()
             .center()
@@ -1034,7 +1042,6 @@ pub(super) fn lifted_transport(
 }
 
 pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: bool) -> El {
-    let layout = dock.layout;
     let theme = dock.mini_theme();
     let track = &s.catalog.tracks()[s.selected];
     let caption = caption(s, strings);
@@ -1108,7 +1115,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         })
         .child(info)
         .child(
-            buttons(s, layout, strings, dock.transport())
+            dock_buttons(s, dock, strings)
                 .key("mini-actions")
                 .opacity(if lifted { 0. } else { 1. })
                 .opacity_motion(rune::Spring::NONE),
