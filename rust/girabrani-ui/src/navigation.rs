@@ -761,16 +761,13 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
             after_list = true;
             continue;
         }
-        // The page settles from the top down.
+        // The whole page already enters as one surface. Keep the shelf keys
+        // stable without starting a second, staggered animation for each row.
         let piece = piece.into_iter().map(|part| {
             order += 1;
-            super::look::entering(
-                el().key(format!("home-part-{section:?}-{order}"))
-                    .w_full()
-                    .child(part),
-                [0., 18.],
-            )
-            .enter_delay(0.045 * (order - 1).min(6) as f32)
+            el().key(format!("home-part-{section:?}-{order}"))
+                .w_full()
+                .child(part)
         });
         let run = shelves.take().unwrap_or_else(|| {
             runs += 1;
@@ -1066,6 +1063,14 @@ impl DockScroll {
 }
 
 impl DockLayout {
+    pub fn sheet_radius(self, progress: f32) -> f32 {
+        self.mini_theme().mini_radius.min(self.mini_height * 0.5) * (1. - progress)
+    }
+
+    pub fn reduced_motion(cx: &rune::Cx<State>, settings: &super::settings::Settings) -> bool {
+        settings.reduce_dock_motion || cx.is_reduced_motion()
+    }
+
     const INSET: f32 = 16.0;
 
     /// From the window's edge to the mini player.
@@ -1211,7 +1216,7 @@ impl DockLayout {
             blur,
             glass: f32::from(settings.glass()) / 100.,
             tab_height: 64.0 + 16.0 * (layout.scale - 1.0),
-            motion: if settings.reduce_dock_motion || cx.is_reduced_motion() {
+            motion: if Self::reduced_motion(cx, settings) {
                 Spring::NONE
             } else {
                 let duration = if layout.style == Style::Liquid {

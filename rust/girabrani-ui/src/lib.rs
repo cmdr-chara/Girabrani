@@ -707,6 +707,9 @@ fn page(
     let query = if searching { &s.search_query } else { &s.query };
     let result_count = s.benchmark.then_some(count);
     let sources = !s.benchmark && (home || searching);
+    let progress = s
+        .player
+        .progress(cx, navigation::DockLayout::reduced_motion(cx, &s.settings));
     let list = if sources && !s.pages.sources.includes_local() {
         None
     } else if s.benchmark {
@@ -738,12 +741,26 @@ fn page(
             cx.window_height() - top - bottom,
         ))
     } else if s.tab == Tab::Home {
-        Some(navigation::home(
-            s,
-            home_layout,
-            strings,
-            [width, cx.window_height() - top - bottom],
-        ))
+        let height = cx.window_height() - top - bottom;
+        let feed = || navigation::home(s, home_layout, strings, [width, height]);
+        // Keep the shelves still behind the player or Settings. Build from live
+        // state again as soon as Home is interactive, including on cancellation.
+        Some(if !desktop && (progress > 0. || s.settings.open) {
+            let pose = (
+                s.settings.open,
+                progress == 1.,
+                s.selected,
+                s.catalog.revision(),
+                count,
+                tokens.name,
+                layout.dark,
+                width.to_bits(),
+                height.to_bits(),
+            );
+            rune::memo("home-feed", pose, feed)
+        } else {
+            feed()
+        })
     } else if searching && query.text.trim().is_empty() {
         Some(navigation::artists(s, layout, strings, width))
     } else if mobile_artist && spotlight.is_some() {
@@ -1095,7 +1112,6 @@ fn page(
         desktop.then(|| dock.wave_width()),
     );
     let travel = (cx.window_height() - bottom - clearance - dock.height()).max(1.0);
-    let progress = s.player.progress(cx, dock.motion == rune::Spring::NONE);
     if layout.metal || s.settings.previews_metal() {
         // Freeze reflections during the handoff, then resume on the visible
         // controls with the same phase as the mini-player.
@@ -1176,12 +1192,28 @@ fn page(
             .child(page.child(viewport.child(list))),
         [0., 10.],
     );
-    let mut root = el()
-        .w_full()
-        .h_full()
-        // Keep scroll and input state, but skip layout and painting under an
-        // opaque page. The player needs the original geometry while dragging.
-        .child(page.hidden(s.settings.open || browser.is_some()));
+    let page = page.hidden(s.settings.open || browser.is_some());
+    // Clip the paint, not the scroll viewport. Resizing the viewport would
+    // move rows under the user's finger when a swipe reverses.
+    let page = if desktop {
+        page
+    } else {
+        let height = cx.window_height();
+        let visible = if progress == 1. {
+            0.
+        } else if player::motion::lift(progress) == 1. && available < player::WIDE {
+            travel * (1. - progress) + dock.sheet_radius(progress)
+        } else {
+            height
+        };
+        el().w_full()
+            .h(visible)
+            .clip_y()
+            .opacity(if visible == 0. { 0. } else { 1. })
+            .opacity_motion(rune::Spring::NONE)
+            .child(page.absolute(0., 0.).h(height))
+    };
+    let mut root = el().w_full().h_full().child(page);
     // The page fades in over its own color, never over a bare window.
     root = root.fill(if desktop_collection {
         dock_layout.background
@@ -2337,6 +2369,39 @@ mod tests {
                 }
             }
             rt.touch(1, TouchPhase::Ended, x, y, 1.);
+        }
+    }
+
+    #[test]
+    fn home_keeps_its_scroll_and_refreshes_after_a_covered_track_change() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(390., 866., 1.);
+            rt.update(move |s, _| {
+                s.tab = Tab::Home;
+                s.style = style;
+                s.settings.player_view = settings::PlayerView::Turntable;
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 82.));
+            rt.frame(0.016);
+            let offset = rt.scroll_offset_f64("viewport").unwrap();
+            assert!(offset.1 > 0.);
+            assert!(rt.find("next-2").is_some());
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open);
+            rt.update(|s, _| s.sync_playback(2, Status::Paused, 0));
+            rt.frame(0.016);
+            tap(&mut rt, "collapse");
+            assert!(!rt.state.player.open);
+            assert_eq!(rt.state.selected, 2);
+            assert_eq!(rt.scroll_offset_f64("viewport").unwrap(), offset);
+            assert!(rt.find("next-2").is_none());
+            assert!(rt.find("next-3").is_some());
+            assert!(rt.find("mini-song-2").is_some());
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open);
+            assert!(rt.find("stage-song-2").is_some());
         }
     }
 

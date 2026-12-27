@@ -86,8 +86,19 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 
 pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bool) -> El {
     let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
-    let mut field = base.gradient(dominant, dominant.mix(Color::BLACK, 0.78));
-    // The vinyl's opaque radial gradient covers the entire field.
+    let mut field = if vinyl {
+        base.radial_gradient(
+            [0.33, 0.3],
+            width * 0.85,
+            [
+                (0., light.mix(vivid, 0.55)),
+                (0.36, vivid.mix(Color::BLACK, 0.55)),
+                (1., dominant.mix(Color::BLACK, 0.94)),
+            ],
+        )
+    } else {
+        base.gradient(dominant, dominant.mix(Color::BLACK, 0.78))
+    };
     if blurred && !vinyl {
         field = field.child(
             el().absolute(0., 0.)
@@ -97,17 +108,6 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
                 .blur(42.)
                 .opacity(0.62),
         );
-    }
-    if vinyl {
-        field = field.child(el().absolute(0., 0.).w_full().h_full().radial_gradient(
-            [0.33, 0.3],
-            width * 0.85,
-            [
-                (0., light.mix(vivid, 0.55)),
-                (0.36, vivid.mix(Color::BLACK, 0.55)),
-                (1., dominant.mix(Color::BLACK, 0.94)),
-            ],
-        ));
     }
     field.child(el().absolute(0., 0.).w_full().h_full().linear_gradient(
         PI,

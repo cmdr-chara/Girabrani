@@ -535,6 +535,7 @@ pub(super) const THEME: Icon = Icon {
 
 /// The narrowest player with a rail of tools and the wide arrangements.
 pub(super) const ROOMY: f32 = 900.;
+pub(super) const WIDE: f32 = 720.;
 
 fn header(
     s: &State,
@@ -1535,7 +1536,7 @@ pub(super) fn sheet(
         && !railed
         && stage.is_none()
         && matches!(lyric_view, LyricView::Card | LyricView::Backdrop);
-    let wide = width >= 720.0 && !centered && !compact_art;
+    let wide = width >= WIDE && !centered && !compact_art;
     let arrangement = if railed && listening && lyric_view.custom_art() {
         lyric_view
     } else {
@@ -1728,7 +1729,7 @@ pub(super) fn sheet(
     let surface = motion::reveal(progress, 0., 0.055);
     let expanded = motion::reveal(progress, 0.20, 0.58);
     let compact = 1. - lift;
-    let radius = tokens.dock.mini_radius.min(dock.mini_height / 2.) * remaining;
+    let radius = dock.sheet_radius(progress);
     // The navigation rail and queue are different widths on desktop.
     let margin = leading + dock.inset();
     let mini_width = dock.width - 2. * dock.inset();
