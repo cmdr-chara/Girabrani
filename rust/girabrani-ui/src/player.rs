@@ -714,7 +714,7 @@ fn media(
         let divider = current.filter(|&at| at > 0 && at < ids.len());
         let divider_height = 24. * layout.scale + 8.;
         let available = side - heading_height;
-        let minimum = (layout.height - 10.).max(70.);
+        let minimum = (layout.height - 10.).max(62.);
         let available = if divider
             .is_some_and(|at| (at + 1) as f32 * (minimum + 4.) + divider_height <= available)
         {
@@ -774,7 +774,7 @@ fn media(
                         } else if divider.is_some_and(|now| at < now) {
                             layout.heard_record(cover, 48.)
                         } else {
-                            layout.waiting_record(cover, 62.)
+                            layout.waiting_record(cover, 50.)
                         };
                         let song = super::track_row_with(s, index, layout, art, true)
                             .py(5.)

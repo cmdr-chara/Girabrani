@@ -593,7 +593,7 @@ pub(super) fn panel(
             .key("desktop-lyrics")
         }
     } else {
-        queue::panel(s, l, t, width - 24., height - 94., [effects, covered])
+        queue::panel(s, l, t, width - 24., height - 94.)
     };
     let part = if s.desktop_lyrics {
         "desktop-words"

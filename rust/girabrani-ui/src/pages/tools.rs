@@ -1152,11 +1152,15 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
     )
 }
 
-const WAITING: f32 = 80.;
-const PLAYING: f32 = 156.;
+const WAITING: f32 = 56.;
+
+/// The playing sleeve fills the row beside its handle.
+fn playing_side(width: f32) -> f32 {
+    ((width - 96.) / crate::look::PLAYING_REACH).clamp(120., 260.)
+}
 
 /// A row of the queue: small once heard, tall while it plays.
-fn queue_row(l: Layout, at: usize, now: Option<usize>) -> f32 {
+fn queue_row(l: Layout, side: f32, at: usize, now: Option<usize>) -> f32 {
     let words = 48. * l.scale.max(1.);
     let gap = if l.style == crate::Style::Material {
         3.
@@ -1165,12 +1169,12 @@ fn queue_row(l: Layout, at: usize, now: Option<usize>) -> f32 {
     };
     gap + match now.map(|now| at.cmp(&now)) {
         Some(std::cmp::Ordering::Less) => words + 14.,
-        Some(std::cmp::Ordering::Equal) => PLAYING + words + 36.,
+        Some(std::cmp::Ordering::Equal) => side + words + 36.,
         _ => WAITING.max(words) + 14.,
     }
 }
 
-fn drag_track(s: &mut State, l: Layout, id: usize, at: usize, drag: &mut rune::Drag) {
+fn drag_track(s: &mut State, l: Layout, side: f32, id: usize, at: usize, drag: &mut rune::Drag) {
     use rune::Phase;
     match drag.phase {
         Phase::Down => {
@@ -1180,7 +1184,9 @@ fn drag_track(s: &mut State, l: Layout, id: usize, at: usize, drag: &mut rune::D
         Phase::Move => {
             let ids = s.queue_order();
             let now = ids.iter().position(|&i| i == s.selected);
-            let heights: Vec<_> = (0..ids.len()).map(|at| queue_row(l, at, now)).collect();
+            let heights: Vec<_> = (0..ids.len())
+                .map(|at| queue_row(l, side, at, now))
+                .collect();
             let to = crate::desktop::landing(&heights, drag.data as usize, drag.dy);
             s.pages.queue_gesture = QueueGesture::Moving { id, to };
         }
@@ -1307,8 +1313,8 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         move_track(&mut ids, id, to);
     }
     let now = ids.iter().position(|&i| i == s.selected);
-    let height = queue_row(l, 0, None);
-    let effects = !s.settings.reduce_motion;
+    let side = playing_side(width);
+    let height = queue_row(l, side, 0, None);
     let songs = super::library::track_rows(
         s,
         l.song_group(),
@@ -1321,9 +1327,9 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             let playing = i == s.selected;
             let heard = now.is_some_and(|now| at < now);
             let art = if playing {
-                let disc = PLAYING * crate::look::PLAYING_DISC;
-                let disc = crate::player::stage_record(s, disc, effects, false);
-                l.playing_record(cover, PLAYING, disc)
+                let disc = side * crate::look::PLAYING_DISC;
+                let disc = crate::player::stage_record(s, disc, false, true);
+                l.playing_record(cover, side, disc)
             } else if heard {
                 l.heard_record(cover, 48.)
             } else {
@@ -1381,6 +1387,13 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 row().center_y()
             }
             .child(song);
+            if !playing && width >= 300. * l.scale {
+                let length = crate::player::time(duration_ms(i) / 1000);
+                line = line.child(
+                    l.preference_label(&length, 14., 480., l.secondary)
+                        .shrink_by(0.),
+                );
+            }
             if matches!(s.pages.queue_gesture, QueueGesture::RevealRemove(id) if id == i)
                 && i != s.selected
             {
@@ -1418,7 +1431,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                     grip = grip
                         .touch_drags_at_once()
                         .on_drag(move |s: &mut State, drag, _| {
-                            drag_track(s, l, i, at, drag);
+                            drag_track(s, l, side, i, at, drag);
                         });
                 }
                 line = line.child(grip);

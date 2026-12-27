@@ -1636,7 +1636,7 @@ mod tests {
             for end in [Cancelled, Ended] {
                 let (x, y) = rt.find("queue-grip-3").unwrap();
                 let target = rt.find("queue-grip-5").unwrap().1;
-                assert!(target - y < 340.);
+                assert!(target < 820.);
                 rt.touch(1, Started, x, y, 0.);
                 for step in 1..=10 {
                     rt.touch(

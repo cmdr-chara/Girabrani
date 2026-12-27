@@ -5,7 +5,7 @@ use girabrani_themes::Style;
 use std::sync::Arc;
 
 const GAP: f32 = 4.;
-const ROW: f32 = 80. + GAP;
+const ROW: f32 = 64. + GAP;
 const HEARD: f32 = 56. + GAP;
 
 /// A song on its way to another place in the pile.
@@ -85,14 +85,7 @@ fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
     }
 }
 
-pub(super) fn panel(
-    s: &State,
-    l: Layout,
-    t: &'static Strings,
-    width: f32,
-    height: f32,
-    [effects, covered]: [bool; 2],
-) -> El {
+pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, height: f32) -> El {
     let (mut ids, ahead) = pile(s);
     let left: u64 = ids[..ahead]
         .iter()
@@ -184,30 +177,25 @@ pub(super) fn panel(
         .min_h(0.)
         .grow(1.)
         .w_full()
-        .child(stage(s, l, t, width, height, [effects, covered]))
+        .child(stage(s, l, t, width, height))
         .child(list)
         .child(l.divider(8.))
         .child(summary)
 }
 
-/// The song on now: its sleeve, with the record turning halfway out of it.
-fn stage(
-    s: &State,
-    l: Layout,
-    t: &Strings,
-    width: f32,
-    height: f32,
-    [effects, covered]: [bool; 2],
-) -> El {
+/// The song on now: a large sleeve, with the record standing out beside it.
+fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
     let i = s.selected;
     let cover = s.cover_id(i);
     let name = &s.catalog.tracks()[i].title;
     let artist = s.playback_credit(i);
-    let side = ((width - 16.) / 1.46).min(height * 0.27).max(96.);
+    let side = ((width - 16.) / crate::look::PLAYING_REACH)
+        .min(height * 0.36)
+        .max(96.);
     let disc = side * crate::look::PLAYING_DISC;
     let record = el()
         .key("desktop-record")
-        .child(player::stage_record(s, disc, effects, covered));
+        .child(player::stage_record(s, disc, false, true));
     let words = row()
         .w_full()
         .center_y()
@@ -230,7 +218,7 @@ fn stage(
         .gap(10.)
         .child(
             el().key(format!("desktop-track-{i}"))
-                .size(side * 0.5 + disc, side)
+                .size(side * crate::look::PLAYING_REACH, side)
                 .role("button")
                 .focusable(true)
                 .press_on_return()
@@ -248,18 +236,6 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
     let credit = s.playback_credit(i);
     let length = player::time(duration_ms(i) / 1000);
     let held = s.desktop_move.is_some_and(|m| m.id == i);
-    let below = row()
-        .gap(8.)
-        .child(
-            l.home_label(credit, 13., 440., l.secondary)
-                .truncate()
-                .min_w(0.),
-        )
-        .child(
-            l.home_label(&length, 13., 500., l.secondary)
-                .shrink_by(0.)
-                .key(format!("desktop-duration-{i}")),
-        );
     let words = col()
         .grow(1.)
         .min_w(0.)
@@ -268,7 +244,7 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
             l.home_label(title, if moves { 16. } else { 15. }, 640., l.primary)
                 .truncate(),
         )
-        .child(below);
+        .child(l.home_label(credit, 13., 440., l.secondary).truncate());
     let cover = s.cover_id(i);
     let button = row()
         .grow(1.)
@@ -283,7 +259,7 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .label(format!("{title}, {credit}"))
         .on_press(move |s: &mut State| s.request(i, !s.settings.pause_on_select))
         .child(if moves {
-            l.waiting_record(cover, 66.)
+            l.waiting_record(cover, 52.)
         } else {
             l.heard_record(cover, 44.)
         })
@@ -301,6 +277,12 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .hover_fill(l.primary.alpha(0.06))
         .key(format!("desktop-item-{i}"))
         .child(button)
+        .child(
+            l.home_label(&length, 13., 500., l.secondary)
+                .shrink_by(0.)
+                .pl(8.)
+                .key(format!("desktop-duration-{i}")),
+        )
         .child(
             pages::more(i, l, t)
                 .size(40., 40.)
