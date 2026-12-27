@@ -103,6 +103,8 @@ pub(super) struct Player {
     spin_offset_ms: u32,
     pub preview: Option<u32>,
     pub tapped_lyric: Option<u32>,
+    pub(crate) visualizer: Option<LyricView>,
+    pub(crate) visualizer_controls: bool,
 }
 
 impl State {
@@ -390,6 +392,9 @@ impl State {
                     }
                 }
             }
+            if self.player.open && self.player.visualizer.is_some() && self.lyric_effects(cx) {
+                delay = delay.min(33);
+            }
             cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
         } else if self.player.open
             && let Some(deadline) = self.player.sleep_until
@@ -442,6 +447,7 @@ impl Player {
     }
 
     fn reset_panel(&mut self) {
+        self.visualizer = None;
         self.video.editing = false;
         self.tapped_lyric = None;
         self.panel = Panel::Cover;
@@ -453,7 +459,9 @@ impl Player {
 
     pub(crate) fn back(&mut self) {
         self.tapped_lyric = None;
-        if self.video.editing {
+        if self.visualizer.is_some() {
+            self.visualizer = None;
+        } else if self.video.editing {
             self.video.editing = false;
         } else if self.timer_open {
             self.timer_open = false;
@@ -572,6 +580,27 @@ fn header(
         )
     {
         header = header.child(visuals::route_button(s, layout, strings));
+    }
+    if s.player.panel == Panel::Lyrics {
+        let expand = el()
+            .key("open-visualizer")
+            .role("button")
+            .focusable(true)
+            .tab_always(true)
+            .press_on_return()
+            .label(strings.visualizer)
+            .help(strings.visualizer)
+            .on_press(|s: &mut State| {
+                let selected = s.settings.lyric_view;
+                s.player.visualizer = Some(if selected.animated() {
+                    selected
+                } else {
+                    LyricView::Spotlight
+                });
+                s.player.visualizer_controls = false;
+                s.prepare_waveform();
+            });
+        header = header.child(layout.player_header_action(expand, &video::EXPAND));
     }
     if s.player.panel == Panel::Lyrics && !s.lines().is_empty() {
         header = header.child(
@@ -1650,6 +1679,20 @@ pub(super) fn sheet(
         primary: layout.primary,
         accent: layout.accent,
     };
+    if listening
+        && s.player.open
+        && let Some(scene) = s.player.visualizer
+    {
+        let visual = crate::lyrics::visualizer::view(s, cx, layout, strings, scene);
+        return (
+            visual,
+            SheetHeader {
+                top: 0.,
+                primary: Color::WHITE,
+                accent: layout.accent,
+            },
+        );
+    }
     let lift = motion::lift(progress);
     let surface = motion::reveal(progress, 0., 0.055);
     let expanded = motion::reveal(progress, 0.20, 0.58);
@@ -2344,6 +2387,19 @@ mod lyric_view_tests {
                 rt.touch(1, rune::TouchPhase::Ended, x, y, 0.05);
                 settle(rt);
             };
+            // A full-window composition is temporary. Cycling it and leaving
+            // must restore the chosen lyrics layout and keep the same song.
+            let song = rt.state.selected;
+            tap(&mut rt, "open-visualizer");
+            assert!(rt.find("visualizer-seek").is_none());
+            tap(&mut rt, "visualizer-canvas");
+            assert!(rt.find("visualizer-seek").is_some());
+            tap(&mut rt, "next-visualizer");
+            assert!(rt.state.player.visualizer == Some(LyricView::Eclipse));
+            tap(&mut rt, "exit-visualizer");
+            assert!(rt.find("lyrics-list").is_some());
+            assert_eq!(rt.state.selected, song);
+            assert!(rt.state.settings.lyric_view == LyricView::Cover);
             for (expected, cinema) in [
                 (LyricView::Verses, false),
                 (LyricView::Cinema, true),
@@ -2351,6 +2407,12 @@ mod lyric_view_tests {
                 (LyricView::Backdrop, false),
                 (LyricView::Grooves, false),
                 (LyricView::Prism, false),
+                (LyricView::Echo, false),
+                (LyricView::Tide, false),
+                (LyricView::Spotlight, false),
+                (LyricView::Eclipse, false),
+                (LyricView::Film, false),
+                (LyricView::Sunburst, false),
                 (LyricView::Cover, false),
             ] {
                 tap(&mut rt, "lyric-view");
@@ -2495,9 +2557,9 @@ mod lyric_view_tests {
     #[test]
     fn lyric_buttons_are_glass_unless_transparency_is_off() {
         for (style, opaque, expected) in [
-            (girabrani_themes::Style::Liquid, false, 4),
+            (girabrani_themes::Style::Liquid, false, 5),
             (girabrani_themes::Style::Liquid, true, 0),
-            // The way out of the player and its three main keys.
+            // Material uses glass for collapse and the three transport keys.
             (girabrani_themes::Style::Material, false, 4),
             (girabrani_themes::Style::Material, true, 0),
         ] {
@@ -2516,14 +2578,20 @@ mod lyric_view_tests {
             (0..60).for_each(|_| {
                 rt.frame(0.016);
             });
-            for key in ["lyric-view", "open-lyrics", "restore-lyrics", "collapse"] {
+            for key in [
+                "lyric-view",
+                "open-visualizer",
+                "open-lyrics",
+                "restore-lyrics",
+                "collapse",
+            ] {
                 assert!(rt.find(key).is_some());
             }
             let glass = rt
                 .effect_slots()
                 .filter(|slot| slot.mark == crate::lens::SURFACE)
                 .count();
-            assert_eq!(glass, expected);
+            assert_eq!(glass, expected, "{style:?}, opaque={opaque}");
         }
     }
 }

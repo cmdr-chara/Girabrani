@@ -959,6 +959,63 @@ impl Layout {
         match view {
             Cover => frame.child(song()).child(verses(false)),
             Panorama => frame.child(verses(false)).child(song()),
+            Echo => frame
+                .child(
+                    bar(58., 9., 0.55)
+                        .fill(Color::srgb(0x49dbe7))
+                        .absolute(16., 26.),
+                )
+                .child(
+                    bar(58., 9., 0.55)
+                        .fill(Color::srgb(0xff527f))
+                        .absolute(28., 35.),
+                )
+                .child(bar(58., 9., 1.)),
+            Tide => frame
+                .gap(4.)
+                .child(bar(20., 7., 0.9).rotate(-0.22))
+                .child(bar(18., 8., 1.).offset(0., -6.))
+                .child(bar(24., 7., 0.82).rotate(0.22)),
+            Spotlight => frame.child(
+                col()
+                    .center()
+                    .gap(6.)
+                    .child(bar(38., 13., 1.))
+                    .child(bar(48., 2., 0.5))
+                    .child(bar(58., 4., 0.8)),
+            ),
+            Eclipse => frame
+                .child(
+                    cover(38.).clip_rounded(19.).child(
+                        el().size(38., 38.)
+                            .radius(19.)
+                            .absolute(11., -4.)
+                            .fill(Color::BLACK.alpha(0.85)),
+                    ),
+                )
+                .child(verses(false)),
+            Film => frame.child(
+                col()
+                    .center()
+                    .gap(6.)
+                    .child(
+                        row()
+                            .padding(3.)
+                            .gap(2.)
+                            .fill(Color::BLACK)
+                            .children((0..3).map(|_| cover(23.))),
+                    )
+                    .child(bar(52., 5., 1.)),
+            ),
+            Sunburst => frame
+                .child(
+                    el().size(48., 48.)
+                        .radius(24.)
+                        .absolute(27., 11.)
+                        .border(6., ink.alpha(0.56))
+                        .border_dash(2., 2.),
+                )
+                .child(bar(58., 6., 1.)),
             Grooves => frame
                 .child(
                     el().size(40., 40.)

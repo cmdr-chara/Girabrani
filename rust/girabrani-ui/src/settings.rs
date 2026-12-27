@@ -73,6 +73,12 @@ pub(super) enum LyricView {
     Grooves,
     /// Strips of the cover light up as a verse is sung.
     Prism,
+    Echo,
+    Tide,
+    Spotlight,
+    Eclipse,
+    Film,
+    Sunburst,
 }
 
 impl LyricView {
@@ -82,7 +88,17 @@ impl LyricView {
     }
 
     pub(super) fn animated(self) -> bool {
-        matches!(self, Self::Grooves | Self::Prism)
+        matches!(
+            self,
+            Self::Grooves
+                | Self::Prism
+                | Self::Echo
+                | Self::Tide
+                | Self::Spotlight
+                | Self::Eclipse
+                | Self::Film
+                | Self::Sunburst
+        )
     }
 
     /// These views have their own artwork layout on a wide stage.
@@ -111,6 +127,12 @@ pub(super) const LYRIC_VIEWS: &[LyricView] = &[
     LyricView::Backdrop,
     LyricView::Grooves,
     LyricView::Prism,
+    LyricView::Echo,
+    LyricView::Tide,
+    LyricView::Spotlight,
+    LyricView::Eclipse,
+    LyricView::Film,
+    LyricView::Sunburst,
 ];
 
 const PLAYER_VIEWS: [PlayerView; 4] = [

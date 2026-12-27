@@ -572,7 +572,9 @@ fn rate_picker(s: &State, l: Layout, t: &Strings) -> El {
 impl State {
     pub(crate) fn prepare_waveform(&mut self) {
         let i = self.selected;
-        let needs_file = (self.settings.wave_seek || self.settings.skip_silence)
+        let needs_file = (self.settings.wave_seek
+            || self.settings.skip_silence
+            || self.player.visualizer.is_some())
             && girabrani_library::local_track(i).is_some();
         if (!needs_file && self.pages.current() != Some(Route::Visual))
             || !matches!(self.pages.envelopes.get(i), Some(None))
@@ -602,6 +604,13 @@ impl State {
             })
         });
         reader.request(i);
+    }
+}
+
+pub(crate) fn dynamics(s: &State, ms: u32) -> [f32; 2] {
+    match s.pages.envelopes.get(s.selected) {
+        Some(Some(Envelope::Ready(result))) => result.dynamics_at(ms),
+        _ => [0.; 2],
     }
 }
 

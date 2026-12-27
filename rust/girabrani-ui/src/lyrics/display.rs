@@ -1,8 +1,12 @@
-//! Derive both scenes from playback time so scrubbing and pausing work in either direction.
+//! Derive the scenes from playback time so scrubbing and pausing work in either direction.
 use super::{Layout, Line, LyricView, State, interlude, lyric_row, note};
 use crate::art;
 use rune::{Color, El, Pixels, ScrollSpec, SurfaceFit, col, el, row};
 use std::f32::consts::TAU;
+
+mod lettering;
+mod scenery;
+pub(crate) mod visualizer;
 
 struct Cue<'a> {
     line: &'a Line,
@@ -150,12 +154,15 @@ pub(super) fn stage(
     let index = current.unwrap_or(0);
     let cue = Cue::at(lines, index);
     let progress = cue.fraction(i64::from(position));
-    let grooves = s.settings.lyric_view == LyricView::Grooves;
-    let beside = grooves && width >= 620. * l.scale && height >= 180.;
+    let view = s.settings.lyric_view;
+    let disc = matches!(view, LyricView::Grooves | LyricView::Eclipse);
+    let beside = disc && width >= 620. * l.scale && height >= 180.;
     let side = if beside {
         height.min(width * 0.38)
-    } else if grooves && height >= 320. * l.scale {
+    } else if disc && height >= 320. * l.scale {
         (height * 0.42).min(width * 0.62)
+    } else if view == LyricView::Film && height >= 230. * l.scale {
+        (height * 0.36).min(width * 0.33)
     } else {
         0.
     };
@@ -166,20 +173,43 @@ pub(super) fn stage(
         .size(width, height)
         .center()
         .gap(gap);
-    if side > 0. {
-        stage = stage.child(record(s, l, side, &cue, progress, effects));
-    } else if !grooves && effects {
-        let phase = if index % 2 == 0 {
-            progress
-        } else {
-            1. - progress
-        };
-        stage = stage.child(prism(s, l, [width, height], phase));
+    let phase = if !effects {
+        0.5
+    } else if index % 2 == 0 {
+        progress
+    } else {
+        1. - progress
+    };
+    match view {
+        LyricView::Grooves if side > 0. => {
+            stage = stage.child(record(s, l, side, &cue, progress, effects));
+        }
+        LyricView::Prism if effects => {
+            stage = stage.child(prism(s, l, [width, height], phase));
+        }
+        LyricView::Eclipse if side > 0. => {
+            stage = stage.child(scenery::eclipse(s, l, side, phase));
+        }
+        LyricView::Film if side > gap => {
+            let position = if effects { progress } else { 0.5 };
+            let film = scenery::film(s, l, width, side - gap, position);
+            stage = stage.child(col().size(width, side).pt(gap).child(film));
+        }
+        LyricView::Sunburst => {
+            let spokes = cue.line.text.split_whitespace().count().clamp(3, 12);
+            stage = stage.child(scenery::sunburst(l, [width, height], phase, spokes));
+        }
+        _ => {}
     }
     l.center_lyrics = !beside;
     l.scale *= s.settings.lyric_scale() * (room / 350.).clamp(0.85, 1.8);
     let mut words = col().w_full().min_h(available).justify_center().gap(6.);
-    let motion = if grooves { [0., 18.] } else { [22., 0.] };
+    let motion = match view {
+        LyricView::Grooves | LyricView::Film => [0., 18.],
+        LyricView::Echo | LyricView::Spotlight | LyricView::Sunburst => [0., 0.],
+        LyricView::Eclipse => [-24., 0.],
+        _ => [22., 0.],
+    };
     let active = if let Some(time) = current.and_then(|i| interlude(lines, i, position)) {
         l.verse(
             row().key("lyric-countdown").w_full(),
@@ -189,6 +219,14 @@ pub(super) fn stage(
             None,
             false,
         )
+    } else if effects
+        && current.is_some()
+        && !cue.line.text.is_empty()
+        && let Some(custom) = lettering::verse(s, l, cue.line, room, position, progress)
+    {
+        custom
+            .key(format!("display-line-{index}"))
+            .press_on_return()
     } else {
         lyric_row(
             (cue.line, note(s, cue.line)),
@@ -209,7 +247,7 @@ pub(super) fn stage(
     if available >= 132. * l.scale
         && let Some(next) = lines.get(index + 1)
     {
-        l.scale *= 0.54;
+        l.scale *= if beside { 0.47 } else { 0.54 };
         words = words.child(
             lyric_row((next, note(s, next)), l, Some(1), None, 44., false)
                 .key(format!("display-next-{index}"))

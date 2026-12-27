@@ -106,6 +106,7 @@ impl Player {
     }
 
     pub(super) fn close(&mut self) {
+        self.visualizer = None;
         self.preview = None;
         let (from, velocity) = self.pose(None);
         self.release(false, from, velocity);

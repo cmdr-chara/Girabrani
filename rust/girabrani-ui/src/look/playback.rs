@@ -470,7 +470,7 @@ impl Layout {
         }
     }
 
-    fn verse_font(self, size: f32, weight: f32) -> TextStyle {
+    pub(crate) fn verse_font(self, size: f32, weight: f32) -> TextStyle {
         let font = Self::lettering(self.lyric_style, size, weight);
         self.lyric_font.map_or(font, |family| font.family(family))
     }

@@ -5,6 +5,7 @@ use rune::{
 };
 
 mod display;
+pub(super) use display::visualizer;
 mod offline;
 mod online;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -882,17 +883,37 @@ fn lyric_row(
     height: f32,
     effects: bool,
 ) -> El {
-    let mut item = row().w_full().min_h(height).py(6.).center_y();
+    let selected = distance == Some(0);
+    let item = lyric_button(line, note, layout, height, selected);
     if line.text.is_empty() {
         return item;
     }
-    let selected = distance == Some(0);
     let position = position.filter(|_| selected);
     let sung_end = position.and_then(|ms| sung_end(line, ms));
     let lighting = position
         .filter(|_| effects)
         .and_then(|ms| lighting_word(line, ms));
-    if let Some(ms) = line.start_ms.and_then(|ms| u32::try_from(ms).ok()) {
+    layout.verse(
+        item,
+        (&line.text, note),
+        distance,
+        sung_end,
+        lighting,
+        effects,
+    )
+}
+
+fn lyric_button(
+    line: &Line,
+    note: Option<&str>,
+    layout: Layout,
+    height: f32,
+    selected: bool,
+) -> El {
+    let mut item = row().w_full().min_h(height).py(6.).center_y();
+    if !line.text.is_empty()
+        && let Some(ms) = line.start_ms.and_then(|ms| u32::try_from(ms).ok())
+    {
         item = item
             .role("button")
             .focusable(true)
@@ -911,14 +932,7 @@ fn lyric_row(
                 s.seek(target);
             });
     }
-    layout.verse(
-        item,
-        (&line.text, note),
-        distance,
-        sung_end,
-        lighting,
-        effects,
-    )
+    item
 }
 
 #[cfg(test)]

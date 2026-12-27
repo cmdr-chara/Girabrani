@@ -94,7 +94,13 @@ pub(super) fn window(
     // Keep the player under the same parent while the OS changes window
     // chrome. Reparenting unmounts the video and cancels its fullscreen request.
     let frame = el().w_full().h_full().child(body);
-    if height <= 0. || s.player.video.watching(s.selected) {
+    if height <= 0.
+        || s.player.video.watching(s.selected)
+        || (player.is_some()
+            && s.player.open
+            && s.player.visualizer.is_some()
+            && !s.player.visualizer_controls)
+    {
         return frame;
     }
     let inset = cx.chrome_insets();
