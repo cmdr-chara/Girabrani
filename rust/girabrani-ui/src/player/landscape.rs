@@ -210,7 +210,8 @@ impl Stage {
         height: f32,
     ) -> Option<Self> {
         let room = (width - 2. * EDGE).min(480.);
-        let mut controls = 180. + 84. * layout.scale;
+        // Allow the title to wrap above the time scale without touching the platter.
+        let mut controls = 210. + 84. * layout.scale;
         if !s.settings.hide_format {
             controls += FORMAT_TARGET - 16. * layout.scale.min(1.25);
         }
@@ -350,12 +351,13 @@ impl Stage {
         } else {
             (self.width * 0.082).clamp(34., 54.)
         };
-        let (credit, ink) = if s.status == Status::Failed {
-            (t.failed, layout.accent)
-        } else {
-            (s.playback_credit(s.selected), layout.secondary)
-        };
         let title = &s.catalog.tracks()[s.selected].title;
+        let (title, credit, ink) = if s.status == Status::Failed {
+            (title.as_ref(), t.failed.into(), layout.accent)
+        } else {
+            let (title, credit) = song_credit(title, s.playback_credit(s.selected));
+            (title, credit, layout.secondary)
+        };
         let song = crate::look::arriving(col(), "stage-song", s.selected)
             .w(0.)
             .grow(1.)
@@ -367,23 +369,32 @@ impl Stage {
             )
             .child(artist_link(
                 s,
-                Layout::player_text(credit, (size * 0.42).max(16.) * self.scale, 490., ink)
+                Layout::player_text(&credit, (size * 0.42).max(16.) * self.scale, 490., ink)
                     .truncate(),
             ));
         let mut heading = row().w_full().center_y().gap(12.).child(song);
         if !compact {
             heading = heading.child(current_favorite("favorite", s, layout, t));
         }
-        let [from, to] = progress(s).times;
-        let mut times = row()
-            .w_full()
-            .center_y()
-            .gap(12.)
-            .child(clock(layout, &format!("{from} · {to}")));
-        if !s.settings.hide_format {
-            times = times.child(quality_badge(s, layout, t, |value| clock(layout, value)));
+        let mut column = col().w(width).child(heading);
+        if compact {
+            let [from, to] = progress(s).times;
+            let mut times = row()
+                .w_full()
+                .center_y()
+                .gap(12.)
+                .child(clock(layout, &format!("{from} · {to}")));
+            if !s.settings.hide_format {
+                times = times.child(quality_badge(s, layout, t, |value| clock(layout, value)));
+            }
+            column = column.child(times.mt(12.));
+        } else {
+            column = column.child(timeline(s, layout, t, width, "deck-timeline-seek").mt(10.));
+            if !s.settings.hide_format {
+                column = column
+                    .child(quality_badge(s, layout, t, |value| clock(layout, value)).self_center());
+            }
         }
-        let mut column = col().w(width).child(heading).child(times.mt(12.));
         if s.player.rating_open {
             column = column.child(rating_picker(s, s.selected, layout, t, true).mt(8.));
         } else if s.player.timer_open {
@@ -400,7 +411,7 @@ impl Stage {
                     .child(keys(s, layout, t, self.width)),
             );
         }
-        let gap = if self.tall { 14. } else { 24. };
+        let gap = if self.tall { 6. } else { 18. };
         let column = column
             .child(
                 actions::transport(s, layout, t, width)
@@ -420,7 +431,7 @@ impl Stage {
     }
 
     fn words(&self, s: &State, layout: Layout, t: &'static Strings, effects: bool) -> El {
-        let straight = |width| timeline(s, layout, t, width);
+        let straight = |width| timeline(s, layout, t, width, "seek");
         let mut below = KEYS + 8.;
         if matches!(self.art, Art::None) {
             below += SEEK;
@@ -506,7 +517,7 @@ fn clock(layout: Layout, value: &str) -> El {
     .truncate()
 }
 
-fn timeline(s: &State, layout: Layout, t: &Strings, width: f32) -> El {
+fn timeline(s: &State, layout: Layout, t: &Strings, width: f32, key: &'static str) -> El {
     let now = progress(s);
     // Fixed columns, so the bar holds still as the digits change.
     let digits = now.times[0].len().max(now.times[1].len()) as f32;
@@ -527,7 +538,7 @@ fn timeline(s: &State, layout: Layout, t: &Strings, width: f32) -> El {
         .child(row().w(side).child(clock(layout, &now.times[0])))
         .child(
             seek_slider(t, now.value, now.total)
-                .key("seek")
+                .key(key)
                 .w(span)
                 .h(SEEK)
                 .center()

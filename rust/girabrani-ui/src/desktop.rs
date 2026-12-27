@@ -86,7 +86,7 @@ pub(super) fn window(
     s: &State,
     cx: &Cx<State>,
     l: Layout,
-    _t: &Strings,
+    t: &Strings,
     body: El,
     player: Option<player::SheetHeader>,
 ) -> El {
@@ -200,11 +200,107 @@ pub(super) fn window(
         );
     }
     if let Some(track) = track {
-        let credit = s.playback_credit(s.selected);
+        let (title, credit) = player::song_credit(&track.title, s.playback_credit(s.selected));
         let duration = girabrani_library::duration_ms(s.selected);
         let clock = room >= 460. && duration > 0;
         let show_credit = room >= 300. && !credit.is_empty();
-        let text_room = room.min(700.) - if clock { 162. } else { 42. };
+        let seek_width = (room * 0.16).clamp(72., 128.);
+        let text_room = room.min(780.) - if clock { seek_width + 164. } else { 94. };
+        // Keep the drag region around the title. Only the two playback controls
+        // opt out of native window dragging.
+        let (symbol, action) = if s.transport_playing() {
+            (&crate::controls::PLAYER_PAUSE, t.pause)
+        } else {
+            (&crate::controls::PLAYER_PLAY, t.play)
+        };
+        let play = el()
+            .key("window-play")
+            .size(30., 30.)
+            .center()
+            .radius(15.)
+            .role("button")
+            .label(action)
+            .help(action)
+            .focusable(true)
+            .press_on_return()
+            .no_window_drag()
+            .hover_fill(ink.alpha(0.10))
+            .press_fill(ink.alpha(0.20))
+            .child(icon(symbol, 17.).color(ink))
+            .on_press(|s: &mut State| s.transport_press(None));
+        let mut now = row()
+            .h(34.)
+            .center_y()
+            .gap(8.)
+            .pl(4.)
+            .pr(6.)
+            .radius(12.)
+            .continuous_corners()
+            .fill(ink.alpha(0.065))
+            .border(1., ink.alpha(0.085))
+            .child(
+                el().key("window-cover")
+                    .size(26., 26.)
+                    .clip_rounded(8.)
+                    .pixels(art::sleeve(s.cover_id(s.selected)))
+                    .inert(),
+            )
+            .child(
+                crate::label(title, 14., 680., ink)
+                    .key("window-title")
+                    .max_w(if show_credit {
+                        text_room * 0.54
+                    } else {
+                        text_room
+                    })
+                    .inert(),
+            );
+        if show_credit {
+            now = now
+                .child(el().size(3., 3.).radius(1.5).fill(ink.alpha(0.48)).inert())
+                .child(
+                    crate::label(&credit, 13., 490., ink.alpha(0.84))
+                        .key("window-credit")
+                        .max_w(text_room * 0.46)
+                        .inert(),
+                );
+        }
+        now = now.child(play);
+        if clock {
+            let elapsed = s
+                .player
+                .preview
+                .unwrap_or_else(|| s.player.elapsed())
+                .min(duration);
+            let fraction = elapsed as f32 / duration as f32;
+            let fill = accent.mix(ink, 0.22);
+            let rail = el()
+                .size(seek_width, 4.)
+                .radius(2.)
+                .fill(ink.alpha(0.20))
+                .inert()
+                .child(el().w(seek_width * fraction).h(4.).radius(2.).fill(fill))
+                .child(
+                    el().size(8., 8.)
+                        .absolute((seek_width - 8.) * fraction, -2.)
+                        .radius(4.)
+                        .fill(fill),
+                );
+            now = now
+                .child(
+                    player::seek_slider(t, elapsed, duration)
+                        .key("window-progress")
+                        .no_window_drag()
+                        .size(seek_width, 32.)
+                        .center()
+                        .child(rail),
+                )
+                .child(
+                    crate::label(&player::time(elapsed / 1000), 12., 580., ink)
+                        .w(if duration >= 3600000 { 54. } else { 34. })
+                        .inert(),
+                );
+        }
         bar = bar.child(
             row()
                 .key(format!("window-track-{}", s.selected))
@@ -213,51 +309,7 @@ pub(super) fn window(
                 .absolute(margin, 0.)
                 .size(room, height)
                 .center()
-                .gap(9.)
-                .inert()
-                .child(
-                    el().key("window-cover")
-                        .size(26., 26.)
-                        .clip_rounded(6.)
-                        .pixels(art::sleeve(s.cover_id(s.selected))),
-                )
-                .child(
-                    crate::label(&track.title, 14., 650., ink)
-                        .key("window-title")
-                        .max_w(if show_credit {
-                            text_room * 0.62
-                        } else {
-                            text_room
-                        })
-                        .truncate(),
-                )
-                .children(show_credit.then(|| el().size(3., 3.).radius(1.5).fill(ink.alpha(0.45))))
-                .children(show_credit.then(|| {
-                    crate::label(credit, 13., 500., ink.alpha(0.76))
-                        .key("window-credit")
-                        .max_w(text_room * 0.38 - 12.)
-                        .truncate()
-                }))
-                .children(clock.then(|| {
-                    let elapsed = s.player.elapsed().min(duration);
-                    let fraction = elapsed as f32 / duration as f32;
-                    row()
-                        .key("window-progress")
-                        .center_y()
-                        .pl(5.)
-                        .gap(9.)
-                        .child(
-                            el().size(58., 3.)
-                                .radius(1.5)
-                                .fill(ink.alpha(0.17))
-                                .child(el().w(58. * fraction).h(3.).radius(1.5).fill(accent)),
-                        )
-                        .child(
-                            crate::label(&player::time(elapsed / 1000), 12., 590., ink.alpha(0.82))
-                                .w(42.)
-                                .truncate(),
-                        )
-                })),
+                .child(now),
         );
     }
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -265,7 +317,7 @@ pub(super) fn window(
         bar = bar.child(mini::button(ink, trailing, height));
     }
     #[cfg(target_os = "windows")]
-    let bar = bar.child(caption::controls(_t, ink, height, cx.is_maximized()));
+    let bar = bar.child(caption::controls(t, ink, height, cx.is_maximized()));
     frame.child(bar)
 }
 

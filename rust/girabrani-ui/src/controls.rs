@@ -824,7 +824,15 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 &PLAYER_PLAY
             };
-            look::swapped(symbol, 24.).color(layout.primary)
+            if primary {
+                el().size(38., 38.)
+                    .radius(19.)
+                    .center()
+                    .fill(layout.primary)
+                    .child(look::swapped(symbol, 22.).color(layout.background))
+            } else {
+                look::swapped(symbol, 22.).color(layout.primary)
+            }
         } else if primary {
             mini_play(s, layout, symbol)
         } else {
@@ -848,6 +856,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             .label(name)
             .focusable(true)
             .tab_always(s.youtube_active())
+            .press_on_return()
             .disabled(step == Some(Step::Next) && !can_skip())
             .press_fill(layout.accent.alpha(0.17))
             .press_scale(if shifts {
@@ -904,35 +913,44 @@ fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
 fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
     let layout = dock.layout;
     let track = &s.catalog.tracks()[s.selected];
+    let desktop = dock.transport() == Transport::Desktop;
+    let total = girabrani_library::duration_ms(s.selected);
+    let value = s
+        .player
+        .preview
+        .unwrap_or_else(|| s.player.elapsed())
+        .min(total);
+    let stamp = player::time(value / 1000);
+    let ink = dock.ink(layout.secondary);
+    let (title, artist) = player::song_credit(&track.title, s.playback_credit(s.selected));
+    let artist = if s.status == Status::Failed {
+        strings.failed
+    } else {
+        &artist
+    };
+    let mut title = row().w_full().center_y().gap(6.).child(
+        Layout::player_text(
+            title,
+            if desktop { 16. } else { 15. } * layout.scale,
+            680.,
+            layout.primary,
+        )
+        .min_w(0.)
+        .grow(1.)
+        .truncate(),
+    );
+    if !desktop && dock.wave_width() > 116. * layout.scale && total > 0 {
+        title = title.child(Layout::player_text(&stamp, 12. * layout.scale, 560., ink));
+    }
     let meta = look::arriving(col(), "mini-song", s.selected)
         .grow(1.0)
         .min_w(0.0)
         .gap(1.0)
-        .child(
-            Layout::player_text(&track.title, 15. * layout.scale, 650., layout.primary).truncate(),
-        )
-        .child(
-            Layout::player_text(
-                caption(s, strings),
-                13. * layout.scale,
-                400.,
-                dock.ink(layout.secondary),
-            )
-            .truncate(),
-        );
-    if dock.transport() == Transport::Desktop {
-        let total = girabrani_library::duration_ms(s.selected);
-        let value = s
-            .player
-            .preview
-            .unwrap_or_else(|| s.player.elapsed())
-            .min(total);
+        .child(title)
+        .child(Layout::player_text(artist, 13. * layout.scale, 480., ink).truncate());
+    if desktop {
         let fraction = value as f32 / total.max(1) as f32;
-        let stamp = format!(
-            "{} / {}",
-            player::time(value / 1000),
-            player::time(total / 1000)
-        );
+        let stamp = format!("{} / {}", stamp, player::time(total / 1000));
         let labels = row()
             .w_full()
             .gap(8.)
@@ -947,20 +965,20 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
         let seek = player::seek_slider(strings, value, total)
             .key("mini-seek")
             .claims_drag_axis(true)
-            .h(18.)
+            .h(20.)
             .center()
             .child(
                 row()
                     .w_full()
                     .center_y()
                     .inert()
-                    .child(el().grow(fraction).h(4.).radius(2.).fill(layout.accent))
-                    .child(el().size(10., 10.).radius(5.).fill(layout.primary))
+                    .child(el().grow(fraction).h(5.).radius(2.5).fill(layout.accent))
+                    .child(el().size(11., 11.).radius(5.5).fill(layout.accent))
                     .child(
                         el().grow(1. - fraction)
-                            .h(4.)
-                            .radius(2.)
-                            .fill(layout.primary.alpha(0.2)),
+                            .h(5.)
+                            .radius(2.5)
+                            .fill(layout.primary.alpha(0.16)),
                     ),
             );
         return col().grow(1.).min_w(0.).child(labels).child(seek);
@@ -1031,6 +1049,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .key("expand")
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(format!("{}, {}, {}", strings.expand, track.title, caption))
         .a11y_action("previous", strings.previous, |s: &mut State, _| {
             s.press_skip(Step::Previous)
@@ -1094,5 +1113,29 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
                 .opacity(if lifted { 0. } else { 1. })
                 .opacity_motion(rune::Spring::NONE),
         );
-    dock.surface(panel, theme.mini_radius.min(dock.mini_height / 2.))
+    let radius = theme.mini_radius.min(dock.mini_height / 2.);
+    let panel = if dock.liquid_glass() {
+        let hue = super::art::palette(s.cover_id(s.selected)).vinyl_colors()[0];
+        let tint = Color::srgb(hue);
+        panel.child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(radius)
+                .continuous_corners()
+                .paint_order(-1)
+                .inert()
+                .linear_gradient(
+                    std::f32::consts::FRAC_PI_2,
+                    [
+                        (0., tint.alpha(0.23)),
+                        (0.52, tint.alpha(0.06)),
+                        (1., tint.alpha(0.)),
+                    ],
+                ),
+        )
+    } else {
+        panel
+    };
+    dock.surface(panel, radius)
 }

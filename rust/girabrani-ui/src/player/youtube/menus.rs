@@ -133,6 +133,7 @@ impl Session {
         t: &Strings,
         width: f32,
         height: f32,
+        effects: bool,
     ) -> El {
         if self.panel == Panel::Lyrics {
             let mut layout = l;
@@ -152,18 +153,10 @@ impl Session {
                     layout,
                     [width, height],
                     position.saturating_add_signed(-s.settings.offset_ms),
-                    !s.settings.reduce_motion,
+                    effects,
                 );
             }
-            return crate::lyrics::verses(
-                s,
-                layout,
-                t,
-                width,
-                height,
-                position,
-                !s.settings.reduce_motion,
-            );
+            return crate::lyrics::verses(s, layout, t, width, height, position, effects);
         }
         self.queue(l, t, width, height)
     }

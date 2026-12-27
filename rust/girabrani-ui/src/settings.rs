@@ -69,12 +69,20 @@ pub(super) enum LyricView {
     Card,
     /// The cover fills the window behind the verses.
     Backdrop,
+    /// Word cues around the rim of a record.
+    Grooves,
+    /// Strips of the cover light up as a verse is sung.
+    Prism,
 }
 
 impl LyricView {
     /// Verses run down the middle, at any window size.
     pub(super) fn centered(self) -> bool {
-        matches!(self, Self::Verses | Self::Cinema)
+        matches!(self, Self::Verses | Self::Cinema) || self.animated()
+    }
+
+    pub(super) fn animated(self) -> bool {
+        matches!(self, Self::Grooves | Self::Prism)
     }
 
     /// These views have their own artwork layout on a wide stage.
@@ -101,6 +109,8 @@ pub(super) const LYRIC_VIEWS: &[LyricView] = &[
     LyricView::Center,
     LyricView::Card,
     LyricView::Backdrop,
+    LyricView::Grooves,
+    LyricView::Prism,
 ];
 
 const PLAYER_VIEWS: [PlayerView; 4] = [

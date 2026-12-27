@@ -376,12 +376,18 @@ impl State {
                         .min(((next - i64::from(position)) * 100 / speed).clamp(16, 250) as u64);
                 }
                 if (sidebar || self.player.panel == Panel::Lyrics)
-                    && !self.settings.line_only
                     && self.lyric_effects(cx)
                     && let Some(i) = girabrani_lyrics::active(self.lines(), position)
-                    && super::lyrics::lighting_word(&self.lines()[i], position).is_some()
                 {
-                    delay = delay.min(33);
+                    let moving = self.player.open
+                        && self.player.panel == Panel::Lyrics
+                        && self.settings.lyric_view.animated();
+                    if moving
+                        || (!self.settings.line_only
+                            && super::lyrics::lighting_word(&self.lines()[i], position).is_some())
+                    {
+                        delay = delay.min(33);
+                    }
                 }
             }
             cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
@@ -1179,6 +1185,29 @@ struct DetailMotion {
     wave_width: f32,
 }
 
+/// Put trailing guest credits on the artist line. Keep the original tags for
+/// navigation, lyric lookup and accessibility.
+pub(super) fn song_credit<'a>(
+    title: &'a str,
+    artist: &'a str,
+) -> (&'a str, std::borrow::Cow<'a, str>) {
+    if let Some((song, guest)) = title
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" (feat. "))
+        && !song.is_empty()
+        && !guest.is_empty()
+        && !guest.contains(['(', ')'])
+        && !artist.is_empty()
+        && artist != "—"
+    {
+        if artist.contains(guest) {
+            return (song, artist.into());
+        }
+        return (song, format!("{artist} feat. {guest}").into());
+    }
+    (title, artist.into())
+}
+
 fn artist_link(s: &State, credit: El) -> El {
     let name = s.playback_credit(s.selected);
     let artist = s.catalog.artist(s.selected);
@@ -1229,28 +1258,34 @@ fn details(
         } else {
             layout.tokens().player.title
         };
+    let (song, credit) = song_credit(
+        &s.catalog.tracks()[selected].title,
+        s.playback_credit(selected),
+    );
+    let roomy_title =
+        s.player.panel == Panel::Cover && motion.railed && motion.relaxed && width >= 360.;
     let full_size = if s.plain_player() {
         26.
+    } else if roomy_title {
+        if song.chars().count() > 24 { 35. } else { 44. }
     } else if fullscreen {
-        21.
+        24.
     } else if alternate {
         29.
     } else {
         full_size
     };
     let title_size = (15. + (full_size - 15.) * motion.lift) * layout.scale;
-    let title = Layout::player_text(
-        &s.catalog.tracks()[selected].title,
-        title_size,
-        700.0,
-        layout.primary,
-    )
-    .max_lines(2)
-    .wrap_anywhere();
+    let title = Layout::player_text(song, title_size, 700.0, layout.primary)
+        .max_lines(2)
+        .wrap_anywhere();
     let title = super::look::arriving(title, "song-title", selected);
-    let artist = if panel_header || alternate {
+    let artist = if panel_header
+        || alternate && !roomy_title
+        || song == super::library::track_album(selected)
+    {
         Layout::player_text(
-            s.playback_credit(selected),
+            &credit,
             (13. + 3. * motion.lift) * layout.scale,
             480.,
             layout.secondary,
@@ -1267,11 +1302,7 @@ fn details(
             width,
         )
     } else {
-        layout.player_credit(
-            s.playback_credit(selected),
-            super::library::track_album(selected),
-            width,
-        )
+        layout.player_credit(&credit, super::library::track_album(selected), width)
     };
     let artist = if motion.lift > 0.9 {
         artist_link(s, artist)
@@ -1288,7 +1319,7 @@ fn details(
         } else {
             toggle
         };
-        let credit = col().w(0.).grow(1.).gap(3.).child(title).child(artist);
+        let credit = col().w(0.).grow(1.).gap(5.).child(title).child(artist);
         col().w_full().child(
             row()
                 .w_full()
@@ -1351,6 +1382,7 @@ fn details(
             actions::transport(s, layout, strings, width)
         };
         let face = info
+            .gap(if roomy_title { 12. } else { 0. })
             .child(timeline(s, layout, strings, width, &motion).key("timeline"))
             .child(play.key("transport").mt(10.))
             .opacity(motion.title)
@@ -1462,7 +1494,9 @@ pub(super) fn sheet(
     } else {
         LyricView::Cover
     };
-    let backdrop = (compact_art || railed) && listening && lyric_view == LyricView::Backdrop;
+    let backdrop = listening
+        && (lyric_view.animated()
+            || ((compact_art || railed) && lyric_view == LyricView::Backdrop));
     let compact_card = compact_art && lyric_view == LyricView::Card;
     let hero = tokens.player.immersive && full_bleed && !wide && !showing_panel;
     let palette = if hero {
@@ -1568,8 +1602,11 @@ pub(super) fn sheet(
         };
         let reserved = if s.plain_player() {
             294. + (layout.scale - 1.) * 124.
+        } else if fullscreen {
+            // Account for two title lines, the glass insets and the utility row.
+            374. + (layout.scale - 1.) * 126. + extra
         } else {
-            294. + (layout.scale - 1.) * 126. + extra
+            334. + (layout.scale - 1.) * 126. + extra
         };
         let room = height - picker - reserved;
         let limit = if vinyl {
@@ -1705,7 +1742,7 @@ pub(super) fn sheet(
             visuals::record(s, strings, sleeve, grow, reduced, wide, hidden)
                 .offset(x, 0.)
                 .offset_motion(rune::Spring::NONE)
-        } else if (fullscreen && !wide) || immersive {
+        } else if fullscreen || immersive {
             el().size(pane, sleeve).key("cover-area")
         } else if !showing_panel {
             cover(s, strings, layout, sleeve)
@@ -1753,7 +1790,7 @@ pub(super) fn sheet(
             }
         };
         // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
-        let visual = if wide && !vinyl && !backdrop && !reduced && progress == 1. {
+        let visual = if wide && !alternate && !backdrop && !reduced && progress == 1. {
             visual
                 .matched("listening-cover")
                 .matched_motion(rune::Curve::tween(
@@ -1836,8 +1873,20 @@ pub(super) fn sheet(
             } else {
                 panel
             }
+        } else if wide && fullscreen {
+            col()
+                .w_full()
+                .min_h(height)
+                .justify_end()
+                .pl((width * 0.06).min(80.))
+                .pb(24.)
+                .child(visual.absolute(0., 0.).w_full().h_full())
+                .child(col().w(pane).child(info).child(playback))
         } else if wide && !showing_panel {
-            let details = col().w(pane).child(info).child(playback);
+            let mut details = col().w(pane).child(info).child(playback);
+            if railed && relaxed && height > 550. && !s.player.rating_open && !s.player.timer_open {
+                details = details.children(actions::upcoming(s, layout, strings));
+            }
             let gap = 10. + 30. * grow;
             let center_x = (width - sleeve - gap - pane) / 2.;
             row()
@@ -1983,6 +2032,23 @@ pub(super) fn sheet(
         .inert();
     if let Some(movie) = movie {
         background = background.child(movie);
+    } else if listening && lyric_view.animated() {
+        background = visuals::backdrop(
+            background,
+            cover_id,
+            false,
+            width,
+            effects && dock.blur > 0.,
+        )
+        .child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .fill(Color::BLACK.alpha(0.55)),
+        );
+    } else if fullscreen && wide {
+        background =
+            visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
     } else if backdrop {
         background =
             visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
@@ -2283,6 +2349,8 @@ mod lyric_view_tests {
                 (LyricView::Cinema, true),
                 (LyricView::Card, true),
                 (LyricView::Backdrop, false),
+                (LyricView::Grooves, false),
+                (LyricView::Prism, false),
                 (LyricView::Cover, false),
             ] {
                 tap(&mut rt, "lyric-view");
@@ -2296,7 +2364,11 @@ mod lyric_view_tests {
                     expected == LyricView::Card && size.0 < ROOMY
                 );
                 assert_eq!(rt.find("cinema-0").is_some(), cinema);
-                assert_eq!(rt.find("lyrics-list").is_some(), !cinema);
+                assert_eq!(rt.find("display-line-0").is_some(), expected.animated());
+                assert_eq!(
+                    rt.find("lyrics-list").is_some(),
+                    !cinema && !expected.animated()
+                );
                 assert!(rt.find("favorite").is_some());
                 let mut restored = State::default();
                 restored.restore(&rt.state.snapshot());

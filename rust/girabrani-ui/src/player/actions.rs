@@ -5,7 +5,7 @@ use crate::{
     pages::{MORE, Route},
     strings::Strings,
 };
-use girabrani_core::Repeat;
+use girabrani_core::{Repeat, Step};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use std::time::{Duration, Instant};
 
@@ -333,6 +333,59 @@ pub(super) fn panel_button(s: &State, l: Layout, t: &Strings, target: super::Pan
             }
         })
         .child(icon(symbol, 22.).color(ink))
+}
+
+/// The next playable track opens the queue, preserving the current position.
+pub(super) fn upcoming(s: &State, l: Layout, t: &Strings) -> Option<El> {
+    let next = s.step(Step::Next).filter(|&i| i != s.selected)?;
+    let title = &s.catalog.tracks()[next].title;
+    let artist = s.playback_credit(next);
+    Some(
+        row()
+            .key("upcoming-track")
+            .w_full()
+            .mt(24.)
+            .center_y()
+            .gap(12.)
+            .padding(10.)
+            .radius(18.)
+            .fill(l.primary.alpha(0.075))
+            .role("button")
+            .label(format!("{} · {title} · {artist}", t.upcoming))
+            .focusable(true)
+            .press_on_return()
+            .hover_fill(l.primary.alpha(0.13))
+            .press_fill(l.primary.alpha(0.2))
+            .on_press(|s: &mut State| {
+                s.player.reset_panel();
+                s.player.panel = Panel::Queue;
+            })
+            .child(
+                el().size(44., 44.)
+                    .clip_rounded(10.)
+                    .pixels(crate::art::sleeve(s.cover_id(next))),
+            )
+            .child(
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .gap(2.)
+                    .child(
+                        Layout::player_text(t.upcoming, 13. * l.scale, 540., l.secondary)
+                            .truncate(),
+                    )
+                    .child(
+                        Layout::player_text(
+                            &format!("{title} · {artist}"),
+                            16. * l.scale,
+                            620.,
+                            l.primary,
+                        )
+                        .truncate(),
+                    ),
+            )
+            .child(icon(&QUEUE, 20.).color(l.primary)),
+    )
 }
 
 pub(super) fn stacked_transport(layout: Layout, width: f32) -> bool {

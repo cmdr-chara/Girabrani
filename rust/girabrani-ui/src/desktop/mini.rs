@@ -12,7 +12,7 @@ const POP_OUT: Icon = Icon {
 
 pub(super) fn button(ink: Color, trailing: f32, height: f32) -> El {
     el().key("open-mini")
-        .pin(None, Some(trailing + 6.), Some((height - 32.) / 2.), None)
+        .pin(None, Some((height - 32.) / 2.), Some(trailing + 8.), None)
         .size(36., 32.)
         .no_window_drag()
         .radius(10.)
@@ -25,6 +25,7 @@ pub(super) fn button(ink: Color, trailing: f32, height: f32) -> El {
         })
         .focusable(true)
         .press_on_return()
+        .fill(ink.alpha(0.06))
         .hover_fill(ink.alpha(0.1))
         .press_fill(ink.alpha(0.18))
         .center()
@@ -41,6 +42,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
         return;
     }
     let spec = SharedWindowSpec::new(KEY, "Girabrani · Mini player", SIZE, view)
+        .min_size(SIZE)
         .options(
             WindowOptions::default()
                 .always_on_top(true)
@@ -80,6 +82,28 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if l.glass || l.tonal {
         base = l.player_backdrop(base, cover);
     }
+    if l.glass && !l.own_color() {
+        let [vivid, _, dark] = art::palette(cover).vinyl_colors().map(Color::srgb);
+        l.background = dark.mix(Color::BLACK, 0.8);
+        l.dark = true;
+        l.primary = Color::WHITE;
+        l.secondary = Color::WHITE.alpha(0.82);
+        l.accent = vivid.mix(Color::WHITE, 0.64);
+        base = base.child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .linear_gradient(
+                    std::f32::consts::FRAC_PI_2,
+                    [
+                        (0., vivid.mix(Color::BLACK, 0.48).alpha(0.92)),
+                        (0.44, l.background.alpha(0.96)),
+                        (1., Color::BLACK.alpha(0.88)),
+                    ],
+                )
+                .inert(),
+        );
+    }
     let width = 272.;
     s.schedule_progress(cx, false, Some(width));
     let total = girabrani_library::duration_ms(s.selected);
@@ -88,24 +112,25 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .preview
         .unwrap_or_else(|| s.player.elapsed())
         .min(total);
+    let (song, artists) = player::song_credit(&track.title, s.playback_credit(s.selected));
     let credit = if s.status == Status::Failed {
         t.failed
     } else {
-        s.playback_credit(s.selected)
+        &artists
     };
     let scale = l.scale.min(1.25);
     let details = col()
         .grow(1.)
         .min_w(0.)
         .gap(2.)
-        .child(Layout::player_text(&track.title, 16. * scale, 680., l.primary).truncate())
+        .child(Layout::player_text(song, 18. * scale, 700., l.primary).truncate())
         .child(Layout::player_text(credit, 13. * scale, 480., l.secondary).truncate());
     let metadata = row()
         .key(format!("mini-track-{}", s.selected))
         .center_y()
         .gap(8.)
         .child(details)
-        .child(label(&player::time(value / 1000), 13., 550., l.secondary));
+        .child(label(&player::time(value / 1000), 13., 550., l.primary));
     let slider = player::seek_slider(t, value, total)
         .key("mini-seek")
         .disabled(total == 0)
@@ -132,11 +157,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             14.
         })
-        .pixels(art::sleeve(cover))
+        .continuous_corners()
+        .shadow(4., 14., Color::BLACK.alpha(0.22))
+        .pixels(art::large(cover))
         .role("button")
         .focusable(true)
         .label("Girabrani")
         .help("Girabrani")
+        .press_on_return()
         .press_scale(0.96)
         .on_press(|_: &mut State, tx: &mut Tx| tx.focus_window("main"));
     base.child(row().center_y().gap(12.).child(art).child(info))

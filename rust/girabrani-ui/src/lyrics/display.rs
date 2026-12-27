@@ -1,0 +1,228 @@
+//! Derive both scenes from playback time so scrubbing and pausing work in either direction.
+use super::{Layout, Line, LyricView, State, interlude, lyric_row, note};
+use crate::art;
+use rune::{Color, El, Pixels, ScrollSpec, SurfaceFit, col, el, row};
+use std::f32::consts::TAU;
+
+struct Cue<'a> {
+    line: &'a Line,
+    start: i64,
+    end: i64,
+}
+
+impl<'a> Cue<'a> {
+    fn at(lines: &'a [Line], index: usize) -> Self {
+        let line = &lines[index];
+        let start = line.start_ms.unwrap_or_default();
+        let end = lines
+            .get(index + 1)
+            .and_then(|next| next.start_ms)
+            .or_else(|| line.words.last()?.end_ms)
+            .unwrap_or_else(|| start.saturating_add(4000));
+        Self { line, start, end }
+    }
+
+    fn fraction(&self, time: i64) -> f32 {
+        let duration = self.end.saturating_sub(self.start).max(1);
+        (time.saturating_sub(self.start) as f32 / duration as f32).clamp(0., 1.)
+    }
+}
+
+fn artwork(s: &State) -> Option<&Pixels> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(session) = &s.player.youtube {
+        return session.artwork().map(|art| &art.pixels);
+    }
+    Some(art::large(s.cover_id(s.selected)))
+}
+
+/// A mark for each word on the rim, with a single moving light for line-only LRC.
+fn record(s: &State, l: Layout, side: f32, cue: &Cue, progress: f32, effects: bool) -> El {
+    let center = side * 0.5;
+    let rim = side * 0.47;
+    let mut disc = el()
+        .size(side, side)
+        .center()
+        .inert()
+        .child(
+            el().size(side * 0.88, side * 0.88)
+                .pixels(art::record())
+                .radius(side * 0.44)
+                .shadow(10., 28., Color::BLACK.alpha(0.36)),
+        )
+        .child(
+            el().absolute(center - rim, center - rim)
+                .size(rim * 2., rim * 2.)
+                .radius(rim)
+                .border(1., l.primary.alpha(0.30)),
+        );
+    if let Some(image) = artwork(s) {
+        let label = side * 0.38;
+        disc = disc.child(
+            el().absolute(center - label / 2., center - label / 2.)
+                .size(label, label)
+                .clip_rounded(label / 2.)
+                .pixels_fit(image, SurfaceFit::Fill)
+                .child(
+                    el().absolute(label / 2. - 4., label / 2. - 4.)
+                        .size(8., 8.)
+                        .radius(4.)
+                        .fill(Color::BLACK)
+                        .border(1., Color::WHITE.alpha(0.5)),
+                ),
+        );
+    }
+    let mark = |at: f32, r: f32, color| {
+        let (x, y) = (at * TAU).sin_cos();
+        el().absolute(center + rim * x - r, center - rim * y - r)
+            .size(r * 2., r * 2.)
+            .radius(r)
+            .fill(color)
+    };
+    if !s.settings.line_only {
+        for word in cue.line.words.iter().take(64) {
+            let at = cue.fraction(word.start_ms);
+            let color = if at <= progress {
+                l.accent
+            } else {
+                l.primary.alpha(0.46)
+            };
+            disc = disc.child(mark(at, (side * 0.009).max(2.), color));
+        }
+    }
+    if effects {
+        let r = (side * 0.019).clamp(3., 7.);
+        disc = disc
+            .child(mark(progress, r * 1.8, l.accent.alpha(0.28)))
+            .child(mark(progress, r, l.primary).shadow(0., 9., l.accent));
+    }
+    disc
+}
+
+/// Each strip samples one column of the cover. A crest crosses the image once
+/// per line. Alternating direction keeps it continuous at cue changes.
+fn prism(s: &State, l: Layout, [width, height]: [f32; 2], phase: f32) -> El {
+    let image = artwork(s);
+    let count = (width / 38.).round().clamp(9., 23.) as usize;
+    let step = width / count as f32;
+    let mut field = el().absolute(0., 0.).size(width, height).inert();
+    for i in 0..count {
+        let x = i as f32 * step;
+        let at = (i as f32 + 0.5) / count as f32;
+        let rise = (1. - (at - phase).abs() * 3.).max(0.);
+        let wave = (at * TAU * 2. + phase * TAU).sin();
+        let h = height * (0.56 + wave * 0.10 + rise * rise * 0.32);
+        let y = (height - h) / 2.;
+        let mut slat = el()
+            .absolute(x + 2., y)
+            .size(step - 4., h)
+            .clip_rounded((step - 4.) / 2.)
+            .fill(l.accent.alpha(0.42));
+        if let Some(image) = image {
+            slat = slat.child(
+                el().absolute(-x - 2., -y)
+                    .size(width, height)
+                    .pixels_fit(image, SurfaceFit::Fill),
+            );
+        }
+        field = field.child(slat.opacity(0.32 + rise * 0.46));
+    }
+    field.child(el().absolute(0., 0.).size(width, height).linear_gradient(
+        std::f32::consts::PI,
+        [
+            (0., Color::TRANSPARENT),
+            (0.36, l.background.alpha(0.82)),
+            (0.66, l.background.alpha(0.86)),
+            (1., Color::TRANSPARENT),
+        ],
+    ))
+}
+
+pub(super) fn stage(
+    s: &State,
+    mut l: Layout,
+    [width, height]: [f32; 2],
+    position: u32,
+    effects: bool,
+    lines: &[Line],
+    current: Option<usize>,
+) -> El {
+    let index = current.unwrap_or(0);
+    let cue = Cue::at(lines, index);
+    let progress = cue.fraction(i64::from(position));
+    let grooves = s.settings.lyric_view == LyricView::Grooves;
+    let beside = grooves && width >= 620. * l.scale && height >= 180.;
+    let side = if beside {
+        height.min(width * 0.38)
+    } else if grooves && height >= 320. * l.scale {
+        (height * 0.42).min(width * 0.62)
+    } else {
+        0.
+    };
+    let gap = if side > 0. { 16. } else { 0. };
+    let room = if beside { width - side - gap } else { width };
+    let available = if beside { height } else { height - side - gap };
+    let mut stage = if beside { row() } else { col() }
+        .size(width, height)
+        .center()
+        .gap(gap);
+    if side > 0. {
+        stage = stage.child(record(s, l, side, &cue, progress, effects));
+    } else if !grooves && effects {
+        let phase = if index % 2 == 0 {
+            progress
+        } else {
+            1. - progress
+        };
+        stage = stage.child(prism(s, l, [width, height], phase));
+    }
+    l.center_lyrics = !beside;
+    l.scale *= s.settings.lyric_scale() * (room / 350.).clamp(0.85, 1.8);
+    let mut words = col().w_full().min_h(available).justify_center().gap(6.);
+    let motion = if grooves { [0., 18.] } else { [22., 0.] };
+    let active = if let Some(time) = current.and_then(|i| interlude(lines, i, position)) {
+        l.verse(
+            row().key("lyric-countdown").w_full(),
+            (&time, None),
+            Some(0),
+            None,
+            None,
+            false,
+        )
+    } else {
+        lyric_row(
+            (cue.line, note(s, cue.line)),
+            l,
+            Some(usize::from(current.is_none())),
+            (!s.settings.line_only).then_some(position),
+            44.,
+            effects,
+        )
+        .key(format!("display-line-{index}"))
+        .press_on_return()
+    };
+    words = words.child(if effects && s.player.preview.is_none() {
+        crate::look::entering(active, motion)
+    } else {
+        active
+    });
+    if available >= 132. * l.scale
+        && let Some(next) = lines.get(index + 1)
+    {
+        l.scale *= 0.54;
+        words = words.child(
+            lyric_row((next, note(s, next)), l, Some(1), None, 44., false)
+                .key(format!("display-next-{index}"))
+                .press_on_return(),
+        );
+    }
+    stage.child(
+        col()
+            .key(format!("display-scroll-{index}"))
+            .size(room, available)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(words),
+    )
+}

@@ -11,9 +11,11 @@ pub(super) fn glass(content: El, width: f32, blur: bool, progress: f32) -> El {
         .px(12.)
         .pt(16.)
         .pb(12.)
-        .radius(26.)
-        .fill(Color::BLACK.alpha(if blur { 0.33 } else { 0.8 }))
-        .border_gradient(1., Color::WHITE.alpha(0.22), Color::WHITE.alpha(0.08))
+        .radius(30.)
+        .continuous_corners()
+        .fill(Color::BLACK.alpha(if blur { 0.51 } else { 0.84 }))
+        .border_gradient(1., Color::WHITE.alpha(0.32), Color::WHITE.alpha(0.08))
+        .shadow(12., 36., Color::BLACK.alpha(0.22))
         .opacity(progress)
         .opacity_motion(rune::Spring::NONE);
     if blur {
@@ -92,27 +94,27 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
                 .h_full()
                 .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
                 .blur(42.)
-                .opacity(if vinyl { 0.48 } else { 0.88 }),
+                .opacity(if vinyl { 0.28 } else { 0.62 }),
         );
     }
     if vinyl {
         field = field.child(el().absolute(0., 0.).w_full().h_full().radial_gradient(
-            [0.18, 0.08],
-            width * 1.48,
+            [0.33, 0.3],
+            width * 0.85,
             [
-                (0., light),
-                (0.42, vivid.alpha(0.82)),
-                (1., dominant.alpha(0.)),
+                (0., light.mix(vivid, 0.55)),
+                (0.36, vivid.mix(Color::BLACK, 0.55)),
+                (1., dominant.mix(Color::BLACK, 0.94)),
             ],
         ));
     }
     field.child(el().absolute(0., 0.).w_full().h_full().linear_gradient(
         PI,
         [
-            (0., Color::BLACK.alpha(0.16)),
-            (0.33, Color::TRANSPARENT),
-            (0.68, Color::BLACK.alpha(if vinyl { 0.60 } else { 0.36 })),
-            (1., Color::BLACK.alpha(0.68)),
+            (0., Color::BLACK.alpha(0.58)),
+            (0.33, Color::BLACK.alpha(0.22)),
+            (0.68, Color::BLACK.alpha(0.62)),
+            (1., Color::BLACK.alpha(0.85)),
         ],
     ))
 }
@@ -261,7 +263,30 @@ pub(super) fn record(
         label,
         wide && !reduced && grow >= 1.,
     );
-    el().size(side, side).key("vinyl").child(record).child(arm)
+    let mut player = el().size(side, side).key("vinyl").child(record);
+    if grow >= 1. {
+        // The outer scale is independent of the platter's rotation.
+        let center = [side / 2.; 2];
+        let radius = side / 2. + 7.;
+        let start = -PI * 0.5;
+        let mut rim = rune::Shape::new().stroke_path(
+            &rune::Path::arc(center, radius, start, start + TAU),
+            1.5,
+            rune::LineCap::Round,
+            Color::WHITE.alpha(0.27),
+        );
+        let angle = TAU * (ms as f32 / duration as f32).min(1.);
+        if angle > 0. {
+            rim = rim.stroke_path(
+                &rune::Path::arc(center, radius, start, start + angle),
+                3.,
+                rune::LineCap::Round,
+                Color::srgb(colors[1]).mix(Color::WHITE, 0.65),
+            );
+        }
+        player = player.child(el().absolute(0., 0.).size(side, side).shape(rim).inert());
+    }
+    player.child(arm)
 }
 
 /// How much of the large record its printed picture covers.

@@ -4,6 +4,7 @@ use rune::{
     El, FileDialogOptions, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
 };
 
+mod display;
 mod offline;
 mod online;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -643,6 +644,20 @@ pub(crate) fn verses(
     }
     let position = position.saturating_add_signed(-s.settings.offset_ms);
     let current = girabrani_lyrics::active(lines, position);
+    if s.settings.lyric_view.animated()
+        && (s.player.open || s.youtube_active())
+        && lines.first().is_some_and(|line| line.start_ms.is_some())
+    {
+        return display::stage(
+            s,
+            layout,
+            [width, height],
+            position,
+            effects,
+            lines,
+            current,
+        );
+    }
     let countdown = current.and_then(|i| interlude(lines, i, position));
     let show_countdown = countdown.is_some();
     let mut verse_layout = layout;

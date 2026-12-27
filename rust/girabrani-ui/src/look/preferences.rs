@@ -959,6 +959,31 @@ impl Layout {
         match view {
             Cover => frame.child(song()).child(verses(false)),
             Panorama => frame.child(verses(false)).child(song()),
+            Grooves => frame
+                .child(
+                    el().size(40., 40.)
+                        .radius(20.)
+                        .center()
+                        .border(1., ink.alpha(0.65))
+                        .child(
+                            el().size(35., 35.)
+                                .pixels(art::record())
+                                .center()
+                                .child(cover(15.).clip_rounded(7.5)),
+                        ),
+                )
+                .child(verses(false)),
+            Prism => frame
+                .child(row().absolute(5., 6.).gap(3.).center_y().children(
+                    [22., 38., 50., 58., 36., 44., 54., 36., 26.].map(|h| {
+                        el().w(7.)
+                            .h(h)
+                            .clip_rounded(3.5)
+                            .pixels_fit(image.sleeve(), rune::SurfaceFit::Fill)
+                            .opacity(0.56)
+                    }),
+                ))
+                .child(bar(56., 7., 1.)),
             Verses => frame.child(verses(true)),
             Cinema => frame.child(
                 col()
