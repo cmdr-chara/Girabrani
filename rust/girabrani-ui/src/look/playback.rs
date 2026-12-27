@@ -37,6 +37,9 @@ impl Layout {
         if !self.tonal {
             return base.radius(radius).fill(tone);
         }
+        if self.inline_glass {
+            return crate::lens::tinted(base, radius, tone.alpha(0.65 + 0.35 * tone.a));
+        }
         let dark = tone.luminance() < 0.35;
         crate::lens::shifting(base, dark, 1.).radius(radius).child(
             el().key("tone")
@@ -96,13 +99,18 @@ impl Layout {
             Style::Material => 0.20,
             Style::Miuix => 0.14,
         };
+        let wallpaper = if self.inline_glass {
+            let [top, light, bottom] = crate::art::palette(image).vinyl_colors().map(Color::srgb);
+            el().gradient(top.mix(light, 0.2), bottom)
+        } else {
+            el().pixels(crate::art::sleeve(image)).blur(52.)
+        };
         base.child(
-            el().key("player-wallpaper")
+            wallpaper
+                .key("player-wallpaper")
                 .absolute(0., 0.)
                 .w_full()
                 .h_full()
-                .pixels(crate::art::sleeve(image))
-                .blur(52.)
                 .opacity(strength)
                 .opacity_motion(rune::Spring::NONE)
                 .transition(rune::Transition::opacity())
@@ -237,7 +245,7 @@ impl Layout {
         match self.style {
             Style::Liquid if self.glass => {
                 let dark = self.primary.luminance() > 0.4;
-                crate::lens::surface(rail, dark, 27., false, 1.)
+                self.glass_face(rail, dark, 27., false, 1.)
             }
             Style::Liquid => {
                 let rail = rail.radius(27.).fill(self.primary.alpha(0.07));
@@ -382,7 +390,7 @@ impl Layout {
             return super::metal::rim(thumb.fill(self.primary), width / 2.);
         }
         if self.style == Style::Liquid {
-            if self.player_glass && player.preview.is_some() {
+            if self.player_glass && !self.inline_glass && player.preview.is_some() {
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 if !rune::is_headless()
                     && let Some(view) = player

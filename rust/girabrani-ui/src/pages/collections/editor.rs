@@ -23,7 +23,7 @@ pub(super) fn save(l: Layout, t: &Strings, valid: bool) -> El {
     };
     let radius = if l.style == Style::Miuix { 16. } else { 24. };
     let face = if l.glass && valid {
-        crate::lens::surface(el().size(48., 48.), l.dark, 24., false, 1.)
+        l.glass_face(el().size(48., 48.), l.dark, 24., false, 1.)
             .child(el().size(48., 48.).radius(24.).fill(fill.alpha(0.94)))
     } else if l.tonal && valid {
         l.tonal_glass(el().size(48., 48.), radius, fill.alpha(0.92))

@@ -1174,10 +1174,17 @@ impl DockLayout {
         }
         // Keep a contrast floor even when the user opts for clearer glass.
         let blur_scale = self.blur / tokens.blur * self.density(1.);
-        let panel = super::lens::surface(base, self.layout.dark, radius, self.stacked, blur_scale);
         let opacity = self
             .density(if self.layout.dark { 0.64 } else { 0.42 })
             .max(0.32);
+        if self.layout.inline_glass {
+            // Replace the diffused light below the tint with a contrast floor.
+            let density = 0.78 + 0.22 * opacity;
+            return super::lens::tinted(base, radius, tint.alpha(density)).continuous_corners();
+        }
+        let panel =
+            self.layout
+                .glass_face(base, self.layout.dark, radius, self.stacked, blur_scale);
         panel.child(
             el().absolute(0., 0.)
                 .w_full()
@@ -1261,7 +1268,9 @@ impl DockLayout {
             );
         }
         let mut panel = base.radius(radius);
-        if self.blur > 0.0 {
+        if self.blur > 0.0 && self.layout.inline_glass {
+            panel = panel.fill(surface.alpha(self.density(dock.opacity).max(0.92)));
+        } else if self.blur > 0.0 {
             panel = panel
                 .fill(surface.alpha(self.density(dock.opacity)))
                 .backdrop_blur(rune::BackdropBlur::new(self.blur).saturate(dock.saturation));
@@ -1317,7 +1326,10 @@ impl DockLayout {
         let drag = s.dock_preview.as_ref();
         let preview = drag.map_or(selected, |d| d.index);
         let magnify = drag.is_some() && self.motion != Spring::NONE;
-        let refract = magnify && self.blur > 0. && (layout.style == Style::Liquid || self.floats());
+        let refract = magnify
+            && !self.layout.inline_glass
+            && self.blur > 0.
+            && (layout.style == Style::Liquid || self.floats());
         let elastic = self.motion != Spring::NONE;
         let mut bar = row()
             .key("nav-bar")
@@ -1532,7 +1544,7 @@ impl DockLayout {
                 .offset(selected as f32 * width, 0.)
                 .offset_motion(self.motion),
         };
-        let indicator = if drag.is_some() && self.floats() {
+        let indicator = if drag.is_some() && self.floats() && !self.layout.inline_glass {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))
         } else if drag.is_some() && self.blur > 0.0 && layout.style != Style::Miuix {

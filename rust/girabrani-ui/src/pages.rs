@@ -1176,6 +1176,14 @@ fn content(
         Tags(index) => collections::tags(s, index, l, t),
         ReviewTags => collections::review_tags(s, l, t),
         Artwork(index) => collections::artwork(s, index, l, t, width),
+        #[cfg(target_os = "android")]
+        About => {
+            let body = tools::content(s, r, l, t, width);
+            let Some(gpu) = cx.gpu_adapter_info() else {
+                return body;
+            };
+            body.child(note(&format!("{} · {:?}", gpu.name, gpu.backend), l))
+        }
         _ => tools::content(s, r, l, t, width),
     }
 }

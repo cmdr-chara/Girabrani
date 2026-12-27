@@ -856,6 +856,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             style: s.style,
             background: Color::BLACK,
             player_glass: false,
+            inline_glass: false,
             glass: false,
             pressed_knob: None,
             dense: false,
@@ -1677,6 +1678,7 @@ pub(super) fn sheet(
     let extent = (height - controls - picker + top + 48.0).min(width * 1.32);
     let effects =
         !cx.system_reduced_transparency() && !cx.system_increased_contrast() && !s.settings.opaque;
+    let blur_background = effects && dock.blur > 0. && !layout.inline_glass;
     let extent = layout.artwork_extent(extent, width, cx.window_height());
     let immersive = !wide
         && full_bleed
@@ -1793,7 +1795,7 @@ pub(super) fn sheet(
         let (info, playback) = details(s, ink, strings, pane, motion, panel_header, show_preview);
         let (info, playback) = if fullscreen && !s.settings.hide_controls_panel {
             (
-                visuals::glass(info, pane, effects && dock.blur > 0., expanded),
+                visuals::glass(info, pane, blur_background, expanded),
                 playback,
             )
         } else {
@@ -2109,14 +2111,7 @@ pub(super) fn sheet(
     if let Some(movie) = movie {
         background = background.child(movie);
     } else if listening && lyric_view.animated() {
-        background = visuals::backdrop(
-            background,
-            cover_id,
-            false,
-            width,
-            effects && dock.blur > 0.,
-        )
-        .child(
+        background = visuals::backdrop(background, cover_id, false, width, blur_background).child(
             el().absolute(0., 0.)
                 .w_full()
                 .h_full()
@@ -2143,7 +2138,7 @@ pub(super) fn sheet(
             cover_id,
             vinyl || turntable,
             width,
-            effects && dock.blur > 0.,
+            blur_background,
         );
         if turntable {
             // Verses need a calmer field than a title and a few controls.

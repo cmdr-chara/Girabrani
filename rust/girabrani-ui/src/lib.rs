@@ -220,6 +220,8 @@ struct Layout {
     style: Style,
     background: Color,
     player_glass: bool,
+    /// Paint tinted controls in the main pass, without sampling the backdrop.
+    inline_glass: bool,
     /// Buttons over artwork are glass.
     glass: bool,
     /// Material's glass takes the color of what it controls.
@@ -424,6 +426,8 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
+        // High blur explicitly opts back into the multi-pass renderer on Android.
+        inline_glass: cfg!(target_os = "android") && s.settings.blur_scale() <= 1.,
         glass: s.style == Style::Liquid
             && !s.settings.metal
             && tokens.blur * s.settings.blur_scale() > 0.
@@ -2184,6 +2188,35 @@ mod tests {
             assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);
             assert_eq!(rt.state.query.text, "echo park");
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn inline_glass_keeps_the_dock_and_player_in_the_main_pass() {
+        fn phone(s: &State, cx: &mut Cx<State>) -> El {
+            let (mut layout, strings) = appearance(s, cx);
+            layout.inline_glass = true;
+            page(s, cx, layout, strings, &mut None)
+        }
+
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut state = State {
+                style,
+                tab: Tab::Home,
+                catalog: Catalog::album(),
+                selected: 1,
+                ..State::default()
+            };
+            state.settings.player_view = settings::PlayerView::Classic;
+            state.sync_playback(1, Status::Paused, 8500);
+            let mut rt = rune::Runtime::new(state, phone, (390., 866.), rune::Env::default());
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.);
+            assert!(rt.find("tab-library").is_some());
+            assert_eq!(rt.effect_slots().count(), 0, "{style:?} dock");
+            tap(&mut rt, "expand");
+            assert!(rt.find("collapse").is_some());
+            assert_eq!(rt.effect_slots().count(), 0, "{style:?} player");
         }
     }
 

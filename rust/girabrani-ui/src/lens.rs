@@ -1,8 +1,8 @@
 //! Draws Girabrani's glass (`glass.wgsl`) into Rune's effect slots.
 use crate::optics::{self, Material, Table};
 use rune::compose::{CacheTrim, DeviceKey, EffectCompositor, PaintFrame};
-use rune::gpu;
 use rune::render::{CLIP_WGSL, EffectPhase, EffectSite};
+use rune::{Color, El, gpu};
 
 pub(super) const DOCK: u32 = 1;
 pub(super) const SURFACE: u32 = 2;
@@ -12,6 +12,20 @@ pub(super) const BUBBLE: u32 = 4;
 /// Room around a surface for its shadow and for the light it picks up.
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
+
+// Each refracting control copies the backdrop and runs up to five blur
+// passes. For inline glass, draw the tint and rim with ordinary UI primitives.
+pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {
+    let dark = tone.luminance() < 0.35;
+    let shine = if dark { 0.025 } else { 0.12 };
+    base.radius(radius)
+        .gradient(tone.mix(Color::WHITE, shine), tone)
+        .border_gradient(
+            1.,
+            Color::WHITE.alpha(if dark { 0.34 } else { 0.76 }),
+            Color::WHITE.alpha(0.07),
+        )
+}
 
 pub(super) fn overlay(element: rune::El) -> rune::El {
     element
@@ -23,25 +37,32 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::TRANSPARENT)
 }
 
-/// `dense` glass hides more of the page. Use it when large text shares the surface.
-pub(super) fn surface(
-    element: rune::El,
-    dark: bool,
-    radius: f32,
-    dense: bool,
-    blur_scale: f32,
-) -> rune::El {
-    let solid = if dark { 0x26262c } else { 0xffffff };
-    overlay(element.radius(radius))
-        .effect(SURFACE)
-        .effect_bleed(BLEED)
-        .effect_data([
-            if dark { -1. } else { 1. },
-            radius,
-            f32::from(u8::from(dense)),
-            blur_scale,
-        ])
-        .effect_fallback(rune::Color::srgb(solid).alpha(0.94))
+impl crate::Layout {
+    /// Dense glass hides more of the page below large text.
+    pub(crate) fn glass_face(
+        self,
+        element: rune::El,
+        dark: bool,
+        radius: f32,
+        dense: bool,
+        blur_scale: f32,
+    ) -> rune::El {
+        let solid = if dark { 0x26262c } else { 0xffffff };
+        if self.inline_glass {
+            let opacity = if dense { 0.74 } else { 0.56 };
+            return tinted(element, radius, Color::srgb(solid).alpha(opacity));
+        }
+        overlay(element.radius(radius))
+            .effect(SURFACE)
+            .effect_bleed(BLEED)
+            .effect_data([
+                if dark { -1. } else { 1. },
+                radius,
+                f32::from(u8::from(dense)),
+                blur_scale,
+            ])
+            .effect_fallback(rune::Color::srgb(solid).alpha(0.94))
+    }
 }
 
 /// Glass whose corners follow the element's own, also while they spring to another shape.
