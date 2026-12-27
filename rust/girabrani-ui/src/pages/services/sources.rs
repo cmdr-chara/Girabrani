@@ -440,6 +440,20 @@ pub(crate) fn panel(
             } else {
                 l.shortcuts(links, width)
             });
+            if music_home && s.pages.youtube_home.playlists_only() {
+                body = body
+                    .child(
+                        entry("youtube-create", t.youtube_private, l)
+                            .tab_always(true)
+                            .press_on_return()
+                            .child(rune::icon(&crate::pages::ADD, 17.).color(l.accent))
+                            .on_press(accounts::edits::create),
+                    )
+                    .child(accounts::web_library(l, t));
+                if s.pages.services.failed {
+                    body = body.child(note(t.service_failed, l));
+                }
+            }
         }
     }
     if selected == Source::Mixed {

@@ -9,6 +9,7 @@ import com.google.android.gms.common.api.Scope
 import java.util.concurrent.CompletableFuture
 
 private const val READ_ONLY = "https://www.googleapis.com/auth/youtube.readonly"
+private const val MANAGE = "https://www.googleapis.com/auth/youtube"
 internal val YOUTUBE_REQUESTS = 0x7000..0x7fff
 private var nextCode = YOUTUBE_REQUESTS.first
 
@@ -19,17 +20,20 @@ internal class YouTubeAuthorization(private val host: ProbeActivity) {
 
     private fun canAuthorize() = host.resumed && !host.isFinishing && !host.isDestroyed
 
-    fun begin(reply: CompletableFuture<String?>) {
+    private var requestedScope = READ_ONLY
+
+    fun begin(reply: CompletableFuture<String?>, manage: Boolean) {
         if (reply.isDone) return
         if (!canAuthorize() || pending?.isDone == false) {
             reply.complete(null)
             return
         }
         pending = reply
+        requestedScope = if (manage) MANAGE else READ_ONLY
         consentCode = null
         try {
             val request = AuthorizationRequest.builder()
-                .setRequestedScopes(listOf(Scope(READ_ONLY)))
+                .setRequestedScopes(listOf(Scope(requestedScope)))
                 .build()
             Identity.getAuthorizationClient(host).authorize(request).addOnCompleteListener(host) { task ->
                 if (pending !== reply || reply.isDone) return@addOnCompleteListener
@@ -71,7 +75,7 @@ internal class YouTubeAuthorization(private val host: ProbeActivity) {
     }
 
     private fun AuthorizationResult.readToken(): String? =
-        accessToken?.takeIf { it.isNotBlank() && READ_ONLY in grantedScopes }
+        accessToken?.takeIf { it.isNotBlank() && requestedScope in grantedScopes }
 
     // Play services detaches the task listener on stop. The consent screen
     // itself can stop us, so keep its request until onActivityResult or destroy.

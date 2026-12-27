@@ -19,6 +19,26 @@ pub(in crate::pages) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn edited(&mut self, edit: &girabrani_platform::services::YouTubeEdit) {
+        use girabrani_platform::services::YouTubeEdit;
+        let Some(page) = &mut self.page else { return };
+        let removed = page.videos.iter().position(|video| match edit {
+            YouTubeEdit::Remove { item, .. } => video
+                .playlist_item
+                .as_ref()
+                .is_some_and(|(_, id)| id == item),
+            YouTubeEdit::Like {
+                video: id,
+                liked: false,
+            } if self.feed == Some(VideoFeed::Liked) => video.id.as_ref() == Some(id),
+            _ => false,
+        });
+        if let Some(index) = removed {
+            Arc::make_mut(page).videos.remove(index);
+            self.images.remove(index);
+        }
+    }
+
     pub(in crate::pages) fn collection(&self) -> bool {
         matches!(self.feed, Some(VideoFeed::Liked | VideoFeed::Playlist(_)))
     }
@@ -343,6 +363,20 @@ pub(super) fn video_row(
         button = button.child(l.home_label(&time, 13., 440., l.secondary));
     }
     let mut line = row().w_full().center_y().child(button);
+    if available && !catalog {
+        let track = video.clone();
+        line = line.child(
+            l.action(el().key(format!("yt-manage-{i}")), &crate::pages::MORE)
+                .role("button")
+                .label(format!("{} · {title}", t.youtube_manage))
+                .focusable(true)
+                .tab_always(true)
+                .press_on_return()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    accounts::edits::track(s, tx, track.clone());
+                }),
+        );
+    }
     if available {
         line = line.child(
             el().size(44., 44.)
@@ -541,6 +575,18 @@ pub(in crate::pages) fn page(
     let inset = if top.is_some() { 16. } else { 0. };
     let mut list = col().w_full().gap(12.).px(inset);
     if let Some(VideoFeed::Playlist(index)) = browser.feed
+        && let Some(account) = s.pages.accounts.get(Service::YouTube)
+        && account.owned_youtube_playlist(index).is_some()
+    {
+        list = list.child(
+            entry("yt-rename", t.youtube_rename, l)
+                .tab_always(true)
+                .press_on_return()
+                .disabled(busy)
+                .on_press(move |s: &mut State, tx: &mut Tx| accounts::edits::rename(s, tx, index)),
+        );
+    }
+    if let Some(VideoFeed::Playlist(index)) = browser.feed
         && girabrani_library::local_count() > 0
     {
         list = list.child(
@@ -574,6 +620,7 @@ pub(in crate::pages) fn page(
     if let Some(error) = browser.error {
         list = list.child(note(
             match error {
+                AccountError::AlreadyAdded => t.youtube_present,
                 AccountError::Unauthorized => t.account_failed,
                 AccountError::Quota => t.youtube_quota,
                 AccountError::Limit => t.account_limit,
@@ -638,6 +685,7 @@ pub(crate) fn preview(s: &mut State) {
             duration: Some(141 + 23 * i as u64),
             thumbnail: None,
             embeddable: false,
+            playlist_item: None,
         })
         .collect();
     s.pages.videos = Browser {

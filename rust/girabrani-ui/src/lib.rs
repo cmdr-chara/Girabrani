@@ -1022,7 +1022,13 @@ fn page(
         && !s.player.open
         && !s.status.active()
         && !s.settings.open
-        && s.pages.current().is_none();
+        && matches!(
+            s.pages.current(),
+            None | Some(
+                pages::Route::YouTube
+                    | pages::Route::Account(girabrani_platform::services::Service::YouTube)
+            )
+        );
     let resume = hide_local && s.pages.youtube_home.can_resume(s);
     let idle_home = home && !desktop && !s.player.has_session && !s.player.open && !resume;
     if resume {

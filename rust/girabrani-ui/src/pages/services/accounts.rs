@@ -2,8 +2,10 @@ use super::*;
 use girabrani_platform::services::{Account, AccountError};
 use std::sync::Arc;
 
+pub(crate) mod edits;
 mod saved;
 pub(super) use saved::toggle_import;
+pub(super) use saved::web_library;
 
 const PAGE: usize = 10;
 
@@ -12,6 +14,8 @@ pub(in crate::pages) struct Sessions {
     connected: Vec<Arc<Account>>,
     pub(super) shelves: Vec<Shelf>,
     form: Form,
+    editor: Option<Arc<girabrani_platform::services::YouTubeEditor>>,
+    saving: bool,
 }
 
 pub(super) struct Shelf {
@@ -28,6 +32,7 @@ struct Form {
     start: usize,
     error: Option<AccountError>,
     saved: saved::Panel,
+    edit: edits::Draft,
 }
 
 impl Sessions {
@@ -44,6 +49,10 @@ impl Sessions {
     }
 
     fn disconnect(&mut self, service: Service) {
+        if service == Service::YouTube {
+            self.editor = None;
+            self.saving = false;
+        }
         self.connected.retain(|it| it.service() != service);
         self.shelves.retain(|it| it.service != service);
         self.reset_form();
@@ -314,6 +323,12 @@ fn library_page(s: &State, account: &Account, l: Layout, t: &Strings) -> El {
     if service == Service::YouTube {
         body = body
             .child(videos::destinations(l, t))
+            .child(
+                entry("youtube-create", t.youtube_private, l)
+                    .tab_always(true)
+                    .press_on_return()
+                    .on_press(edits::create),
+            )
             .children(saved::panel(&form.saved, l, t));
         if s.pages.services.failed {
             body = body.child(note(t.service_failed, l));
@@ -426,6 +441,9 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
     if let Some(error) = accounts.form.error {
         body = body.child(note(
             match error {
+                AccountError::AlreadyAdded => t.youtube_present,
+                AccountError::Unauthorized if accounts.form.edit.active() => t.youtube_channel,
+                AccountError::Unavailable if accounts.form.edit.active() => t.youtube_update_error,
                 AccountError::Unauthorized => t.account_failed,
                 AccountError::Unavailable => t.account_unavailable,
                 AccountError::Limit => t.account_limit,
@@ -441,6 +459,14 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
         return body;
     }
     if let Some(account) = accounts.get(service) {
+        if service == Service::YouTube {
+            if accounts.saving {
+                return body.child(note(t.loading, l));
+            }
+            if accounts.form.edit.active() {
+                return body.child(edits::view(accounts, account, l, t));
+            }
+        }
         let disconnect = action("account-disconnect", t.disconnect, l).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.pages.accounts.disconnect(service);
