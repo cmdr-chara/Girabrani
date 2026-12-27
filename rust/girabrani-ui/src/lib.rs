@@ -281,6 +281,11 @@ fn artwork(s: &State, index: usize, layout: Layout) -> El {
 }
 
 fn track_row(s: &State, index: usize, layout: Layout) -> El {
+    let art = artwork(s, index, layout);
+    track_row_with(s, index, layout, art, false)
+}
+
+fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bool) -> El {
     let track = &s.catalog.tracks()[index];
     let artist = s.track_credit(index);
     let selected = index == s.selected && (s.benchmark || s.player.has_session);
@@ -293,7 +298,8 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
         if s.benchmark {
             label(value, size * layout.scale, weight, color)
         } else {
-            layout.preference_label(value, size, weight, color)
+            let words = layout.preference_label(value, size, weight, color);
+            if one_line { words.truncate() } else { words }
         }
     };
     let caption = col()
@@ -350,7 +356,7 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
             }
             s.selected = index;
         })
-        .child(artwork(s, index, layout))
+        .child(art)
         .child(caption)
 }
 

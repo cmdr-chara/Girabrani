@@ -1,6 +1,6 @@
 use super::navigation::DockLayout;
 use super::settings::{LyricView, PlayerView};
-use super::{Layout, State, art, label, strings::Strings, track_row};
+use super::{Layout, State, art, label, strings::Strings};
 use crate::knob::Press;
 use girabrani_core::Step;
 use girabrani_platform::Status;
@@ -714,7 +714,7 @@ fn media(
         let divider = current.filter(|&at| at > 0 && at < ids.len());
         let divider_height = 24. * layout.scale + 8.;
         let available = side - heading_height;
-        let minimum = (layout.height - 10.).max(58.);
+        let minimum = (layout.height - 10.).max(70.);
         let available = if divider
             .is_some_and(|at| (at + 1) as f32 * (minimum + 4.) + divider_height <= available)
         {
@@ -768,7 +768,15 @@ fn media(
                         } else {
                             super::pages::more(index, layout, strings)
                         };
-                        let song = track_row(s, index, layout)
+                        let cover = s.cover_id(index);
+                        let art = if s.benchmark {
+                            super::artwork(s, index, layout)
+                        } else if divider.is_some_and(|now| at < now) {
+                            layout.heard_record(cover, 48.)
+                        } else {
+                            layout.waiting_record(cover, 62.)
+                        };
+                        let song = super::track_row_with(s, index, layout, art, true)
                             .py(5.)
                             .key(format!("queue-{index}"));
                         let entry = if s.player.reordering && width < 196. + 92. * layout.scale {
