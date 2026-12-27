@@ -4,6 +4,7 @@ use serde_json::json;
 
 pub struct YouTubeEditor {
     bearer: Zeroizing<String>,
+    read_session: Zeroizing<String>,
 }
 
 #[derive(Clone)]
@@ -83,10 +84,24 @@ impl Account {
             None => crate::services::google::authorize_edits(_open, &active).ok_or(Unauthorized)?,
         })?;
         bearer.insert_str(0, "Bearer ");
-        if !active() || channel(&self.bearer)? != channel(&bearer)? {
+        if !active() {
             return Err(Unauthorized);
         }
-        Ok(YouTubeEditor { bearer })
+        self.editor_for_channel(bearer, channel)
+    }
+
+    fn editor_for_channel(
+        &self,
+        bearer: Zeroizing<String>,
+        lookup: impl Fn(&str) -> Result<String, AccountError>,
+    ) -> Result<YouTubeEditor, AccountError> {
+        if lookup(&self.bearer)? != lookup(&bearer)? {
+            return Err(Unauthorized);
+        }
+        Ok(YouTubeEditor {
+            bearer,
+            read_session: self.bearer.clone(),
+        })
     }
 
     fn owned_index(&self, id: &str) -> Result<usize, AccountError> {
@@ -214,8 +229,19 @@ impl YouTubeEditor {
         account: &Account,
         edit: &YouTubeEdit,
     ) -> Result<Option<Account>, AccountError> {
+        if self.read_session != account.bearer {
+            return Err(Unauthorized);
+        }
         let request = edit.request(account, account.fetch())?;
         let response = self.send(request)?;
+        Self::updated_account(account, edit, response)
+    }
+
+    fn updated_account(
+        account: &Account,
+        edit: &YouTubeEdit,
+        response: Value,
+    ) -> Result<Option<Account>, AccountError> {
         if !matches!(
             edit,
             YouTubeEdit::Create { .. } | YouTubeEdit::Rename { .. }
@@ -310,6 +336,49 @@ mod tests {
             music_user: None,
             playlists: vec![saved, list("PLown")],
         }
+    }
+
+    #[test]
+    fn editor_rejects_a_different_channel_or_a_new_sign_in() {
+        let mut account = library();
+        let token = Zeroizing::new("editor".to_string());
+        assert!(matches!(
+            account.editor_for_channel(token.clone(), |value| Ok(format!("channel-{value}"))),
+            Err(Unauthorized)
+        ));
+        let editor = account
+            .editor_for_channel(token, |_| Ok("same".into()))
+            .unwrap();
+        account.bearer = Zeroizing::new("another-session".into());
+        let edit = Create {
+            title: "Viaggio".into(),
+        };
+        assert!(matches!(editor.apply(&account, &edit), Err(Unauthorized)));
+    }
+
+    #[test]
+    fn playlist_update_requires_a_matching_response_and_keeps_imports() {
+        let account = library();
+        let rename = Rename {
+            playlist: "PLown".into(),
+            title: "New".into(),
+        };
+        let response = |id: &str| json!({"id":id,"snippet":{"title":"New"}});
+        assert!(YouTubeEditor::updated_account(&account, &rename, response("PLother")).is_err());
+        assert_eq!(account.playlists().nth(1), Some("PLown"));
+        let updated = YouTubeEditor::updated_account(&account, &rename, response("PLown"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.playlists().nth(1), Some("New"));
+        assert_eq!(updated.saved_playlist_count(), 1);
+        let create = Create {
+            title: "New".into(),
+        };
+        let created = YouTubeEditor::updated_account(&account, &create, response("PLnew"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(created.owned_youtube_playlist(2), Some("PLnew"));
+        assert_eq!(created.saved_playlist_count(), 1);
     }
 
     #[test]

@@ -323,7 +323,12 @@ fn library_page(s: &State, account: &Account, l: Layout, t: &Strings) -> El {
     if service == Service::YouTube {
         body = body
             .child(videos::destinations(l, t))
-            .child(entry("youtube-create", t.youtube_private, l).on_press(edits::create))
+            .child(
+                entry("youtube-create", t.youtube_private, l)
+                    .tab_always(true)
+                    .press_on_return()
+                    .on_press(edits::create),
+            )
             .children(saved::panel(&form.saved, l, t));
         if s.pages.services.failed {
             body = body.child(note(t.service_failed, l));

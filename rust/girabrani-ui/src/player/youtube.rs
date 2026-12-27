@@ -317,7 +317,14 @@ impl Session {
                 24.
             })
             .child(video);
-        if short {
+        // A native video sits above Rune overlays. Use the space below it for
+        // actions on narrow windows so the menu never obscures the video.
+        let inline_menu = self.menu_open && !wide;
+        if inline_menu {
+            player = player
+                .gap(8.)
+                .child(self.actions(s, cx, l, t, width, panel_width));
+        } else if short {
             player = player
                 .child(self.timeline(s, l, t, video_width, true))
                 .child(controls::buttons(s, l, t, controls::Transport::Desktop));
@@ -330,7 +337,7 @@ impl Session {
             col().center()
         };
         let mut content = panes.gap(gap).child(player);
-        if wide || self.panel != Panel::Player {
+        if !inline_menu && (wide || self.panel != Panel::Player) {
             let panel_height = if wide {
                 (height - 64.).max(220.)
             } else if short {
@@ -349,9 +356,6 @@ impl Session {
             .pl(left)
             .pr(right)
             .child(self.header(l, t, width, (width - span) * 0.5, short))
-            .children(
-                (self.menu_open && !wide).then(|| self.actions(s, cx, l, t, width, panel_width)),
-            )
             .child(
                 col()
                     .key("youtube-body")

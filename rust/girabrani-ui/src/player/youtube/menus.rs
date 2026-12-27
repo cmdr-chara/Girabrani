@@ -91,6 +91,7 @@ impl Session {
                 if let Some(session) = &mut s.player.youtube {
                     session.menu_open ^= true;
                     if session.menu_open {
+                        tx.scroll_to_instant("youtube-body", 0., 0.);
                         tx.focus("youtube-lyrics-file", tx.focus_visible());
                     }
                 }
@@ -298,33 +299,45 @@ impl Session {
         let copy = link.clone();
         let open = t.external_player.replace("%s", "YouTube Music");
         let title = t.open_lyrics;
+        let connected = crate::pages::youtube_edits::connected(s);
+        let grid = connected && width < 760.;
         let item = |key: &str, name: &str, symbol: &'static Icon| {
-            row()
+            let button = if grid {
+                col()
+                    .w((panel_width - 12.) / 2.)
+                    .min_h(66.)
+                    .gap(4.)
+                    .center()
+            } else {
+                row().w_full().min_h(48.).px(12.).gap(12.).center_y()
+            };
+            let label = if grid {
+                l.home_label(name, 14., 560., l.primary)
+                    .w_full()
+                    .align(rune::Align::Center)
+            } else {
+                l.home_label(name, 15., 560., l.primary).grow(1.).min_w(0.)
+            };
+            button
                 .key(key)
-                .w_full()
-                .min_h(48.)
-                .px(12.)
-                .gap(12.)
                 .radius(10.)
                 .role("button")
                 .label(name)
                 .focusable(true)
                 .tab_always(true)
                 .press_on_return()
-                .center_y()
                 .hover_fill(l.primary.alpha(0.09))
                 .press_fill(l.primary.alpha(0.16))
                 .child(icon(symbol, 19.).color(l.secondary))
-                .child(
-                    l.home_label(name, 15., 560., l.primary)
-                        .grow(1.)
-                        .min_w(0.)
-                        .max_lines(2),
-                )
+                .child(label.max_lines(2))
         };
-        let menu = col()
+        let menu = if grid {
+            row().flex_wrap().w(panel_width)
+        } else {
+            col().w((288. * l.scale).min(panel_width))
+        };
+        let menu = menu
             .key("youtube-actions")
-            .w((288. * l.scale).min(panel_width))
             .padding(6.)
             .child(
                 item("youtube-lyrics-file", title, &crate::pages::FOLDER).on_press(
@@ -337,7 +350,7 @@ impl Session {
                     },
                 ),
             )
-            .children(crate::pages::youtube_edits::connected(s).then(|| {
+            .children(connected.then(|| {
                 item(
                     "youtube-manage",
                     t.youtube_manage,

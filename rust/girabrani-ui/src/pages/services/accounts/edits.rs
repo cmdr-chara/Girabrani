@@ -207,11 +207,8 @@ fn save(s: &mut State, tx: &mut Tx) {
                 s.pages.accounts.editor = Some(editor);
                 s.pages.accounts.form = form;
             }
-            if matches!(
-                edit,
-                YouTubeEdit::Like { .. } | YouTubeEdit::Create { .. } | YouTubeEdit::Rename { .. }
-            ) {
-                s.pages.youtube_home.refresh_likes();
+            if matches!(edit, YouTubeEdit::Like { .. }) {
+                sources::youtube_home::refresh_likes(s);
             }
             s.pages.videos.edited(&edit);
             if !visible {

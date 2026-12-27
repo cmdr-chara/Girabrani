@@ -28,7 +28,7 @@ struct ResumeQueue {
 #[derive(Default)]
 pub(crate) struct Home {
     pub(in crate::pages::services) liked: videos::Browser,
-    loading: bool,
+    loading: Option<Arc<()>>,
     filter: Filter,
     at_start: bool,
     at_end: bool,
@@ -37,16 +37,19 @@ pub(crate) struct Home {
 }
 
 impl Home {
-    pub(in crate::pages::services) fn refresh_likes(&mut self) {
-        self.liked = videos::Browser::default();
-        self.loading = false;
-    }
-
     fn active(&self, s: &State) -> Filter {
-        if self.filter == Filter::Recent && s.settings.private_session {
-            Filter::All
-        } else {
-            self.filter
+        match self.filter {
+            Filter::Recent if s.settings.private_session || self.recent.is_empty() => Filter::All,
+            Filter::Picks
+                if self
+                    .liked
+                    .page
+                    .as_ref()
+                    .is_none_or(|page| page.videos.is_empty()) =>
+            {
+                Filter::All
+            }
+            other => other,
         }
     }
 
@@ -177,31 +180,37 @@ impl Home {
 }
 
 fn load(s: &mut State, _: &mut Tx) {
-    let home = &mut s.pages.youtube_home;
-    if home.loading || home.liked.page.is_some() {
+    let home = &s.pages.youtube_home;
+    if home.loading.is_some() || (home.liked.page.is_some() && home.liked.error.is_none()) {
         return;
     }
+    refresh_likes(s);
+}
+
+pub(in crate::pages::services) fn refresh_likes(s: &mut State) {
+    let home = &mut s.pages.youtube_home;
     let Some(account) = s.pages.accounts.get(Service::YouTube).cloned() else {
         return;
     };
     let Some(handle) = s.handle.clone() else {
         return;
     };
-    home.loading = true;
+    // A new rating can supersede a pending load. A disconnect drops the job.
+    let job = Arc::new(());
+    home.loading = Some(job.clone());
     home.liked.error = None;
     std::thread::spawn(move || {
         let result = account.videos(&VideoFeed::LikedMusic, None);
         handle.update(move |s, _| {
-            if !s
-                .pages
-                .accounts
-                .get(Service::YouTube)
-                .is_some_and(|a| Arc::ptr_eq(a, &account))
+            let home = &mut s.pages.youtube_home;
+            if !home
+                .loading
+                .as_ref()
+                .is_some_and(|pending| Arc::ptr_eq(pending, &job))
             {
                 return;
             }
-            let home = &mut s.pages.youtube_home;
-            home.loading = false;
+            home.loading = None;
             match result {
                 Err(error) => home.liked.error = Some(error),
                 Ok(mut page) => {
@@ -488,7 +497,7 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
         .w_full()
         .gap(if short { 6. } else { 16. })
         .on_mount(load);
-    if recent || picks.is_some() {
+    if recent || picks.is_some() || home.liked.page.is_some() || home.liked.error.is_some() {
         let mut filters = row()
             .key("youtube-filters")
             .w_full()
@@ -593,7 +602,7 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
             body = body
                 .child(note(message, l))
                 .child(action("youtube-home-retry", t.youtube_retry, l).on_press(load));
-        } else if home.loading {
+        } else if home.loading.is_some() {
             body = body.child(note(t.loading, l));
         }
     }

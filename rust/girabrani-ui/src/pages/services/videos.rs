@@ -580,6 +580,8 @@ pub(in crate::pages) fn page(
     {
         list = list.child(
             entry("yt-rename", t.youtube_rename, l)
+                .tab_always(true)
+                .press_on_return()
                 .disabled(busy)
                 .on_press(move |s: &mut State, tx: &mut Tx| accounts::edits::rename(s, tx, index)),
         );
