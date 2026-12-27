@@ -1373,7 +1373,8 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = s.poll_lyric_search()
+    let redraw = s.player.scene_moving.get()
+        | s.poll_lyric_search()
         | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)

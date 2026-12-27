@@ -267,6 +267,17 @@ pub(crate) fn view(
         .size(scene.w, scene.h)
         .fill(Color::BLACK)
         .child(stage);
+    if s.player.scene_moving.get() {
+        // A running loop ties frames to the display. A timer drifts across its refresh.
+        root = root.child(
+            el().key("visualizer-clock")
+                .absolute(0., 0.)
+                .size(1., 1.)
+                .fill(Color::BLACK)
+                .looping(rune::LoopSpec::rotation(4.))
+                .inert(),
+        );
+    }
     if s.player.visualizer_controls {
         root = root.child(controls(s, &scene, cx, t, ms));
     }

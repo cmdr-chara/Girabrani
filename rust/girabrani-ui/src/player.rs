@@ -100,6 +100,8 @@ pub(super) struct Player {
     position_ms: u32,
     started: Option<Instant>,
     spin: std::cell::RefCell<Option<visuals::Spin>>,
+    /// The Visualizer is on screen and moving, so every display frame rebuilds it.
+    pub(super) scene_moving: std::cell::Cell<bool>,
     spin_offset_ms: u32,
     pub preview: Option<u32>,
     pub tapped_lyric: Option<u32>,
@@ -354,6 +356,13 @@ impl State {
     }
 
     pub(super) fn schedule_progress(&self, cx: &mut Cx<State>, sidebar: bool, rail: Option<f32>) {
+        self.player.scene_moving.set(
+            self.status == Status::Playing
+                && self.player.preview.is_none()
+                && self.player.open
+                && self.player.visualizer.is_some()
+                && self.lyric_effects(cx),
+        );
         if self.status == Status::Playing && self.player.preview.is_none() {
             let mut delay = if self.settings.skip_silence {
                 60
@@ -391,10 +400,6 @@ impl State {
                         delay = delay.min(33);
                     }
                 }
-            }
-            if self.player.open && self.player.visualizer.is_some() && self.lyric_effects(cx) {
-                // Due already: the scene moves on every frame the display draws.
-                delay = 0;
             }
             cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
         } else if self.player.open
