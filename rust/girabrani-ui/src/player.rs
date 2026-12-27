@@ -2108,16 +2108,13 @@ pub(super) fn sheet(
         compact
     };
     let panel_height = cx.window_height() - offset - bottom_gap * backdrop_compact;
+    let lower_radius = radius * backdrop_compact;
+    let corners = [radius, radius, lower_radius, lower_radius];
     let mut background = el()
         .absolute((margin + left) * backdrop_compact, 0.)
         .w(cx.window_width() - (cx.window_width() - mini_width) * backdrop_compact)
         .h(panel_height)
-        .corners([
-            radius,
-            radius,
-            radius * backdrop_compact,
-            radius * backdrop_compact,
-        ])
+        .corners(corners)
         .gradient(if immersive { bg } else { tint }, bg)
         .inert();
     if let Some(movie) = movie {
@@ -2173,6 +2170,16 @@ pub(super) fn sheet(
             background = layout.player_glow(background, palette, width, panel_height);
         }
     }
+    // A rounded ancestor forces Rune to rasterize the rotating groove into a
+    // disc-sized layer. In portrait the turntable sits below the header, so
+    // only the background reaches the rounded corners.
+    let clip_background = cfg!(target_os = "android")
+        && turntable
+        && stage.as_ref().is_some_and(|stage| stage.tall)
+        && !video_controls;
+    if clip_background {
+        background = background.clip_corners(corners);
+    }
     let mut root = col()
         .key("now-playing")
         // The gesture drives the whole sheet, including the background fade.
@@ -2181,7 +2188,6 @@ pub(super) fn sheet(
         .offset(0.0, offset)
         .offset_motion(rune::Spring::NONE)
         .radius(radius)
-        .clip_rounded(radius)
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -2190,6 +2196,11 @@ pub(super) fn sheet(
         .pl(left)
         .pr(right)
         .child(sheet_fade(background, surface));
+    root = if clip_background {
+        root.clip_y()
+    } else {
+        root.clip_rounded(radius)
+    };
     if video_controls {
         // Windows can resize a frame after the controls reappear. Follow
         // that viewport immediately, keeping the explicit fades and zoom.

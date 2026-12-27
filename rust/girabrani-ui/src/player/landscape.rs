@@ -123,7 +123,7 @@ pub(super) struct Stage {
     scale: f32,
     panel: Panel,
     /// The record sits above the song instead of beside it.
-    tall: bool,
+    pub(super) tall: bool,
 }
 
 impl Stage {

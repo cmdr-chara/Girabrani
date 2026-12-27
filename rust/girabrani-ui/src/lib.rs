@@ -1135,6 +1135,10 @@ fn page(
         dock.draw(s, strings, travel, progress, resume)
     }
     .pin(Some(left + margin), None, None, Some(bottom + clearance));
+    // The sheet's frame driver appears before the dock while settling. Keep
+    // Rune from mounting a second dock and crossfading the two full layers.
+    #[cfg(target_os = "android")]
+    let bar = bar.key("player-dock");
     // Let the lens sample the scrolling page. Keep the same end position so
     // the final row can still scroll fully above the floating controls.
     // With two rows of transport controls, keep enlarged track labels

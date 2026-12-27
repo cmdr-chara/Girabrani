@@ -1,5 +1,5 @@
 <lint>
-    <!-- Rune 295c17c handles SecurityException for optional user presence. The
+    <!-- Rune handles SecurityException for optional user presence. The
          probe never requests user presence and needs no biometric permission. -->
     <issue id="MissingPermission">
         <ignore path="**/dev/rune/RuneUserPresence.kt" />
