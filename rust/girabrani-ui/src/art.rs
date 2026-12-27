@@ -7,7 +7,6 @@ use std::sync::{Arc, OnceLock, RwLock};
 const TRACKS: usize = girabrani_library::ALBUM.len();
 #[derive(Default)]
 struct Original {
-    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     requested: std::sync::atomic::AtomicBool,
     thumb: OnceLock<Pixels>,
     full: OnceLock<Pixels>,
@@ -388,11 +387,81 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
     slot.thumb.get_or_init(|| cover.image.thumb);
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 static PREVIEWS: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<usize>>> =
     std::sync::Mutex::new(None);
 
-#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+/// Remembered songs are on screen before their files have been read again.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+static REREADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Shows a placeholder for covers not read yet, until [`reread`] ends.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(super) fn expect_reread() {
+    REREADING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Reads the remembered files again on a few threads, away from the first frames. Returns the
+/// tracks as they are now, with `None` for a file that cannot be opened.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(super) fn reread(
+    handle: &rune::AppHandle<crate::State>,
+    count: usize,
+) -> Vec<Option<girabrani_library::LocalTrack>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
+    let next = AtomicUsize::new(0);
+    let full = Arc::new(std::sync::Mutex::new(FullCover::default()));
+    let landscapes = Arc::default();
+    let mut tracks: Vec<_> = (0..count).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..workers)
+            .map(|_| {
+                let mut covers = CoverCache {
+                    shared_full: Some(Arc::clone(&full)),
+                    landscapes: Arc::clone(&landscapes),
+                    ..Default::default()
+                };
+                let next = &next;
+                scope.spawn(move || {
+                    let mut read = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= count {
+                            return read;
+                        }
+                        let Some(source) = girabrani_library::local_track(i) else {
+                            continue;
+                        };
+                        if let Ok((track, cover)) = prepare_track(i, &source.path, &mut covers) {
+                            install_original(i, cover);
+                            if ORIGINALS[i].requested.load(Ordering::Acquire) {
+                                handle.update(|_, tx| tx.instant());
+                            }
+                            read.push((i, track));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for reader in readers {
+            for (i, track) in reader.join().unwrap_or_default() {
+                tracks[i] = Some(track);
+            }
+        }
+    });
+    tracks
+}
+
+/// Ends the placeholders. Files that cannot be opened borrow the cover of their album.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(super) fn finish_reread(tracks: &[Option<girabrani_library::LocalTrack>]) {
+    for at in (0..tracks.len()).filter(|&at| tracks[at].is_none()) {
+        install_offline(at);
+    }
+    REREADING.store(false, std::sync::atomic::Ordering::Release);
+    *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
     let (send, receive) = std::sync::mpsc::sync_channel(48);
     *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
@@ -409,11 +478,17 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
                 .open()
                 .ok()
                 .and_then(|file| prepare_file(i, &track.path, file, &mut covers).ok())
-                .map(|(_, cover)| cover)
-                .unwrap_or_else(|| PreparedCover {
-                    image: landscape::fallback(track, i >= TRACKS),
-                    local: false,
-                });
+                .map(|(_, cover)| cover);
+            // The album cover it may borrow is known once every file has been read.
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+            let Some(cover) = cover else {
+                continue;
+            };
+            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+            let cover = cover.unwrap_or_else(|| PreparedCover {
+                image: landscape::fallback(track, i >= TRACKS),
+                local: false,
+            });
             install_original(i, cover);
             handle.update(move |s, tx| {
                 tx.instant();
@@ -428,9 +503,12 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
     });
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 fn pending_preview(index: usize) -> Option<&'static Pixels> {
     use std::sync::atomic::Ordering;
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    if !REREADING.load(Ordering::Acquire) {
+        return None;
+    }
     if girabrani_library::local_track(index).is_none() || ORIGINALS[index].thumb.get().is_some() {
         return None;
     }
@@ -833,7 +911,6 @@ pub fn palette(index: usize) -> Artwork {
     if index >= girabrani_library::track_count() {
         return overrides::colors(index - girabrani_library::track_count()).0;
     }
-    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if let Some(placeholder) = pending_preview(index) {
         static COLOR: OnceLock<Artwork> = OnceLock::new();
         return *COLOR.get_or_init(|| extract(placeholder));
@@ -847,7 +924,6 @@ pub fn hero_palette(index: usize) -> Artwork {
     if index >= girabrani_library::track_count() {
         return overrides::colors(index - girabrani_library::track_count()).1;
     }
-    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if pending_preview(index).is_some() {
         return palette(index);
     }
@@ -874,7 +950,6 @@ pub fn sleeve(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).thumb;
     }
-    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if let Some(placeholder) = pending_preview(index) {
         return placeholder;
     }
@@ -902,7 +977,6 @@ pub fn large(index: usize) -> &'static Pixels {
     if index >= girabrani_library::track_count() {
         return &overrides::slot(index - girabrani_library::track_count()).full;
     }
-    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     if let Some(placeholder) = pending_preview(index) {
         return placeholder;
     }

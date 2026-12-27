@@ -23,7 +23,6 @@ pub(super) struct Boot {
     prefs: Option<Result<settings::Loaded, ()>>,
     catalog: Option<Catalog>,
     output: Option<Output>,
-    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     recovery: rune::AppHandle<State>,
 }
 
@@ -120,6 +119,10 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
             crate::art::index_covers(&catalog);
             crate::art::start_previews(worker.clone());
         }
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+        if remembered {
+            crate::art::index_covers(&catalog);
+        }
         catalog
     });
     let output = (!benchmark).then(|| {
@@ -147,7 +150,6 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         prefs,
         catalog,
         output,
-        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         recovery: worker,
     }
 }
@@ -197,6 +199,10 @@ impl Boot {
             s.sync_playback(0, Status::Paused, 0);
         }
         s.opened_files = new_window;
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+        if self.remembered {
+            crate::remember::refresh(self.recovery);
+        }
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if let Some(missing) = self.restored.filter(|ids| !ids.is_empty()) {
             let recovery = self.recovery;

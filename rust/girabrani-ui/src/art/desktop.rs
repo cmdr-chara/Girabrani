@@ -1,6 +1,8 @@
 //! Keep player artwork ahead of the actual queue, including shuffle. Album
 //! tiles share the same live image, but have a bounded, lower-resolution cache.
-use super::{TRACKS, album_mate, folder_cover, has_local_cover, large, raster, sleeve};
+use super::{
+    TRACKS, album_mate, folder_cover, has_local_cover, large, pending_preview, raster, sleeve,
+};
 use girabrani_library::local_track;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -119,14 +121,19 @@ fn update(edit: impl FnOnce(&mut Targets) -> bool) {
     }
 }
 
+/// A cover still being read shows a shared placeholder, which must never be written to.
+fn ready(i: usize) -> bool {
+    i >= TRACKS && local_track(i).is_some() && pending_preview(i).is_none()
+}
+
 pub(super) fn request_tile(i: usize) {
-    if i >= TRACKS && local_track(i).is_some() {
+    if ready(i) {
         update(|targets| targets.touch(i));
     }
 }
 
 pub(super) fn request_featured(i: usize, pixels: f32) {
-    if i >= TRACKS && local_track(i).is_some() {
+    if ready(i) {
         update(|targets| targets.feature(i, pixels));
     }
 }
@@ -139,7 +146,7 @@ pub(crate) fn clear_featured() {
 
 fn local_images<const N: usize>(mut ids: [Option<usize>; N]) -> [Option<usize>; N] {
     for id in &mut ids {
-        *id = id.filter(|&i| i >= TRACKS && local_track(i).is_some());
+        *id = id.filter(|&i| ready(i));
     }
     ids
 }
