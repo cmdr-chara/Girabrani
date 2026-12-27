@@ -63,7 +63,7 @@ pub(super) mod metal;
 mod playback;
 mod records;
 mod search;
-pub(crate) use records::{Crate, Sleeve};
+pub(crate) use records::{Crate, PLAYING_DISC, Sleeve};
 pub(super) mod welcome;
 
 const BACK: Icon = Icon {

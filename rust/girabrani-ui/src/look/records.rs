@@ -7,6 +7,10 @@ const FLIP: rune::Spring = rune::Spring::new(0.42, 0.);
 /// How far the sleeves beside the front one turn away, in radians.
 const LEAN: f32 = 0.92;
 const DEPTH: f32 = 1100.;
+/// How far the sleeves waiting in the queue lean, in radians.
+const WAIT: f32 = 0.6;
+/// The playing record's size against its sleeve.
+pub(crate) const PLAYING_DISC: f32 = 0.96;
 
 pub(crate) struct Sleeve<'a> {
     pub cover: usize,
@@ -89,26 +93,67 @@ impl Layout {
             )
     }
 
-    /// A cover in a list with its record standing out of it.
-    pub(crate) fn record_art(self, cover: usize, side: f32) -> El {
+    fn sleeve_radius(self, side: f32) -> f32 {
+        side * match self.style {
+            Style::Liquid => 0.06,
+            Style::Material => 0.2,
+            Style::Miuix => 0.14,
+        }
+    }
+
+    /// A song still to come: its sleeve leans like one in the crate, the record half out.
+    pub(crate) fn waiting_record(self, cover: usize, side: f32) -> El {
         let disc = side * 0.92;
-        let radius = match self.style {
-            Style::Liquid => 6.,
-            Style::Material => 12.,
-            Style::Miuix => 10.,
-        };
-        el().size((side * 1.3).round(), side)
+        let width = side * 0.5 + disc;
+        el().size((width * WAIT.cos()).round(), side)
             .shrink_by(0.)
             .inert()
             .child(
-                self.small_disc(cover, disc)
-                    .absolute((side * 1.3).round() - disc, (side - disc) * 0.5),
+                el().absolute(-width * (1. - WAIT.cos()) * 0.5, 0.)
+                    .size(width, side)
+                    .perspective(side * 4.)
+                    .rotate_y(-WAIT)
+                    .child(
+                        self.small_disc(cover, disc)
+                            .absolute(width - disc, (side - disc) * 0.5),
+                    )
+                    .child(
+                        el().absolute(0., 0.)
+                            .size(side, side)
+                            .clip_rounded(self.sleeve_radius(side))
+                            .continuous_corners()
+                            .shadow(2., 7., Color::BLACK.alpha(0.24))
+                            .pixels(art::tile(cover)),
+                    ),
+            )
+    }
+
+    /// A song already heard, its record back in the sleeve.
+    pub(crate) fn heard_record(self, cover: usize, side: f32) -> El {
+        el().size(side, side)
+            .shrink_by(0.)
+            .inert()
+            .radius(self.sleeve_radius(side))
+            .pixels(art::sleeve(cover))
+    }
+
+    /// The song on now: its record turns halfway out of the sleeve.
+    pub(crate) fn playing_record(self, cover: usize, side: f32, disc: El) -> El {
+        let size = side * PLAYING_DISC;
+        el().size(side * 0.5 + size, side)
+            .shrink_by(0.)
+            .child(
+                el().absolute(side * 0.5, (side - size) * 0.5)
+                    .size(size, size)
+                    .child(disc),
             )
             .child(
                 el().absolute(0., 0.)
                     .size(side, side)
-                    .radius(radius)
-                    .pixels(art::sleeve(cover)),
+                    .clip_rounded(self.sleeve_radius(side))
+                    .continuous_corners()
+                    .shadow(5., 16., Color::BLACK.alpha(0.30))
+                    .pixels(art::large(cover)),
             )
     }
 

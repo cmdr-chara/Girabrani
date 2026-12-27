@@ -5,7 +5,8 @@ use girabrani_themes::Style;
 use std::sync::Arc;
 
 const GAP: f32 = 4.;
-const ROW: f32 = 60. + GAP;
+const ROW: f32 = 80. + GAP;
+const HEARD: f32 = 56. + GAP;
 
 /// A song on its way to another place in the pile.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -203,23 +204,9 @@ fn stage(
     let name = &s.catalog.tracks()[i].title;
     let artist = s.playback_credit(i);
     let side = ((width - 16.) / 1.46).min(height * 0.27).max(96.);
-    let disc = side * 0.96;
-    let radius = match l.style {
-        Style::Liquid => 8.,
-        Style::Material => 22.,
-        Style::Miuix => 14.,
-    };
-    let sleeve = el()
-        .absolute(0., 0.)
-        .size(side, side)
-        .clip_rounded(radius)
-        .continuous_corners()
-        .shadow(5., 16., Color::BLACK.alpha(0.30))
-        .pixels(art::large(cover));
+    let disc = side * crate::look::PLAYING_DISC;
     let record = el()
         .key("desktop-record")
-        .absolute(side * 0.5, (side - disc) * 0.5)
-        .size(disc, disc)
         .child(player::stage_record(s, disc, effects, covered));
     let words = row()
         .w_full()
@@ -251,8 +238,7 @@ fn stage(
                 .pressed(l, 0.98)
                 .press_scale_snap_reduced_motion(true)
                 .on_press(|s: &mut State| s.player.expand())
-                .child(record)
-                .child(sleeve),
+                .child(l.playing_record(cover, side, record)),
         )
         .child(words)
 }
@@ -262,12 +248,28 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
     let credit = s.playback_credit(i);
     let length = player::time(duration_ms(i) / 1000);
     let held = s.desktop_move.is_some_and(|m| m.id == i);
+    let below = row()
+        .gap(8.)
+        .child(
+            l.home_label(credit, 13., 440., l.secondary)
+                .truncate()
+                .min_w(0.),
+        )
+        .child(
+            l.home_label(&length, 13., 500., l.secondary)
+                .shrink_by(0.)
+                .key(format!("desktop-duration-{i}")),
+        );
     let words = col()
         .grow(1.)
         .min_w(0.)
         .gap(2.)
-        .child(l.home_label(title, 15., 620., l.primary).truncate())
-        .child(l.home_label(credit, 13., 440., l.secondary).truncate());
+        .child(
+            l.home_label(title, if moves { 16. } else { 15. }, 640., l.primary)
+                .truncate(),
+        )
+        .child(below);
+    let cover = s.cover_id(i);
     let button = row()
         .grow(1.)
         .min_w(0.)
@@ -280,15 +282,15 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .press_on_return()
         .label(format!("{title}, {credit}"))
         .on_press(move |s: &mut State| s.request(i, !s.settings.pause_on_select))
-        .child(l.record_art(s.cover_id(i), 46.))
-        .child(words)
-        .child(
-            l.home_label(&length, 12., 500., l.secondary)
-                .key(format!("desktop-duration-{i}")),
-        );
+        .child(if moves {
+            l.waiting_record(cover, 66.)
+        } else {
+            l.heard_record(cover, 44.)
+        })
+        .child(words);
     let mut item = row()
         .w_full()
-        .h(ROW - GAP)
+        .h(if moves { ROW } else { HEARD } - GAP)
         .center_y()
         .pl(8.)
         .radius(match l.style {

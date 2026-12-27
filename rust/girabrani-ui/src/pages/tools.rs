@@ -1152,7 +1152,25 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
     )
 }
 
-fn drag_track(s: &mut State, id: usize, at: usize, len: usize, height: f32, drag: &mut rune::Drag) {
+const WAITING: f32 = 80.;
+const PLAYING: f32 = 156.;
+
+/// A row of the queue: small once heard, tall while it plays.
+fn queue_row(l: Layout, at: usize, now: Option<usize>) -> f32 {
+    let words = 48. * l.scale.max(1.);
+    let gap = if l.style == crate::Style::Material {
+        3.
+    } else {
+        0.
+    };
+    gap + match now.map(|now| at.cmp(&now)) {
+        Some(std::cmp::Ordering::Less) => words + 14.,
+        Some(std::cmp::Ordering::Equal) => PLAYING + words + 36.,
+        _ => WAITING.max(words) + 14.,
+    }
+}
+
+fn drag_track(s: &mut State, l: Layout, id: usize, at: usize, drag: &mut rune::Drag) {
     use rune::Phase;
     match drag.phase {
         Phase::Down => {
@@ -1160,9 +1178,10 @@ fn drag_track(s: &mut State, id: usize, at: usize, len: usize, height: f32, drag
             s.pages.queue_gesture = QueueGesture::Idle;
         }
         Phase::Move => {
-            let to = (drag.data + drag.dy / height)
-                .round()
-                .clamp(0., (len - 1) as f32) as usize;
+            let ids = s.queue_order();
+            let now = ids.iter().position(|&i| i == s.selected);
+            let heights: Vec<_> = (0..ids.len()).map(|at| queue_row(l, at, now)).collect();
+            let to = crate::desktop::landing(&heights, drag.data as usize, drag.dy);
             s.pages.queue_gesture = QueueGesture::Moving { id, to };
         }
         Phase::Up => {
@@ -1287,13 +1306,9 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     if let QueueGesture::Moving { id, to } = s.pages.queue_gesture {
         move_track(&mut ids, id, to);
     }
-    // Each song has a 48-point target, 8 points above and below, and a style-specific gap.
-    let height = (l.height - 4.).max(64.)
-        + match l.style {
-            crate::Style::Material => 3.,
-            crate::Style::Liquid => 1.,
-            crate::Style::Miuix => 0.,
-        };
+    let now = ids.iter().position(|&i| i == s.selected);
+    let height = queue_row(l, 0, None);
+    let effects = !s.settings.reduce_motion;
     let songs = super::library::track_rows(
         s,
         l.song_group(),
@@ -1302,12 +1317,25 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         move |songs, s, at, ids| {
             let i = ids[at];
             let title = &s.catalog.tracks()[i].title;
-            let song = row()
+            let cover = s.cover_id(i);
+            let playing = i == s.selected;
+            let heard = now.is_some_and(|now| at < now);
+            let art = if playing {
+                let disc = PLAYING * crate::look::PLAYING_DISC;
+                let disc = crate::player::stage_record(s, disc, effects, false);
+                l.playing_record(cover, PLAYING, disc)
+            } else if heard {
+                l.heard_record(cover, 48.)
+            } else {
+                l.waiting_record(cover, WAITING)
+            };
+            let song = if playing { col() } else { row().center_y() };
+            let words = if playing { col() } else { col().grow(1.) };
+            let song = song
                 .min_h(48.)
-                .center_y()
                 .grow(1.)
                 .min_w(0.)
-                .gap(8.)
+                .gap(if playing { 14. } else { 12. })
                 .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
@@ -1315,18 +1343,17 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .label(format!("{title} · {more}"))
                 .a11y_selected(i == s.selected)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
-                .child(l.record_art(s.cover_id(i), 48.))
+                .child(art)
                 .child(
-                    col()
-                        .grow(1.)
+                    words
                         .min_w(0.)
                         .gap(3.)
                         .child(
                             l.preference_label(
                                 title,
-                                16.,
-                                600.,
-                                if i == s.selected { l.accent } else { l.primary },
+                                if playing { 21. } else { 16. },
+                                if playing { 740. } else { 620. },
+                                if playing { l.accent } else { l.primary },
                             )
                             .truncate(),
                         )
@@ -1348,7 +1375,12 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .touch_drag_axis(true)
                 .on_drag(move |s: &mut State, drag, _| swipe_track(s, i, drag))
                 .child(song.offset(offset, 0.));
-            let mut line = row().center_y().child(song);
+            let mut line = if playing {
+                row().items_end()
+            } else {
+                row().center_y()
+            }
+            .child(song);
             if matches!(s.pages.queue_gesture, QueueGesture::RevealRemove(id) if id == i)
                 && i != s.selected
             {
@@ -1380,20 +1412,27 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         };
                     });
                 if !filtering {
-                    let len = ids.len();
                     if matches!(s.pages.queue_gesture, QueueGesture::Moving { id, .. } if id == i) {
                         grip = grip.fill(l.accent.alpha(0.18));
                     }
                     grip = grip
                         .touch_drags_at_once()
                         .on_drag(move |s: &mut State, drag, _| {
-                            drag_track(s, i, at, len, height, drag);
+                            drag_track(s, l, i, at, drag);
                         });
                 }
                 line = line.child(grip);
             }
-            let line = line.w_full().gap(8.).px(10.).py(8.);
-            l.append_song(songs, at, line)
+            let line = line
+                .w_full()
+                .gap(8.)
+                .px(10.)
+                .py(if playing { 14. } else { 7. });
+            if l.style == crate::Style::Liquid {
+                songs.child(line)
+            } else {
+                l.append_song(songs, at, line)
+            }
         },
     );
     col()

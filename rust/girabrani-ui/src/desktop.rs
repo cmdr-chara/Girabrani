@@ -14,7 +14,7 @@ mod caption;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod mini;
 mod queue;
-pub(super) use queue::{Move, toggle};
+pub(super) use queue::{Move, landing, toggle};
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
