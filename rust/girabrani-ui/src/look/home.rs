@@ -129,6 +129,7 @@ impl Layout {
         let gap = match self.style {
             // HyperOS spaces its cards evenly instead of leaving air between sections.
             Style::Miuix => 12.,
+            Style::Liquid => 20.,
             _ if self.wide_home(width) => 32.,
             _ => 28.,
         };
@@ -386,20 +387,6 @@ impl Layout {
             )
     }
 
-    /// Keep a hint of the next sleeve visible when the row overflows.
-    pub fn listening_size(self, room: f32, count: usize) -> [f32; 2] {
-        let scale = self.scale.clamp(1., 1.4);
-        let width = if room < 520. * scale {
-            (room * 0.56).max(190. * scale).min(260. * scale)
-        } else {
-            ((room - 36.) / 3.2).clamp(222. * scale, 302. * scale)
-        };
-        let fit = (room + 12.) / count as f32 - 12.;
-        let w = width.max(fit).min(room);
-        // At large type sizes the heading and mini player also take more height.
-        [w, (w * 1.26 / scale.sqrt()).clamp(226., 328.)]
-    }
-
     /// Liquid Glass uses a shared heading above full-bleed covers.
     /// The other themes include the heading inside the first card.
     pub fn featured_track(
@@ -575,89 +562,143 @@ impl Layout {
         }
     }
 
-    /// A wide window opens with one song: its cover, its name and one button, on the
-    /// cover's own light.
+    /// The record label is the action. Keep its full diameter outside the sleeve.
     pub fn home_hero(
         self,
         [name, artist, context]: [&str; 3],
         cover: usize,
         [width, height]: [f32; 2],
         action: &'static Icon,
-        verb: &str,
+        duration: &str,
     ) -> El {
-        let tone = self.style.player_colors(art::palette(cover), true);
-        let shade = Color::srgb(0x08080d).mix(Color::srgb(tone.top), 0.55);
-        let side = (height - 44.).min(width * 0.46);
-        let layer = |child: El| child.absolute(0., 0.).size(width, height).inert();
-        let light = layer(
-            el().pixels_fit(art::sleeve(cover), rune::SurfaceFit::Fill)
-                .blur(44.)
-                .opacity(0.72),
-        );
-        let veil = layer(el().linear_gradient(
-            std::f32::consts::FRAC_PI_2,
-            [
-                (0., shade.alpha(0.20)),
-                (0.55, shade.alpha(0.62)),
-                (1., shade.alpha(0.78)),
-            ],
-        ));
-        let edge = layer(el().radius(26.).border(1., Color::WHITE.alpha(0.12)));
-        let image = el()
-            .size(side, side)
-            .clip_rounded(16.)
-            .continuous_corners()
-            .shadow(10., 30., Color::BLACK.alpha(0.38))
-            .child(
-                el().size(side, side)
-                    .absolute(0., 0.)
-                    .pixels_fit(
-                        art::featured(cover, side * self.pixel_scale),
-                        rune::SurfaceFit::Fill,
-                    )
-                    .group_scale(1.04)
-                    .group_motion(HOVER, HOVER),
-            );
-        let button = row()
-            .h(46.)
-            .px(20.)
-            .gap(9.)
+        let compact = height < 570. && width < 490. && self.scale <= 1.1;
+        let stacked = !compact && width < 490. * self.scale.max(1.);
+        let inset = if compact {
+            12.
+        } else if stacked {
+            14.
+        } else {
+            20.
+        };
+        let side = if compact {
+            (width * 0.27).min(90.)
+        } else if stacked {
+            ((width - inset * 2.) / 1.76).min((height * 0.14).clamp(110., 162.))
+        } else {
+            (width * 0.26).min((height * 0.22).clamp(140., 230.))
+        };
+        let [vivid, light, dark] = art::palette(cover).vinyl_colors().map(Color::srgb);
+        let ink = Color::srgb(0x090c16);
+        let shade = ink.mix(dark, 0.12);
+        let disc = side * 0.97;
+        let label = (disc * 0.36).max(44.);
+        let record = el()
+            .absolute(side * 0.78, (side - disc) * 0.5)
+            .size(disc, disc)
+            .radius(disc * 0.5)
+            .shadow(6., 16., Color::BLACK.alpha(0.35))
             .center()
-            .radius(23.)
-            .fill(Color::WHITE)
-            .group_scale(1.03)
-            .group_motion(HOVER, HOVER)
-            .child(icon(action, 20.).color(Color::srgb(0x111116)))
-            .child(self.home_label(verb, 15., 650., Color::srgb(0x111116)));
-        let size = if name.chars().count() > 24 { 25. } else { 33. };
-        let words = col()
-            .grow(1.)
-            .w(0.)
-            .min_w(0.)
-            .gap(4.)
-            .child(self.home_label(context, 14., 560., Color::WHITE.alpha(0.74)))
-            .child(self.home_label(name, size, 740., Color::WHITE).max_lines(3))
+            .child(el().absolute(0., 0.).size(disc, disc).pixels(art::record()))
             .child(
-                self.home_label(artist, 16., 480., Color::WHITE.alpha(0.82))
-                    .max_lines(1),
-            )
-            .child(row().pt(16.).child(button));
-        row()
-            .size(width, height)
-            .clip_rounded(26.)
+                el().size(label, label)
+                    .radius(label * 0.5)
+                    .fill(Color::WHITE.mix(light, 0.16))
+                    .border(3., Color::WHITE.alpha(0.6))
+                    .center()
+                    .group_scale(1.08)
+                    .group_motion(HOVER, HOVER)
+                    .child(icon(action, label * 0.5).color(ink)),
+            );
+        let jacket = el()
+            .absolute(0., 0.)
+            .size(side, side)
+            .clip_rounded(8.)
             .continuous_corners()
-            .fill(shade)
+            .shadow(6., 16., Color::BLACK.alpha(0.35))
+            .pixels_fit(
+                art::featured(cover, side * self.pixel_scale),
+                rune::SurfaceFit::Fill,
+            )
+            .child(el().absolute(0., 0.).size(side, side).linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [
+                    (0., Color::BLACK.alpha(0.18)),
+                    (0.018, Color::WHITE.alpha(0.20)),
+                    (0.032, Color::BLACK.alpha(0.12)),
+                    (0.042, Color::WHITE.alpha(0.08)),
+                    (0.46, Color::WHITE.alpha(0.)),
+                ],
+            ));
+        let sleeve = el()
+            .size(side * 1.75, side)
+            .child(record)
+            .child(jacket)
+            .inert();
+        let title_size = if compact {
+            21.
+        } else if stacked {
+            26.
+        } else if name.chars().count() > 20 {
+            30.
+        } else {
+            42.
+        };
+        let meta = if compact && !duration.is_empty() {
+            duration.to_owned()
+        } else if duration.is_empty() {
+            context.to_owned()
+        } else {
+            format!("{context}  ·  {duration}")
+        };
+        let words = col()
+            .min_w(0.)
+            .gap(5.)
+            .child(
+                self.home_label(&meta, 14., 590., Color::WHITE.alpha(0.94))
+                    .max_lines(2),
+            )
+            .child(
+                self.home_label(name, title_size, 760., Color::WHITE)
+                    .max_lines(2),
+            )
+            .child(
+                self.home_label(artist, 16., 490., Color::WHITE.alpha(0.88))
+                    .max_lines(1),
+            );
+        let layout = if stacked {
+            col().center().child(sleeve).child(words.w_full())
+        } else {
+            row().center_y().child(words.w(0.).grow(1.)).child(sleeve)
+        };
+        layout
+            .w(width)
+            .gap(if compact || stacked { 10. } else { 16. })
+            .padding(inset)
+            .clip_rounded(24.)
+            .continuous_corners()
             .hover_group()
             .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
-            .center_y()
-            .padding(22.)
-            .gap(26.)
-            .child(light)
-            .child(veil)
-            .child(edge)
-            .child(image)
-            .child(words)
+            .linear_gradient(
+                if stacked {
+                    std::f32::consts::PI
+                } else {
+                    std::f32::consts::FRAC_PI_2
+                },
+                if stacked {
+                    [
+                        (0., vivid.mix(ink, 0.45)),
+                        (0.58, shade.mix(vivid, 0.04)),
+                        (1., shade),
+                    ]
+                } else {
+                    [
+                        (0., shade),
+                        (0.52, shade.mix(vivid, 0.045)),
+                        (1., vivid.mix(ink, 0.35)),
+                    ]
+                },
+            )
     }
 
     /// Pixel carousels open with a wide item and crop the ones that follow.
@@ -802,7 +843,17 @@ impl Layout {
                             .inert(),
                     ),
             )
-            .child(self.home_labels(title, credit))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(2.)
+                    .child(self.home_label(title, 16., 590., self.primary).max_lines(1))
+                    .child(
+                        self.home_label(credit, 14., 430., self.secondary)
+                            .max_lines(1),
+                    ),
+            )
     }
 
     pub fn shortcuts(self, mut items: Vec<El>, width: f32) -> El {
