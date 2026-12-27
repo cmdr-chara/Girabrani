@@ -1306,7 +1306,7 @@ mod tests {
             ),
             (
                 "videos",
-                "source-yt-open-1",
+                "source-yt-video-1",
                 "https://www.youtube.com/watch?v=fixture0001",
             ),
             (
