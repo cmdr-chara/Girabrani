@@ -31,6 +31,11 @@ pub fn analyze_while(index: usize, current: impl Fn() -> bool) -> Result<Analysi
     measure(super::RATE, duration, || Ok(samples.next()))
 }
 
+/// The longest audio `samples_while` keeps in memory.
+const MAX_SAMPLES_SECONDS: u64 = 30 * 60;
+/// The most audio reserved up front, whatever duration the file declares.
+const RESERVED_SECONDS: u64 = 10 * 60;
+
 /// Every frame of a file and its sample rate, before any player effects.
 pub fn samples_while(
     track: &girabrani_library::LocalTrack,
@@ -38,15 +43,37 @@ pub fn samples_while(
 ) -> Result<(Vec<[f32; 2]>, u32)> {
     let mut decoder = super::FileStream::from_track(track)?;
     let rate = decoder.sample_rate();
-    let mut samples =
-        Vec::with_capacity((u64::from(track.duration_ms) * u64::from(rate) / 1000) as usize);
-    while let Some(frame) = decoder.next_frame()? {
+    let declared = u64::from(track.duration_ms) * u64::from(rate) / 1000;
+    let samples = collect_samples(rate, declared, || decoder.next_frame(), current)?;
+    Ok((samples, rate))
+}
+
+// The declared duration comes from the file, so it only sizes the first
+// reservation. Fail instead of aborting when memory runs out.
+fn collect_samples(
+    rate: u32,
+    declared: u64,
+    mut next: impl FnMut() -> Result<Option<[f32; 2]>>,
+    current: impl Fn() -> bool,
+) -> Result<Vec<[f32; 2]>> {
+    let out_of_memory = |_| Error::IoError(std::io::ErrorKind::OutOfMemory.into());
+    let limit = MAX_SAMPLES_SECONDS * u64::from(rate);
+    let reserved = declared.min(RESERVED_SECONDS * u64::from(rate));
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(usize::try_from(reserved).unwrap_or(usize::MAX))
+        .map_err(out_of_memory)?;
+    while let Some(frame) = next()? {
         if samples.len().is_multiple_of(4096) && !current() {
             return Err(Error::IoError(std::io::ErrorKind::Interrupted.into()));
         }
+        if samples.len() as u64 >= limit {
+            return Err(Error::Unsupported("audio longer than 30 minutes"));
+        }
+        samples.try_reserve(1).map_err(out_of_memory)?;
         samples.push(frame);
     }
-    Ok((samples, rate))
+    Ok(samples)
 }
 
 pub(super) fn analyze_file(
@@ -264,6 +291,52 @@ mod tests {
         let result = measure(1000, 1300, || Ok(frames.next())).unwrap();
         assert_eq!(result.silence_ms, Some((901, 1300)));
         assert_eq!(result.skippable_ms, [(251, 501), (502, 900)]);
+    }
+
+    #[test]
+    fn keeps_thirty_minutes_of_audio_and_rejects_more() {
+        let rate = 10;
+        let limit = MAX_SAMPLES_SECONDS * u64::from(rate);
+        let mut left = limit;
+        let samples = collect_samples(
+            rate,
+            u64::MAX,
+            || {
+                Ok((left > 0).then(|| {
+                    left -= 1;
+                    [0.; 2]
+                }))
+            },
+            || true,
+        )
+        .unwrap();
+        assert_eq!(samples.len() as u64, limit);
+
+        let mut read = 0_u64;
+        let longer = collect_samples(
+            rate,
+            u64::MAX,
+            || {
+                read += 1;
+                Ok(Some([0.; 2]))
+            },
+            || true,
+        );
+        assert!(matches!(longer, Err(Error::Unsupported(_))));
+        assert_eq!(read, limit + 1);
+    }
+
+    #[test]
+    fn a_declared_duration_of_weeks_does_not_size_the_buffer() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/oversized-streaminfo.flac");
+        // STREAMINFO declares 2^35 samples at 48 kHz, about 8 days.
+        let track = crate::inspect(&path).unwrap();
+        assert!(track.duration_ms > 700_000_000);
+        let (samples, rate) = samples_while(&track, || true).unwrap();
+        assert_eq!(rate, 48_000);
+        assert!(!samples.is_empty() && samples.len() < rate as usize);
+        assert!(samples.capacity() as u64 <= RESERVED_SECONDS * u64::from(rate));
     }
 
     #[test]
