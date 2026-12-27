@@ -1152,7 +1152,12 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
     )
 }
 
-fn drag_track(s: &mut State, id: usize, at: usize, len: usize, height: f32, drag: &mut rune::Drag) {
+/// A strip on the queue page, tall enough for a thumb. The song on now stands higher.
+fn queue_strip(s: &State, l: Layout, i: usize) -> f32 {
+    l.strip_height(crate::look::song_full(i)) + if i == s.selected { 34. } else { 16. }
+}
+
+fn drag_track(s: &mut State, l: Layout, id: usize, at: usize, drag: &mut rune::Drag) {
     use rune::Phase;
     match drag.phase {
         Phase::Down => {
@@ -1160,9 +1165,12 @@ fn drag_track(s: &mut State, id: usize, at: usize, len: usize, height: f32, drag
             s.pages.queue_gesture = QueueGesture::Idle;
         }
         Phase::Move => {
-            let to = (drag.data + drag.dy / height)
-                .round()
-                .clamp(0., (len - 1) as f32) as usize;
+            let heights: Vec<_> = s
+                .queue_order()
+                .into_iter()
+                .map(|i| queue_strip(s, l, i) + l.spine_gap())
+                .collect();
+            let to = crate::desktop::landing(&heights, drag.data as usize, drag.dy);
             s.pages.queue_gesture = QueueGesture::Moving { id, to };
         }
         Phase::Up => {
@@ -1287,27 +1295,26 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     if let QueueGesture::Moving { id, to } = s.pages.queue_gesture {
         move_track(&mut ids, id, to);
     }
-    // Each song has a 48-point target, 8 points above and below, and a style-specific gap.
-    let height = (l.height - 4.).max(64.)
-        + match l.style {
-            crate::Style::Material => 3.,
-            crate::Style::Liquid => 1.,
-            crate::Style::Miuix => 0.,
-        };
+    let height = l.strip_height(0.25) + 16. + l.spine_gap();
     let songs = super::library::track_rows(
         s,
-        l.song_group(),
+        col().w_full(),
         ids.into(),
         height,
         move |songs, s, at, ids| {
             let i = ids[at];
             let title = &s.catalog.tracks()[i].title;
+            let tall = queue_strip(s, l, i);
+            let now = i == s.selected;
+            let (paper, on_paper) = l.card(s.cover_id(i));
+            let banded = l.style == crate::Style::Miuix;
+            let ink = if banded { l.primary } else { on_paper };
             let song = row()
-                .min_h(48.)
+                .h(tall)
                 .center_y()
                 .grow(1.)
                 .min_w(0.)
-                .gap(8.)
+                .gap(12.)
                 .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
@@ -1315,7 +1322,11 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .label(format!("{title} · {more}"))
                 .a11y_selected(i == s.selected)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
-                .child(crate::artwork(s, i, l))
+                .child(
+                    el().size(tall, tall)
+                        .pixels(art::tile(s.cover_id(i)))
+                        .inert(),
+                )
                 .child(
                     col()
                         .grow(1.)
@@ -1324,14 +1335,14 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         .child(
                             l.preference_label(
                                 title,
-                                16.,
-                                600.,
-                                if i == s.selected { l.accent } else { l.primary },
+                                if now { 19. } else { 16. },
+                                if now { 740. } else { 640. },
+                                if now && banded { l.accent } else { ink },
                             )
                             .truncate(),
                         )
                         .child(
-                            l.preference_label(s.playback_credit(i), 14., 430., l.secondary)
+                            l.preference_label(s.playback_credit(i), 14., 460., ink.alpha(0.86))
                                 .truncate(),
                         ),
                 );
@@ -1365,35 +1376,54 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 } else {
                     (&crate::home_order::GRIP, reorder)
                 };
-                let mut grip = l
-                    .queue_action(format!("queue-grip-{i}"), symbol)
-                    .role("button")
-                    .focusable(true)
-                    .press_on_return()
-                    .label(format!("{label} · {title}"))
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        tx.blur();
-                        s.pages.queue_gesture = QueueGesture::Idle;
-                        s.pages.queue_menu = QueueMenu::Track {
-                            id: i,
-                            filtered: filtering,
-                        };
-                    });
+                let mut grip = Layout {
+                    primary: ink,
+                    secondary: ink,
+                    ..l
+                }
+                .queue_action(format!("queue-grip-{i}"), symbol)
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(format!("{label} · {title}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.blur();
+                    s.pages.queue_gesture = QueueGesture::Idle;
+                    s.pages.queue_menu = QueueMenu::Track {
+                        id: i,
+                        filtered: filtering,
+                    };
+                });
                 if !filtering {
-                    let len = ids.len();
                     if matches!(s.pages.queue_gesture, QueueGesture::Moving { id, .. } if id == i) {
-                        grip = grip.fill(l.accent.alpha(0.18));
+                        grip = grip.fill(ink.alpha(0.18));
                     }
                     grip = grip
                         .touch_drags_at_once()
                         .on_drag(move |s: &mut State, drag, _| {
-                            drag_track(s, i, at, len, height, drag);
+                            drag_track(s, l, i, at, drag);
                         });
                 }
                 line = line.child(grip);
             }
-            let line = line.w_full().gap(8.).px(10.).py(8.);
-            l.append_song(songs, at, line)
+            // HyperOS keeps plain cards, with the cover's color on the edge.
+            let line = line
+                .w_full()
+                .h(tall)
+                .gap(8.)
+                .pr(6.)
+                .clip_rounded(match l.style {
+                    crate::Style::Liquid => 8.,
+                    crate::Style::Material => 20.,
+                    crate::Style::Miuix => 14.,
+                })
+                .fill(if banded { l.surface() } else { paper });
+            let line = if banded {
+                line.child(el().absolute(0., 0.).size(6., tall).fill(paper).inert())
+            } else {
+                line
+            };
+            songs.child(col().w_full().pb(l.spine_gap()).child(line))
         },
     );
     col()

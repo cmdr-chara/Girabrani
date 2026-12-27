@@ -26,7 +26,7 @@ fn pile(s: &State) -> (Vec<usize>, usize) {
 }
 
 /// Where a song lands after its strip is dragged `dy` points past strips of these heights.
-fn landing(heights: &[f32], from: usize, dy: f32) -> usize {
+pub(crate) fn landing(heights: &[f32], from: usize, dy: f32) -> usize {
     let mut left = dy.abs();
     let mut to = from;
     loop {
