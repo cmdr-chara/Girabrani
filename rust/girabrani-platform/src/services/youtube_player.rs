@@ -5,7 +5,12 @@ use std::ffi::c_void;
 
 unsafe extern "C" {
     fn girabrani_youtube_install(host: *mut c_void, html: *const u8, length: usize);
-    fn girabrani_youtube_read(host: *mut c_void, elapsed: *mut f64, duration: *mut f64) -> i32;
+    fn girabrani_youtube_read(
+        host: *mut c_void,
+        elapsed: *mut f64,
+        duration: *mut f64,
+        tab: *mut i32,
+    ) -> i32;
     fn girabrani_youtube_play(host: *mut c_void, play: bool);
     fn girabrani_youtube_seek(host: *mut c_void, seconds: f64);
     fn girabrani_youtube_remove(host: *mut c_void);
@@ -17,6 +22,7 @@ pub struct Progress {
     pub duration: u32,
     pub playing: bool,
     pub failed: bool,
+    pub tab_backward: Option<bool>,
 }
 
 pub struct Player(NativeView);
@@ -47,13 +53,17 @@ impl Player {
 
     pub fn progress(&self) -> Option<Progress> {
         let (mut elapsed, mut duration) = (0., 0.);
-        // SAFETY: The host and both writable outputs live throughout this call.
-        let state = unsafe { girabrani_youtube_read(host(&self.0)?, &mut elapsed, &mut duration) };
+        let mut tab = 0;
+        // SAFETY: The host and writable outputs live throughout this call.
+        let state = unsafe {
+            girabrani_youtube_read(host(&self.0)?, &mut elapsed, &mut duration, &mut tab)
+        };
         Some(Progress {
             elapsed: (elapsed * 1000.) as u32,
             duration: (duration * 1000.) as u32,
             playing: matches!(state, 1 | 3),
             failed: state == -2,
+            tab_backward: (tab != 0).then_some(tab < 0),
         })
     }
 

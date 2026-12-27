@@ -149,7 +149,14 @@ pub(super) fn thumbnails(handle: rune::AppHandle<State>, page: Arc<VideoPage>, c
                 };
                 let source = weak.clone();
                 handle.update(move |s, _| {
-                    let browser = if catalog
+                    let home = &mut s.pages.youtube_home.liked;
+                    let browser = if home
+                        .page
+                        .as_ref()
+                        .is_some_and(|p| source.ptr_eq(&Arc::downgrade(p)))
+                    {
+                        home
+                    } else if catalog
                         && s.pages
                             .artist_sources
                             .youtube
@@ -174,7 +181,7 @@ pub(super) fn thumbnails(handle: rune::AppHandle<State>, page: Arc<VideoPage>, c
     }
 }
 
-pub(in crate::pages) const EXTERNAL: rune::Icon = rune::Icon {
+pub(crate) const EXTERNAL: rune::Icon = rune::Icon {
     name: "youtube-external",
     view: 24.,
     body: r#"<path d="M5 19 19 5M6 5h13v13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>"#,

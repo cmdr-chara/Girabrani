@@ -6,6 +6,8 @@ use girabrani_platform::services::{public_apple_search, public_youtube_search};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+pub(crate) mod youtube_home;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Source {
     #[default]
@@ -54,6 +56,10 @@ struct Group {
 }
 
 impl Sources {
+    pub(crate) fn youtube_only(&self) -> bool {
+        self.selected == Source::Online(Service::YouTube)
+    }
+
     pub(crate) fn includes_local(&self) -> bool {
         !matches!(self.selected, Source::Online(_))
     }
@@ -126,7 +132,14 @@ fn picker(s: &State, l: Layout, t: &Strings) -> El {
     commands(options, l)
 }
 
-pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(crate) fn panel(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    settings: Option<El>,
+    short: bool,
+) -> El {
     let src = &s.pages.sources;
     let selected = src.selected;
     let search = s.tab == Tab::Search;
@@ -217,7 +230,12 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         }
         bar = bar.child(go);
     }
-    let mut body = col().w_full().gap(8.).px(6.).pb(12.).child(bar);
+    let mut body = col()
+        .w_full()
+        .gap(if short { 4. } else { 8. })
+        .px(6.)
+        .pb(12.)
+        .child(bar.children(settings));
     if src.picker {
         return body.child(picker(s, l, t)).child(note(t.mixed_hint, l));
     }
@@ -311,6 +329,12 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             }
             body = body.child(card);
             continue;
+        }
+        if !search && src.youtube_only() {
+            body = body.child(youtube_home::sections(s, l, t, width, short));
+            if !s.pages.youtube_home.show_playlists(s) {
+                continue;
+            }
         }
         body = body.child(heading);
         if let Some(group) = group {

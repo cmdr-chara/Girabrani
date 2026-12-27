@@ -139,6 +139,9 @@ fn connect(s: &mut State, tx: &mut Tx, service: Service, native: bool) {
             s.pages.playlist_transfer = Transfer::Idle;
             match result {
                 Ok(account) => {
+                    if service == Service::YouTube {
+                        s.pages.youtube_home = Default::default();
+                    }
                     install_account(s, handle, account);
                     s.pages.artist_sources.reset_results();
                     sources::load_artist(s);
@@ -441,6 +444,9 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
         let disconnect = action("account-disconnect", t.disconnect, l).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.pages.accounts.disconnect(service);
+                if service == Service::YouTube {
+                    s.pages.youtube_home = Default::default();
+                }
                 s.pages.sources.reset_results();
                 s.pages.artist_sources.reset_results();
                 sources::load_artist(s);

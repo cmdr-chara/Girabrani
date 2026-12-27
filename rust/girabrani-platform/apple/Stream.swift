@@ -9,6 +9,24 @@ import UIKit
 private final class StreamView: WKWebView, WKNavigationDelegate {
     private var loadingDocument = true
     private var reading = false
+    #if os(macOS)
+    var tabDirection: Int32 = 0
+    private var tabMonitor: Any?
+
+    func watchInlineFocus() {
+        // WebKit's inner content view can consume Tab before WKWebView.keyDown.
+        tabMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.keyCode == 48,
+                  event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+                  let window = self.window, window === event.window,
+                  let responder = window.firstResponder as? NSView,
+                  responder === self || responder === self.superview ||
+                  responder.isDescendant(of: self) else { return event }
+            self.tabDirection = event.modifierFlags.contains(.shift) ? -1 : 1
+            return nil
+        }
+    }
+    #endif
     private(set) var playback = (state: Int32(-1), elapsed: 0.0, duration: 0.0)
 
     init(html: String, autoplay: Bool) {
@@ -68,6 +86,12 @@ private final class StreamView: WKWebView, WKNavigationDelegate {
     }
 
     func stopPlayback() {
+        #if os(macOS)
+        if let monitor = tabMonitor {
+            NSEvent.removeMonitor(monitor)
+            tabMonitor = nil
+        }
+        #endif
         NotificationCenter.default.removeObserver(self)
         if #available(macOS 12, *) {
             pauseAllMediaPlayback()
@@ -99,6 +123,7 @@ func installYouTube(_ host: UnsafeMutableRawPointer, _ bytes: UnsafePointer<UInt
     parent.addSubview(player)
     let center = NotificationCenter.default
     #if os(macOS)
+    player.watchInlineFocus()
     center.addObserver(player, selector: #selector(StreamView.pauseInline),
                        name: NSApplication.didHideNotification, object: nil)
     center.addObserver(player, selector: #selector(StreamView.pauseInline),
@@ -112,8 +137,12 @@ func installYouTube(_ host: UnsafeMutableRawPointer, _ bytes: UnsafePointer<UInt
 @MainActor
 @_cdecl("girabrani_youtube_read")
 func readYouTube(_ host: UnsafeMutableRawPointer, _ elapsed: UnsafeMutablePointer<Double>,
-                 _ duration: UnsafeMutablePointer<Double>) -> Int32 {
+                 _ duration: UnsafeMutablePointer<Double>, _ tab: UnsafeMutablePointer<Int32>) -> Int32 {
     guard let player = inlinePlayer(host) else { return -2 }
+    #if os(macOS)
+    tab.pointee = player.tabDirection
+    player.tabDirection = 0
+    #endif
     player.refreshPlayback()
     elapsed.pointee = player.playback.elapsed
     duration.pointee = player.playback.duration

@@ -31,7 +31,7 @@ pub(super) const PLAYER_PLAY: Icon = Icon {
     view: 24.,
     body: r#"<path fill="currentColor" d="M7 4.5 20 12 7 19.5Z"/>"#,
 };
-const PLAYER_PAUSE: Icon = Icon {
+pub(super) const PLAYER_PAUSE: Icon = Icon {
     name: "player-pause-rounded",
     view: 24.,
     body: r#"<rect x="5.5" y="4" width="4.5" height="16" rx="1.5" fill="currentColor"/><rect x="14" y="4" width="4.5" height="16" rx="1.5" fill="currentColor"/>"#,
@@ -793,7 +793,9 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 layout.primary
             })
-        } else if transport == Transport::Desktop && tokens.dock.play == MiniPlay::Plain {
+        } else if transport == Transport::Desktop
+            && (tokens.dock.play == MiniPlay::Plain || s.youtube_active())
+        {
             if primary {
                 el().size(42., 42.)
                     .radius(21.)
@@ -845,6 +847,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             .role("button")
             .label(name)
             .focusable(true)
+            .tab_always(s.youtube_active())
             .disabled(step == Some(Step::Next) && !can_skip())
             .press_fill(layout.accent.alpha(0.17))
             .press_scale(if shifts {
@@ -876,7 +879,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             None,
         ))
         .child(button("next", strings.next, &NEXT, Some(Step::Next)));
-    if transport != Transport::Desktop {
+    if transport != Transport::Desktop || s.youtube_active() {
         return actions;
     }
     let (shuffle, repeat) = player::playback_modes(s, layout, strings, "mini");

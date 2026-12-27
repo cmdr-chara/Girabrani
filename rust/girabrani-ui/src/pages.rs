@@ -33,6 +33,8 @@ pub(super) mod music;
 mod playlists;
 mod services;
 pub(crate) use services::sources;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) use services::videos::EXTERNAL;
 #[cfg(feature = "capture")]
 pub(super) use services::videos::preview as preview_videos;
 pub(super) mod tools;
@@ -157,6 +159,7 @@ pub(super) struct Pages {
     playlist_transfer: playlists::Transfer,
     services: services::Panel,
     pub(crate) sources: sources::Sources,
+    pub(crate) youtube_home: sources::youtube_home::Home,
     pub(crate) artist_sources: sources::Sources,
     accounts: services::accounts::Sessions,
     videos: services::videos::Browser,
@@ -833,7 +836,7 @@ pub(super) const STATS: rune::Icon = rune::Icon {
     body: r#"<path fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" d="M5 13v7M12 5v15M19 10v10"/>"#,
 };
 
-const COPY: rune::Icon = rune::Icon {
+pub(crate) const COPY: rune::Icon = rune::Icon {
     name: "copy-details",
     view: 24.,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="9" y="9" width="12" height="12" rx="3"/><path d="M5 15a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3h7a2 2 0 0 1 2 2"/></g>"#,

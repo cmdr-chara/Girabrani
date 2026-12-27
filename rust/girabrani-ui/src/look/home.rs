@@ -42,6 +42,24 @@ impl Layout {
             .wrap_anywhere()
     }
 
+    pub(crate) fn video_title(self, title: &str, size: f32, weight: f32) -> El {
+        let label = self.home_label(title, size, weight, self.primary);
+        // Use a single face for mixed Japanese and Latin titles on Apple platforms.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if !self.custom_font
+            && title
+                .chars()
+                .any(|c| matches!(c, '、'..='ヿ' | '一'..='鿿'))
+        {
+            let font = TextStyle::new(size * self.scale, weight)
+                .family(rune::Family::Named("Hiragino Sans"));
+            return label
+                .font(font)
+                .text_gradient(rune::Gradient::horizontal(self.primary, self.primary));
+        }
+        label
+    }
+
     pub fn home_palette(mut self) -> Self {
         if self.style == Style::Miuix && self.dark && self.theme.is_none() {
             self.accent = Color::srgb(0xb69aff);
