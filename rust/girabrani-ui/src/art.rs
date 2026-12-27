@@ -1,8 +1,8 @@
 //! Artwork for local media and offscreen captures.
 use girabrani_library::Slots;
 use girabrani_themes::Artwork;
-use rune::Pixels;
-use std::sync::{Arc, OnceLock, RwLock};
+use rune::{Color, Pixels};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 const TRACKS: usize = girabrani_library::ALBUM.len();
 #[derive(Default)]
@@ -863,7 +863,51 @@ pub fn vinyl() -> &'static Pixels {
 // Separate orthographic renders keep the bearing fixed as the arm swings.
 pub fn record() -> &'static Pixels {
     static RECORD: OnceLock<Pixels> = OnceLock::new();
-    RECORD.get_or_init(|| decode(include_bytes!("../assets/record.png")))
+    RECORD.get_or_init(|| press([0x1a1b20, 0xb9c0d0].map(Color::srgb)))
+}
+
+/// The record pressed in the colors of its cover.
+pub fn pressed(colors: [u32; 3]) -> Pixels {
+    const KEPT: usize = 3;
+    static MADE: Mutex<Vec<([u32; 3], Pixels)>> = Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
+        return record.clone();
+    }
+    let [vivid, light, dominant] = colors.map(Color::srgb);
+    let ink = dominant.mix(vivid, 0.6).mix(Color::BLACK, 0.18);
+    let record = press([ink, light.mix(Color::WHITE, 0.28)]);
+    if made.len() == KEPT {
+        made.remove(0);
+    }
+    made.push((colors, record.clone()));
+    record
+}
+
+/// The render keeps its light apart: red is the vinyl itself, green the light that
+/// takes its color, blue the light that stays white. Each is stored as a square root.
+fn press(colors: [Color; 2]) -> Pixels {
+    static LIGHT: OnceLock<rune::image::RgbaImage> = OnceLock::new();
+    let light = LIGHT.get_or_init(|| {
+        rune::image::png_rgba8(include_bytes!("../assets/record.png")).expect("valid record")
+    });
+    let [ink, tint] = colors.map(|color| {
+        let [r, g, b, _] = color.premul_srgb(1.);
+        [r, g, b].map(|channel| channel.clamp(0., 1.).powf(2.2))
+    });
+    let square: [f32; 256] = std::array::from_fn(|i| (i as f32 / 255.).powi(2));
+    let encoded: Vec<u8> = (0..=4095)
+        .map(|i| ((i as f32 / 4095.).powf(1. / 2.2) * 255.).round() as u8)
+        .collect();
+    let mut rgba = light.as_raw().to_vec();
+    for pixel in rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] > 0) {
+        let [body, sheen, white] = [0, 1, 2].map(|i| square[usize::from(pixel[i])]);
+        for i in 0..3 {
+            let lit = body * ink[i] + sheen * tint[i] + white;
+            pixel[i] = encoded[(lit.min(1.) * 4095.) as usize];
+        }
+    }
+    Pixels::from_rgba(light.width(), light.height(), rgba)
 }
 
 pub fn tonearm() -> &'static Pixels {

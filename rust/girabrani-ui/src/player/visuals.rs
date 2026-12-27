@@ -1,6 +1,6 @@
 //! Alternate cover treatments use the same sheet, gestures and transport as Classic.
 use super::*;
-use rune::{Curve, Live, Tween};
+use rune::{Curve, Tween};
 use std::f32::consts::{PI, TAU};
 
 pub(super) fn glass(content: El, width: f32, blur: bool, progress: f32) -> El {
@@ -159,14 +159,9 @@ fn coast() -> Curve {
     Curve::tween(COAST, rune::Easing::cubic(1. / 3., 2. / 3., 2. / 3., 1.))
 }
 
-fn sheen_angle(phase: f32) -> f32 {
-    -0.45 + phase.sin() * 0.08
-}
-
 /// A playing record turns on the display's own clock, without rebuilding the player.
 pub(super) struct Spin {
     turn: Tween<f32>,
-    sheen: Live<f32>,
     began: Instant,
     from_ms: u32,
     speed: f32,
@@ -178,7 +173,6 @@ impl Spin {
         let turns = SPIN.as_millis() as f32 * speed / TURN as f32;
         Self {
             turn: Tween::linear(from, from + turns * TAU, SPIN),
-            sheen: Live::new(sheen_angle(from)),
             began: Instant::now(),
             from_ms,
             speed,
@@ -218,7 +212,6 @@ fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) ->
     let spin = last
         .filter(|spin| spin.follows(ms, speed))
         .unwrap_or_else(|| Spin::new(ms, speed));
-    spin.sheen.set(sheen_angle(turned(ms)));
     Some(held.insert(spin))
 }
 
@@ -476,64 +469,15 @@ fn disc(
     artwork: El,
     fly: bool,
 ) -> El {
-    let [vivid, light, dominant] = colors.map(Color::srgb);
+    let [vivid, _, dominant] = colors.map(Color::srgb);
     let radius = side * 0.5;
-    let ink = dominant.mix(vivid, 0.6);
-    let highlight = light.mix(Color::WHITE, 0.28);
-    let dark = ink.mix(Color::BLACK, 0.55);
-    let face = el()
+    let dark = dominant.mix(vivid, 0.6).mix(Color::BLACK, 0.55);
+    let vinyl = el()
         .size(side, side)
         .absolute(0., 0.)
         .radius(radius)
         .shadow(10., 24., Color::BLACK.alpha(0.32))
-        .radial_gradient(
-            [0.5, 0.5],
-            radius,
-            [
-                (0., dark),
-                (0.34, dark),
-                (0.38, ink),
-                (0.42, dark.mix(ink, 0.42)),
-                (0.65, ink),
-                (0.9, ink.mix(light, 0.38)),
-                (0.97, ink),
-                (0.985, highlight),
-                (1., dark),
-            ],
-        )
-        .border(1., Color::WHITE.alpha(0.36));
-    let sheen = el()
-        .size(side, side)
-        .absolute(0., 0.)
-        .radius(radius)
-        .conic_gradient(
-            [0.5, 0.5],
-            sheen_angle(phase),
-            [
-                (0., highlight.alpha(0.50)),
-                (0.06, light.alpha(0.23)),
-                (0.19, dark.alpha(0.36)),
-                (0.31, dark.alpha(0.12)),
-                (0.43, light.alpha(0.17)),
-                (0.50, highlight.alpha(0.48)),
-                (0.56, light.alpha(0.20)),
-                (0.72, dark.alpha(0.34)),
-                (0.86, dark.alpha(0.12)),
-                (0.96, light.alpha(0.26)),
-                (1., highlight.alpha(0.50)),
-            ],
-        );
-    let sheen = match spin {
-        // Between progress updates the sway glides instead of stepping.
-        Some(spin) => sheen.live_conic_angle(spin.sheen.smooth_with(Curve::linear(0.25))),
-        None => sheen,
-    };
-    let grooves = face.child(sheen).child(
-        el().absolute(0., 0.)
-            .size(side, side)
-            .pixels(art::record())
-            .opacity(0.82),
-    );
+        .pixels(&art::pressed(colors));
     let artwork = artwork
         .radius(label * (0.2 + 0.3 * grow))
         .border(1., Color::BLACK.alpha(0.30));
@@ -550,7 +494,7 @@ fn disc(
         .transition(rune::Transition::scale(0.9))
         .center()
         .child(
-            grooves
+            vinyl
                 .opacity(grow)
                 .opacity_motion(rune::Spring::NONE)
                 .inert(),

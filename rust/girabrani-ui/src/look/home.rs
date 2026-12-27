@@ -598,7 +598,11 @@ impl Layout {
             .radius(disc * 0.5)
             .shadow(6., 16., Color::BLACK.alpha(0.35))
             .center()
-            .child(el().absolute(0., 0.).size(disc, disc).pixels(art::record()))
+            .child(
+                el().absolute(0., 0.)
+                    .size(disc, disc)
+                    .pixels(&art::pressed(art::palette(cover).vinyl_colors())),
+            )
             .child(
                 el().size(label, label)
                     .radius(label * 0.5)
