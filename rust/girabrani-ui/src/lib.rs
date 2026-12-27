@@ -1605,6 +1605,7 @@ fn initial_state() -> State {
     if let Some(boot) = boot::early() {
         boot.apply(&mut state);
     }
+    #[cfg(not(target_os = "android"))]
     if state.catalog.tracks().is_empty() {
         art::prepare_welcome();
     }

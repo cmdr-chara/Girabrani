@@ -33,7 +33,7 @@ class ProbeActivity : RuneActivity() {
         System.loadLibrary(nativeLibraryName())
         AudioHost.initialize(applicationContext)
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) ExitReport.offer(this)
+        ExitReport.offer(this)
     }
 
     override fun onStart() {
@@ -103,8 +103,10 @@ class ProbeActivity : RuneActivity() {
 
     override fun onStop() {
         youtube.onStop()
-        if (AudioHost.activity.get() === this) AudioHost.activity.clear()
-        AudioHost.detach()
+        if (AudioHost.activity.get() === this) {
+            AudioHost.activity.clear()
+            AudioHost.detach()
+        }
         super.onStop()
     }
 
@@ -151,6 +153,7 @@ object AudioHost : Player.Listener {
         val host = activity.get() ?: return false
         if (html.isBlank()) return false
         fun present(): Boolean {
+            if (binding == null && PlaybackOptions.player == null) return host.showStream(html, autoplay)
             val player = controller?.takeIf { it.isConnected } ?: return false
             if (player.playWhenReady) player.pause()
             return !player.playWhenReady && host.showStream(html, autoplay)
@@ -233,6 +236,14 @@ object AudioHost : Player.Listener {
 
     fun attach(app: Context) {
         appContext = app.applicationContext
+        bindIfNeeded()
+    }
+
+    // The paused cursor is already in Rune. Start Media3 for playback, or reconnect
+    // to an existing service when returning from the background.
+    private fun bindIfNeeded() {
+        val app = appContext ?: return
+        if (binding != null || (pending?.play != true && PlaybackOptions.player == null)) return
         val token = SessionToken(app, ComponentName(app, ProbeService::class.java))
         val future = MediaController.Builder(app, token).buildAsync()
         binding = future
@@ -240,6 +251,8 @@ object AudioHost : Player.Listener {
             if (binding !== future) return@addListener
             val player = runCatching { future.get() }.getOrElse {
                 Log.e("Girabrani", "Controller connection failed", it)
+                binding = null
+                pending = null
                 changed(-1, 2, 0, localCatalog)
                 return@addListener
             }
@@ -286,6 +299,7 @@ object AudioHost : Player.Listener {
                 applyCommand(player, command)
             } else {
                 pending = command.after(pending)
+                bindIfNeeded()
             }
         }
     }

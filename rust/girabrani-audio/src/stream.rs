@@ -58,6 +58,21 @@ pub fn inspect_with_cover(path: &Path, cover: impl FnOnce(&[u8])) -> Result<Loca
 }
 
 pub fn inspect_file(path: &Path, file: File, cover: impl FnOnce(&[u8])) -> Result<LocalTrack> {
+    read_file(path, file, cover, true)
+}
+
+/// Read tags for a song already in the catalog. New imports use `inspect_file`
+/// to verify the audio before committing a copy.
+pub fn read_metadata(path: &Path, file: File, cover: impl FnOnce(&[u8])) -> Result<LocalTrack> {
+    read_file(path, file, cover, false)
+}
+
+fn read_file(
+    path: &Path,
+    file: File,
+    cover: impl FnOnce(&[u8]),
+    verify: bool,
+) -> Result<LocalTrack> {
     let mut media = probe_source(Box::new(file))?;
     let stream = AudioTrack::new(media.format.as_ref())?;
     let codec = CODECS
@@ -158,6 +173,10 @@ pub fn inspect_file(path: &Path, file: File, cover: impl FnOnce(&[u8])) -> Resul
             .filter(|&bits| bits > 0),
         duration_ms: stream.duration_ms,
     };
+    if !verify && let Some(channels) = stream.decoder.codec_params().channels {
+        track.mono = channels.count() == 1;
+        return Ok(track);
+    }
     let mut input = FileStream::new(media.format, stream, 0)?;
     if input.next_frame()?.is_none() {
         return Err(Error::Unsupported("empty audio stream"));

@@ -331,6 +331,8 @@ impl State {
         art::promote(self);
         #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         art::promote(index);
+        #[cfg(target_os = "android")]
+        self.prepare_record();
         self.prepare_waveform();
         self.status = status;
         self.player.position_ms = position_ms;
