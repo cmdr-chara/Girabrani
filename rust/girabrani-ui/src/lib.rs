@@ -741,8 +741,7 @@ fn page(
             cx,
         ))
     };
-    let compact_home = youtube_home && !desktop;
-    let (switch, settings) = if compact_home {
+    let (switch, settings) = if youtube_home && !desktop {
         (el(), Some(switch))
     } else {
         (switch, None)
@@ -978,7 +977,7 @@ fn page(
         heading = col().key("tools").w_full().child(heading).child(tools);
     }
     // Let the header scroll away when it would crowd out the list and dock.
-    if !compact_home {
+    if !youtube_home {
         if !s.benchmark && (nested || cx.window_height() - top - bottom < 210.0 + 265.0 * scale) {
             viewport = viewport.child(heading);
         } else {

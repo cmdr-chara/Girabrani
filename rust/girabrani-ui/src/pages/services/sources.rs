@@ -143,6 +143,8 @@ pub(crate) fn panel(
     let src = &s.pages.sources;
     let selected = src.selected;
     let search = s.tab == Tab::Search;
+    let music_home = !search && src.youtube_only();
+    let compact = music_home && width < 340. * l.scale;
     let online = selected != Source::Local && (!search || s.search_filter != Filter::Lyrics);
     let name = selected.name(t);
     let radius = match l.style {
@@ -154,35 +156,58 @@ pub(crate) fn panel(
         .key("source-picker")
         .role("button")
         .focusable(true)
+        .tab_always(music_home)
         .press_on_return()
         .label(format!("{}: {name}", t.source))
         .min_h(44.)
         .min_w(0.)
         .center_y()
         .gap(8.)
-        .px(14.)
         .radius(radius)
-        .fill(if l.style == Style::Miuix {
-            l.surface()
-        } else {
-            l.accent.alpha(0.13)
-        })
         .press_fill(l.accent.alpha(0.22))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.pages.sources.picker ^= true;
             tx.blur();
-        })
-        .child(rune::icon(&library::NOTE, 16.).color(l.accent))
-        .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
-        .child(
-            rune::icon(&library::CHEVRON, 12.)
-                .color(l.secondary)
-                .rotate(if src.picker { -FRAC_PI_2 } else { FRAC_PI_2 }),
-        );
+        });
+    let toggle = if music_home {
+        let size = if compact {
+            17.
+        } else if width < 400. * l.scale {
+            19.
+        } else {
+            25.
+        };
+        toggle
+            .gap(if compact { 5. } else { 8. })
+            .shrink()
+            .child(
+                el().size(32., 32.)
+                    .radius(16.)
+                    .center()
+                    .fill(l.accent)
+                    .child(rune::icon(&library::NOTE, 18.).color(l.background)),
+            )
+            .child(l.home_label(name, size, 710., l.primary).min_w(0.))
+    } else {
+        toggle
+            .px(14.)
+            .fill(if l.style == Style::Miuix {
+                l.surface()
+            } else {
+                l.accent.alpha(0.13)
+            })
+            .child(rune::icon(&library::NOTE, 16.).color(l.accent))
+            .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
+    };
+    let toggle = toggle.child(
+        rune::icon(&library::CHEVRON, 12.)
+            .color(l.secondary)
+            .rotate(if src.picker { -FRAC_PI_2 } else { FRAC_PI_2 }),
+    );
     let mut bar = row()
         .w_full()
         .center_y()
-        .gap(8.)
+        .gap(if compact { 2. } else { 8. })
         .child(toggle)
         .child(el().grow(1.));
     let term = s.search_query.text.trim();
@@ -209,6 +234,7 @@ pub(crate) fn panel(
             .role("button")
             .label(title)
             .focusable(true)
+            .tab_always(music_home)
             .press_on_return()
             .min_h(44.)
             .min_w(44.)
@@ -285,6 +311,7 @@ pub(crate) fn panel(
             .w_full()
             .min_h(44.)
             .focusable(true)
+            .tab_always(music_home)
             .press_on_return()
             .role("button")
             .center_y()
@@ -330,7 +357,7 @@ pub(crate) fn panel(
             body = body.child(card);
             continue;
         }
-        if !search && src.youtube_only() {
+        if music_home {
             body = body.child(youtube_home::sections(s, l, t, width, short));
             if !s.pages.youtube_home.show_playlists(s) {
                 continue;
@@ -350,7 +377,12 @@ pub(crate) fn panel(
         {
             let mut links = Vec::new();
             let tile = |name: &str, cover: Option<&art::Sleeve>, icon: &'static rune::Icon| {
-                if l.style == Style::Liquid {
+                if music_home {
+                    l.image_shortcut(name, cover.map(|c| c.palette), |side, _| {
+                        youtube_home::artwork(l, cover, side, icon)
+                    })
+                    .tab_always(true)
+                } else if l.style == Style::Liquid {
                     l.tall_card(
                         name,
                         service.name(),
@@ -399,7 +431,7 @@ pub(crate) fn panel(
             }
             body = body.child(if links.is_empty() {
                 note(t.account_empty, l)
-            } else if l.style == Style::Liquid {
+            } else if l.style == Style::Liquid && !music_home {
                 l.shelf(
                     row()
                         .key(format!("source-lists-{service:?}"))

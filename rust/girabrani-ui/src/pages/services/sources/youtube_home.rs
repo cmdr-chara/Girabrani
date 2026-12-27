@@ -2,7 +2,7 @@
 use super::*;
 use crate::{controls::PLAYER_PLAY, navigation::DockLayout};
 use girabrani_platform::services::Video;
-use rune::{SurfaceFit, icon};
+use rune::{Color, SurfaceFit, icon};
 
 #[derive(Default, PartialEq, Clone, Copy, Debug)]
 enum Filter {
@@ -30,6 +30,8 @@ pub(crate) struct Home {
     pub(in crate::pages::services) liked: videos::Browser,
     loading: bool,
     filter: Filter,
+    at_start: bool,
+    at_end: bool,
     recent: Vec<Listen>,
     queue: Option<ResumeQueue>,
 }
@@ -134,7 +136,7 @@ impl Home {
             .press_on_return()
             .label(format!("{} · {} · {time}", t.play, last.video.title))
             .on_press(resume)
-            .child(artwork(l, last.image.as_ref(), 64., 40.))
+            .child(artwork(l, last.image.as_ref(), 44., &library::NOTE))
             .child(
                 col()
                     .min_w(0.)
@@ -145,12 +147,22 @@ impl Home {
                             .max_lines(1),
                     )
                     .child(
-                        l.home_label(last.video.display_channel(), 13., 450., l.secondary)
-                            .max_lines(1),
+                        Layout {
+                            primary: l.secondary,
+                            ..l
+                        }
+                        .video_title(last.video.display_channel(), 13., 450.)
+                        .max_lines(1),
                     ),
             )
             .child(l.home_label(&time, 13., 520., l.secondary))
-            .child(icon(&PLAYER_PLAY, 22.).color(l.primary));
+            .child(
+                el().size(36., 36.)
+                    .radius(18.)
+                    .center()
+                    .fill(l.primary)
+                    .child(icon(&PLAYER_PLAY, 21.).color(l.background)),
+            );
         dock.surface(button, l.tokens().group_radius)
     }
 }
@@ -251,66 +263,209 @@ fn play(s: &mut State, tx: &mut Tx, filter: Filter, index: usize) {
     play_stream(s, tx, &link, embedded.then_some(stream));
 }
 
-fn artwork(l: Layout, image: Option<&art::Sleeve>, width: f32, height: f32) -> El {
+pub(super) fn artwork(
+    l: Layout,
+    image: Option<&art::Sleeve>,
+    side: f32,
+    symbol: &'static rune::Icon,
+) -> El {
     let tile = el()
-        .size(width, height)
-        .clip_rounded(l.tokens().cover_radius.min(height * 0.2))
-        .center()
-        .fill(l.accent.alpha(0.12));
+        .size(side, side)
+        .clip_rounded(l.tokens().cover_radius.min(side * 0.2))
+        .center();
     match image {
         Some(image) => tile.pixels_fit(&image.pixels, SurfaceFit::Fill),
-        None => tile.child(icon(&PLAYER_PLAY, 26.).color(l.accent)),
+        None => tile
+            .fill(l.accent.alpha(0.12))
+            .child(icon(symbol, side * 0.46).color(l.accent)),
     }
 }
 
-fn card(
-    l: Layout,
-    width: f32,
-    filter: Filter,
-    index: usize,
-    video: &Video,
-    image: Option<&art::Sleeve>,
-) -> El {
-    let recent = filter == Filter::Recent;
-    let side = if recent {
-        (width * 0.39).clamp(132., 184.)
-    } else {
-        (width * 0.78).clamp(140., 300.)
-    };
-    let channel = video.display_channel();
-    let title = video.display_title();
-    let mut image_tile = artwork(l, image, side, side * 9. / 16.);
-    if !recent && image.is_some() {
-        image_tile = image_tile.child(
-            el().pin(None, None, Some(12.), Some(12.))
-                .size(38., 38.)
-                .radius(19.)
-                .center()
-                .fill(rune::Color::BLACK.alpha(0.72))
-                .child(icon(&PLAYER_PLAY, 18.).color(rune::Color::WHITE)),
-        );
-    }
-    col()
-        .key(format!("youtube-home-{filter:?}-{index}"))
-        .w(side)
+fn track_button(base: El, filter: Filter, index: usize, video: &Video) -> El {
+    base.key(format!("youtube-home-{filter:?}-{index}"))
         .role("button")
-        .label(format!("{title} · {channel}"))
+        .label(format!(
+            "{} · {}",
+            video.display_title(),
+            video.display_channel()
+        ))
         .focusable(true)
         .tab_always(true)
         .press_on_return()
         .press_scale(0.98)
         .press_scale_snap_reduced_motion(true)
         .on_press(move |s: &mut State, tx: &mut Tx| play(s, tx, filter, index))
-        .child(image_tile)
+}
+
+fn pick(
+    l: Layout,
+    side: f32,
+    short: bool,
+    index: usize,
+    video: &Video,
+    image: Option<&art::Sleeve>,
+) -> El {
+    let inset = if short { 10. } else { 16. };
+    let size = if short { 14. } else { 18. };
+    let lines = if short { 1 } else { 2 };
+    let caption = (size * lines as f32 * 1.4 + 22.) * l.scale + inset;
+    let height = side * if short { 0.49 } else { 0.72 } + caption;
+    let tone = image.map_or(l.accent, |cover| {
+        Color::srgb(cover.palette.vinyl_colors()[0])
+    });
+    let base = tone.mix(Color::BLACK, 0.62);
+    let radius = if short { 12. } else { 18. };
+    let mut tile = col()
+        .size(side, height)
+        .clip_rounded(radius)
+        .continuous_corners()
+        .fill(base);
+    if let Some(image) = image {
+        let fade = (height - caption) / height;
+        tile = tile
+            .child(
+                el().absolute(0., 0.)
+                    .size(side, height - caption + 28.)
+                    .pixels_fit(&image.pixels, SurfaceFit::Fill)
+                    .inert(),
+            )
+            .child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .linear_gradient(
+                        std::f32::consts::PI,
+                        [
+                            (0., base.alpha(0.)),
+                            (fade * 0.52, base.alpha(0.)),
+                            (fade, base.alpha(0.93)),
+                            (fade + 0.08, base),
+                            (1., base),
+                        ],
+                    )
+                    .inert(),
+            );
+    }
+    // Give mixed-script titles the same foreground, including the Apple font fallback.
+    let on_art = Layout {
+        primary: Color::WHITE,
+        ..l
+    };
+    let play = if short { 28. } else { 36. };
+    tile = tile
         .child(
-            l.video_title(title, if recent { 15. } else { 19. }, 650.)
-                .pt(8.)
-                .max_lines(1),
+            el().pin(None, Some(12.), Some(12.), None)
+                .size(play, play)
+                .radius(play / 2.)
+                .center()
+                .fill(Color::WHITE.alpha(0.94))
+                .child(icon(&PLAYER_PLAY, play * 0.62).color(base)),
         )
+        .child(el().grow(1.))
         .child(
-            l.home_label(channel, 14., 450., l.secondary)
-                .pt(2.)
-                .max_lines(1),
+            col()
+                .w_full()
+                .px(inset)
+                .pb(inset)
+                .gap(4.)
+                .child(
+                    on_art
+                        .video_title(video.display_title(), size, 680.)
+                        .max_lines(lines),
+                )
+                .child(
+                    on_art
+                        .video_title(video.display_channel(), if short { 12. } else { 14. }, 460.)
+                        .opacity(0.82)
+                        .max_lines(1),
+                ),
+        );
+    track_button(tile, Filter::Picks, index, video)
+}
+
+fn recent_row(l: Layout, index: usize, item: &Listen) -> El {
+    let video = &item.video;
+    let line = row()
+        .w_full()
+        .min_h(56.)
+        .center_y()
+        .gap(12.)
+        .pr(8.)
+        .radius(12.)
+        .hover_fill(l.home_surface())
+        .child(artwork(l, item.image.as_ref(), 48., &library::NOTE))
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(l.video_title(video.display_title(), 16., 590.).max_lines(1))
+                .child(
+                    Layout {
+                        primary: l.secondary,
+                        ..l
+                    }
+                    .video_title(video.display_channel(), 14., 440.)
+                    .max_lines(1),
+                ),
+        )
+        .children(
+            video
+                .duration
+                .filter(|&s| s > 0)
+                .map(|s| l.home_label(&player::time(s as u32), 14., 460., l.secondary)),
+        )
+        .child(icon(&PLAYER_PLAY, 20.).color(l.primary));
+    track_button(line, Filter::Recent, index, video)
+}
+
+fn page_button(l: Layout, t: &Strings, forward: bool, step: f32, disabled: bool) -> El {
+    let (key, name, angle) = if forward {
+        ("youtube-picks-next", t.youtube_next, 0.)
+    } else {
+        (
+            "youtube-picks-previous",
+            t.youtube_previous,
+            std::f32::consts::PI,
+        )
+    };
+    el().key(key)
+        .size(44., 44.)
+        .center()
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .tab_always(true)
+        .press_on_return()
+        .disabled(disabled)
+        .on_press(move |_: &mut State, tx: &mut Tx| {
+            tx.read_scroll_offset("youtube-picks", move |_: &mut State, pos, tx| {
+                if let Some(pos) = pos {
+                    // The last page can be shorter. Step back to the same grid.
+                    let page = if forward {
+                        ((pos.offset[0] + 1.) / step).floor() + 1.
+                    } else {
+                        ((pos.offset[0] - 1.) / step).ceil() - 1.
+                    };
+                    tx.scroll_to_x("youtube-picks", (page * step).clamp(0., pos.max[0]));
+                }
+            });
+        })
+        .child(
+            el().size(32., 32.)
+                .radius(16.)
+                .center()
+                .fill(l.home_surface())
+                .hover_fill(l.primary.alpha(0.14))
+                .child(
+                    icon(&library::CHEVRON, 14.)
+                        .rotate(angle)
+                        .color(if disabled {
+                            l.primary.alpha(0.28)
+                        } else {
+                            l.primary
+                        }),
+                ),
         )
 }
 
@@ -347,6 +502,7 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
                 .center()
                 .role("button")
                 .label(name)
+                .checked(selected)
                 .focusable(true)
                 .tab_always(true)
                 .press_on_return()
@@ -355,11 +511,7 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
                     el().px(if width < 360. { 9. } else { 16. })
                         .py(8.)
                         .radius(if l.style == Style::Liquid { 22. } else { 12. })
-                        .fill(if selected {
-                            l.primary
-                        } else {
-                            l.primary.alpha(0.09)
-                        })
+                        .fill(if selected { l.accent } else { l.home_surface() })
                         .child(l.home_label(
                             name,
                             14.,
@@ -373,26 +525,56 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
     }
     if matches!(active, Filter::All | Filter::Picks) {
         if let Some(page) = picks {
+            let wide = l.wide_home(width) && !short;
+            let columns = ((width + 12.) / (216. * l.scale.max(1.))).floor().max(2.);
+            let side = if short {
+                (width * 0.6).clamp(160., 224.)
+            } else if wide {
+                (width + 12.) / columns - 12.
+            } else {
+                (width * 0.64).clamp(196., 270.)
+            };
             let cards = home
                 .picks(page, s.settings.private_session)
                 .into_iter()
                 .enumerate()
                 .map(|(position, i)| {
-                    card(
+                    pick(
                         l,
-                        if short { width.min(184.) } else { width },
-                        Filter::Picks,
+                        side,
+                        short,
                         position,
                         &page.videos[i],
                         home.liked.images[i].as_ref(),
                     )
                 });
-            let shelf = row().key("youtube-picks").children(cards);
-            body = body.child(if short {
-                l.shelf(shelf)
+            let shelf = l
+                .shelf(row().key("youtube-picks").children(cards))
+                .scroll_edge_fade(if wide { 0. } else { 16. })
+                .on_scroll_offset_state(|s: &mut State, pos, tx| {
+                    let edges = (pos.offset[0] < 1., pos.max[0] - pos.offset[0] < 1.);
+                    let home = &mut s.pages.youtube_home;
+                    if (home.at_start, home.at_end) == edges {
+                        tx.live_only();
+                    } else {
+                        (home.at_start, home.at_end) = edges;
+                    }
+                });
+            if short {
+                body = body.child(shelf);
             } else {
-                l.home_shelf(t.for_you, shelf)
-            });
+                let mut heading = row()
+                    .w_full()
+                    .center_y()
+                    .child(l.home_title(t.for_you).grow(1.).min_w(0.));
+                if wide && page.videos.len() > columns as usize {
+                    let step = width + 12.;
+                    heading = heading
+                        .child(page_button(l, t, false, step, home.at_start))
+                        .child(page_button(l, t, true, step, home.at_end));
+                }
+                body = body.child(col().w_full().gap(10.).child(heading).child(shelf));
+            }
         } else if let Some(error) = &home.liked.error {
             let message = if matches!(error, AccountError::Quota) {
                 t.youtube_quota
@@ -407,17 +589,18 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
         }
     }
     if recent && matches!(active, Filter::All | Filter::Recent) {
-        let cards = home.recent.iter().enumerate().map(|(i, item)| {
-            card(
-                l,
-                width,
-                Filter::Recent,
-                i,
-                &item.video,
-                item.image.as_ref(),
-            )
-        });
-        body = body.child(l.home_shelf(t.recent, row().key("youtube-recent").children(cards)));
+        let tracks = home
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, item)| recent_row(l, i, item));
+        body = body.child(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(l.home_title(t.recent_short))
+                .children(tracks),
+        );
     }
     body
 }
