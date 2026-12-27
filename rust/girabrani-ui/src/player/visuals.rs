@@ -344,6 +344,14 @@ pub(super) fn lit_record(
         Some(spin) => groove.live_rotation(&spin.turn),
         None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
     };
+    // Screen blending needs a separate pipeline and a disc-sized target.
+    // On Android composite the radial light directly over the record.
+    let light = glow(colors, side, needle);
+    let light = if cfg!(target_os = "android") {
+        light
+    } else {
+        light.blend_mode(rune::BlendMode::Screen)
+    };
     el().size(side, side)
         .child(disc(
             s.player.platter(colors),
@@ -355,7 +363,7 @@ pub(super) fn lit_record(
             picture,
             !reduced,
         ))
-        .child(glow(colors, side, needle).blend_mode(rune::BlendMode::Screen))
+        .child(light)
         .child(groove)
 }
 

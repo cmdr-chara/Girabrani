@@ -1205,9 +1205,14 @@ fn page(
         let height = cx.window_height();
         let visible = if progress == 1. {
             0.
-        } else if player::motion::lift(progress) == 1. && available < player::WIDE {
+        } else if !cfg!(target_os = "android")
+            && player::motion::lift(progress) == 1.
+            && available < player::WIDE
+        {
             travel * (1. - progress) + dock.sheet_radius(progress)
         } else {
+            // On Android a moving clip resizes offscreen targets for the
+            // tilted sleeves every frame. Keep them stable until covered.
             height
         };
         el().w_full()

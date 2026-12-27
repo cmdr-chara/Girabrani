@@ -1487,6 +1487,18 @@ pub(super) struct SheetHeader {
     pub accent: Color,
 }
 
+// The sheet drives the fade directly. On Android fade individual paints
+// during travel to avoid a resizing offscreen target for each group.
+// At zero keep Rune's opacity so invisible controls stay out of hit testing.
+pub(super) fn sheet_fade(element: El, alpha: f32) -> El {
+    let element = if cfg!(target_os = "android") && alpha > 0. && alpha < 1. {
+        element.dim(alpha)
+    } else {
+        element.opacity(alpha)
+    };
+    element.opacity_motion(rune::Spring::NONE)
+}
+
 pub(super) fn sheet(
     s: &State,
     cx: &mut Cx<State>,
@@ -1785,10 +1797,10 @@ pub(super) fn sheet(
     };
     let (body, moving_art) = if let Some(stage) = &stage {
         (
-            stage
-                .body(s, layout, strings, s.lyric_effects(cx))
-                .opacity(expanded)
-                .opacity_motion(rune::Spring::NONE),
+            sheet_fade(
+                stage.body(s, layout, strings, s.lyric_effects(cx)),
+                expanded,
+            ),
             None,
         )
     } else {
@@ -2177,11 +2189,7 @@ pub(super) fn sheet(
         .pb(bottom + footer)
         .pl(left)
         .pr(right)
-        .child(
-            background
-                .opacity(surface)
-                .opacity_motion(rune::Spring::NONE),
-        );
+        .child(sheet_fade(background, surface));
     if video_controls {
         // Windows can resize a frame after the controls reappear. Follow
         // that viewport immediately, keeping the explicit fades and zoom.
@@ -2260,9 +2268,14 @@ pub(super) fn sheet(
     };
     if let Some(stage) = &stage {
         for part in stage.backdrop(s, layout, strings, [reduced, hidden], expanded) {
+            // Rotated children can still allocate layers under zero opacity.
+            let part = if cfg!(target_os = "android") && expanded == 0. {
+                part.hidden(true)
+            } else {
+                part
+            };
             root = root.child(
-                part.opacity(expanded)
-                    .opacity_motion(rune::Spring::NONE)
+                sheet_fade(part, expanded)
                     .transition(rune::Transition::opacity())
                     .transition_motion(
                         crate::look::PANEL_SWITCH,
@@ -2271,23 +2284,19 @@ pub(super) fn sheet(
             );
         }
     }
+    let header = header(
+        s,
+        strings,
+        layout,
+        travel,
+        immersive || alternate || stage.is_some(),
+        railed,
+        cx,
+    )
+    .key("player-header");
     root = root
         .children(moving_art)
-        .child(controls(
-            header(
-                s,
-                strings,
-                layout,
-                travel,
-                immersive || alternate || stage.is_some(),
-                railed,
-                cx,
-            )
-            .key("player-header")
-            .opacity(expanded)
-            .opacity_motion(rune::Spring::NONE),
-            true,
-        ))
+        .child(controls(sheet_fade(header, expanded), true))
         .child(controls(
             {
                 let area = col()
@@ -2347,24 +2356,21 @@ pub(super) fn sheet(
                     .inert(),
             );
         }
-        root = root.child(
-            super::controls::lifted_transport(
-                s,
-                DockLayout {
-                    layout: ink,
-                    ..dock
-                },
-                strings,
-                edge - margin,
-                grows,
-            )
-            .key("lifted-transport")
-            .w(mini_width)
-            .absolute(left + margin, 0.)
-            .opacity(mini)
-            .opacity_motion(rune::Spring::NONE)
-            .transition(rune::Transition::none()),
-        );
+        let transport = super::controls::lifted_transport(
+            s,
+            DockLayout {
+                layout: ink,
+                ..dock
+            },
+            strings,
+            edge - margin,
+            grows,
+        )
+        .key("lifted-transport")
+        .w(mini_width)
+        .absolute(left + margin, 0.)
+        .transition(rune::Transition::none());
+        root = root.child(sheet_fade(transport, mini));
     }
     if !s.player.open {
         return (root.inert(), sheet_header);

@@ -1582,6 +1582,7 @@ impl DockLayout {
         // Move the mini-player with the sheet, keeping its original drag target
         // in place so reversing the gesture never transfers pointer capture.
         let lift = super::player::motion::lift(progress);
+        let fade = |element| super::player::sheet_fade(element, 1. - lift);
         let transport = if resume {
             s.pages.youtube_home.mini(self, strings)
         } else {
@@ -1592,13 +1593,11 @@ impl DockLayout {
                 .touch_drag_axis(false)
                 .drag_threshold(8.0)
                 .on_drag(move |s: &mut State, drag, tx| s.player.drag(drag, travel, tx))
-                .child(
+                .child(fade(
                     super::controls::transport(s, self, strings, s.player.open || progress > 0.)
                         .offset(0., -travel * progress)
-                        .offset_motion(Spring::NONE)
-                        .opacity(1. - lift)
-                        .opacity_motion(Spring::NONE),
-                )
+                        .offset_motion(Spring::NONE),
+                ))
         };
         let dock = col()
             .w(self.width)
@@ -1608,26 +1607,21 @@ impl DockLayout {
             .center()
             .child(transport);
         if self.small {
-            let side = |button: El| button.opacity(1. - lift).opacity_motion(Spring::NONE);
             return dock
-                .child(side(self.current_tab(s, strings)).pin(
+                .child(fade(self.current_tab(s, strings)).pin(
                     Some(Self::INSET),
                     Some(0.),
                     None,
                     None,
                 ))
                 .child(
-                    side(self.search_button(strings, s.tab == Tab::Search, s.tab == Tab::Search))
+                    fade(self.search_button(strings, s.tab == Tab::Search, s.tab == Tab::Search))
                         .pin(None, Some(0.), Some(Self::INSET), None),
                 );
         }
         if self.tab_height == 0. {
             return dock;
         }
-        dock.child(
-            self.tabs(s, strings)
-                .opacity(1. - lift)
-                .opacity_motion(Spring::NONE),
-        )
+        dock.child(fade(self.tabs(s, strings)))
     }
 }
