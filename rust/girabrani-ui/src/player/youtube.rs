@@ -176,7 +176,7 @@ impl Session {
         )
     }
 
-    fn artwork(&self) -> Option<&art::Sleeve> {
+    pub(crate) fn artwork(&self) -> Option<&art::Sleeve> {
         self.images.get(self.index).and_then(Option::as_ref)
     }
 
@@ -345,7 +345,14 @@ impl Session {
             } else {
                 (height - video_height - 248.).max(176.)
             };
-            content = content.child(self.panel_view(s, l, t, panel_width, panel_height));
+            content = content.child(self.panel_view(
+                s,
+                l,
+                t,
+                panel_width,
+                panel_height,
+                s.lyric_effects(cx),
+            ));
         }
         let solid =
             cx.system_increased_contrast() || cx.system_reduced_transparency() || s.settings.opaque;

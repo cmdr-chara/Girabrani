@@ -652,10 +652,19 @@ impl EffectCompositor for Glass {
     }
 
     fn trim_caches(&mut self, trim: CacheTrim) -> bool {
-        if matches!(trim, CacheTrim::Active) {
-            return false;
+        match trim {
+            CacheTrim::Active => false,
+            CacheTrim::MemoryWarning { all: true } => {
+                self.key = None;
+                self.renderer.take().is_some()
+            }
+            // Compiling the shaders again would stall the tap that ends the rest,
+            // so only the page copies go.
+            _ => self.renderer.as_mut().is_some_and(|renderer| {
+                let held = !renderer.scattered.is_empty();
+                renderer.scattered.clear();
+                held
+            }),
         }
-        self.key = None;
-        self.renderer.take().is_some()
     }
 }

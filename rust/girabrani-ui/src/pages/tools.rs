@@ -72,7 +72,7 @@ fn autoeq(s: &State, l: Layout, t: &Strings) -> El {
         .collect();
     body = body
         .child(section(&format!("AutoEQ · {count}"), l).key("model-count"))
-        .child(l.preference_group(entries, 16.).key("model-results"));
+        .child(l.settings_group(entries, 16.).key("model-results"));
     if count > s.pages.limit {
         body = body.child(
             action("more-models", t.browse, l).on_press(|s: &mut State| s.pages.limit += 30),
@@ -304,7 +304,7 @@ pub(super) fn equalizer(s: &State, l: Layout, t: &Strings, width: f32, height: f
             .gap(18.)
             .child(chips)
             .child(graph)
-            .child(l.preference_group(vec![lock], 16.));
+            .child(l.settings_group(vec![lock], 16.));
     }
     let header = row()
         .w_full()
@@ -566,13 +566,15 @@ fn rate_picker(s: &State, l: Layout, t: &Strings) -> El {
         .w_full()
         .gap(10.)
         .child(section(&device.name, l))
-        .child(l.preference_group(choices, 16.))
+        .child(l.settings_group(choices, 16.))
 }
 
 impl State {
     pub(crate) fn prepare_waveform(&mut self) {
         let i = self.selected;
-        let needs_file = (self.settings.wave_seek || self.settings.skip_silence)
+        let needs_file = (self.settings.wave_seek
+            || self.settings.skip_silence
+            || self.player.visualizer.is_some())
             && girabrani_library::local_track(i).is_some();
         if (!needs_file && self.pages.current() != Some(Route::Visual))
             || !matches!(self.pages.envelopes.get(i), Some(None))
@@ -602,6 +604,13 @@ impl State {
             })
         });
         reader.request(i);
+    }
+}
+
+pub(crate) fn dynamics(s: &State, ms: u32) -> [f32; 2] {
+    match s.pages.envelopes.get(s.selected) {
+        Some(Some(Envelope::Ready(result))) => result.dynamics_at(ms),
+        _ => [0.; 2],
     }
 }
 
@@ -852,6 +861,23 @@ fn backup(s: &State, l: Layout, t: &Strings) -> El {
             .child(
                 entry("discard-backup", t.close, l).on_press(|s: &mut State| s.pages.backup = None),
             );
+    }
+    if l.style == crate::Style::Liquid {
+        let rows = [
+            ("export", t.export_data, true, &MOVE_UP),
+            ("import", t.import_data, false, &MOVE_DOWN),
+        ];
+        let rows = rows.map(|(key, name, export, symbol)| {
+            let button = row()
+                .key(key)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.transfer(tx, export));
+            command(button, symbol, name, l)
+        });
+        body = body.child(commands(rows.into(), l));
+        if let Some(success) = s.pages.transfer {
+            body = body.child(note(if success { t.done } else { t.file_failed }, l));
+        }
+        return body;
     }
     for (key, name, export) in [
         ("export", t.export_data, true),
@@ -1126,7 +1152,29 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
     )
 }
 
-fn drag_track(s: &mut State, id: usize, at: usize, len: usize, height: f32, drag: &mut rune::Drag) {
+const WAITING: f32 = 56.;
+
+/// The playing sleeve fills the row beside its handle.
+fn playing_side(width: f32) -> f32 {
+    ((width - 96.) / crate::look::PLAYING_REACH).clamp(120., 260.)
+}
+
+/// A row of the queue: small once heard, tall while it plays.
+fn queue_row(l: Layout, side: f32, at: usize, now: Option<usize>) -> f32 {
+    let words = 48. * l.scale.max(1.);
+    let gap = if l.style == crate::Style::Material {
+        3.
+    } else {
+        0.
+    };
+    gap + match now.map(|now| at.cmp(&now)) {
+        Some(std::cmp::Ordering::Less) => words + 14.,
+        Some(std::cmp::Ordering::Equal) => side + words + 36.,
+        _ => WAITING.max(words) + 14.,
+    }
+}
+
+fn drag_track(s: &mut State, l: Layout, side: f32, id: usize, at: usize, drag: &mut rune::Drag) {
     use rune::Phase;
     match drag.phase {
         Phase::Down => {
@@ -1134,9 +1182,12 @@ fn drag_track(s: &mut State, id: usize, at: usize, len: usize, height: f32, drag
             s.pages.queue_gesture = QueueGesture::Idle;
         }
         Phase::Move => {
-            let to = (drag.data + drag.dy / height)
-                .round()
-                .clamp(0., (len - 1) as f32) as usize;
+            let ids = s.queue_order();
+            let now = ids.iter().position(|&i| i == s.selected);
+            let heights: Vec<_> = (0..ids.len())
+                .map(|at| queue_row(l, side, at, now))
+                .collect();
+            let to = crate::desktop::landing(&heights, drag.data as usize, drag.dy);
             s.pages.queue_gesture = QueueGesture::Moving { id, to };
         }
         Phase::Up => {
@@ -1261,13 +1312,9 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     if let QueueGesture::Moving { id, to } = s.pages.queue_gesture {
         move_track(&mut ids, id, to);
     }
-    // Each song has a 48-point target, 8 points above and below, and a style-specific gap.
-    let height = (l.height - 4.).max(64.)
-        + match l.style {
-            crate::Style::Material => 3.,
-            crate::Style::Liquid => 1.,
-            crate::Style::Miuix => 0.,
-        };
+    let now = ids.iter().position(|&i| i == s.selected);
+    let side = playing_side(width);
+    let height = queue_row(l, side, 0, None);
     let songs = super::library::track_rows(
         s,
         l.song_group(),
@@ -1276,12 +1323,25 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         move |songs, s, at, ids| {
             let i = ids[at];
             let title = &s.catalog.tracks()[i].title;
-            let song = row()
+            let cover = s.cover_id(i);
+            let playing = i == s.selected;
+            let heard = now.is_some_and(|now| at < now);
+            let art = if playing {
+                let disc = side * crate::look::PLAYING_DISC;
+                let disc = crate::player::stage_record(s, disc, false, true);
+                l.playing_record(cover, side, disc)
+            } else if heard {
+                l.heard_record(cover, 48.)
+            } else {
+                l.waiting_record(cover, WAITING)
+            };
+            let song = if playing { col() } else { row().center_y() };
+            let words = if playing { col() } else { col().grow(1.) };
+            let song = song
                 .min_h(48.)
-                .center_y()
                 .grow(1.)
                 .min_w(0.)
-                .gap(8.)
+                .gap(if playing { 14. } else { 12. })
                 .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
@@ -1289,18 +1349,17 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .label(format!("{title} · {more}"))
                 .a11y_selected(i == s.selected)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
-                .child(crate::artwork(s, i, l))
+                .child(art)
                 .child(
-                    col()
-                        .grow(1.)
+                    words
                         .min_w(0.)
                         .gap(3.)
                         .child(
                             l.preference_label(
                                 title,
-                                16.,
-                                600.,
-                                if i == s.selected { l.accent } else { l.primary },
+                                if playing { 21. } else { 16. },
+                                if playing { 740. } else { 620. },
+                                if playing { l.accent } else { l.primary },
                             )
                             .truncate(),
                         )
@@ -1322,7 +1381,19 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .touch_drag_axis(true)
                 .on_drag(move |s: &mut State, drag, _| swipe_track(s, i, drag))
                 .child(song.offset(offset, 0.));
-            let mut line = row().center_y().child(song);
+            let mut line = if playing {
+                row().items_end()
+            } else {
+                row().center_y()
+            }
+            .child(song);
+            if !playing && width >= 300. * l.scale {
+                let length = crate::player::time(duration_ms(i) / 1000);
+                line = line.child(
+                    l.preference_label(&length, 14., 480., l.secondary)
+                        .shrink_by(0.),
+                );
+            }
             if matches!(s.pages.queue_gesture, QueueGesture::RevealRemove(id) if id == i)
                 && i != s.selected
             {
@@ -1354,20 +1425,27 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         };
                     });
                 if !filtering {
-                    let len = ids.len();
                     if matches!(s.pages.queue_gesture, QueueGesture::Moving { id, .. } if id == i) {
                         grip = grip.fill(l.accent.alpha(0.18));
                     }
                     grip = grip
                         .touch_drags_at_once()
                         .on_drag(move |s: &mut State, drag, _| {
-                            drag_track(s, i, at, len, height, drag);
+                            drag_track(s, l, side, i, at, drag);
                         });
                 }
                 line = line.child(grip);
             }
-            let line = line.w_full().gap(8.).px(10.).py(8.);
-            l.append_song(songs, at, line)
+            let line = line
+                .w_full()
+                .gap(8.)
+                .px(10.)
+                .py(if playing { 14. } else { 7. });
+            if l.style == crate::Style::Liquid {
+                songs.child(line)
+            } else {
+                l.append_song(songs, at, line)
+            }
         },
     );
     col()
@@ -1677,7 +1755,7 @@ fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 )),
         )
         .child(super::updates::panel(s, l, t).max_w(320.).self_center())
-        .child(l.preference_group(vec![welcome, github, licenses], 51.));
+        .child(l.settings_group(vec![welcome, github, licenses], 51.));
     if expanded {
         body = body
             .child(
@@ -1759,7 +1837,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
         }),
         Processing => {
             let body = body.child(section("PCM 2.0", l));
-            let body = body.child(l.preference_group(
+            let body = body.child(l.settings_group(
                 effects(s, l, t).into_iter().map(|(_, item)| item).collect(),
                 16.,
             ));
@@ -1826,15 +1904,14 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
                         .on_press(move |s: &mut State| s.choose_device(name.clone()))
                     })
                     .collect();
-                body = body.child(l.preference_group(choices, 16.));
+                body = body.child(l.settings_group(choices, 16.));
                 if let Some(device) = s.selected_output() {
                     let label = rate_label(s.output_rate(), device, t);
                     body = body
                         .child(section(t.sample_rate, l))
-                        .child(l.preference_group(
-                            vec![OutputRate.named("output-rate", &label, l)],
-                            16.,
-                        ))
+                        .child(
+                            l.settings_group(vec![OutputRate.named("output-rate", &label, l)], 16.),
+                        )
                         .child(note(t.output_eq, l));
                 }
                 body.child(

@@ -11,7 +11,7 @@ pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "capture")]
-pub use capture::{measure_dock, measure_library, measure_settings};
+pub use capture::{measure_dock, measure_library, measure_phone, measure_settings};
 mod controls;
 mod desktop;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -47,6 +47,11 @@ use girabrani_platform::{Output, Status};
 use girabrani_themes::Style;
 use navigation::Tab;
 use rune::{App, AppSpec, Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text};
+
+const PREWARMED: rune::PrewarmEffects = rune::PrewarmEffects::ISOLATION
+    .with(rune::PrewarmEffects::LAYER_BLUR)
+    .with(rune::PrewarmEffects::BACKDROP_BLUR)
+    .with(rune::PrewarmEffects::AFFINE);
 
 /// Per-track UI data shares the stable ID space of the active catalog.
 #[derive(Clone)]
@@ -185,6 +190,7 @@ struct State {
     dock_scroll: navigation::DockScroll,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
+    desktop_move: Option<desktop::Move>,
     desktop_verse: Option<lyrics::ScrollPosition>,
     history: Vec<library::Visit>,
     order: girabrani_library::Sort,
@@ -275,6 +281,11 @@ fn artwork(s: &State, index: usize, layout: Layout) -> El {
 }
 
 fn track_row(s: &State, index: usize, layout: Layout) -> El {
+    let art = artwork(s, index, layout);
+    track_row_with(s, index, layout, art, false)
+}
+
+fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bool) -> El {
     let track = &s.catalog.tracks()[index];
     let artist = s.track_credit(index);
     let selected = index == s.selected && (s.benchmark || s.player.has_session);
@@ -287,7 +298,8 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
         if s.benchmark {
             label(value, size * layout.scale, weight, color)
         } else {
-            layout.preference_label(value, size, weight, color)
+            let words = layout.preference_label(value, size, weight, color);
+            if one_line { words.truncate() } else { words }
         }
     };
     let caption = col()
@@ -344,7 +356,7 @@ fn track_row(s: &State, index: usize, layout: Layout) -> El {
             }
             s.selected = index;
         })
-        .child(artwork(s, index, layout))
+        .child(art)
         .child(caption)
 }
 
@@ -617,6 +629,7 @@ fn page(
     // and the detail pane. In a narrower window lend Settings that column.
     let show_queue = desktop
         && !empty
+        && !s.settings.hide_queue
         && !(youtube_browse && !s.status.active() && !preferences)
         && (!preferences || available - margin - queue_width >= 760. * scale.max(1.));
     let trailing = if desktop && !show_queue {
@@ -1006,6 +1019,10 @@ fn page(
         .filter(|route| {
             route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
         });
+    // On a phone the pages of Settings keep the dock, like its sections.
+    let settings_page = s.pages.current().filter(|route| {
+        !desktop && s.pages.all_in_settings() && s.settings.open && route.keeps_dock()
+    });
     let desktop_collection = desktop && browser.is_some();
     let dock_layout = if let Some(route) = browser {
         let palette = route.palette(s, layout);
@@ -1112,7 +1129,7 @@ fn page(
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
     } else if youtube_browse
-        || (local_home && !nested)
+        || (local_home && !nested && !dock.floats() && !dock.frosted())
         || ((mobile_album || mobile_library) && dock.stacked)
     {
         reserved + 8.
@@ -1267,8 +1284,22 @@ fn page(
         let prefs = settings::desktop(s, cx, layout, strings, area, reserved);
         root = root.child(prefs).child(bar);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, reserved, dock).child(bar);
-        root = root.child(prefs);
+        let prefs = settings::page(s, cx, layout, strings, width, reserved, dock);
+        root = if let Some(route) = settings_page {
+            let palette = route.palette(s, layout);
+            let page = pages::page(
+                s,
+                route,
+                cx,
+                palette,
+                strings,
+                width,
+                Some((dock, reserved)),
+            );
+            root.child(prefs).child(page.child(bar))
+        } else {
+            root.child(prefs.child(bar))
+        };
     } else {
         root = root.child(bar);
     }
@@ -1283,10 +1314,12 @@ fn page(
             None,
         )
     };
-    let mut over = s
-        .pages
-        .current()
-        .filter(|_| tool.is_none() && browser.is_none() && !desktop::in_settings(s, cx));
+    let mut over = s.pages.current().filter(|_| {
+        tool.is_none()
+            && browser.is_none()
+            && settings_page.is_none()
+            && !desktop::in_settings(s, cx)
+    });
     // It stays below while the player closes too.
     let root = if progress > 0. && s.pages.all_in_settings() || desktop::behind_player(s) {
         root.children(over.take().map(|route| cover(cx, route)))
@@ -1297,6 +1330,7 @@ fn page(
         let (sheet, header) = player::sheet(s, cx, dock, strings, margin, travel, progress);
         if s.pages.current().is_none()
             || browser.is_some()
+            || settings_page.is_some()
             || tool.is_some()
             || desktop::in_settings(s, cx)
             || desktop::behind_player(s)
@@ -1373,7 +1407,8 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = s.poll_lyric_search()
+    let redraw = s.player.scene_moving.get()
+        | s.poll_lyric_search()
         | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)
@@ -1497,6 +1532,9 @@ pub fn start() {
     let app = App::new(spec)
         .on_frame_drawn(look::metal::Motion::observe_scroll)
         .effect_compositor(lens::Glass::default())
+        // The player draws these first. Compile them before it opens, not during its opening.
+        .prewarm_effects(PREWARMED)
+        .prewarm_shaders([look::metal::shader()])
         .chrome(rune::Chrome {
             full_size_content: false,
             ..rune::Chrome::DEFAULT
@@ -1575,6 +1613,10 @@ fn initial_state() -> State {
     if let Some(boot) = boot::early() {
         boot.apply(&mut state);
     }
+    if state.catalog.tracks().is_empty() {
+        art::prepare_welcome();
+    }
+    art::prepare_player();
     state
 }
 
@@ -1860,6 +1902,70 @@ mod tests {
         rt.update(|s, _| s.sync_playback(1, Status::Paused, 8500));
         rt.frame(0.016);
         assert!(rt.find("expand").is_some());
+    }
+
+    #[test]
+    fn a_record_leaves_the_shelf_before_it_plays_or_opens() {
+        let width = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap().0[2];
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(430., 840., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.tab = Tab::Home;
+                s.query = rune::TextEdit::default();
+                s.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+                s.sync_playback(0, Status::Paused, 0);
+                tx.scroll_center_in("viewport", "next-2");
+            });
+            rt.frame(0.016);
+            rt.set_system_reduced_motion(false);
+            let closed = width(&rt, "next-2");
+            tap(&mut rt, "next-2");
+            assert_eq!((rt.state.selected, rt.state.pages.pulled), (0, Some(2)));
+            // The sleeve slides: it passes through the widths between.
+            let mut widths = vec![closed];
+            for _ in 0..60 {
+                rt.frame(1. / 60.);
+                widths.push(width(&rt, "next-2"));
+            }
+            let open = *widths.last().unwrap();
+            assert!(open > closed + 80., "{style:?} {widths:?}");
+            assert!(
+                widths
+                    .iter()
+                    .any(|w| (closed + 20.0..open - 20.).contains(w)),
+                "{style:?} {widths:?}"
+            );
+            rt.set_system_reduced_motion(true);
+            tap(&mut rt, "next-2");
+            assert_eq!(rt.state.selected, 2);
+
+            rt.update(|s, tx| {
+                s.tab = Tab::Library;
+                tx.scroll_to_instant("viewport", 0., 0.);
+            });
+            rt.frame(0.016);
+            // Flipping through the crate by hand brings later records to the front.
+            let (x, y) = rt.find("library-covers").unwrap();
+            rt.pointer_down(x, y);
+            for step in 1..=10 {
+                rt.pointer_move(x - 18. * step as f32, y);
+                rt.frame(0.016);
+            }
+            rt.pointer_up(x - 180., y);
+            rt.frame(0.016);
+            assert!(
+                rt.state.pages.shelf_pulled.is_some_and(|i| i > 0),
+                "{style:?}"
+            );
+            assert_eq!(rt.state.selected, 2);
+            tap(&mut rt, "library-shelf-2");
+            assert_eq!(rt.state.pages.shelf, library::Shelf::Artists);
+            tap(&mut rt, "library-cover-1");
+            assert_eq!(rt.state.collection, library::Page::Overview);
+            tap(&mut rt, "library-cover-1");
+            assert_eq!(rt.state.collection, library::Page::Artist("Echo Park"));
+        }
     }
 
     #[test]
@@ -2835,9 +2941,9 @@ mod tests {
         let mut rt = album_runtime(1280., 820., 1.);
         tap(&mut rt, "settings");
         assert!(rt.find("preferences").is_some() && rt.find("desktop-queue").is_some());
-        tap(&mut rt, "desktop-artists");
+        tap(&mut rt, "desktop-favorites");
         assert!(!rt.state.settings.open);
-        assert!(rt.state.collection == library::Page::Artists);
+        assert!(rt.state.collection == library::Page::Favorites);
         tap(&mut rt, "settings");
         tap(&mut rt, "tab-home");
         assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);

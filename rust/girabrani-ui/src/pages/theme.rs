@@ -135,7 +135,7 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
             move |s, saturation| s.settings.theme = Some([hue, saturation]),
         ));
     if !s.catalog.tracks().is_empty() {
-        body = body.child(l.preference_group(
+        body = body.child(l.settings_group(
             vec![
                 entry("theme-from-song", t.theme_from_song, l).on_press(|s: &mut State| {
                     let color = art::palette(s.cover_id(s.selected)).vinyl_colors()[0];
@@ -204,10 +204,38 @@ mod tests {
             restored.restore(&rt.state.snapshot());
             assert_eq!(restored.settings.theme, Some(super::SEEDS[3]));
             assert_eq!(restored.settings.glass(), 20);
+            // The dock floats over the end of the page.
+            rt.update(|_, tx| tx.scroll_center_in("page-body", "theme-from-song"));
+            rt.frame(0.016);
             tap(&mut rt, "theme-from-song");
             assert_ne!(rt.state.settings.theme, Some(super::SEEDS[3]));
             tap(&mut rt, "theme-style");
             assert_eq!(rt.state.settings.theme, None);
+        }
+    }
+
+    #[test]
+    fn a_settings_page_keeps_the_player_in_reach_on_a_phone() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(393., 852., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                crate::settings::show_overview(s, tx);
+                s.show(Route::Theme, tx);
+            });
+            for _ in 0..60 {
+                rt.frame(0.016);
+            }
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open, "{style:?}");
+            rt.update(|s, _| s.player.open = false);
+            for _ in 0..90 {
+                rt.frame(0.016);
+            }
+            assert_eq!(rt.state.pages.current(), Some(Route::Theme));
+            tap(&mut rt, "page-back");
+            assert_eq!(rt.state.pages.current(), None);
+            assert!(rt.state.settings.open);
         }
     }
 }

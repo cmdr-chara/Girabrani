@@ -581,9 +581,9 @@ impl Layout {
             20.
         };
         let side = if compact {
-            (width * 0.27).min(90.)
+            (width * 0.42).min(148.)
         } else if stacked {
-            ((width - inset * 2.) / 1.76).min((height * 0.14).clamp(110., 162.))
+            ((width - inset * 2.) / 1.76).min((height * 0.2).clamp(132., 176.))
         } else {
             (width * 0.26).min((height * 0.22).clamp(140., 230.))
         };
@@ -598,7 +598,11 @@ impl Layout {
             .radius(disc * 0.5)
             .shadow(6., 16., Color::BLACK.alpha(0.35))
             .center()
-            .child(el().absolute(0., 0.).size(disc, disc).pixels(art::record()))
+            .child(
+                el().absolute(0., 0.)
+                    .size(disc, disc)
+                    .pixels(&art::pressed(art::palette(cover).vinyl_colors())),
+            )
             .child(
                 el().size(label, label)
                     .radius(label * 0.5)
@@ -650,6 +654,7 @@ impl Layout {
         } else {
             format!("{context}  ·  {duration}")
         };
+        let (name, artist) = crate::player::song_credit(name, artist);
         let words = col()
             .min_w(0.)
             .gap(5.)
@@ -662,7 +667,7 @@ impl Layout {
                     .max_lines(2),
             )
             .child(
-                self.home_label(artist, 16., 490., Color::WHITE.alpha(0.88))
+                self.home_label(&artist, 16., 490., Color::WHITE.alpha(0.88))
                     .max_lines(1),
             );
         let layout = if stacked {
@@ -809,6 +814,7 @@ impl Layout {
     }
 
     pub fn quick_pick(self, id: usize, title: &str, credit: &str) -> El {
+        let (song, artists) = crate::player::song_credit(title, credit);
         let radius = match self.style {
             Style::Liquid => 9.,
             Style::Material => 16.,
@@ -848,9 +854,9 @@ impl Layout {
                     .grow(1.)
                     .min_w(0.)
                     .gap(2.)
-                    .child(self.home_label(title, 16., 590., self.primary).max_lines(1))
+                    .child(self.home_label(song, 16., 590., self.primary).max_lines(1))
                     .child(
-                        self.home_label(credit, 14., 430., self.secondary)
+                        self.home_label(&artists, 14., 430., self.secondary)
                             .max_lines(1),
                     ),
             )

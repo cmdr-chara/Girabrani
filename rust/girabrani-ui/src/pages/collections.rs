@@ -72,7 +72,7 @@ pub(super) fn track_selection(s: &State, l: Layout, t: &Strings) -> El {
         .key("track-selection")
         .w_full()
         .gap(8.)
-        .child(l.preference_group(vec![next, add, playlist], 16.))
+        .child(l.settings_group(vec![next, add, playlist], 16.))
         .child(toggle)
         .child(songs)
 }
@@ -299,7 +299,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
                         s.save_settings();
                     });
                 let entry = row().w_full().center_y().pl(14.).child(jump).child(remove);
-                body = body.child(l.preference_group(vec![entry], 16.));
+                body = body.child(l.settings_group(vec![entry], 16.));
             }
         }
         Route::Duplicates => {
@@ -546,7 +546,7 @@ fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -
         }
         options.push(line);
     }
-    body.child(l.preference_group(options, 16.).key("manual-tracks"))
+    body.child(l.settings_group(options, 16.).key("manual-tracks"))
 }
 
 pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -> El {
@@ -862,7 +862,7 @@ pub(super) fn review_tags(s: &State, l: Layout, t: &Strings) -> El {
         } else {
             changed += 1;
         }
-        rows = rows.child(l.preference_group(items, 12.));
+        rows = rows.child(l.settings_group(items, 12.));
     }
     let label = format!("{} · {changed}/{}", t.save, s.pages.selection.len());
     col()

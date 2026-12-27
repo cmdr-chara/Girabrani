@@ -4,6 +4,8 @@ use rune::{
     El, FileDialogOptions, GrowthSpec, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text,
 };
 
+mod display;
+pub(super) use display::visualizer;
 mod offline;
 mod online;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -643,6 +645,20 @@ pub(crate) fn verses(
     }
     let position = position.saturating_add_signed(-s.settings.offset_ms);
     let current = girabrani_lyrics::active(lines, position);
+    if s.settings.lyric_view.animated()
+        && (s.player.open || s.youtube_active())
+        && lines.first().is_some_and(|line| line.start_ms.is_some())
+    {
+        return display::stage(
+            s,
+            layout,
+            [width, height],
+            position,
+            effects,
+            lines,
+            current,
+        );
+    }
     let countdown = current.and_then(|i| interlude(lines, i, position));
     let show_countdown = countdown.is_some();
     let mut verse_layout = layout;
@@ -867,17 +883,37 @@ fn lyric_row(
     height: f32,
     effects: bool,
 ) -> El {
-    let mut item = row().w_full().min_h(height).py(6.).center_y();
+    let selected = distance == Some(0);
+    let item = lyric_button(line, note, layout, height, selected);
     if line.text.is_empty() {
         return item;
     }
-    let selected = distance == Some(0);
     let position = position.filter(|_| selected);
     let sung_end = position.and_then(|ms| sung_end(line, ms));
     let lighting = position
         .filter(|_| effects)
         .and_then(|ms| lighting_word(line, ms));
-    if let Some(ms) = line.start_ms.and_then(|ms| u32::try_from(ms).ok()) {
+    layout.verse(
+        item,
+        (&line.text, note),
+        distance,
+        sung_end,
+        lighting,
+        effects,
+    )
+}
+
+fn lyric_button(
+    line: &Line,
+    note: Option<&str>,
+    layout: Layout,
+    height: f32,
+    selected: bool,
+) -> El {
+    let mut item = row().w_full().min_h(height).py(6.).center_y();
+    if !line.text.is_empty()
+        && let Some(ms) = line.start_ms.and_then(|ms| u32::try_from(ms).ok())
+    {
         item = item
             .role("button")
             .focusable(true)
@@ -896,14 +932,7 @@ fn lyric_row(
                 s.seek(target);
             });
     }
-    layout.verse(
-        item,
-        (&line.text, note),
-        distance,
-        sung_end,
-        lighting,
-        effects,
-    )
+    item
 }
 
 #[cfg(test)]

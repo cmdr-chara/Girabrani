@@ -19,7 +19,7 @@ const VIDEO: Icon = Icon {
     view: 24.,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" d="M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2Z"/><path fill="currentColor" d="M10 8l6 4-6 4Z"/>"#,
 };
-const EXPAND: Icon = Icon {
+pub(super) const EXPAND: Icon = Icon {
     name: "watch-video",
     view: 24.,
     body: r#"<path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>"#,

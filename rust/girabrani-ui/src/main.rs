@@ -19,6 +19,7 @@ fn main() {
     #[cfg(feature = "capture")]
     match std::env::args().nth(1).as_deref() {
         Some("--bench-scroll") => return girabrani_ui::measure_scroll(),
+        Some("--bench-phone") => return girabrani_ui::measure_phone(),
         Some("--bench-settings") => return girabrani_ui::measure_settings(),
         Some("--bench-dock") => return girabrani_ui::measure_dock(),
         Some("--bench-library") => return girabrani_ui::measure_library(),

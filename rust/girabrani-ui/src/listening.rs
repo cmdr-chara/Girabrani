@@ -41,6 +41,17 @@ impl Listening {
         &self.days
     }
 
+    pub fn on(&self, date: i32) -> Option<Day> {
+        let at = self.days.binary_search_by_key(&date, |day| day.date).ok()?;
+        Some(self.days[at])
+    }
+
+    pub fn songs_on(&self, date: i32) -> impl Iterator<Item = (usize, u32)> + '_ {
+        self.by_song
+            .range((date, 0)..=(date, usize::MAX))
+            .map(|(&(_, i), &plays)| (i, plays))
+    }
+
     fn day(&mut self, date: i32) -> &mut Day {
         let at = match self.days.binary_search_by_key(&date, |day| day.date) {
             Ok(at) => at,

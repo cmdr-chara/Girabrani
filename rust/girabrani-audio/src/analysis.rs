@@ -2,6 +2,9 @@
 use symphonia::core::errors::{Error, Result};
 
 pub struct Analysis {
+    // Quantized RMS of the low and high bands, indexed by source time.
+    dynamics: Vec<[u8; 2]>,
+    window_ms: u32,
     pub estimated_bpm: Option<u16>,
     pub peaks: [f32; 64],
     pub peak: f32,
@@ -14,6 +17,22 @@ pub struct Analysis {
     pub trailing_ms: Option<(u32, u32)>,
     /// Ordered silence intervals [start, end) followed by sound.
     pub skippable_ms: Vec<(u32, u32)>,
+}
+
+impl Analysis {
+    /// Interpolate the envelope at the playhead, including reverse scrubbing.
+    pub fn dynamics_at(&self, ms: u32) -> [f32; 2] {
+        let frame = ms as f32 / self.window_ms as f32;
+        let i = frame as usize;
+        let Some(a) = self.dynamics.get(i) else {
+            return [0.; 2];
+        };
+        let b = self.dynamics.get(i + 1).unwrap_or(a);
+        std::array::from_fn(|band| {
+            let left = f32::from(a[band]);
+            (left + (f32::from(b[band]) - left) * frame.fract()) / 255.
+        })
+    }
 }
 
 pub fn analyze(index: usize) -> Result<Analysis> {
@@ -138,6 +157,8 @@ fn measure(
     let time = |frame: u64| (frame * 1000 / u64::from(rate)) as u32;
     let min_silence = (u64::from(rate) * 250).div_ceil(1000);
     let mut analysis = Analysis {
+        dynamics: Vec::new(),
+        window_ms: duration_ms.div_ceil(45_000).max(40),
         estimated_bpm: None,
         peaks: [0.; 64],
         peak: 0.,
@@ -158,8 +179,33 @@ fn measure(
     let mut levels = Vec::new();
     let mut block_energy = 0.;
     let mut next_block = u64::from(rate).div_ceil(100);
+    // Split at 180 Hz in the existing decoder pass. No analysis in the output
+    // callback, and cap the envelope even for incorrect container durations.
+    let alpha = 1. - (-std::f32::consts::TAU * 180. / rate as f32).exp();
+    let mut low = [0.; 2];
+    let mut bands = [0.; 2];
+    let mut window_start = 0;
+    let window = u64::from(rate) * u64::from(analysis.window_ms);
+    let mut boundary = window.div_ceil(1000);
     while let Some(samples) = next()? {
         let peak = samples[0].abs().max(samples[1].abs());
+        if analysis.dynamics.len() < 45_000 {
+            for channel in 0..2 {
+                low[channel] += alpha * (samples[channel] - low[channel]);
+                let high = samples[channel] - low[channel];
+                bands[0] += low[channel] * low[channel];
+                bands[1] += high * high;
+            }
+            if frames + 1 >= boundary {
+                let count = (frames + 1 - window_start) as f32 * 2.;
+                analysis
+                    .dynamics
+                    .push(bands.map(|power| ((power / count).sqrt() * 510.) as u8));
+                window_start = frames + 1;
+                bands = [0.; 2];
+                boundary = (window * (analysis.dynamics.len() as u64 + 1)).div_ceil(1000);
+            }
+        }
         if levels.len() < 12_000 {
             block_energy += peak * peak;
             if frames + 1 >= next_block {
@@ -212,6 +258,12 @@ fn measure(
     if frames == 0 {
         return Err(Error::DecodeError("no audio frames"));
     }
+    if window_start < frames && analysis.dynamics.len() < 45_000 {
+        let count = (frames - window_start) as f32 * 2.;
+        analysis
+            .dynamics
+            .push(bands.map(|power| ((power / count).sqrt() * 510.) as u8));
+    }
     // Use the actual decoded end, even when container duration is approximate.
     if longest.1 >= min_silence {
         analysis.silence_ms = Some((time(longest.0), time(longest.0 + longest.1)));
@@ -227,6 +279,26 @@ fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dynamics_follow_the_source_bands_across_silence_and_seeks() {
+        let mut pcm = (0..4800).map(|i| {
+            let hz = match i {
+                0..1600 => 60.,
+                1600..3200 => 0.,
+                _ => 2500.,
+            };
+            let sample = (std::f32::consts::TAU * hz * i as f32 / 8000.).sin() * 0.4;
+            [sample, -sample]
+        });
+        let analysis = measure(8000, 600, || Ok(pcm.next())).unwrap();
+        let [low, high] = analysis.dynamics_at(480);
+        assert!(high > 3. * low);
+        assert_eq!(analysis.dynamics_at(300), [0.; 2]);
+        let [low, high] = analysis.dynamics_at(80);
+        assert!(low > 2. * high);
+        assert_eq!(analysis.dynamics_at(600), [0.; 2]);
+    }
 
     #[test]
     fn estimates_a_steady_pulse_but_not_silence_or_a_constant_tone() {

@@ -288,15 +288,15 @@ pub(super) fn video_row(
     });
     let external = !video.embeddable || !EMBEDS;
     let radius = match l.style {
-        Style::Liquid => 6.,
-        Style::Material => 12.,
-        Style::Miuix => 8.,
+        Style::Liquid => 10.,
+        Style::Material => 14.,
+        Style::Miuix => 10.,
     };
     let compact = width < 335. * l.scale;
     let mut cover = el()
         .size(
-            if compact { 64. } else { 80. },
-            if compact { 36. } else { 45. },
+            if compact { 80. } else { 112. },
+            if compact { 45. } else { 63. },
         )
         .clip_rounded(radius)
         .fill(l.secondary.alpha(0.12))
@@ -306,6 +306,17 @@ pub(super) fn video_row(
     } else {
         cover.child(rune::icon(&library::NOTE, 20.).color(l.secondary))
     };
+    if let Some(time) = &duration {
+        cover = cover.child(
+            row()
+                .px(5.)
+                .py(1.)
+                .radius(5.)
+                .fill(Color::BLACK.alpha(0.76))
+                .child(l.home_label(time, 12., 600., Color::WHITE))
+                .pin(None, None, Some(4.), Some(4.)),
+        );
+    }
     let open = t.external_player.replace("%s", "YouTube");
     let label = if !available {
         title
@@ -314,7 +325,7 @@ pub(super) fn video_row(
     } else {
         t.play
     };
-    let mut button = row()
+    let button = row()
         .key(format!("{prefix}-video-{i}"))
         .role("button")
         .label(format!(
@@ -359,9 +370,6 @@ pub(super) fn video_row(
                         .truncate()
                 })),
         );
-    if let Some(time) = duration {
-        button = button.child(l.home_label(&time, 13., 440., l.secondary));
-    }
     let mut line = row().w_full().center_y().child(button);
     if available && !catalog {
         let track = video.clone();
@@ -377,7 +385,8 @@ pub(super) fn video_row(
                 }),
         );
     }
-    if available {
+    // Pressing the row already leaves for YouTube when it cannot play here.
+    if available && !external {
         line = line.child(
             el().size(44., 44.)
                 .center()
@@ -389,11 +398,7 @@ pub(super) fn video_row(
                 .label(format!("{open}: {title}"))
                 .press_fill(l.accent.alpha(0.14))
                 .on_press(move |s: &mut State, tx: &mut Tx| activate(s, tx, true))
-                .child(rune::icon(&EXTERNAL, 16.).color(if external {
-                    l.accent
-                } else {
-                    l.secondary
-                })),
+                .child(rune::icon(&EXTERNAL, 16.).color(l.secondary)),
         );
     }
     line
@@ -738,7 +743,7 @@ mod tests {
                     rt.take_url_requests(),
                     ["https://www.youtube.com/watch?v=fixture0000"]
                 );
-                tap(&mut rt, "yt-open-1");
+                tap(&mut rt, "yt-video-1");
                 assert_eq!(
                     rt.take_url_requests(),
                     ["https://www.youtube.com/watch?v=fixture0001"]

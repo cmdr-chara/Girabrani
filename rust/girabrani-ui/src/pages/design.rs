@@ -587,9 +587,9 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .gap(12.)
         .child(preview)
         .child(colors(l, t, design.and_then(|d| d.tint)))
-        .child(l.preference_group(options, 16.))
+        .child(l.settings_group(options, 16.))
         .child(l.preference_section(t.page_logo))
-        .child(l.preference_group(logo, 16.))
+        .child(l.settings_group(logo, 16.))
         .child(note(
             if designs.failed {
                 t.logo_error
@@ -606,7 +606,7 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         links.push(Route::Motion.link("edit-motion", l, t));
     }
     if !links.is_empty() {
-        body = body.child(l.preference_group(links, 16.));
+        body = body.child(l.settings_group(links, 16.));
     }
     if design.is_some() {
         body = body.child(

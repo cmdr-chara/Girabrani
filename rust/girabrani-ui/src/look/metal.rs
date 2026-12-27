@@ -4,6 +4,11 @@ use rune::{Color, Cx, El, ElementShader, Live, Provided, ShaderSpec, Tx, WakeKey
 use std::{cell::Cell, sync::LazyLock, time::Duration};
 
 static SHADER: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(include_str!("metal.wgsl")));
+
+pub(crate) fn shader() -> ShaderSpec {
+    SHADER.clone()
+}
+
 const FRAME: f64 = 1.0 / 30.0;
 const WAKE: WakeKey = WakeKey::new(1);
 

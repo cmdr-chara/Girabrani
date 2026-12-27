@@ -314,6 +314,55 @@ pub fn measure_settings() {
     assert!(rt.panic_report().is_none());
 }
 
+/// Time phone transitions on the UI thread at 120 Hz, excluding the GPU.
+/// Each line covers the frame that answers the tap and the animation after it.
+pub fn measure_phone() {
+    use super::pages::Route;
+    const DT: f64 = 1. / 120.;
+    const FRAMES: usize = 90;
+    type Act = fn(&mut State, &mut rune::Tx);
+    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+        let state = State {
+            style,
+            catalog: Catalog::album(),
+            library_ready: true,
+            ..State::default()
+        };
+        let mut rt = rune::Runtime::new(state, view, (360., 800.), rune::Env::default());
+        for _ in 0..FRAMES {
+            rt.frame(DT);
+        }
+        let acts: [(&str, Act); 9] = [
+            ("player open", |s, _| s.player.open = true),
+            ("player close", |s, _| s.player.open = false),
+            ("settings", |s, _| s.settings.open = true),
+            ("equalizer", |s, tx| s.show(Route::Eq, tx)),
+            ("statistics", |s, tx| s.show(Route::Stats, tx)),
+            ("services", |s, tx| s.show(Route::Services, tx)),
+            ("import", |s, tx| s.show(Route::ImportMusic, tx)),
+            ("design", |s, tx| s.show(Route::Design, tx)),
+            ("welcome", |s, _| {
+                s.settings.open = false;
+                s.welcome = Some(crate::welcome::Step::Intro);
+            }),
+        ];
+        for (name, act) in acts {
+            for run in ["first", "again"] {
+                let mut times = Vec::with_capacity(FRAMES);
+                for i in 0..FRAMES {
+                    let at = Instant::now();
+                    if i == 0 {
+                        rt.update(|s, tx| act(s, tx));
+                    }
+                    rt.frame(DT);
+                    times.push(at.elapsed().as_nanos());
+                }
+                report(&format!("{style:?} {name} {run}"), times);
+            }
+        }
+    }
+}
+
 /// Optional desktop measurement. Keep wall-clock samples separate from virtual time.
 pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
     // Drive the same live offset as the drag handler using the actual window layout.

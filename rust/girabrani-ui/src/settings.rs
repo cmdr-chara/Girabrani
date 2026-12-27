@@ -69,12 +69,36 @@ pub(super) enum LyricView {
     Card,
     /// The cover fills the window behind the verses.
     Backdrop,
+    /// Word cues around the rim of a record.
+    Grooves,
+    /// Strips of the cover light up as a verse is sung.
+    Prism,
+    Echo,
+    Tide,
+    Spotlight,
+    Eclipse,
+    Film,
+    Sunburst,
 }
 
 impl LyricView {
     /// Verses run down the middle, at any window size.
     pub(super) fn centered(self) -> bool {
-        matches!(self, Self::Verses | Self::Cinema)
+        matches!(self, Self::Verses | Self::Cinema) || self.animated()
+    }
+
+    pub(super) fn animated(self) -> bool {
+        matches!(
+            self,
+            Self::Grooves
+                | Self::Prism
+                | Self::Echo
+                | Self::Tide
+                | Self::Spotlight
+                | Self::Eclipse
+                | Self::Film
+                | Self::Sunburst
+        )
     }
 
     /// These views have their own artwork layout on a wide stage.
@@ -101,6 +125,14 @@ pub(super) const LYRIC_VIEWS: &[LyricView] = &[
     LyricView::Center,
     LyricView::Card,
     LyricView::Backdrop,
+    LyricView::Grooves,
+    LyricView::Prism,
+    LyricView::Echo,
+    LyricView::Tide,
+    LyricView::Spotlight,
+    LyricView::Eclipse,
+    LyricView::Film,
+    LyricView::Sunburst,
 ];
 
 const PLAYER_VIEWS: [PlayerView; 4] = [
@@ -178,6 +210,7 @@ pub(super) struct Settings {
     pub hide_discover: bool,
     pub hide_frequent: bool,
     pub hide_lists: bool,
+    pub hide_queue: bool,
     pub home: super::home_order::HomeOrder,
     pub gains: [i8; 10],
     pub preamp: i8,
@@ -521,6 +554,7 @@ impl State {
             ("hide_discover".into(), self.settings.hide_discover as usize),
             ("hide_frequent".into(), self.settings.hide_frequent as usize),
             ("hide_lists".into(), self.settings.hide_lists as usize),
+            ("hide_queue".into(), self.settings.hide_queue as usize),
             ("style".into(), self.style as usize),
             ("language".into(), self.settings.language),
             (
@@ -679,6 +713,7 @@ impl State {
         self.settings.hide_frequent = get("hide_frequent") == 1;
         self.settings.hide_discover = get("hide_discover") == 1;
         self.settings.hide_lists = get("hide_lists") == 1;
+        self.settings.hide_queue = get("hide_queue") == 1;
         self.settings.home =
             super::home_order::HomeOrder::restore(get, self.settings.hide_discover);
         if let Some(library) = data.get("library-v1") {
@@ -3151,7 +3186,7 @@ mod tests {
             rt.update(|s, _| s.settings.query = TextEdit::new("limit"));
             rt.frame(0.016);
             assert!(rt.find("limiter").is_some() && rt.find("pane-sound").is_some());
-            tap(&mut rt, "desktop-artists");
+            tap(&mut rt, "desktop-favorites");
             assert!(!rt.state.settings.open);
             assert!(rt.find("desktop-queue").is_some());
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
@@ -3206,7 +3241,7 @@ mod tests {
         assert!(rt.state.settings.dark == Some(true) && rt.state.settings.picker.is_none());
         // The sidebar leaves Settings together with its page.
         tap(&mut rt, "settings-Home");
-        tap(&mut rt, "desktop-artists");
+        tap(&mut rt, "desktop-favorites");
         assert!(!rt.state.settings.open && rt.state.pages.current().is_none());
         assert_eq!(rt.state.player.elapsed(), 8500);
     }
@@ -3468,8 +3503,10 @@ mod tests {
             }
         };
         assert!(rt.find("tab-home").is_some());
+        assert!(rt.find("next").is_some());
         scroll(&mut rt, 200.);
         assert!(rt.find("tab-home").is_none());
+        assert!(rt.find("next").is_none(), "The title needs the room");
         tap(&mut rt, "dock-tabs");
         assert!(rt.find("tab-home").is_some());
         scroll(&mut rt, 60.);

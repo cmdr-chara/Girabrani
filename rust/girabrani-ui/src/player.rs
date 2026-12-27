@@ -1,6 +1,6 @@
 use super::navigation::DockLayout;
 use super::settings::{LyricView, PlayerView};
-use super::{Layout, State, art, label, strings::Strings, track_row};
+use super::{Layout, State, art, label, strings::Strings};
 use crate::knob::Press;
 use girabrani_core::Step;
 use girabrani_platform::Status;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod actions;
 mod landscape;
-pub(super) use actions::{playback_modes, utilities};
+pub(super) use actions::{QUEUE, playback_modes, utilities};
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(crate) use landscape::setup_turntable;
 pub(super) mod motion;
@@ -17,7 +17,7 @@ pub(crate) mod video;
 mod visuals;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod youtube;
-pub(super) use visuals::{blank_record, preview_record};
+pub(super) use visuals::{blank_record, preview_record, stage_record};
 
 const ART_GAP: f32 = 16.0;
 
@@ -100,9 +100,13 @@ pub(super) struct Player {
     position_ms: u32,
     started: Option<Instant>,
     spin: std::cell::RefCell<Option<visuals::Spin>>,
+    /// The Visualizer is on screen and moving, so every display frame rebuilds it.
+    pub(super) scene_moving: std::cell::Cell<bool>,
     spin_offset_ms: u32,
     pub preview: Option<u32>,
     pub tapped_lyric: Option<u32>,
+    pub(crate) visualizer: Option<LyricView>,
+    pub(crate) visualizer_controls: bool,
 }
 
 impl State {
@@ -352,6 +356,13 @@ impl State {
     }
 
     pub(super) fn schedule_progress(&self, cx: &mut Cx<State>, sidebar: bool, rail: Option<f32>) {
+        self.player.scene_moving.set(
+            self.status == Status::Playing
+                && self.player.preview.is_none()
+                && self.player.open
+                && self.player.visualizer.is_some()
+                && self.lyric_effects(cx),
+        );
         if self.status == Status::Playing && self.player.preview.is_none() {
             let mut delay = if self.settings.skip_silence {
                 60
@@ -376,12 +387,18 @@ impl State {
                         .min(((next - i64::from(position)) * 100 / speed).clamp(16, 250) as u64);
                 }
                 if (sidebar || self.player.panel == Panel::Lyrics)
-                    && !self.settings.line_only
                     && self.lyric_effects(cx)
                     && let Some(i) = girabrani_lyrics::active(self.lines(), position)
-                    && super::lyrics::lighting_word(&self.lines()[i], position).is_some()
                 {
-                    delay = delay.min(33);
+                    let moving = self.player.open
+                        && self.player.panel == Panel::Lyrics
+                        && self.settings.lyric_view.animated();
+                    if moving
+                        || (!self.settings.line_only
+                            && super::lyrics::lighting_word(&self.lines()[i], position).is_some())
+                    {
+                        delay = delay.min(33);
+                    }
                 }
             }
             cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
@@ -436,6 +453,7 @@ impl Player {
     }
 
     fn reset_panel(&mut self) {
+        self.visualizer = None;
         self.video.editing = false;
         self.tapped_lyric = None;
         self.panel = Panel::Cover;
@@ -447,7 +465,9 @@ impl Player {
 
     pub(crate) fn back(&mut self) {
         self.tapped_lyric = None;
-        if self.video.editing {
+        if self.visualizer.is_some() {
+            self.visualizer = None;
+        } else if self.video.editing {
             self.video.editing = false;
         } else if self.timer_open {
             self.timer_open = false;
@@ -567,6 +587,27 @@ fn header(
     {
         header = header.child(visuals::route_button(s, layout, strings));
     }
+    if s.player.panel == Panel::Lyrics {
+        let expand = el()
+            .key("open-visualizer")
+            .role("button")
+            .focusable(true)
+            .tab_always(true)
+            .press_on_return()
+            .label(strings.visualizer)
+            .help(strings.visualizer)
+            .on_press(|s: &mut State| {
+                let selected = s.settings.lyric_view;
+                s.player.visualizer = Some(if selected.animated() {
+                    selected
+                } else {
+                    LyricView::Spotlight
+                });
+                s.player.visualizer_controls = false;
+                s.prepare_waveform();
+            });
+        header = header.child(layout.player_header_action(expand, &video::EXPAND));
+    }
     if s.player.panel == Panel::Lyrics && !s.lines().is_empty() {
         header = header.child(
             super::lyrics::actions(s, layout, strings, railed)
@@ -673,7 +714,7 @@ fn media(
         let divider = current.filter(|&at| at > 0 && at < ids.len());
         let divider_height = 24. * layout.scale + 8.;
         let available = side - heading_height;
-        let minimum = (layout.height - 10.).max(58.);
+        let minimum = (layout.height - 10.).max(62.);
         let available = if divider
             .is_some_and(|at| (at + 1) as f32 * (minimum + 4.) + divider_height <= available)
         {
@@ -727,7 +768,15 @@ fn media(
                         } else {
                             super::pages::more(index, layout, strings)
                         };
-                        let song = track_row(s, index, layout)
+                        let cover = s.cover_id(index);
+                        let art = if s.benchmark {
+                            super::artwork(s, index, layout)
+                        } else if divider.is_some_and(|now| at < now) {
+                            layout.heard_record(cover, 48.)
+                        } else {
+                            layout.waiting_record(cover, 50.)
+                        };
+                        let song = super::track_row_with(s, index, layout, art, true)
                             .py(5.)
                             .key(format!("queue-{index}"));
                         let entry = if s.player.reordering && width < 196. + 92. * layout.scale {
@@ -1179,6 +1228,29 @@ struct DetailMotion {
     wave_width: f32,
 }
 
+/// Put trailing guest credits on the artist line. Keep the original tags for
+/// navigation, lyric lookup and accessibility.
+pub(super) fn song_credit<'a>(
+    title: &'a str,
+    artist: &'a str,
+) -> (&'a str, std::borrow::Cow<'a, str>) {
+    if let Some((song, guest)) = title
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" (feat. "))
+        && !song.is_empty()
+        && !guest.is_empty()
+        && !guest.contains(['(', ')'])
+        && !artist.is_empty()
+        && artist != "—"
+    {
+        if artist.contains(guest) {
+            return (song, artist.into());
+        }
+        return (song, format!("{artist} feat. {guest}").into());
+    }
+    (title, artist.into())
+}
+
 fn artist_link(s: &State, credit: El) -> El {
     let name = s.playback_credit(s.selected);
     let artist = s.catalog.artist(s.selected);
@@ -1229,28 +1301,34 @@ fn details(
         } else {
             layout.tokens().player.title
         };
+    let (song, credit) = song_credit(
+        &s.catalog.tracks()[selected].title,
+        s.playback_credit(selected),
+    );
+    let roomy_title =
+        s.player.panel == Panel::Cover && motion.railed && motion.relaxed && width >= 360.;
     let full_size = if s.plain_player() {
         26.
+    } else if roomy_title {
+        if song.chars().count() > 24 { 35. } else { 44. }
     } else if fullscreen {
-        21.
+        24.
     } else if alternate {
         29.
     } else {
         full_size
     };
     let title_size = (15. + (full_size - 15.) * motion.lift) * layout.scale;
-    let title = Layout::player_text(
-        &s.catalog.tracks()[selected].title,
-        title_size,
-        700.0,
-        layout.primary,
-    )
-    .max_lines(2)
-    .wrap_anywhere();
+    let title = Layout::player_text(song, title_size, 700.0, layout.primary)
+        .max_lines(2)
+        .wrap_anywhere();
     let title = super::look::arriving(title, "song-title", selected);
-    let artist = if panel_header || alternate {
+    let artist = if panel_header
+        || alternate && !roomy_title
+        || song == super::library::track_album(selected)
+    {
         Layout::player_text(
-            s.playback_credit(selected),
+            &credit,
             (13. + 3. * motion.lift) * layout.scale,
             480.,
             layout.secondary,
@@ -1267,11 +1345,7 @@ fn details(
             width,
         )
     } else {
-        layout.player_credit(
-            s.playback_credit(selected),
-            super::library::track_album(selected),
-            width,
-        )
+        layout.player_credit(&credit, super::library::track_album(selected), width)
     };
     let artist = if motion.lift > 0.9 {
         artist_link(s, artist)
@@ -1288,7 +1362,7 @@ fn details(
         } else {
             toggle
         };
-        let credit = col().w(0.).grow(1.).gap(3.).child(title).child(artist);
+        let credit = col().w(0.).grow(1.).gap(5.).child(title).child(artist);
         col().w_full().child(
             row()
                 .w_full()
@@ -1351,6 +1425,7 @@ fn details(
             actions::transport(s, layout, strings, width)
         };
         let face = info
+            .gap(if roomy_title { 12. } else { 0. })
             .child(timeline(s, layout, strings, width, &motion).key("timeline"))
             .child(play.key("transport").mt(10.))
             .opacity(motion.title)
@@ -1462,7 +1537,9 @@ pub(super) fn sheet(
     } else {
         LyricView::Cover
     };
-    let backdrop = (compact_art || railed) && listening && lyric_view == LyricView::Backdrop;
+    let backdrop = listening
+        && (lyric_view.animated()
+            || ((compact_art || railed) && lyric_view == LyricView::Backdrop));
     let compact_card = compact_art && lyric_view == LyricView::Card;
     let hero = tokens.player.immersive && full_bleed && !wide && !showing_panel;
     let palette = if hero {
@@ -1568,8 +1645,11 @@ pub(super) fn sheet(
         };
         let reserved = if s.plain_player() {
             294. + (layout.scale - 1.) * 124.
+        } else if fullscreen {
+            // Account for two title lines, the glass insets and the utility row.
+            374. + (layout.scale - 1.) * 126. + extra
         } else {
-            294. + (layout.scale - 1.) * 126. + extra
+            334. + (layout.scale - 1.) * 126. + extra
         };
         let room = height - picker - reserved;
         let limit = if vinyl {
@@ -1613,6 +1693,20 @@ pub(super) fn sheet(
         primary: layout.primary,
         accent: layout.accent,
     };
+    if listening
+        && s.player.open
+        && let Some(scene) = s.player.visualizer
+    {
+        let visual = crate::lyrics::visualizer::view(s, cx, layout, strings, scene);
+        return (
+            visual,
+            SheetHeader {
+                top: 0.,
+                primary: Color::WHITE,
+                accent: layout.accent,
+            },
+        );
+    }
     let lift = motion::lift(progress);
     let surface = motion::reveal(progress, 0., 0.055);
     let expanded = motion::reveal(progress, 0.20, 0.58);
@@ -1705,7 +1799,7 @@ pub(super) fn sheet(
             visuals::record(s, strings, sleeve, grow, reduced, wide, hidden)
                 .offset(x, 0.)
                 .offset_motion(rune::Spring::NONE)
-        } else if (fullscreen && !wide) || immersive {
+        } else if fullscreen || immersive {
             el().size(pane, sleeve).key("cover-area")
         } else if !showing_panel {
             cover(s, strings, layout, sleeve)
@@ -1753,7 +1847,7 @@ pub(super) fn sheet(
             }
         };
         // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
-        let visual = if wide && !vinyl && !backdrop && !reduced && progress == 1. {
+        let visual = if wide && !alternate && !backdrop && !reduced && progress == 1. {
             visual
                 .matched("listening-cover")
                 .matched_motion(rune::Curve::tween(
@@ -1836,8 +1930,20 @@ pub(super) fn sheet(
             } else {
                 panel
             }
+        } else if wide && fullscreen {
+            col()
+                .w_full()
+                .min_h(height)
+                .justify_end()
+                .pl((width * 0.06).min(80.))
+                .pb(24.)
+                .child(visual.absolute(0., 0.).w_full().h_full())
+                .child(col().w(pane).child(info).child(playback))
         } else if wide && !showing_panel {
-            let details = col().w(pane).child(info).child(playback);
+            let mut details = col().w(pane).child(info).child(playback);
+            if railed && relaxed && height > 550. && !s.player.rating_open && !s.player.timer_open {
+                details = details.children(actions::upcoming(s, layout, strings));
+            }
             let gap = 10. + 30. * grow;
             let center_x = (width - sleeve - gap - pane) / 2.;
             row()
@@ -1983,6 +2089,23 @@ pub(super) fn sheet(
         .inert();
     if let Some(movie) = movie {
         background = background.child(movie);
+    } else if listening && lyric_view.animated() {
+        background = visuals::backdrop(
+            background,
+            cover_id,
+            false,
+            width,
+            effects && dock.blur > 0.,
+        )
+        .child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .fill(Color::BLACK.alpha(0.55)),
+        );
+    } else if fullscreen && wide {
+        background =
+            visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
     } else if backdrop {
         background =
             visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
@@ -2278,11 +2401,32 @@ mod lyric_view_tests {
                 rt.touch(1, rune::TouchPhase::Ended, x, y, 0.05);
                 settle(rt);
             };
+            // A full-window composition is temporary. Cycling it and leaving
+            // must restore the chosen lyrics layout and keep the same song.
+            let song = rt.state.selected;
+            tap(&mut rt, "open-visualizer");
+            assert!(rt.find("visualizer-seek").is_none());
+            tap(&mut rt, "visualizer-canvas");
+            assert!(rt.find("visualizer-seek").is_some());
+            tap(&mut rt, "next-visualizer");
+            assert!(rt.state.player.visualizer == Some(LyricView::Eclipse));
+            tap(&mut rt, "exit-visualizer");
+            assert!(rt.find("lyrics-list").is_some());
+            assert_eq!(rt.state.selected, song);
+            assert!(rt.state.settings.lyric_view == LyricView::Cover);
             for (expected, cinema) in [
                 (LyricView::Verses, false),
                 (LyricView::Cinema, true),
                 (LyricView::Card, true),
                 (LyricView::Backdrop, false),
+                (LyricView::Grooves, false),
+                (LyricView::Prism, false),
+                (LyricView::Echo, false),
+                (LyricView::Tide, false),
+                (LyricView::Spotlight, false),
+                (LyricView::Eclipse, false),
+                (LyricView::Film, false),
+                (LyricView::Sunburst, false),
                 (LyricView::Cover, false),
             ] {
                 tap(&mut rt, "lyric-view");
@@ -2296,7 +2440,11 @@ mod lyric_view_tests {
                     expected == LyricView::Card && size.0 < ROOMY
                 );
                 assert_eq!(rt.find("cinema-0").is_some(), cinema);
-                assert_eq!(rt.find("lyrics-list").is_some(), !cinema);
+                assert_eq!(rt.find("display-line-0").is_some(), expected.animated());
+                assert_eq!(
+                    rt.find("lyrics-list").is_some(),
+                    !cinema && !expected.animated()
+                );
                 assert!(rt.find("favorite").is_some());
                 let mut restored = State::default();
                 restored.restore(&rt.state.snapshot());
@@ -2423,9 +2571,9 @@ mod lyric_view_tests {
     #[test]
     fn lyric_buttons_are_glass_unless_transparency_is_off() {
         for (style, opaque, expected) in [
-            (girabrani_themes::Style::Liquid, false, 4),
+            (girabrani_themes::Style::Liquid, false, 5),
             (girabrani_themes::Style::Liquid, true, 0),
-            // The way out of the player and its three main keys.
+            // Material uses glass for collapse and the three transport keys.
             (girabrani_themes::Style::Material, false, 4),
             (girabrani_themes::Style::Material, true, 0),
         ] {
@@ -2444,14 +2592,20 @@ mod lyric_view_tests {
             (0..60).for_each(|_| {
                 rt.frame(0.016);
             });
-            for key in ["lyric-view", "open-lyrics", "restore-lyrics", "collapse"] {
+            for key in [
+                "lyric-view",
+                "open-visualizer",
+                "open-lyrics",
+                "restore-lyrics",
+                "collapse",
+            ] {
                 assert!(rt.find(key).is_some());
             }
             let glass = rt
                 .effect_slots()
                 .filter(|slot| slot.mark == crate::lens::SURFACE)
                 .count();
-            assert_eq!(glass, expected);
+            assert_eq!(glass, expected, "{style:?}, opaque={opaque}");
         }
     }
 }

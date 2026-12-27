@@ -33,6 +33,7 @@ class ProbeActivity : RuneActivity() {
         System.loadLibrary(nativeLibraryName())
         AudioHost.initialize(applicationContext)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) ExitReport.offer(this)
     }
 
     override fun onStart() {
