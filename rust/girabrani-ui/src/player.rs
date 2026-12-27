@@ -102,7 +102,7 @@ pub(super) struct Player {
     spin: std::cell::RefCell<Option<visuals::Spin>>,
     pub(super) pressing: rune::Latest<([u32; 3], rune::Pixels)>,
     record: Option<([u32; 3], rune::Pixels)>,
-    /// The Visualizer is on screen and moving, so every display frame rebuilds it.
+    /// Visible lyrics or a visualizer depend on the playhead this frame.
     pub(super) scene_moving: std::cell::Cell<bool>,
     spin_offset_ms: u32,
     pub preview: Option<u32>,
@@ -360,13 +360,6 @@ impl State {
     }
 
     pub(super) fn schedule_progress(&self, cx: &mut Cx<State>, sidebar: bool, rail: Option<f32>) {
-        self.player.scene_moving.set(
-            self.status == Status::Playing
-                && self.player.preview.is_none()
-                && self.player.open
-                && self.player.visualizer.is_some()
-                && self.lyric_effects(cx),
-        );
         if self.status == Status::Playing && self.player.preview.is_none() {
             let mut delay = if self.settings.skip_silence {
                 60
@@ -380,29 +373,31 @@ impl State {
             } else {
                 250
             };
-            if sidebar || (self.player.open && self.player.panel != Panel::Queue) {
-                let position = self
-                    .player
-                    .elapsed()
-                    .saturating_add_signed(-self.settings.offset_ms);
-                if let Some(next) = girabrani_lyrics::next_change(self.lines(), position) {
-                    let speed = 100 + i64::from(self.player.tempo_delta);
-                    delay = delay
-                        .min(((next - i64::from(position)) * 100 / speed).clamp(16, 250) as u64);
-                }
+            if (sidebar || (self.player.open && self.player.panel != Panel::Queue))
+                && !crate::desktop::hides_player(self, cx)
+                && !self.player.video.watching(self.selected)
+            {
+                let elapsed = self.player.elapsed();
+                let position = elapsed.saturating_add_signed(-self.settings.offset_ms);
+                let lines = self.lines();
+                // While a positive offset holds the first verse at zero, wait for
+                // its actual start instead of repeatedly polling the first cue.
+                let lead = i64::from(self.settings.offset_ms) - i64::from(elapsed);
                 if (sidebar || self.player.panel == Panel::Lyrics)
                     && self.lyric_effects(cx)
-                    && let Some(i) = girabrani_lyrics::active(self.lines(), position)
+                    && ((self.player.open && self.player.visualizer.is_some())
+                        || (lead <= 0 && super::lyrics::moving(self, lines, position)))
                 {
-                    let moving = self.player.open
-                        && self.player.panel == Panel::Lyrics
-                        && self.settings.lyric_view.animated();
-                    if moving
-                        || (!self.settings.line_only
-                            && super::lyrics::lighting_word(&self.lines()[i], position).is_some())
-                    {
-                        delay = delay.min(33);
-                    }
+                    // The display drives the playhead until the animation or word ends.
+                    self.player.scene_moving.set(true);
+                } else if let Some(until) =
+                    (lead > 0 && !lines.is_empty()).then_some(lead).or_else(|| {
+                        girabrani_lyrics::next_change(lines, position)
+                            .map(|next| next - i64::from(position))
+                    })
+                {
+                    let speed = 100 + i64::from(self.player.tempo_delta);
+                    delay = delay.min((until.saturating_mul(100) / speed).clamp(1, 250) as u64);
                 }
             }
             cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
@@ -952,14 +947,16 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
     let mut wave = el().size(width, height).inert();
     let end = edge - gap * expansion;
     if end > 0. {
-        let mut path = rune::Path::new().move_to([0., mid]);
-        for i in 1..=(end / 1.5).ceil() as u32 {
+        let steps = (end / 1.5).ceil() as u32;
+        let mut points = Vec::with_capacity(steps as usize + 1);
+        points.push([0., mid]);
+        for i in 1..=steps {
             let x = (i as f32 * 1.5).min(end);
             let envelope = (x.min(end - x) / (wavelength * 0.4)).min(1.);
             let y = amplitude * envelope * (x * std::f32::consts::TAU / wavelength).sin();
-            path = path.line_to([x, mid + y]);
+            points.push([x, mid + y]);
         }
-        wave = wave.shape(rune::Shape::new().stroke_path(&path, stroke, rune::LineCap::Round, ink));
+        wave = wave.shape(rune::Shape::new().stroke(points, stroke, ink));
     }
     let start = (edge + gap).min(width);
     wave.child(
@@ -999,7 +996,8 @@ fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El>
     let step = width / samples.len() as f32;
     let bar = (step * 0.64).clamp(1., 5.);
     let edge = fraction * width;
-    let mut graph = el().key("wave-rail").size(width, 36.);
+    // The bars share a single paint node. Only the draggable playhead needs layout.
+    let mut bars = rune::Shape::with_capacity(samples.len());
     for (i, sample) in samples.iter().enumerate() {
         let center = (i as f32 + 0.5) * step;
         let height = 3. + 26. * sample / peak;
@@ -1008,13 +1006,13 @@ fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El>
         } else {
             layout.primary.alpha(0.32)
         };
-        graph = graph.child(
-            el().size(bar, height)
-                .radius(bar / 2.)
-                .fill(color)
-                .absolute(center - bar / 2., (36. - height) / 2.),
+        bars = bars.rounded_rect(
+            [center - bar / 2., (36. - height) / 2., bar, height],
+            bar / 2.,
+            color,
         );
     }
+    let graph = el().key("wave-rail").size(width, 36.).shape(bars);
     let thumb_width = if s.player.preview.is_some() { 5. } else { 3. };
     Some(
         graph.child(layout.seek_thumb(&s.player, thumb_width, 36.).absolute(
@@ -1131,7 +1129,6 @@ fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &D
             .truncate()
             .min_h(18. * layout.scale)
     };
-    let quality = quality_badge(s, layout, strings, small);
     let times = row()
         .w_full()
         .center_y()
@@ -1140,8 +1137,10 @@ fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &D
     let end = row().grow(1.).w(0.).justify_end().child(small(&remaining));
     let result = col().w_full().child(slider);
     if s.plain_player() || s.settings.hide_format {
-        result.child(times.child(end))
-    } else if width < 300.0 * layout.scale || layout.scale > 1.3 {
+        return result.child(times.child(end));
+    }
+    let quality = quality_badge(s, layout, strings, small);
+    if width < 300.0 * layout.scale || layout.scale > 1.3 {
         result.child(times.child(end)).child(quality.self_center())
     } else {
         result.child(times.child(quality).child(end))
@@ -1424,6 +1423,23 @@ fn details(
     } else {
         utilities(s, layout, strings, width)
     };
+    // On the full-screen cover keep the current cue when paused. The lyric
+    // strip has its own fixed height so the seek bar never follows the words.
+    let preview = (show_preview && (fullscreen || s.status.active() || s.player.preview.is_some()))
+        .then(|| {
+            let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+            let preview = super::lyrics::preview(s, layout, strings, position)
+                .h(PREVIEW_HEIGHT)
+                .on_press(|s: &mut State| {
+                    s.player.reset_panel();
+                    s.player.panel = Panel::Lyrics;
+                });
+            el().key(format!("preview-{selected}"))
+                .w_full()
+                .mount_whole()
+                .transition(rune::Transition::none())
+                .child(preview)
+        });
     if alternate {
         let play = if fullscreen {
             visuals::transport(s, layout, strings, width)
@@ -1432,6 +1448,7 @@ fn details(
         };
         let face = info
             .gap(if roomy_title { 12. } else { 0. })
+            .children(preview)
             .child(timeline(s, layout, strings, width, &motion).key("timeline"))
             .child(play.key("transport").mt(10.))
             .opacity(motion.title)
@@ -1449,21 +1466,8 @@ fn details(
     let (spacing, utility_gap) = if relaxed { (24., 20.) } else { (16., 12.) };
     let transport = actions::transport(s, layout, strings, width);
     let mut playback = col().w(width);
-    if show_preview && (s.status.active() || s.player.preview.is_some()) {
-        let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
-        let preview = super::lyrics::preview(s, layout, strings, position)
-            .h(PREVIEW_HEIGHT)
-            .on_press(|s: &mut State| {
-                s.player.reset_panel();
-                s.player.panel = Panel::Lyrics;
-            });
-        playback = playback.child(
-            el().key(format!("preview-{selected}"))
-                .w_full()
-                .mount_whole()
-                .transition(rune::Transition::none())
-                .child(preview),
-        );
+    if let Some(preview) = preview {
+        playback = playback.child(preview);
     } else {
         playback = playback.pt(if relaxed { 16. } else { 12. });
     }
@@ -1650,26 +1654,36 @@ pub(super) fn sheet(
     if actions::stacked_transport(layout, pane) {
         controls += 56.;
     }
-    let show_preview = !alternate
-        && !showing_panel
-        && (wide || !tokens.player.immersive)
-        && height - controls - picker >= 142. + PREVIEW_HEIGHT;
-    let controls = controls + if show_preview { PREVIEW_HEIGHT } else { 0. };
+    let stacked = actions::stacked_transport(layout, pane) || (fullscreen && pane < 316.);
+    let extra = if stacked { 60. } else { 0. };
+    let reserved = if s.plain_player() {
+        294. + (layout.scale - 1.) * 124.
+    } else if fullscreen {
+        // Account for two title lines, the glass insets and the utility row.
+        374. + (layout.scale - 1.) * 126. + extra
+    } else {
+        334. + (layout.scale - 1.) * 126. + extra
+    };
+    let show_preview = if fullscreen {
+        !s.plain_player()
+            && !video_controls
+            && stage.is_none()
+            && layout.scale <= 1.3
+            && pane >= 256. * layout.scale
+            && height - reserved - picker >= 164. + PREVIEW_HEIGHT
+            && s.lines()
+                .first()
+                .is_some_and(|line| line.start_ms.is_some())
+    } else {
+        !alternate
+            && !showing_panel
+            && (wide || !tokens.player.immersive)
+            && height - controls - picker >= 142. + PREVIEW_HEIGHT
+    };
+    let preview_height = if show_preview { PREVIEW_HEIGHT } else { 0. };
+    let controls = controls + preview_height;
     let side = if alternate && !wide {
-        let extra = if actions::stacked_transport(layout, pane) {
-            60.
-        } else {
-            0.
-        };
-        let reserved = if s.plain_player() {
-            294. + (layout.scale - 1.) * 124.
-        } else if fullscreen {
-            // Account for two title lines, the glass insets and the utility row.
-            374. + (layout.scale - 1.) * 126. + extra
-        } else {
-            334. + (layout.scale - 1.) * 126. + extra
-        };
-        let room = height - picker - reserved;
+        let room = height - picker - reserved - preview_height;
         let limit = if vinyl {
             (width - 64.).min(520.)
         } else {
@@ -2412,6 +2426,177 @@ pub(super) fn sheet(
 #[cfg(test)]
 mod lyric_view_tests {
     use super::*;
+
+    #[test]
+    fn lyric_edge_blur_follows_the_blur_setting_independently_of_motion() {
+        let view = |s: &State, cx: &mut Cx<State>| {
+            let layout = crate::appearance(s, cx).0;
+            let fade = layout.verse_fade(600.);
+            let plain = rune::ScrollFade::strength(64.);
+            el().size(48., 48.)
+                .key(if fade == plain { "plain" } else { "blurred" })
+        };
+        let mut rt = rune::Runtime::new(State::default(), view, (390., 844.), rune::Env::default());
+        for reduced in [false, true] {
+            for (blur, expected) in [(0, "plain"), (2, "blurred")] {
+                rt.update(move |s, _| {
+                    s.restore(&[("blur".into(), rune::rune_json::Value::Int(blur))].into());
+                    s.style = girabrani_themes::Style::Liquid;
+                    s.settings.reduce_motion = reduced;
+                });
+                rt.frame(0.016);
+                assert!(
+                    rt.find(expected).is_some(),
+                    "blur={blur}, reduced={reduced}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fullscreen_lyric_preview_keeps_the_seek_bar_still_and_opens_the_words() {
+        use crate::tests::{album_runtime, tap};
+        for (width, height) in [(390., 844.), (1200., 800.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, tx| {
+                tx.instant();
+                s.settings.player_view = PlayerView::Fullscreen;
+                s.settings.hide_format = true;
+                s.settings.offset_ms = 0;
+                s.lyrics[1].replace(girabrani_lyrics::read_document(
+                    b"[00:00]Short cue\n[00:04]A much longer second cue that goes past the edge of the controls".as_slice(),
+                ));
+                s.sync_playback(1, Status::Paused, 1200);
+                s.player.expand();
+            });
+            rt.frame(0.016);
+            assert!(rt.find("audio-format").is_none());
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Short cue"))
+            );
+            let seek = rt.find("seek").unwrap();
+            let play = rt.find("player-play").unwrap();
+            assert!(rt.find("lyric-preview").unwrap().1 < seek.1);
+            rt.update(|s, _| s.sync_playback(1, Status::Playing, 6000));
+            rt.frame(0.016);
+            assert!(rt.elements().iter().any(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|line| line.starts_with("A much longer"))
+            }));
+            assert_eq!(rt.find("seek"), Some(seek));
+            assert_eq!(rt.find("player-play"), Some(play));
+            tap(&mut rt, "lyric-preview");
+            assert!(rt.find("lyrics-panel").is_some());
+            assert!(rt.find("lyric-preview").is_none());
+            assert!(rt.find("player-play").is_some());
+            assert_eq!(rt.state.selected, 1);
+        }
+    }
+
+    #[test]
+    fn fullscreen_preview_respects_space_minimal_controls_and_untimed_lyrics() {
+        use crate::tests::album_runtime;
+        for (width, height, scale, plain) in [
+            (320., 568., 1., false),
+            (393., 852., 2., false),
+            (393., 852., 1., true),
+        ] {
+            let mut rt = album_runtime(width, height, scale);
+            rt.update(move |s, _| {
+                s.settings.player_view = PlayerView::Fullscreen;
+                s.settings.hide_controls_panel = plain;
+                s.lyrics[1].replace(girabrani_lyrics::read_document(
+                    b"[00:00]A timed line".as_slice(),
+                ));
+                s.sync_playback(1, Status::Playing, 1200);
+                s.player.expand();
+            });
+            rt.frame(0.016);
+            assert!(rt.panic_report().is_none());
+            assert!(rt.find("lyric-preview").is_none());
+        }
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            s.settings.player_view = PlayerView::Fullscreen;
+            s.lyrics[1].replace(girabrani_lyrics::read_document(b"Plain text".as_slice()));
+            s.sync_playback(1, Status::Playing, 1200);
+            s.player.expand();
+        });
+        rt.frame(0.016);
+        assert!(rt.find("lyric-preview").is_none());
+        assert!(rt.find("audio-format").is_some());
+    }
+
+    #[test]
+    fn lyrics_drive_display_frames_only_while_visible_and_moving() {
+        let mut state = State {
+            library_ready: true,
+            catalog: girabrani_library::Catalog::album(),
+            status: Status::Playing,
+            ..State::default()
+        };
+        state.lyrics[0].replace(Some((
+            "test.lrc".into(),
+            girabrani_lyrics::read(b"[00:01]<00:01>First<00:02>\n[00:04]Last".as_slice()).unwrap(),
+        )));
+        state.player.open = true;
+        state.player.panel = Panel::Lyrics;
+        state.player.position_ms = 1500;
+        state.settings.offset_ms = 0;
+        state.settings.line_only = false;
+        let mut rt = rune::Runtime::new(state, crate::view, (390., 840.), rune::Env::default());
+        rt.set_system_reduced_motion(false);
+        let check = |rt: &mut rune::Runtime<State>, expected| {
+            rt.frame(1. / 120.);
+            assert!(rt.panic_report().is_none());
+            assert_eq!(rt.state.player.scene_moving.get(), expected);
+            assert_eq!(rt.state.player.frame_driver(1.).is_some(), expected);
+        };
+        check(&mut rt, true);
+        // The simulated playhead is stationary. Let the initial transitions settle
+        // to confirm the display still has a driver for the next lyric frame.
+        for _ in 0..160 {
+            rt.frame(1. / 120.);
+        }
+        assert!(rt.animating());
+        rt.update(|s, _| s.settings.offset_ms = 2000);
+        check(&mut rt, false);
+        rt.update(|s, _| s.settings.offset_ms = 0);
+        check(&mut rt, true);
+        rt.update(|s, _| s.player.position_ms = 2400);
+        check(&mut rt, false);
+        rt.update(|s, _| {
+            s.settings.lyric_view = LyricView::Echo;
+            s.player.position_ms = 4900;
+        });
+        check(&mut rt, true);
+        rt.update(|s, _| s.player.position_ms = 9000);
+        check(&mut rt, false);
+        rt.update(|s, _| s.player.visualizer = Some(LyricView::Grooves));
+        check(&mut rt, true);
+        rt.update(|s, _| s.player.preview = Some(1500));
+        check(&mut rt, false);
+        rt.update(|s, _| {
+            s.player.preview = None;
+            s.status = Status::Paused;
+        });
+        check(&mut rt, false);
+        rt.update(|s, _| {
+            s.status = Status::Playing;
+            s.settings.reduce_motion = true;
+        });
+        check(&mut rt, false);
+        rt.update(|s, tx| {
+            s.settings.reduce_motion = false;
+            s.player.visualizer = None;
+            s.player.position_ms = 4900;
+            s.show(crate::pages::Route::Eq, tx);
+        });
+        check(&mut rt, false);
+    }
 
     #[test]
     fn lyric_views_change_from_the_player_and_are_remembered() {

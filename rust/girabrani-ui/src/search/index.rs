@@ -1,6 +1,8 @@
 //! Search results kept between frames. Each part is rebuilt only when what it reads changes.
 use crate::{State, library, strings::Strings};
-use girabrani_library::{AlbumKey, Forgiving, LibraryFilter, Sort, TextIndex, fold};
+use girabrani_library::{
+    AlbumKey, Forgiving, LibraryFilter, Playlist, Rule, Sort, TextIndex, fold,
+};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -39,7 +41,18 @@ struct Parts {
     found: Option<(String, Arc<Found>)>,
     totals: Option<((RowStamp, u64), Totals)>,
     releases: Option<(RowStamp, Arc<[library::Release]>)>,
+    suggested: Option<((RowStamp, AlbumKey), Arc<[usize]>)>,
+    artists: Option<(RowStamp, Arc<[usize]>)>,
+    artist: Option<((RowStamp, library::Page), Arc<[usize]>)>,
     genres: Option<(RowStamp, Arc<[usize]>)>,
+    shortcuts: Vec<Option<PlaylistPreview>>,
+}
+
+struct PlaylistPreview {
+    stamp: (RowStamp, u64, u64),
+    rule: Rule,
+    history: Vec<usize>,
+    songs: (usize, Vec<usize>),
 }
 
 /// Counts of what the library filters leave visible.
@@ -64,13 +77,13 @@ pub(super) struct ArtistEntry {
     key: String,
     pub index: usize,
     pub name: &'static str,
-    pub tracks: Vec<usize>,
+    pub tracks: Arc<[usize]>,
 }
 
 pub(super) struct AlbumEntry {
     title: String,
     artist: Option<String>,
-    pub tracks: Vec<usize>,
+    pub tracks: Arc<[usize]>,
 }
 
 pub(super) struct MetadataEntry {
@@ -104,7 +117,7 @@ impl Entries {
                     key: fold(t.artist_name(name)),
                     index,
                     name,
-                    tracks,
+                    tracks: tracks.into(),
                 }
             })
             .collect();
@@ -113,7 +126,7 @@ impl Entries {
             .map(|(AlbumKey { title, artist, .. }, tracks)| AlbumEntry {
                 title: fold(title),
                 artist: artist.map(fold),
-                tracks,
+                tracks: tracks.into(),
             })
             .collect();
 
@@ -163,8 +176,11 @@ impl Entries {
     /// Typos are forgiven only when nothing holds the needle as written.
     fn find(&self, needle: &str) -> Found {
         let found = self.find_by(|text| text.contains(needle));
-        if found.artists.is_empty() && found.albums.is_empty() && found.metadata.is_empty() {
-            let mut forgiving = Forgiving::new(needle);
+        if found.artists.is_empty()
+            && found.albums.is_empty()
+            && found.metadata.is_empty()
+            && let Some(mut forgiving) = Forgiving::after_miss(needle)
+        {
             return self.find_by(|text| forgiving.matches(text));
         }
         found
@@ -202,6 +218,57 @@ impl State {
             reverse: self.settings.reverse_sort,
             filter: self.settings.filter,
         }
+    }
+
+    /// Only Home's six shortcuts need a count and at most four track IDs.
+    /// Keep manual playlists live and never retain the full smart result.
+    pub(crate) fn shortcut_tracks(&self, slot: usize, list: &Playlist) -> (usize, Vec<usize>) {
+        fn preview(ids: &[usize]) -> (usize, Vec<usize>) {
+            (ids.len(), ids.iter().copied().take(4).collect())
+        }
+        fn uses_history(rule: &Rule) -> bool {
+            match rule {
+                Rule::Recent => true,
+                Rule::Group { rules, .. } => rules.iter().any(uses_history),
+                _ => false,
+            }
+        }
+        let Some(rule) = &list.rule else {
+            return preview(&list.tracks);
+        };
+        if !cfg!(any(target_os = "android", test)) {
+            return preview(&self.playlist_ids(list));
+        }
+        let stamp = (
+            self.row_stamp(),
+            self.favorites.revision(),
+            self.play_counts.revision(),
+        );
+        let history: &[usize] = if uses_history(rule) {
+            &self.recently_played
+        } else {
+            &[]
+        };
+        if let Some(Some(saved)) = self.search_cache.0.borrow().shortcuts.get(slot)
+            && saved.stamp == stamp
+            && saved.rule == *rule
+            && saved.history == history
+        {
+            return saved.songs.clone();
+        }
+        // A Search rule may borrow this same cache.
+        let songs = preview(&self.playlist_ids(list));
+        let slots = &mut self.search_cache.0.borrow_mut().shortcuts;
+        if slots.len() <= slot {
+            slots.resize_with(slot + 1, || None);
+        }
+        slots[slot] = Some(PlaylistPreview {
+            stamp,
+            rule: rule.clone(),
+            history: history.to_vec(),
+            songs: songs.clone(),
+        });
+        songs
     }
 
     /// Visible songs in display order, or those matching `query`.
@@ -334,6 +401,62 @@ impl State {
         let releases: Arc<[_]> = library::releases(self.library_ids()).into_iter().collect();
         *held = Some((stamp, releases.clone()));
         releases
+    }
+
+    /// Keep the catalog order used by the search card, including its first
+    /// visible track. The artwork index uses disc order instead.
+    pub(super) fn suggested_release(&self, first: usize) -> Arc<[usize]> {
+        let key = library::album_key(first);
+        let stamp = (self.row_stamp(), key);
+        let held = &mut self.search_cache.0.borrow_mut().suggested;
+        if let Some((of, rows)) = held
+            && *of == stamp
+        {
+            return rows.clone();
+        }
+        let rows: Arc<[_]> = self
+            .library_ids()
+            .filter(|&id| library::album_key(id) == key)
+            .collect();
+        *held = Some((stamp, rows.clone()));
+        rows
+    }
+
+    /// The artist list and shelf share the first visible song of each artist.
+    pub(crate) fn artist_rows(&self) -> Arc<[usize]> {
+        let stamp = self.row_stamp();
+        let held = &mut self.search_cache.0.borrow_mut().artists;
+        if let Some((of, rows)) = held
+            && *of == stamp
+        {
+            return rows.clone();
+        }
+        let mut first = vec![None; self.catalog.artists().count()];
+        for i in self.library_ids() {
+            first[self.catalog.artist_index(i)].get_or_insert(i);
+        }
+        let rows: Arc<[_]> = first.into_iter().flatten().collect();
+        *held = Some((stamp, rows.clone()));
+        rows
+    }
+
+    /// Share the displayed artist's playback order between the toolbar, the
+    /// track list and the album grid. Keep only the most recent artist.
+    pub(crate) fn artist_tracks(&self) -> Arc<[usize]> {
+        let stamp = (self.row_stamp(), self.collection);
+        if let Some((held, rows)) = &self.search_cache.0.borrow().artist
+            && *held == stamp
+        {
+            return rows.clone();
+        }
+        let rows: Arc<[_]> = self
+            .matching_rows("")
+            .iter()
+            .copied()
+            .filter(|&i| self.collection == library::Page::Artist(self.catalog.artist(i)))
+            .collect();
+        self.search_cache.0.borrow_mut().artist = Some((stamp, rows.clone()));
+        rows
     }
 
     pub(super) fn found(&self, t: &'static Strings) -> (Arc<Entries>, Arc<Found>) {

@@ -30,6 +30,8 @@ pub(super) struct Picker {
     results: std::cell::OnceCell<Vec<usize>>,
     offset: usize,
     busy: bool,
+    /// Only the first opening gets a progress panel. Scanning also uses `busy`.
+    prepared: Option<usize>,
     error: Option<music::OpenError>,
     skipped: usize,
     empty: bool,
@@ -128,28 +130,96 @@ impl State {
         });
     }
 
-    fn open_selection(&mut self) {
+    fn begin_selection(&mut self, local_count: usize) -> Option<Vec<PathBuf>> {
         let p = &mut self.pages.music;
+        if p.busy || p.selected.is_empty() {
+            return None;
+        }
+        let paths = p.selected.iter().map(|&i| p.files[i].clone()).collect();
+        p.busy = true;
+        p.error = None;
+        p.prepared = (!self.imported_music && local_count == 0 && self.catalog.tracks().is_empty())
+            .then_some(0);
+        Some(paths)
+    }
+
+    fn finish_selection(&mut self, result: Result<(), music::OpenError>) {
+        let p = &mut self.pages.music;
+        p.busy = false;
+        p.error = result.err();
+        if p.prepared.take().is_some() && p.error.is_none() {
+            self.imported_music = true;
+        }
+    }
+
+    fn open_selection(&mut self) {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        if p.busy || p.selected.is_empty() {
+        let Some(paths) = self.begin_selection(girabrani_library::local_count()) else {
             return;
-        }
-        let paths: Vec<_> = p.selected.iter().map(|&i| p.files[i].clone()).collect();
-        p.busy = true;
-        p.error = None;
+        };
+        let first = importing_first(self);
         std::thread::spawn(move || {
-            let result = music::open_window(&paths);
+            let result = if first {
+                music::open_window_with_progress(&paths, |done| {
+                    handle.update(move |s, _| {
+                        if let Some(prepared) = &mut s.pages.music.prepared {
+                            *prepared = done;
+                        }
+                    });
+                })
+            } else {
+                music::open_window(&paths)
+            };
             handle.update(move |s, tx| {
-                s.pages.music.busy = false;
-                s.pages.music.error = result.err();
+                s.finish_selection(result);
                 if s.pages.music.error.is_none() && s.pages.current() == Some(Route::OpenMusic) {
                     s.leave(tx);
                 }
             });
         });
     }
+}
+
+pub(crate) fn importing_first(s: &State) -> bool {
+    s.pages.music.prepared.is_some()
+}
+
+pub(crate) fn first_import(s: &State, l: Layout, t: &Strings) -> Option<El> {
+    let p = &s.pages.music;
+    let done = p.prepared?;
+    let total = p.selected.len();
+    let [scanning, template, _, _, saving] = t.import_status;
+    let title = if done == 0 {
+        scanning.to_owned()
+    } else if done == total {
+        saving.to_owned()
+    } else {
+        template
+            .replace("%1$d", &done.to_string())
+            .replace("%2$d", &total.to_string())
+    };
+    Some(
+        col()
+            .key("import-progress")
+            .w_full()
+            .gap(10.)
+            .px(16.)
+            .py(16.)
+            .radius(l.tokens().group_radius)
+            .fill(l.surface())
+            .child(l.preference_label(&title, 17., 640., l.primary))
+            .child(
+                row()
+                    .w_full()
+                    .h(5.)
+                    .radius(3.)
+                    .fill(l.accent.alpha(0.16))
+                    .child(el().h_full().radius(3.).fill(l.accent).grow(done as f32))
+                    .child(el().grow((total - done) as f32)),
+            ),
+    )
 }
 
 pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool) -> El {
@@ -549,6 +619,69 @@ mod tests {
         Style,
         tests::{album_runtime, tap},
     };
+
+    #[test]
+    fn first_import_ignores_scans_empty_selections_and_existing_music() {
+        let mut s = State::default();
+        s.pages.music.replace(Vec::new());
+        assert!(s.begin_selection(0).is_none());
+        s.pages.music.replace(vec!["One.flac".into()]);
+        s.pages.music.toggle(0);
+        assert!(s.begin_selection(0).is_none());
+        s.pages.music.toggle(0);
+        s.pages.music.busy = true;
+        assert!(s.begin_selection(0).is_none());
+        assert!(!importing_first(&s));
+        s.pages.music.busy = false;
+        assert!(s.begin_selection(1).is_some());
+        assert!(!importing_first(&s));
+        s.finish_selection(Ok(()));
+        s.catalog = crate::Catalog::album();
+        assert!(s.begin_selection(0).is_some());
+        assert!(!importing_first(&s));
+    }
+
+    #[test]
+    fn first_import_waits_for_ready_and_can_retry_after_an_error() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, tx| {
+            s.catalog = Default::default();
+            s.query = Default::default();
+            s.selected = 0;
+            s.library_ready = true;
+            s.show(Route::OpenMusic, tx);
+            s.pages
+                .music
+                .replace(vec!["One.flac".into(), "Two.opus".into()]);
+            assert_eq!(s.begin_selection(0).unwrap().len(), 2);
+            assert_eq!(s.pages.music.prepared, Some(0));
+        });
+        rt.frame(0.016);
+        assert!(rt.find("import-progress").is_some());
+        rt.update(|s, _| s.finish_selection(Err(music::OpenError::InvalidTrack(1))));
+        rt.frame(0.016);
+        assert!(!rt.state.imported_music);
+        assert!(!importing_first(&rt.state));
+        assert!(rt.find("open-selection").is_some());
+        rt.update(|s, _| {
+            assert!(s.begin_selection(0).is_some());
+            assert!(s.pages.music.error.is_none());
+            s.pages.music.prepared = Some(2);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("import-progress").is_some());
+        assert!(!rt.state.imported_music);
+        rt.update(|s, _| {
+            s.finish_selection(Ok(()));
+            assert!(s.imported_music);
+            s.pages.music.replace(vec!["Next.flac".into()]);
+            assert!(s.begin_selection(0).is_some());
+            assert!(!importing_first(s));
+        });
+        rt.frame(0.016);
+        assert!(rt.find("import-progress").is_none());
+        assert!(rt.panic_report().is_none());
+    }
 
     #[test]
     fn local_picker_keeps_order_on_cancel_and_does_not_change_playback() {

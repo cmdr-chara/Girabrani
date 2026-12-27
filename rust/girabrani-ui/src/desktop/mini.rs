@@ -1,5 +1,4 @@
 use crate::{Layout, State, art, controls, label, player, shortcuts};
-use girabrani_platform::Status;
 use rune::{Color, Cx, El, Icon, Key, SharedWindowSpec, Tx, WindowOptions, col, el, icon, row};
 
 const KEY: &str = "mini-player";
@@ -10,18 +9,18 @@ const POP_OUT: Icon = Icon {
     body: r#"<rect x="2" y="4" width="20" height="16" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="11" y="11" width="8" height="6" rx="1.5" fill="currentColor"/>"#,
 };
 
-pub(super) fn button(ink: Color, trailing: f32, height: f32) -> El {
+pub(super) fn button(name: &'static str, ink: Color, trailing: f32, height: f32) -> El {
     el().key("open-mini")
         .pin(None, Some((height - 32.) / 2.), Some(trailing + 8.), None)
         .size(36., 32.)
         .no_window_drag()
         .radius(10.)
         .role("button")
-        .label("Mini player")
+        .label(name)
         .help(if cfg!(target_os = "macos") {
-            "Mini player (⇧⌘M)"
+            format!("{name} (⇧⌘M)")
         } else {
-            "Mini player (Ctrl+Shift+M)"
+            format!("{name} (Ctrl+Shift+M)")
         })
         .focusable(true)
         .press_on_return()
@@ -41,7 +40,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
         tx.focus_window(KEY);
         return;
     }
-    let spec = SharedWindowSpec::new(KEY, "Girabrani · Mini player", SIZE, view)
+    let spec = SharedWindowSpec::new(KEY, "Girabrani · Mini", SIZE, view)
         .min_size(SIZE)
         .options(
             WindowOptions::default()
@@ -72,9 +71,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let (mut l, t) = crate::appearance(s, cx);
     let mut base = el().w_full().h_full().fill(l.background).center();
-    let Some(track) = s.catalog.tracks().get(s.selected) else {
+    if s.catalog.tracks().get(s.selected).is_none() {
         return base.child(label("Girabrani", 16., 600., l.primary));
-    };
+    }
     let cover = s.cover_id(s.selected);
     if !l.own_color() {
         l.accent = l.album_palette(cover).accent;
@@ -107,24 +106,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let width = 272.;
     s.schedule_progress(cx, false, Some(width));
     let total = girabrani_library::duration_ms(s.selected);
-    let value = s
-        .player
-        .preview
-        .unwrap_or_else(|| s.player.elapsed())
-        .min(total);
-    let (song, artists) = player::song_credit(&track.title, s.playback_credit(s.selected));
-    let credit = if s.status == Status::Failed {
-        t.failed
-    } else {
-        &artists
-    };
+    let (value, fraction) = controls::mini_position(s, total);
+    let (song, credit) = controls::current_credit(s, t);
     let scale = l.scale.min(1.25);
     let details = col()
         .grow(1.)
         .min_w(0.)
         .gap(2.)
         .child(Layout::player_text(song, 18. * scale, 700., l.primary).truncate())
-        .child(Layout::player_text(credit, 13. * scale, 480., l.secondary).truncate());
+        .child(Layout::player_text(&credit, 13. * scale, 480., l.secondary).truncate());
     let metadata = row()
         .key(format!("mini-track-{}", s.selected))
         .center_y()
@@ -136,13 +126,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .disabled(total == 0)
         .h(28.)
         .center()
-        .child(player::rail(
-            l,
-            width,
-            value as f32 / total.max(1) as f32,
-            &s.player,
-            0.,
-        ));
+        .child(player::rail(l, width, fraction, &s.player, 0.));
     let info = col()
         .w(288.)
         .center()
@@ -174,6 +158,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 mod tests {
     use super::*;
     use crate::{Style, tests::tap};
+    use girabrani_platform::Status;
     use rune::{App, AppSpec, Env};
 
     #[test]

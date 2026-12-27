@@ -22,6 +22,21 @@ static ARTIST_COVERS: RwLock<Vec<usize>> = RwLock::new(Vec::new());
 type Releases = std::collections::BTreeMap<crate::library::AlbumKey, Arc<[usize]>>;
 static RELEASE_TRACKS: RwLock<Releases> = RwLock::new(Releases::new());
 
+// A loaded preview can replace a placeholder with a different Pixels handle.
+// Refresh Android's Home shelves after publishing the image or its album index.
+#[cfg(any(target_os = "android", test))]
+static HOME_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn home_revision() -> u64 {
+    HOME_REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn refresh_home() {
+    #[cfg(any(target_os = "android", test))]
+    HOME_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
 pub(super) fn release_tracks(index: usize) -> Arc<[usize]> {
     RELEASE_TRACKS
         .read()
@@ -77,6 +92,7 @@ mod overrides {
             .thumb
             .with_rgba(|w, h, bytes| target.thumb.set(w, h, bytes.to_vec()));
         *original(i).colors.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        refresh_home();
     }
 }
 pub(crate) use overrides::install_cover;
@@ -132,11 +148,13 @@ pub(super) fn preview_covers(count: usize) {
         ORIGINALS[i].thumb.get_or_init(|| image.clone());
         ORIGINALS[i].full.get_or_init(|| image.clone());
     }
+    refresh_home();
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> {
-    load_with(paths, |_, error| Err(error))
+    let progress = girabrani_platform::music::OpenProgress::requested(paths.len());
+    load_with(paths, |_, error| Err(error), progress.as_ref())
 }
 
 /// `unreadable` may supply the details of a file that cannot be opened.
@@ -144,6 +162,7 @@ pub fn load_tracks(paths: &[std::path::PathBuf]) -> Result<(), (usize, String)> 
 pub(super) fn load_with(
     paths: &[std::path::PathBuf],
     unreadable: impl Fn(usize, String) -> Result<girabrani_library::LocalTrack, String> + Sync,
+    progress: Option<&girabrani_platform::music::OpenProgress>,
 ) -> Result<(), (usize, String)> {
     let unreadable = &unreadable;
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -166,6 +185,9 @@ pub(super) fn load_with(
                         match prepare_track(at, path, &mut covers) {
                             Ok((track, original)) => {
                                 install_original(at, original);
+                                if let Some(progress) = progress {
+                                    progress.prepared();
+                                }
                                 Ok((track, true))
                             }
                             Err(error) => Ok((unreadable(at, error).map_err(|e| (at, e))?, false)),
@@ -276,6 +298,7 @@ pub(super) fn cover_index(catalog: &girabrani_library::Catalog) -> (Releases, Ve
 pub(super) fn install_index((releases, covers): (Releases, Vec<usize>)) {
     *RELEASE_TRACKS.write().unwrap_or_else(|e| e.into_inner()) = releases;
     *ARTIST_COVERS.write().unwrap_or_else(|e| e.into_inner()) = covers;
+    refresh_home();
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -438,6 +461,7 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
         slot.full.get_or_init(|| cover.image.full);
     }
     slot.thumb.get_or_init(|| cover.image.thumb);
+    refresh_home();
 }
 
 static PREVIEWS: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<usize>>> =
@@ -515,9 +539,25 @@ pub(super) fn finish_reread(tracks: &[Option<girabrani_library::LocalTrack>]) {
     *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+#[cfg(target_os = "android")]
+pub(super) fn retry_device_previews() {
+    for i in 0..girabrani_library::local_count() {
+        if ORIGINALS[i].thumb.get().is_none()
+            && girabrani_library::local_track(i)
+                .and_then(|track| track.document.as_ref())
+                .is_some_and(|doc| doc.uri.starts_with("content://media/"))
+        {
+            ORIGINALS[i]
+                .requested
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
     let (send, receive) = std::sync::mpsc::sync_channel(48);
     *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
+    refresh_home();
     std::thread::spawn(move || {
         let mut covers = CoverCache::default();
         while let Ok(i) = receive.recv() {
@@ -527,8 +567,21 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
             if ORIGINALS[i].thumb.get().is_some() {
                 continue;
             }
-            let cover = track
-                .open()
+            let file = track.open();
+            #[cfg(target_os = "android")]
+            if file
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                && track
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| doc.uri.starts_with("content://media/"))
+            {
+                // Retry after a successful permission request. Do not lock
+                // a temporary fallback into the permanent image slot.
+                continue;
+            }
+            let cover = file
                 .ok()
                 .and_then(|file| prepare_file(i, &track.path, file, &mut covers, false).ok())
                 .map(|(_, cover)| cover);
@@ -666,6 +719,7 @@ pub(super) fn promote(index: usize) {
                 cover
                     .full
                     .with_rgba(|w, h, bytes| large(i).set(w, h, bytes.to_vec()));
+                refresh_home();
                 previous = Some(i);
             }
         })

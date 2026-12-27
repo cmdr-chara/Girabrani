@@ -6,7 +6,11 @@ const SEEK_MS: u32 = 5_000;
 
 /// Hears keys before the focused control does.
 pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.welcome.is_some() || s.held.is_open() {
+    if s.restoring_library()
+        || crate::pages::music::importing_first(s)
+        || s.welcome.is_some()
+        || s.held.is_open()
+    {
         return false;
     }
     let first = !tx.key_repeat();
@@ -52,9 +56,12 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ if command && !online && event.is_command('f') => {
             if first {
                 s.player.open = false;
+                let resume_search = s.settings.open && s.tab == Tab::Search;
                 Tab::Search.select(s, tx);
-                // Coming back from Settings only blurs.
-                tx.focus("search", false);
+                if resume_search {
+                    // Selecting the same tab underneath Settings only blurs.
+                    tx.focus("search", false);
+                }
             }
         }
         _ if command && !online && event.is_command(',') => {
@@ -171,6 +178,22 @@ mod tests {
             rt.frame(0.5);
             assert!(rt.state.settings.open);
         }
+    }
+
+    #[test]
+    fn search_keeps_scroll_when_reopened_from_settings() {
+        let mut rt = album_runtime(1360., 500., 1.);
+        press(&mut rt, Key::Command('f'), true);
+        rt.frame(0.5);
+        rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 76.));
+        rt.frame(0.016);
+        let before = rt.scroll_offset_f64("viewport").unwrap().1;
+        assert!(before > 0.);
+        press(&mut rt, Key::Command(','), true);
+        rt.frame(0.5);
+        press(&mut rt, Key::Command('f'), true);
+        rt.frame(0.5);
+        assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, before);
     }
 
     #[test]

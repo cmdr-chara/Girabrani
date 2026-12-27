@@ -276,6 +276,10 @@ impl Layout {
                 tx.live_only();
             })
             .children(records);
+        // Keep one native-resolution raster of the 3D strip while the page scrolls
+        // vertically. Rune tracks horizontal scrolling, cover changes and live flips.
+        #[cfg(target_os = "android")]
+        let shelf = shelf.cache();
         col()
             .w_full()
             .child(shelf)

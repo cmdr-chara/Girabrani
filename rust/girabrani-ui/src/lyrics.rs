@@ -5,6 +5,7 @@ use rune::{
 };
 
 mod display;
+pub(super) use display::moving;
 pub(super) use display::visualizer;
 mod offline;
 mod online;
@@ -690,7 +691,7 @@ pub(crate) fn verses(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .scroll_fade(verse_layout.verse_fade(height, effects));
+        .scroll_fade(verse_layout.verse_fade(height));
     let rows = col()
         .key(format!("verse-{index}-{}", track.revision))
         .w_full()

@@ -1,5 +1,5 @@
 use super::{
-    Layout, State, Tab, art,
+    Layout, State, Tab, art, controls,
     library::{self, Page},
     navigation,
     pages::{self, Route},
@@ -14,7 +14,7 @@ mod caption;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod mini;
 mod queue;
-pub(super) use queue::{Move, landing, toggle};
+pub(super) use queue::{Move, QueueCache, landing, toggle};
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
@@ -207,8 +207,8 @@ pub(super) fn window(
                 .inert(),
         );
     }
-    if let Some(track) = track {
-        let (title, credit) = player::song_credit(&track.title, s.playback_credit(s.selected));
+    if track.is_some() {
+        let (title, credit) = controls::current_credit(s, t);
         let duration = girabrani_library::duration_ms(s.selected);
         let clock = room >= 460. && duration > 0;
         let show_credit = room >= 300. && !credit.is_empty();
@@ -275,12 +275,7 @@ pub(super) fn window(
         }
         now = now.child(play);
         if clock {
-            let elapsed = s
-                .player
-                .preview
-                .unwrap_or_else(|| s.player.elapsed())
-                .min(duration);
-            let fraction = elapsed as f32 / duration as f32;
+            let (elapsed, fraction) = controls::mini_position(s, duration);
             let fill = accent.mix(ink, 0.22);
             let rail = el()
                 .size(seek_width, 4.)
@@ -322,7 +317,7 @@ pub(super) fn window(
     }
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if !compact && !intro && track.is_some() {
-        bar = bar.child(mini::button(ink, trailing, height));
+        bar = bar.child(mini::button(t.mini_player, ink, trailing, height));
     }
     #[cfg(target_os = "windows")]
     let bar = bar.child(caption::controls(t, ink, height, cx.is_maximized()));
@@ -432,7 +427,11 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
     }
     if !s.settings.hide_lists {
         let lists = l
-            .desktop_link(t.playlists, &player::LIST, false)
+            .desktop_link(
+                t.playlists,
+                &player::LIST,
+                active_route == Some(Route::Lists),
+            )
             .grow(1.)
             .min_w(0.)
             .key("desktop-lists")
@@ -459,7 +458,8 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                 .take(4)
                 .map(|id| s.cover_id(id))
                 .collect();
-            // The list being played stands out of the row.
+            // Selection follows the open page. The offset marks the playing list.
+            let selected = active_route == Some(Route::List(i));
             let playing =
                 s.status.active() && s.player.queue_playlist.as_deref() == Some(list.name.as_str());
             let art = l.playlist_art(&covers, 34., 7.);
@@ -475,6 +475,8 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                     .role("button")
                     .focusable(true)
                     .label(list.name.clone())
+                    .a11y_selected(selected)
+                    .fill(l.accent.alpha(if selected { 0.15 } else { 0. }))
                     .hover_fill(l.primary.alpha(0.07))
                     .press_fill(l.accent.alpha(0.14))
                     .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx))
@@ -587,7 +589,7 @@ pub(super) fn panel(
                 t,
                 width - 24.,
                 (height - 94.).max(1.),
-                s.player.elapsed(),
+                s.player.preview.unwrap_or_else(|| s.player.elapsed()),
                 effects,
             )
             .key("desktop-lyrics")
@@ -1106,6 +1108,52 @@ mod tests {
         assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 0.);
         assert!(rt.find("desktop-track-2").is_none());
         assert_eq!(rt.find("result-0"), Some(first));
+    }
+
+    #[test]
+    fn sidebar_highlights_the_open_playlist_and_its_index() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, _| {
+            s.pages.lists.push(girabrani_library::Playlist {
+                name: "Sera".into(),
+                tracks: vec![1, 6],
+                ..Default::default()
+            });
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "desktop-lists");
+        assert_eq!(rt.find("sidebar-selection"), rt.find("desktop-lists"));
+        tap(&mut rt, "desktop-list-0");
+        rt.frame(0.5);
+        assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+        let playlist_alpha = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("desktop-list-0"))
+                .unwrap()
+                .fill
+                .a
+        };
+        assert!(playlist_alpha(&rt) > 0.);
+        tap(&mut rt, "tab-home");
+        rt.frame(0.5);
+        assert_eq!(rt.state.pages.current(), None);
+        assert_eq!(rt.find("sidebar-selection"), rt.find("tab-home"));
+        assert_eq!(playlist_alpha(&rt), 0.);
+    }
+
+    #[test]
+    fn desktop_lyrics_preview_seeks_without_moving_playback() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, _| {
+            s.sync_playback(1, girabrani_platform::Status::Paused, 0);
+            s.desktop_lyrics = true;
+        });
+        rt.frame(0.016);
+        rt.update(|s, _| s.player.preview = Some(4250));
+        rt.frame(0.016);
+        assert!(rt.find("active-1-2-0").is_some());
+        assert_eq!(rt.state.player.elapsed(), 0);
     }
 
     #[test]

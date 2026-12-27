@@ -11,6 +11,13 @@ pub(crate) const SHUFFLE: Icon = Icon {
 /// Pictures answer the pointer quickly and settle without a bounce.
 const HOVER: rune::Spring = rune::Spring::new(0.32, 0.);
 
+// A static mark keeps the active song visible without driving an animation on Home.
+const PLAYING: Icon = Icon {
+    name: "home-playing",
+    view: 24.,
+    body: r#"<path d="M4.5 9v6m5-11v16m5-13v10m5-7v4" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>"#,
+};
+
 impl Layout {
     /// Fade over the viewport instead of isolating each card that crosses
     /// an edge. Only the two gradient opacities change during a scroll.
@@ -691,6 +698,10 @@ impl Layout {
             .child(record)
             .child(jacket)
             .inert();
+        // Reuse the two shadowed images while scrolling the phone layout.
+        // Keep the text outside the texture so glyphs stay pixel-aligned.
+        #[cfg(target_os = "android")]
+        let sleeve = if stacked { sleeve.cache() } else { sleeve };
         let title_size = if compact {
             21.
         } else if stacked {
@@ -759,49 +770,6 @@ impl Layout {
             )
     }
 
-    /// Pixel carousels open with a wide item and crop the ones that follow.
-    pub fn carousel_cover(self, id: usize, [w, h]: [f32; 2], title: &str, credit: &str) -> El {
-        let shade = rune::Color::BLACK;
-        el().size(w, h)
-            .clip_rounded(28.)
-            .role("button")
-            .focusable(true)
-            .label(format!("{title}, {credit}"))
-            .pressed(self, 0.97)
-            .press_scale_snap_reduced_motion(true)
-            .child(
-                el().size(w, h)
-                    .absolute(0., 0.)
-                    .pixels_fit(art::tile(id), rune::SurfaceFit::Fill)
-                    .inert(),
-            )
-            .child(
-                el().size(w, h)
-                    .absolute(0., 0.)
-                    .linear_gradient(
-                        std::f32::consts::PI,
-                        [
-                            (0.35, shade.alpha(0.)),
-                            (0.7, shade.alpha(0.5)),
-                            (1., shade.alpha(0.78)),
-                        ],
-                    )
-                    .inert(),
-            )
-            .child(
-                col()
-                    .size(w, h)
-                    .padding(14.)
-                    .gap(1.)
-                    .child(el().grow(1.))
-                    .child(self.home_label(title, 16., 620., Color::WHITE).max_lines(2))
-                    .child(
-                        self.home_label(credit, 13., 460., Color::WHITE.alpha(0.9))
-                            .truncate(),
-                    ),
-            )
-    }
-
     /// HyperOS places shelves inside cards on a gray page. The others sit on the page.
     pub fn shelf_card(self, shelf: El) -> El {
         if self.style != Style::Miuix {
@@ -866,20 +834,54 @@ impl Layout {
         }
     }
 
-    pub fn quick_pick(self, id: usize, title: &str, credit: &str) -> El {
+    pub fn quick_pick(
+        self,
+        id: usize,
+        title: &str,
+        credit: &str,
+        current: Option<girabrani_platform::Status>,
+        side: f32,
+    ) -> El {
         let (song, artists) = crate::player::song_credit(title, credit);
         let radius = match self.style {
             Style::Liquid => 9.,
             Style::Material => 16.,
             Style::Miuix => 10.,
         };
+        let tint = if current.is_some() {
+            self.accent
+        } else {
+            self.primary
+        };
+        let overlay = el()
+            .size(side, side)
+            .absolute(0., 0.)
+            .center()
+            .fill(Color::BLACK.alpha(0.52))
+            .inert();
+        let overlay = if let Some(status) = current {
+            let symbol = if status.active() {
+                &PLAYING
+            } else {
+                &crate::controls::PAUSE
+            };
+            overlay
+                .key("recent-current")
+                .child(icon(symbol, 22.).color(Color::WHITE))
+        } else {
+            overlay
+                .group_opacity(0., 1.)
+                .group_motion(HOVER, HOVER)
+                .child(icon(&crate::controls::PLAY, 22.).color(Color::WHITE))
+        };
         row()
             .w_full()
             .center_y()
-            .gap(12.)
+            .gap(10.)
             .padding(5.)
             .radius(radius + 5.)
             .role("button")
+            .a11y_selected(current.is_some())
             .focusable(true)
             .label(format!("{title}, {credit}"))
             .hover_fill(self.primary.alpha(0.06))
@@ -888,26 +890,21 @@ impl Layout {
             .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
             .child(
-                el().size(52., 52.)
+                el().size(side, side)
                     .clip_rounded(radius)
-                    .child(el().size(52., 52.).absolute(0., 0.).pixels(art::large(id)))
                     .child(
-                        el().size(52., 52.)
+                        el().size(side, side)
                             .absolute(0., 0.)
-                            .center()
-                            .fill(Color::BLACK.alpha(0.46))
-                            .group_opacity(0., 1.)
-                            .group_motion(HOVER, HOVER)
-                            .child(icon(&crate::controls::PLAY, 22.).color(Color::WHITE))
-                            .inert(),
-                    ),
+                            .pixels(art::home_tile(id)),
+                    )
+                    .child(overlay),
             )
             .child(
                 col()
                     .grow(1.)
                     .min_w(0.)
                     .gap(2.)
-                    .child(self.home_label(song, 16., 590., self.primary).max_lines(1))
+                    .child(self.home_label(song, 16., 590., tint).max_lines(1))
                     .child(
                         self.home_label(&artists, 14., 430., self.secondary)
                             .max_lines(1),

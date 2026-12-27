@@ -168,29 +168,7 @@ pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings,
     use crate::{look, navigation, player as song, settings};
     // Leave room for the cover and two action columns, including their icons.
     let narrow = width < 684. * l.scale.max(1.);
-    let side = (width * 0.25).clamp(220., 260.);
     let title = &s.catalog.tracks()[i].title;
-    let summary = col()
-        .key("action-summary")
-        .w(side.max(228. * l.scale))
-        .gap(4.)
-        .child(
-            el().size(side, side)
-                .clip_rounded(22.)
-                .continuous_corners()
-                .shadow(8., 26., Color::BLACK.alpha(0.30))
-                .pixels(art::tile(s.cover_id(i))),
-        )
-        .child(
-            l.home_label(title, 25., 720., l.primary)
-                .max_lines(2)
-                .pt(16.),
-        )
-        .child(
-            l.home_label(s.playback_credit(i), 16., 490., l.primary.alpha(0.68))
-                .max_lines(2),
-        )
-        .child(player::rating_picker(s, i, l, t, false).mt(8.));
     let button = |key: &str| row().key(key);
     let open = |key: &str, route: Route| {
         button(key).on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
@@ -205,9 +183,10 @@ pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings,
             } else {
                 &song::HEART
             },
-            t.favorites,
+            if saved { t.unfavorite } else { t.favorite },
             saved,
-        ),
+        )
+        .checked(saved),
         l.tool_tile(
             column("add-to-list", 9.)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Add(i), tx)),
@@ -220,7 +199,8 @@ pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings,
             &look::PIN,
             if pinned { t.unpin } else { t.pin },
             pinned,
-        ),
+        )
+        .checked(pinned),
         l.tool_tile(
             column("page-Eq", 9.).on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Eq, tx)),
             &settings::TUNE,
@@ -324,6 +304,28 @@ pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings,
             .child(l.preference_group(playing, 47.))
             .child(l.preference_group(about, 47.));
     }
+    let side = (width * 0.25).clamp(220., 260.);
+    let summary = col()
+        .key("action-summary")
+        .w(side.max(228. * l.scale))
+        .gap(4.)
+        .child(
+            el().size(side, side)
+                .clip_rounded(22.)
+                .continuous_corners()
+                .shadow(8., 26., Color::BLACK.alpha(0.30))
+                .pixels(art::tile(s.cover_id(i))),
+        )
+        .child(
+            l.home_label(title, 25., 720., l.primary)
+                .max_lines(2)
+                .pt(16.),
+        )
+        .child(
+            l.home_label(s.playback_credit(i), 16., 490., l.primary.alpha(0.68))
+                .max_lines(2),
+        )
+        .child(player::rating_picker(s, i, l, t, false).mt(8.));
     let list = |rows: Vec<El>| col().w(0.).min_w(0.).grow(1.).children(rows);
     row().w_full().gap(32.).child(summary).child(
         col()

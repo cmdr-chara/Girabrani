@@ -1,16 +1,9 @@
 //! Reading the saved library and settings, started with the process so the first frame can
 //! already show them.
 use crate::{Catalog, Output, State, Status, pages, settings};
-use std::{
-    sync::{Mutex, mpsc},
-    time::{Duration, Instant},
-};
+use std::sync::{Mutex, mpsc};
 
-/// How long the first frame may wait for the library. A slower read shows "Loading" first.
-const FIRST_FRAME: Duration =
-    Duration::from_millis(if cfg!(target_os = "android") { 16 } else { 150 });
-
-static PENDING: Mutex<Option<(mpsc::Receiver<Boot>, Instant)>> = Mutex::new(None);
+static PENDING: Mutex<Option<mpsc::Receiver<Boot>>> = Mutex::new(None);
 
 pub(super) struct Boot {
     #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
@@ -41,27 +34,23 @@ pub(super) fn plain_launch() -> bool {
 /// ready in time; otherwise the ready callback waits for it through [`pending`].
 pub(super) fn start(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) {
     let (send, receive) = mpsc::sync_channel(1);
-    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((receive, Instant::now()));
+    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(receive);
     std::thread::spawn(move || {
         let _ = send.send(read(worker, needs_catalog, benchmark));
     });
 }
 
-/// The library read at launch, if it arrives within the first frame's budget.
+/// Use a completed read immediately. A pending read must never hold the first frame.
 pub(super) fn early() -> Option<Boot> {
     let mut slot = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    let (receive, began) = slot.as_ref()?;
-    let boot = receive
-        .recv_timeout(FIRST_FRAME.saturating_sub(began.elapsed()))
-        .ok()?;
+    let boot = slot.as_ref()?.try_recv().ok()?;
     *slot = None;
     Some(boot)
 }
 
 /// The read still in flight, once the first frame went without it.
 pub(super) fn pending() -> Option<mpsc::Receiver<Boot>> {
-    let (receive, _) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take()?;
-    Some(receive)
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) -> Boot {
@@ -88,9 +77,7 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         _ => false,
     };
     let local = girabrani_library::local_track(0).is_some();
-    // Start decoding before building the view. A slow library restore can show
-    // a loading frame, but doesn't need the eight onboarding sleeves.
-    #[cfg(target_os = "android")]
+    // Only decode the onboarding sleeves once we know the library is empty.
     if !local {
         crate::art::prepare_welcome();
     }
@@ -213,7 +200,7 @@ impl Boot {
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if let Some(missing) = self.restored.filter(|ids| !ids.is_empty()) {
             let recovery = self.recovery;
-            std::thread::spawn(move || pages::imports::recover(recovery, missing));
+            std::thread::spawn(move || pages::imports::recover(recovery, missing, None));
         }
     }
 }

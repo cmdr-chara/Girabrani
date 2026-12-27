@@ -353,6 +353,12 @@ pub(super) fn slider_between(
     set: impl Fn(&mut State, u16) + Copy + 'static,
 ) -> El {
     let change = move |s: &mut State, value: u16| set(s, value.min(limit));
+    // Theme controls edit a draft until Save. Collection colors are still live.
+    let commit = |s: &mut State| {
+        if s.pages.current() != Some(Route::Theme) {
+            s.save_settings();
+        }
+    };
     let track = el()
         .absolute(0., 12.)
         .w_full()
@@ -390,11 +396,11 @@ pub(super) fn slider_between(
         .range_step(1.)
         .on_step(move |s: &mut State, step, _| {
             change(s, value.saturating_add_signed(step.clamp(-60, 60) as i16));
-            s.save_settings();
+            commit(s);
         })
         .on_set_value(move |s: &mut State, value, _| {
             change(s, value.clamp(0., f64::from(limit)) as u16);
-            s.save_settings();
+            commit(s);
         })
         .touch_drag_axis(true)
         .on_drag(move |s: &mut State, drag, tx| {
@@ -402,7 +408,7 @@ pub(super) fn slider_between(
             let at = ((drag.x - 16.) / (drag.w - 32.).max(1.)).clamp(0., 1.);
             change(s, (at * f32::from(limit)).round() as u16);
             if drag.phase == rune::Phase::Up {
-                s.save_settings();
+                commit(s);
             }
         })
         .child(track)

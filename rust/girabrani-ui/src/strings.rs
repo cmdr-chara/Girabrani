@@ -51,6 +51,8 @@ pub struct Strings {
     pub controls_panel: &'static str,
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     pub transparent_titlebar: &'static str,
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    pub mini_player: &'static str,
     #[cfg(target_os = "windows")]
     pub window_actions: [&'static str; 4],
     pub player_views: [&'static str; 4],
@@ -70,6 +72,8 @@ pub struct Strings {
     pub from_cover: &'static str,
     pub hue: &'static str,
     pub app_color: &'static str,
+    pub theme_editor: &'static str,
+    pub theme_cancel: &'static str,
     pub custom_color: &'static str,
     pub style_color: &'static str,
     pub song_color: &'static str,
@@ -320,12 +324,6 @@ pub struct Strings {
         feature = "capture"
     ))]
     pub import_music: [&'static str; 4],
-    #[cfg(any(
-        target_os = "ios",
-        target_os = "android",
-        target_env = "ohos",
-        feature = "capture"
-    ))]
     pub import_status: [&'static str; 5],
     #[cfg(any(
         target_os = "ios",
@@ -343,6 +341,14 @@ pub struct Strings {
     pub choose_folder: &'static str,
     #[cfg(target_os = "android")]
     pub copy_folder: &'static str,
+    #[cfg(target_os = "android")]
+    pub device_music: &'static str,
+    #[cfg(target_os = "android")]
+    pub device_hint: &'static str,
+    #[cfg(target_os = "android")]
+    pub device_denied: &'static str,
+    #[cfg(target_os = "android")]
+    pub device_current: &'static str,
     #[cfg(any(
         target_os = "ios",
         target_os = "android",
@@ -522,6 +528,7 @@ pub struct Strings {
     pub song_count: [&'static str; 2],
     pub keep_listening: &'static str,
     pub new_albums: &'static str,
+    pub new_from_artists: &'static str,
     pub from_library: &'static str,
     pub recent: &'static str,
     pub recent_short: &'static str,
@@ -706,13 +713,15 @@ pub const IT: Strings = Strings {
         "Salva i tuoi dati e ripristinali quando ti servono.",
         "Collega i tuoi account o apri un link.",
         "Regola volume, bilanciamento, ampiezza e riverbero.",
-        "Scegli il colore di pulsanti e dettagli.",
+        "Prova lo stile e i colori sulla copertina prima di salvarli.",
     ],
     lock_hint: "Compare se spegni lo schermo mentre ascolti. Richiede il permesso «Mostra sopra altre app».",
     player_view: "Vista del player",
     controls_panel: "Riquadro dei controlli",
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     transparent_titlebar: "Barra del titolo trasparente nel lettore",
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    mini_player: "Lettore compatto",
     #[cfg(target_os = "windows")]
     window_actions: [
         "Riduci a icona",
@@ -758,6 +767,8 @@ pub const IT: Strings = Strings {
     from_cover: "Dalla copertina",
     hue: "Tinta",
     app_color: "Colore dell’app",
+    theme_editor: "Prova il tema",
+    theme_cancel: "Annulla",
     custom_color: "Personalizzato",
     style_color: "Dello stile",
     song_color: "Dal brano in riproduzione",
@@ -1040,6 +1051,14 @@ pub const IT: Strings = Strings {
     },
     #[cfg(target_os = "android")]
     copy_folder: "Copia cartella",
+    #[cfg(target_os = "android")]
+    device_music: "Musica sul dispositivo",
+    #[cfg(target_os = "android")]
+    device_current: "La musica sul dispositivo è già aggiornata.",
+    #[cfg(target_os = "android")]
+    device_hint: "Aggiungi i brani trovati da Android senza copiarli.",
+    #[cfg(target_os = "android")]
+    device_denied: "Per trovare la musica serve l’accesso ai file audio. Puoi anche scegliere una cartella.",
     #[cfg(any(
         target_os = "ios",
         target_os = "android",
@@ -1059,12 +1078,6 @@ pub const IT: Strings = Strings {
         feature = "capture"
     ))]
     no_audio: "Nessun file audio trovato. Prova un’altra cartella.",
-    #[cfg(any(
-        target_os = "ios",
-        target_os = "android",
-        target_env = "ohos",
-        feature = "capture"
-    ))]
     import_status: [
         "Ricerca di brani e playlist…",
         "File %1$d di %2$d",
@@ -1284,6 +1297,7 @@ pub const IT: Strings = Strings {
     song_count: ["brano", "brani"],
     keep_listening: "Riprendi l’ascolto",
     new_albums: "Album aggiunti di recente",
+    new_from_artists: "Novità dai tuoi artisti",
     from_library: "Dalla tua libreria",
     recent: "Ascoltati di recente",
     recent_short: "Recenti",
@@ -1456,13 +1470,15 @@ pub const EN: Strings = Strings {
         "Save your data and restore it when you need it.",
         "Connect your accounts or open a link.",
         "Adjust level, balance, width and reverb.",
-        "Choose the color of buttons and details.",
+        "Try styles and colors on the cover before saving.",
     ],
     lock_hint: "Appears when the screen turns off while music plays. Needs the “Display over other apps” permission.",
     player_view: "Player view",
     controls_panel: "Controls panel",
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     transparent_titlebar: "Transparent title bar in player",
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    mini_player: "Mini player",
     #[cfg(target_os = "windows")]
     window_actions: ["Minimize", "Maximize", "Restore", "Close window"],
     player_views: ["Classic", "Vinyl", "Full-screen artwork", "Turntable"],
@@ -1498,6 +1514,8 @@ pub const EN: Strings = Strings {
     from_cover: "From cover",
     hue: "Hue",
     app_color: "App color",
+    theme_editor: "Preview theme",
+    theme_cancel: "Cancel",
     custom_color: "Custom",
     style_color: "From the style",
     song_color: "From the playing song",
@@ -1776,6 +1794,14 @@ pub const EN: Strings = Strings {
     },
     #[cfg(target_os = "android")]
     copy_folder: "Copy folder",
+    #[cfg(target_os = "android")]
+    device_music: "Music on this device",
+    #[cfg(target_os = "android")]
+    device_current: "Music on this device is already up to date.",
+    #[cfg(target_os = "android")]
+    device_hint: "Add the songs found by Android without copying them.",
+    #[cfg(target_os = "android")]
+    device_denied: "Allow audio access to scan this device, or choose a folder instead.",
     #[cfg(any(
         target_os = "ios",
         target_os = "android",
@@ -1795,12 +1821,6 @@ pub const EN: Strings = Strings {
         feature = "capture"
     ))]
     no_audio: "No audio files found. Try another folder.",
-    #[cfg(any(
-        target_os = "ios",
-        target_os = "android",
-        target_env = "ohos",
-        feature = "capture"
-    ))]
     import_status: [
         "Looking for songs and playlists…",
         "File %1$d of %2$d",
@@ -2016,6 +2036,7 @@ pub const EN: Strings = Strings {
     song_count: ["song", "songs"],
     keep_listening: "Continue listening",
     new_albums: "Recently added albums",
+    new_from_artists: "New from your artists",
     from_library: "From your library",
     recent: "Recently played",
     recent_short: "Recent",

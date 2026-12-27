@@ -4,6 +4,12 @@ use crate::held::{Holds, Target};
 use crate::knob::Press;
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, Spring, Tx, col, el, icon, row};
+use std::sync::Arc;
+
+mod releases;
+
+const RECENT_ROWS: usize = 4;
+const RECENT_LIMIT: usize = 1 + RECENT_ROWS * 3;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -67,15 +73,308 @@ pub(super) fn section(title: &str, layout: Layout) -> El {
         .py(8.0)
 }
 
+// Only cache track IDs. Covers, playback controls, text and shelf layout still
+// follow the live state, including while the desktop player is open.
+#[derive(PartialEq)]
+struct HomeStamp {
+    catalog: u64,
+    ratings: u64,
+    filter: girabrani_library::LibraryFilter,
+    favorites: Option<u64>,
+    plays: Option<u64>,
+    recent: Option<(u64, usize, Option<usize>)>,
+    personalize_albums: bool,
+}
+
+pub(super) struct HomeRows {
+    stamp: HomeStamp,
+    visible: Vec<usize>,
+    saved: Arc<[usize]>,
+    frequent: Vec<usize>,
+    artists: Vec<usize>,
+    recent: Vec<usize>,
+    pins: Vec<crate::library::Page>,
+    from_artists: Vec<usize>,
+    releases: Vec<usize>,
+}
+
+impl State {
+    fn home_rows(&self) -> std::cell::Ref<'_, HomeRows> {
+        let stamp = HomeStamp {
+            catalog: self.catalog.revision(),
+            ratings: self.ratings.revision(),
+            filter: self.settings.filter,
+            favorites: (!self.settings.hide_saved).then(|| self.favorites.revision()),
+            plays: (!self.settings.hide_frequent).then(|| self.play_counts.revision()),
+            recent: (!self.settings.hide_recent).then(|| {
+                (
+                    self.play_counts.revision(),
+                    self.recently_played.len(),
+                    self.recently_played.first().copied(),
+                )
+            }),
+            personalize_albums: !self.hides_home(Section::Albums)
+                && !self.hides_home(Section::ForYou)
+                && girabrani_library::local_count() > 0,
+        };
+        let pins = if stamp.personalize_albums && !self.hides_home(Section::Pinned) {
+            self.pages.pinned_collections.as_slice()
+        } else {
+            &[]
+        };
+        if self
+            .home_rows
+            .borrow()
+            .as_ref()
+            .is_none_or(|rows| rows.stamp != stamp || rows.pins != pins)
+        {
+            let visible: Vec<_> = self.library_ids().collect();
+            let mut saved = Vec::new();
+            let mut frequent = Vec::new();
+            for &i in &visible {
+                if stamp.favorites.is_some() && self.favorites[i] {
+                    saved.push(i);
+                }
+                if stamp.plays.is_some() && self.play_counts[i] > 1 {
+                    frequent.push(i);
+                }
+            }
+            let rank = |&i: &usize| (std::cmp::Reverse(self.play_counts[i]), i);
+            if frequent.len() > 3 {
+                frequent.select_nth_unstable_by_key(3, rank);
+                frequent.truncate(3);
+            }
+            frequent.sort_unstable_by_key(rank);
+            let mut seen = std::collections::HashSet::new();
+            let artists = visible
+                .iter()
+                .copied()
+                .filter(|&i| seen.insert(self.catalog.artist_index(i)))
+                .take(12)
+                .collect();
+            // A filter can hide a long stretch of history. Resolve it only on a change.
+            let recent = self
+                .recently_played
+                .iter()
+                .copied()
+                .filter(|&i| i < self.catalog.tracks().len() && self.visible_in_library(i))
+                .take(if stamp.recent.is_some() {
+                    RECENT_LIMIT
+                } else {
+                    0
+                })
+                .collect();
+            let (releases, from_artists) = releases::latest(self, &visible, &stamp, pins);
+            self.home_rows.replace(Some(HomeRows {
+                stamp,
+                visible,
+                saved: saved.into(),
+                frequent,
+                artists,
+                recent,
+                pins: pins.to_vec(),
+                from_artists,
+                releases,
+            }));
+        }
+        std::cell::Ref::map(self.home_rows.borrow(), |rows| rows.as_ref().unwrap())
+    }
+}
+
+#[test]
+fn home_rows_follow_filters_ratings_play_counts_and_replaced_catalogs() {
+    let mut s = State {
+        catalog: crate::Catalog::album(),
+        ..Default::default()
+    };
+    s.favorites[2] = true;
+    s.play_counts[..5].copy_from_slice(&[2, 4, 5, 4, 9]);
+    let saved = s.home_rows().saved.clone();
+    assert_eq!(&*saved, &[2]);
+    assert_eq!(s.home_rows().frequent, [4, 2, 1]);
+    assert!(Arc::ptr_eq(&saved, &s.home_rows().saved));
+    s.play_counts[0] = 7;
+    assert_eq!(s.home_rows().frequent, [4, 0, 2]);
+    s.settings.filter.minimum_rating = 3;
+    assert!(s.home_rows().visible.is_empty());
+    s.ratings[2] = 4;
+    assert_eq!(s.home_rows().artists, [2]);
+    assert_eq!(&*s.home_rows().saved, &[2]);
+    s.settings.hide_frequent = true;
+    assert!(s.home_rows().frequent.is_empty());
+    s.favorites[2] = false;
+    assert!(s.home_rows().saved.is_empty());
+    s.catalog = crate::Catalog::default();
+    assert!(s.home_rows().visible.is_empty());
+}
+
+#[test]
+fn compact_recents_keep_four_per_column_and_follow_the_current_track() {
+    use crate::tests::{album_runtime, tap};
+    use girabrani_platform::Status;
+    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+        let mut rt = album_runtime(390., 1060., 1.);
+        rt.update(move |s, _| {
+            s.style = style;
+            s.tab = Tab::Home;
+            s.query = Default::default();
+            s.sync_playback(2, Status::Paused, 8500);
+            s.recently_played = (0..7).collect();
+            s.settings.track_action = 2;
+        });
+        rt.frame(0.016);
+        let entries = rt.elements();
+        let rect = |name| {
+            entries
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("missing {name} in {style:?}"))
+                .rect
+        };
+        let [x, y, w, h] = rect("recent-1");
+        let fourth = rect("recent-4");
+        let fifth = rect("recent-5");
+        assert_eq!(fourth[0], x);
+        assert!(fourth[1] >= y + 3. * h);
+        assert!(fifth[0] >= x + w && (fifth[1] - y).abs() < 1.);
+        assert!(rect("recent-current")[1] >= rect("recent-2")[1]);
+        tap(&mut rt, "recent-3");
+        assert_eq!(rt.state.additions, [3]);
+        assert_eq!(rt.state.selected, 2);
+        rt.update(|s, _| s.sync_playback(1, Status::Playing, 0));
+        rt.frame(0.016);
+        assert_eq!(rt.state.home_rows().recent[0], 1);
+        assert!(rt.find("recent-current").is_none());
+        rt.update(|s, _| s.settings.hide_recent = true);
+        rt.frame(0.016);
+        assert!(rt.find("recent-columns").is_none());
+        assert!(rt.state.home_rows().recent.is_empty());
+        assert!(rt.panic_report().is_none());
+    }
+}
+
+#[test]
+fn wide_material_home_keeps_four_recents_beside_the_featured_track() {
+    let mut rt = crate::tests::album_runtime(1560., 960., 1.);
+    rt.update(|s, _| {
+        s.style = Style::Material;
+        s.tab = Tab::Home;
+        s.query = Default::default();
+        s.recently_played = (0..7).collect();
+    });
+    rt.frame(0.016);
+    let (x, y) = rt.find("recent-0").unwrap();
+    let (first, top) = rt.find("recent-1").unwrap();
+    let (last, bottom) = rt.find("recent-4").unwrap();
+    assert!(first > x && first == last && top < y && bottom > y);
+    assert!(rt.find("recent-5").is_none());
+    assert!(rt.find("recent-columns").is_none());
+}
+
+#[test]
+fn smart_shortcuts_follow_history_order_rule_changes_and_library_filters() {
+    use girabrani_library::{MatchMode, Playlist, Rule};
+    let mut s = State {
+        catalog: crate::Catalog::album(),
+        recently_played: vec![1, 2, 3, 4, 0],
+        ..Default::default()
+    };
+    let mut list = Playlist {
+        rule: Some(Rule::Group {
+            mode: MatchMode::All,
+            rules: vec![Rule::Recent, Rule::Search(String::new())],
+        }),
+        ..Default::default()
+    };
+    assert_eq!(s.shortcut_tracks(2, &list), (5, vec![1, 2, 3, 4]));
+    s.recently_played.swap(0, 4);
+    assert_eq!(s.shortcut_tracks(2, &list), (5, vec![0, 2, 3, 4]));
+    list.rule = Some(Rule::MostPlayed);
+    s.play_counts[..3].copy_from_slice(&[4, 1, 4]);
+    assert_eq!(s.shortcut_tracks(2, &list), (3, vec![0, 2, 1]));
+    s.play_counts[1] = 8;
+    assert_eq!(s.shortcut_tracks(2, &list), (3, vec![1, 0, 2]));
+    s.settings.filter.minimum_rating = 4;
+    s.ratings[2] = 5;
+    assert_eq!(s.shortcut_tracks(2, &list), (1, vec![2]));
+    list.rule = Some(Rule::Favorites);
+    assert_eq!(s.shortcut_tracks(2, &list), (0, vec![]));
+    s.favorites[2] = true;
+    assert_eq!(s.shortcut_tracks(2, &list), (1, vec![2]));
+    list.rule = None;
+    list.tracks = vec![3, 1];
+    assert_eq!(s.shortcut_tracks(2, &list), (2, vec![3, 1]));
+}
+
+#[test]
+fn upcoming_shelf_refreshes_after_a_same_length_queue_edit() {
+    let mut rt = crate::tests::album_runtime(390., 866., 1.);
+    rt.update(|s, _| {
+        s.tab = Tab::Home;
+        s.set_queue(vec![1, 2, 3]);
+    });
+    rt.frame(1. / 120.);
+    rt.frame(1. / 120.);
+    assert!(rt.find("next-2").is_some());
+    rt.update(|s, _| s.set_queue(vec![1, 4, 3]));
+    rt.frame(1. / 120.);
+    assert!(rt.find("next-2").is_none());
+    assert!(rt.find("next-4").is_some());
+    rt.update(|s, _| {
+        s.settings.filter.minimum_rating = 4;
+        s.ratings[3] = 5;
+    });
+    rt.frame(1. / 120.);
+    assert!(rt.find("next-4").is_none());
+    assert!(rt.find("next-3").is_some());
+}
+
+// The Android scroll and dock can redraw at display rate. Reuse the populated
+// shelves between changes, including their gesture handlers and artwork.
+fn memo_shelf(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    key: &'static str,
+    content: impl std::hash::Hash,
+    build: impl FnOnce() -> El,
+) -> El {
+    #[cfg(any(target_os = "android", test))]
+    {
+        let appearance = (
+            l.style as u8,
+            l.dark,
+            l.theme,
+            l.scale.to_bits(),
+            width.to_bits(),
+            &s.pages.fonts.app,
+            std::ptr::from_ref(t),
+        );
+        let library = (
+            s.catalog.revision(),
+            s.pages.covers.revision(),
+            s.pages.artwork.saved.revision(),
+            art::home_revision(),
+        );
+        rune::memo(key, (appearance, library, content), build)
+    }
+    #[cfg(not(any(target_os = "android", test)))]
+    {
+        let _ = (s, l, t, width, key, content);
+        build()
+    }
+}
+
 /// The playlists and artists shelves.
 fn collection_shortcuts(
     s: &State,
     layout: Layout,
     strings: &Strings,
     width: f32,
-    ids: &[usize],
+    artist_ids: &[usize],
 ) -> (Option<El>, Option<El>) {
-    use super::{library::Page, pages::Route};
+    use super::pages::Route;
     let mut playlists = None;
     if !s.settings.hide_lists && !s.pages.lists.is_empty() {
         let tiles = s
@@ -85,21 +384,12 @@ fn collection_shortcuts(
             .enumerate()
             .take(6)
             .map(|(i, list)| {
-                let resolved;
-                let tracks = if list.rule.is_some() {
-                    resolved = s.playlist_ids(list);
-                    &resolved
-                } else {
-                    &list.tracks
-                };
-                let covers: Vec<_> = tracks
-                    .iter()
-                    .copied()
-                    .take(4)
-                    .map(|id| s.cover_id(id))
-                    .collect();
+                let (count, mut covers) = s.shortcut_tracks(i, list);
+                for id in &mut covers {
+                    *id = s.cover_id(*id);
+                }
                 let tile = if layout.style == Style::Liquid {
-                    let count = super::library::song_count(tracks.len(), strings);
+                    let count = super::library::song_count(count, strings);
                     let cover = covers
                         .first()
                         .map(|&id| (super::art::tile(id), super::art::hero_palette(id)));
@@ -124,16 +414,31 @@ fn collection_shortcuts(
             .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx));
         playlists = Some(col().w_full().gap(8.).child(link).child(lists));
     }
-    if s.hides_home(Section::Artists) || ids.is_empty() {
+    if s.hides_home(Section::Artists) || artist_ids.is_empty() {
         return (playlists, None);
     }
+    let artists = memo_shelf(
+        s,
+        layout,
+        strings,
+        width,
+        "artists-shelf",
+        artist_ids,
+        || artist_shelf(s, layout, strings, width, artist_ids),
+    );
+    (playlists, Some(artists))
+}
+
+fn artist_shelf(
+    s: &State,
+    layout: Layout,
+    strings: &Strings,
+    width: f32,
+    artist_ids: &[usize],
+) -> El {
+    use super::library::Page;
     let mut artists = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for &i in ids
-        .iter()
-        .filter(|&&i| seen.insert(s.catalog.artist_index(i)))
-        .take(12)
-    {
+    for &i in artist_ids {
         let artist = s.catalog.artist(i);
         let name = strings.artist_name(artist);
         artists.push(
@@ -147,8 +452,7 @@ fn collection_shortcuts(
     }
     let stride = layout.artist_side(width) + 12.;
     let names = [strings.artists, "home-artists"];
-    let artists = shelf(layout, strings, names, [width, stride], artists);
-    (playlists, Some(artists))
+    shelf(layout, strings, names, [width, stride], artists)
 }
 
 fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, context: &str) -> El {
@@ -187,6 +491,7 @@ fn featured(
         l.featured_track(words, s.cover_id(i), size, symbol, action)
     };
     card.role("button")
+        .a11y_selected(s.player.has_session && s.selected == i)
         .focusable(true)
         .tab_always(spotlight)
         .press_on_return()
@@ -271,9 +576,8 @@ fn widgets(s: &State, l: Layout, t: &Strings, index: usize) -> El {
 }
 
 /// Whether the page opens with a featured song, and so with its widgets.
-fn top_has_feature(s: &State, ids: &[usize]) -> bool {
-    !s.settings.hide_discover && !ids.is_empty()
-        || !s.settings.hide_recent && s.recently_played.iter().any(|&i| s.visible_in_library(i))
+fn top_has_feature(s: &State, rows: &HomeRows) -> bool {
+    !s.settings.hide_discover && !rows.visible.is_empty() || !rows.recent.is_empty()
 }
 
 /// A shelf with its title. A window adds arrows when the covers run past the edge.
@@ -340,17 +644,43 @@ fn arrows(l: Layout, t: &Strings, shelf: &'static str, stride: f32) -> El {
 /// What opens Home, then the new albums and the songs to explore.
 /// What plays next, standing on a shelf. A touch pulls a record out, another plays it.
 fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
-    let order = s.queue_order();
-    let after = order.iter().position(|&i| i == s.selected)? + 1;
-    let next: Vec<_> = order[after..]
-        .iter()
-        .copied()
-        .filter(|&i| s.visible_in_library(i))
-        .take(18)
-        .collect();
+    let visible = |&i: &usize| s.visible_in_library(i);
+    let next: Vec<_> = if s.queue.is_empty() {
+        (s.selected + 1..s.catalog.tracks().len())
+            .filter(visible)
+            .take(18)
+            .collect()
+    } else {
+        let after = s.queue.iter().position(|&i| i == s.selected)? + 1;
+        s.queue[after..]
+            .iter()
+            .copied()
+            .filter(visible)
+            .take(18)
+            .collect()
+    };
     let first = *next.first()?;
     let pulled = s.pages.pulled.filter(|i| next.contains(i)).unwrap_or(first);
     let front = next.iter().position(|&i| i == pulled)?;
+    Some(memo_shelf(
+        s,
+        l,
+        t,
+        width,
+        "next-shelf",
+        (&next, front),
+        || upcoming_records(s, l, t, width, &next, front),
+    ))
+}
+
+fn upcoming_records(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    next: &[usize],
+    front: usize,
+) -> El {
     let count = next.len();
     let size = super::look::Crate::new(l, width - 40., l.wide_home(width));
     let sleeve = |i: usize| super::look::Sleeve {
@@ -377,20 +707,21 @@ fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
                 .holds(Some(Target::Track(i)))
         })
         .collect();
+    let order = next.to_vec();
     let crate_of = l.records(
         "home-next",
         records,
         front,
-        &sleeve(pulled),
+        &sleeve(next[front]),
         move |s, at| {
-            s.pages.pulled = next.get(at).copied();
+            s.pages.pulled = order.get(at).copied();
         },
     );
     let shelf = col()
         .w_full()
         .child(l.home_title(t.upcoming))
         .child(crate_of);
-    Some(l.shelf_card(shelf).key("next-shelf"))
+    l.shelf_card(shelf).key("next-shelf")
 }
 
 fn listening_shelves(
@@ -398,20 +729,21 @@ fn listening_shelves(
     l: Layout,
     t: &Strings,
     [width, height]: [f32; 2],
-    ids: &[usize],
+    rows: &HomeRows,
 ) -> [Vec<El>; 3] {
+    let ids = &rows.visible;
     let mut opening = Vec::new();
-    let mut recent = Vec::new();
-    if !s.settings.hide_recent {
-        recent.extend(
-            s.recently_played
-                .iter()
-                .copied()
-                .filter(|&i| s.visible_in_library(i))
-                .take(if l.wide_home(width) { 5 } else { 4 }),
-        );
-    }
-    let history = !recent.is_empty();
+    let history = !rows.recent.is_empty();
+    // Wide Material and HyperOS keep a single column beside the featured card.
+    let beside = l.wide_home(width) && l.style != Style::Liquid;
+    let columns =
+        history && (!l.wide_home(width) || !beside && rows.recent.len() > RECENT_ROWS + 1);
+    let limit = if beside {
+        RECENT_ROWS + 1
+    } else {
+        RECENT_LIMIT
+    };
+    let mut recent: Vec<_> = rows.recent.iter().copied().take(limit).collect();
     if !history && !s.settings.hide_discover {
         // Fill the opening row with distinct sleeves, leaving the other tracks for Explore.
         let count = if l.wide_home(width) {
@@ -440,7 +772,9 @@ fn listening_shelves(
         .on_press(move |s: &mut State| s.select_track(i, None))
         .holds(Some(Target::Track(i)))
     };
-    let title = if history {
+    let title = if history && recent.first() == Some(&s.selected) && s.status.active() {
+        t.now_playing
+    } else if history {
         t.keep_listening
     } else {
         t.from_library
@@ -457,19 +791,36 @@ fn listening_shelves(
             |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
         let quick = |&i: &usize| {
             let title = &s.catalog.tracks()[i].title;
-            l.quick_pick(s.cover_id(i), title, s.playback_credit(i))
-                .key(format!("{prefix}-{i}"))
-                .tab_always(l.style == Style::Liquid)
-                .press_on_return()
-                .on_press(move |s: &mut State| s.select_track(i, None))
-                .holds(Some(Target::Track(i)))
+            let current = (history
+                && s.player.has_session
+                && s.selected == i
+                && s.status != girabrani_platform::Status::Failed)
+                .then_some(s.status);
+            l.quick_pick(
+                s.cover_id(i),
+                title,
+                s.playback_credit(i),
+                current,
+                if columns { 44. } else { 52. },
+            )
+            .key(format!("{prefix}-{i}"))
+            .tab_always(l.style == Style::Liquid)
+            .press_on_return()
+            .on_press(move |s: &mut State| {
+                if s.selected == i && s.status.active() && s.settings.track_action == 0 {
+                    s.request(i, false);
+                } else {
+                    s.select_track(i, None);
+                }
+            })
+            .holds(Some(Target::Track(i)))
         };
         let heading = if history { t.recent } else { t.tracks };
         if l.style == Style::Liquid {
             let first = featured(s, l, t, [room, height], first, title, true)
                 .key(format!("{prefix}-{first}"));
             let mut group = col().key("listening-shelf").w_full().gap(16.).child(first);
-            if !rest.is_empty() {
+            if !columns && !rest.is_empty() {
                 let columns = (room / (162. * l.scale))
                     .floor()
                     .clamp(1., 4.)
@@ -520,72 +871,93 @@ fn listening_shelves(
                 Style::Miuix => opener([room, room]),
                 _ => opener([room, 248.]),
             });
-            if !rest.is_empty() {
-                let mut cards = row().key("home-listening");
-                for (n, &i) in rest.iter().enumerate() {
-                    cards = cards.child(if l.style == Style::Material {
-                        let w = room * if n == 0 { 0.56 } else { 0.34 } * l.scale.min(1.2);
-                        let title = &s.catalog.tracks()[i].title;
-                        l.carousel_cover(s.cover_id(i), [w, 188.], title, s.playback_credit(i))
-                            .key(format!("{prefix}-{i}"))
-                            .on_press(move |s: &mut State| s.select_track(i, None))
-                            .holds(Some(Target::Track(i)))
-                    } else {
-                        song(i, l.shelf_side(width), prefix)
-                    });
-                }
-                let shelf = l.shelf_card(l.home_shelf(t.recent, cards));
-                opening.push(shelf.key("listening-shelf"));
-            }
+        }
+        if columns && !rest.is_empty() {
+            let state = (rest, s.selected, s.player.has_session, s.status as u8);
+            opening.push(memo_shelf(s, l, t, width, "recent-columns", state, || {
+                let room = room - if l.style == Style::Miuix { 28. } else { 0. };
+                let count = rest.len().div_ceil(RECENT_ROWS);
+                let cell = if count == 1 {
+                    room
+                } else if l.wide_home(width) {
+                    let visible = ((room / (242. * l.scale)).floor() as usize).clamp(1, count);
+                    (room + 12.) / visible as f32 - 12.
+                } else {
+                    // Reveal the next cover to signal horizontal scrolling.
+                    (room - 46.).max((230. * l.scale).min(room))
+                };
+                let groups = rest
+                    .chunks(RECENT_ROWS)
+                    .map(|ids| col().w(cell).gap(4.).children(ids.iter().map(quick)))
+                    .collect();
+                let title = if l.style == Style::Liquid {
+                    t.recent_short
+                } else {
+                    t.recent
+                };
+                shelf(l, t, [title, "home-listening"], [width, cell + 12.], groups)
+                    .key("recent-columns")
+            }));
         }
     }
     opening.extend(next);
-    // Local IDs follow import order, independently of the user's sort in Library.
-    let local_count = girabrani_library::local_count();
-    let mut seen = std::collections::HashSet::new();
-    let releases: Vec<_> = ids
-        .iter()
-        .rev()
-        .copied()
-        .filter(|&i| i < local_count && seen.insert(super::library::album_key(i)))
-        .take(12)
-        .collect();
+    let releases = &rows.releases;
     let side = l.shelf_side(width);
-    let mut others = ids
+    let others: Vec<_> = ids
         .iter()
         .copied()
         .filter(|i| !recent.contains(i))
-        .take(12)
-        .peekable();
-    let explore = (!s.settings.hide_discover && others.peek().is_some()).then(|| {
-        let songs = others.map(|i| song(i, side, "tile")).collect();
-        let names = [t.explore, "explore-strip"];
-        shelf(l, t, names, [width, side + 12.], songs).key("explore-shelf")
+        .take(if s.settings.hide_discover { 0 } else { 12 })
+        .collect();
+    let explore = (!others.is_empty()).then(|| {
+        memo_shelf(s, l, t, width, "explore-shelf", &others, || {
+            let songs = others.iter().map(|&i| song(i, side, "tile")).collect();
+            let names = [t.explore, "explore-strip"];
+            shelf(l, t, names, [width, side + 12.], songs).key("explore-shelf")
+        })
     });
-    if releases.len() > 1 && !s.hides_home(Section::Albums) {
+    let album_count = releases.len() + rows.from_artists.len();
+    if album_count > 1 && !s.hides_home(Section::Albums) {
         let side = if l.style == Style::Liquid {
             side.min((width - 20.) / 3. - 12.).clamp(94., 136.)
         } else {
             side
         };
         let mut albums = Vec::new();
-        for &i in &releases {
-            let key = super::library::album_key(i);
-            let tracks = art::release_tracks(i);
-            let artist = super::library::album_credit(key, s, &tracks, t);
-            let card = l
-                .home_cover(s.release_cover(i), side, key.title, artist)
-                .key(format!("new-album-{i}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx))
-                .holds(Some(Target::Album(i)));
-            albums.push(card);
+        for (ids, key, names) in [
+            (
+                &rows.from_artists,
+                "from-artists-shelf",
+                [t.new_from_artists, "home-from-artists"],
+            ),
+            (releases, "albums-shelf", [t.new_albums, "home-albums"]),
+        ] {
+            // The recommendations already have a minimum of two. Keep a lone
+            // album left in the general shelf after the split.
+            if ids.is_empty() {
+                continue;
+            }
+            albums.push(memo_shelf(s, l, t, width, key, ids, || {
+                let mut cards = Vec::with_capacity(ids.len());
+                for &i in ids {
+                    let album = super::library::album_key(i);
+                    let tracks = art::release_tracks(i);
+                    let artist = super::library::album_credit(album, s, &tracks, t);
+                    let card = l
+                        .home_cover(s.release_cover(i), side, album.title, artist)
+                        .key(format!("new-album-{i}"))
+                        .press_on_return()
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx))
+                        .holds(Some(Target::Album(i)));
+                    cards.push(card);
+                }
+                shelf(l, t, names, [width, side + 12.], cards).key(key)
+            }));
         }
-        let names = [t.new_albums, "home-albums"];
-        let shelf = shelf(l, t, names, [width, side + 12.], albums).key("albums-shelf");
-        return [opening, vec![shelf], explore.into_iter().collect()];
+        return [opening, albums, explore.into_iter().collect()];
     }
     // Until someone arranges Home, songs take the place of the missing albums.
-    if releases.len() <= 1 && s.settings.home.is_default() {
+    if album_count <= 1 && s.settings.home.is_default() {
         return [opening, explore.into_iter().collect(), Vec::new()];
     }
     [opening, Vec::new(), explore.into_iter().collect()]
@@ -593,12 +965,13 @@ fn listening_shelves(
 
 pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]: [f32; 2]) -> El {
     use super::pages::Route;
-    let ids: Vec<_> = s.library_ids().collect();
+    let rows = s.home_rows();
+    let ids = &rows.visible;
     if ids.is_empty() {
         return super::library::filtered_library(layout, strings);
     }
     let [opening, mut albums, explore] =
-        listening_shelves(s, layout, strings, [width, height], &ids);
+        listening_shelves(s, layout, strings, [width, height], &rows);
     if let Some((i, years)) = girabrani_library::release_anniversary()
         && s.visible_in_library(i)
     {
@@ -633,13 +1006,13 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
                 .child(track),
         );
     }
-    let (playlists, artists) = collection_shortcuts(s, layout, strings, width, &ids);
-    let current = current_song(s, &ids);
+    let (playlists, artists) = collection_shortcuts(s, layout, strings, width, &rows.artists);
+    let current = current_song(s, ids);
     // HyperOS already shows them as widgets beside the featured song.
     let shown = layout.style == Style::Miuix
         && !layout.wide_home(width)
         && width - 32. >= 300. * layout.scale
-        && top_has_feature(s, &ids);
+        && top_has_feature(s, &rows);
     let highlights = (!shown && !s.hides_home(Section::ForYou)).then(|| {
         let [album, artist] = for_you(s, strings, current).map(|item| {
             let link = layout.recommendation(item.kind, item.name, item.image, item.round, width);
@@ -687,43 +1060,28 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
                 .child(layout.shortcuts(pins, width).px(6.)),
         );
     }
-    if !s.settings.hide_saved {
-        let saved: Vec<_> = ids.iter().copied().filter(|&i| s.favorites[i]).collect();
-        if !saved.is_empty() {
-            favorites = Some(super::library::track_rows(
-                s,
-                group().child(section(strings.favorites, layout)),
-                saved.into(),
-                layout.height,
-                move |rows, s, at, ids| {
-                    let index = ids[at];
-                    rows.child(track_row(s, index, layout).key(format!("saved-{index}")))
-                },
-            ));
-        }
+    if !rows.saved.is_empty() {
+        favorites = Some(super::library::track_rows(
+            s,
+            group().child(section(strings.favorites, layout)),
+            rows.saved.clone(),
+            layout.height,
+            move |rows, s, at, ids| {
+                let index = ids[at];
+                rows.child(track_row(s, index, layout).key(format!("saved-{index}")))
+            },
+        ));
     }
 
-    if !s.settings.hide_frequent {
-        let mut frequent: Vec<_> = ids
-            .iter()
-            .copied()
-            .filter(|&i| s.play_counts[i] > 1)
-            .collect();
-        let rank = |&i: &usize| (std::cmp::Reverse(s.play_counts[i]), i);
-        if frequent.len() > 3 {
-            frequent.select_nth_unstable_by_key(3, rank);
-            frequent.truncate(3);
-        }
-        frequent.sort_unstable_by_key(rank);
-        if !frequent.is_empty() {
-            most_played = Some(
-                group().child(section(strings.frequent, layout)).children(
-                    frequent
-                        .into_iter()
-                        .map(|index| track_row(s, index, layout).key(format!("frequent-{index}"))),
-                ),
-            );
-        }
+    if !rows.frequent.is_empty() {
+        most_played = Some(
+            group().child(section(strings.frequent, layout)).children(
+                rows.frequent
+                    .iter()
+                    .copied()
+                    .map(|index| track_row(s, index, layout).key(format!("frequent-{index}"))),
+            ),
+        );
     }
     let one = |shelf: Option<El>| shelf.into_iter().collect::<Vec<_>>();
     let listening = (!s.hides_home(Section::Listening)).then_some(listening);

@@ -37,6 +37,29 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Keep marks attached to their base without allocating a string per character.
+fn engraving_glyphs(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let mut chars = text.char_indices();
+        chars.next()?;
+        let end = chars
+            .find(|&(_, c)| !matches!(c, '\u{0300}'..='\u{036f}' | '\u{200d}' | '\u{fe0f}'))
+            .map_or(text.len(), |(i, _)| i);
+        let (glyph, rest) = text.split_at(end);
+        text = rest;
+        Some(glyph)
+    })
+}
+
+#[test]
+fn engraving_keeps_combining_marks_and_multibyte_letters() {
+    assert!(engraving_glyphs("").next().is_none());
+    assert_eq!(
+        engraving_glyphs("E\u{0300}風❤\u{fe0f}").collect::<Vec<_>>(),
+        ["E\u{0300}", "風", "❤\u{fe0f}"]
+    );
+}
+
 /// A stable value in 0..1 for the crop or the tone of a numbered piece.
 fn scatter(seed: i64) -> f32 {
     (seed as f64 * 0.618_033_988_75).rem_euclid(1.) as f32
@@ -79,43 +102,31 @@ impl Scene {
         const SPACE: f32 = 0.24;
         let units: Vec<_> = phrase.words.iter().map(|w| self.units(w.text)).collect();
         let mut size = limit;
-        let (rows, count) = loop {
+        // Fit trials all place the same words. Reuse their final output buffer.
+        let mut words = vec![[0.; 3]; units.len()];
+        let count = loop {
             let (mut row, mut at) = (0, 0.);
             let mut fits = true;
-            let rows: Vec<_> = units
-                .iter()
-                .map(|&unit| {
-                    if at > 0. && (at + unit) * size > w {
-                        row += 1;
-                        at = 0.;
-                    }
-                    fits &= unit * size <= w;
-                    let place = (row, at);
-                    at += unit + SPACE;
-                    place
-                })
-                .collect();
+            for (place, &unit) in words.iter_mut().zip(&units) {
+                if at > 0. && (at + unit) * size > w {
+                    row += 1;
+                    at = 0.;
+                }
+                fits &= unit * size <= w;
+                *place = [x + at * size, row as f32 * size * LEADING, unit * size];
+                at += unit + SPACE;
+            }
             let count = row + 1;
             if (fits && count as f32 * size * LEADING <= h) || size < 12. {
-                break (rows, count as f32);
+                break count as f32;
             }
             size *= 0.95;
         };
         let top = y + (h - count * size * LEADING) * 0.5;
-        Setting {
-            size,
-            words: rows
-                .iter()
-                .zip(units)
-                .map(|(&(row, at), unit)| {
-                    [
-                        x + at * size,
-                        top + row as f32 * size * LEADING,
-                        unit * size,
-                    ]
-                })
-                .collect(),
+        for word in &mut words {
+            word[1] += top;
         }
+        Setting { size, words }
     }
 
     fn glyphs(&self, label: &str, size: f32, color: Color) -> El {
@@ -173,7 +184,14 @@ impl Scene {
             .layer()
             .fill(self.light.mix(Color::BLACK, 0.12))
             .child(disc(hub, radius * 1.36).fill(black));
-        let mut cuts = Shape::new();
+        // The polar basis and the high band are identical across all rings.
+        let sweep: [_; 121] = std::array::from_fn(|i| {
+            let angle = mix(-1.65, 1.65, i as f32 / 120.);
+            let (sin, cos) = angle.sin_cos();
+            let high = (angle * 118. - self.time * 8.).sin();
+            (angle, sin, cos, high)
+        });
+        let mut cuts = Shape::with_capacity(30);
         for ring in 0..30 {
             let depth = ring as f32 / 29.;
             let r = radius * mix(0.52, 1.33, depth);
@@ -181,25 +199,18 @@ impl Scene {
             if (r - radius).abs() < size * 0.62 {
                 continue;
             }
-            let mut path = Path::new();
-            for i in 0..=120 {
-                let angle = mix(-1.65, 1.65, i as f32 / 120.);
+            let mut points = Vec::with_capacity(sweep.len());
+            for &(angle, sin, cos, high_wave) in &sweep {
                 let [low, high] = self.level((depth * 900. + (angle + 1.65) * 420.) as usize);
                 let wobble = (angle * 46. + self.time * 5. + depth * 9.).sin() * low
-                    + (angle * 118. - self.time * 8.).sin() * high * 0.6;
+                    + high_wave * high * 0.6;
                 let r = r + wobble * radius * 0.012;
-                let (sin, cos) = angle.sin_cos();
-                let point = [hub[0] + sin * r, hub[1] - cos * r];
-                path = if i == 0 {
-                    path.move_to(point)
-                } else {
-                    path.line_to(point)
-                };
+                points.push([hub[0] + sin * r, hub[1] - cos * r]);
             }
             let ink = self
                 .pale
                 .alpha(0.13 + 0.30 * self.level((depth * 900.) as usize)[0]);
-            cuts = cuts.stroke_path(&path, 1.3, LineCap::Round, ink);
+            cuts = cuts.stroke(points, 1.3, ink);
         }
         let label = radius * 0.47;
         stage = stage.child(self.layer().shape(cuts)).child(
@@ -232,7 +243,7 @@ impl Scene {
 
     fn engraving(&self, act: &Act, hub: [f32; 2], radius: f32, size: f32) -> El {
         let space = 0.3 * size;
-        let mut starts = Vec::new();
+        let mut starts = Vec::with_capacity(act.phrase.words.len());
         let mut at = 0.;
         for word in &act.phrase.words {
             let width = self.units(word.text) * size;
@@ -247,22 +258,23 @@ impl Scene {
         }
         let turn = (act.enter - act.leave) * 1.5;
         let mut layer = self.layer();
+        let mut glyphs = Vec::new();
         for (word, (start, width)) in act.phrase.words.iter().zip(starts) {
-            let mut glyphs: Vec<String> = Vec::new();
-            for c in word.text.chars() {
-                match glyphs.last_mut() {
-                    Some(last)
-                        if matches!(c, '\u{0300}'..='\u{036f}' | '\u{200d}' | '\u{fe0f}') =>
-                    {
-                        last.push(c);
-                    }
-                    _ => glyphs.push(c.to_string()),
-                }
+            if (start - needle) / radius + turn > 1.6
+                || (start + width - needle) / radius + turn < -1.6
+            {
+                continue;
             }
-            let advances: Vec<_> = glyphs.iter().map(|g| self.units(g) * size).collect();
-            let fit = width / advances.iter().sum::<f32>().max(1.);
+            glyphs.clear();
+            let mut total = 0.;
+            for glyph in engraving_glyphs(word.text) {
+                let advance = self.units(glyph) * size;
+                total += advance;
+                glyphs.push((glyph, advance));
+            }
+            let fit = width / total.max(1.);
             let mut x = start;
-            for (glyph, advance) in glyphs.iter().zip(advances) {
+            for &(glyph, advance) in &glyphs {
                 let middle = x + advance * fit * 0.5;
                 x += advance * fit;
                 let angle = (middle - needle) / radius + turn;
@@ -662,13 +674,14 @@ impl Scene {
             let angle = (from + to) * 0.5;
             let r = reach * 0.68;
             let chord = 2. * r * ((to - from) * 0.5).min(1.2).sin() * 0.88;
-            let size = (reach * 0.3).min(chord / self.units(word.text));
+            let units = self.units(word.text);
+            let size = (reach * 0.3).min(chord / units);
             let pale = i.rem_euclid(4) == 1 || i.rem_euclid(4) == 3;
             let ink = if pale { self.night } else { Color::WHITE };
             let (sin, cos) = angle.sin_cos();
             // A word the window would cut fades out before it reaches the edge.
             let x = pivot[0] + sin * r;
-            let half = (cos.abs() * size * self.units(word.text) + sin.abs() * size) * 0.5;
+            let half = (cos.abs() * size * units + sin.abs() * size) * 0.5;
             let room = ((x.min(w - x) - half) / (size * 0.5)).clamp(0., 1.);
             let ink = ink
                 .mix(Color::WHITE, shown)

@@ -67,9 +67,7 @@ fn report(name: &str, mut samples: Vec<u128>) {
     );
 }
 
-/// Search and motion cost over a large imported library: handlers, view, layout and
-/// scene for each frame. GPU work and presentation are not included.
-pub fn measure_library() {
+fn large_catalog() -> Catalog {
     use girabrani_library::LocalTrack;
     let words = [
         "Luce", "Harbor", "Cenere", "Night", "Vela", "River", "Estate", "Signal", "Faro", "Glass",
@@ -106,6 +104,74 @@ pub fn measure_library() {
     super::art::preview_covers(count);
     let catalog = Catalog::album();
     super::art::index_covers(&catalog);
+    catalog
+}
+
+pub(super) fn home_state() -> State {
+    let catalog = large_catalog();
+    let count = catalog.tracks().len();
+    let mut state = State {
+        catalog,
+        tab: Tab::Home,
+        library_ready: true,
+        ..State::default()
+    };
+    state.populate_tags(0);
+    super::art::prepare_player();
+    state.set_queue((0..count).collect());
+    state.sync_playback(0, girabrani_platform::Status::Paused, 0);
+    state
+}
+
+fn home_offset(step: usize) -> f64 {
+    (60 - (step % 120).abs_diff(60)) as f64 * 6.
+}
+
+/// Force the same view updates on each pass. This measures the UI thread only.
+/// GIRABRANI_MEASURE=home drives the same scroll in a native desktop window.
+pub fn measure_120() {
+    const DT: f64 = 1. / 120.;
+    let state = home_state();
+    let mut rt = rune::Runtime::new(state, view, (1280., 820.), rune::Env::default());
+    for (name, tab, player) in [
+        ("desktop home", Tab::Home, false),
+        ("desktop search", Tab::Search, false),
+        ("player seek", Tab::Home, true),
+    ] {
+        rt.update(|s, _| {
+            s.tab = tab;
+            s.player.open = player;
+        });
+        let mut times = Vec::with_capacity(360);
+        for step in 0..480 {
+            let at = Instant::now();
+            rt.update(|s, tx| {
+                if player {
+                    s.player.preview = Some(10_000 + (step * 1000 / 120) as u32);
+                } else {
+                    tx.instant();
+                    tx.scroll_to_y_f64("viewport", home_offset(step));
+                }
+            });
+            rt.frame(DT);
+            if step >= 120 {
+                times.push(at.elapsed().as_nanos());
+            }
+            if step == 60 && !player {
+                assert!(rt.scroll_offset_f64("viewport").is_some_and(|p| p.1 > 0.));
+            }
+        }
+        assert!(rt.panic_report().is_none());
+        let late = times.iter().filter(|&&ns| ns * 120 > 1_000_000_000).count();
+        report(&format!("{name} ({late}/360 over budget)"), times);
+    }
+}
+
+/// Search and motion cost over a large imported library: handlers, view, layout and
+/// scene for each frame. GPU work and presentation are not included.
+pub fn measure_library() {
+    let catalog = large_catalog();
+    let count = catalog.tracks().len();
     let mut state = State {
         catalog,
         tab: Tab::Search,
@@ -363,16 +429,46 @@ pub fn measure_phone() {
     }
 }
 
-/// Optional desktop measurement. Keep wall-clock samples separate from virtual time.
+/// Native-window measurements. Keep wall-clock samples separate from virtual time.
 pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
+    // Keep the normal boot path (including early restore) for a saved catalog.
+    // GIRABRANI_MEASURE would instead replace it with an in-memory fixture.
+    if std::env::var_os("GIRABRANI_MEASURE_RESTORE").is_some() {
+        let handle = app.handle();
+        let mut first = true;
+        return app.on_frame_drawn(move |rt| {
+            let elapsed = start.elapsed().as_nanos();
+            let count = rt.state.catalog.tracks().len();
+            if first {
+                first = false;
+                println!("first,{elapsed},{count}");
+            }
+            if rt.state.library_ready {
+                println!("ready,{elapsed},{count}");
+                handle.quit();
+            }
+        });
+    }
+
     // Drive the same live offset as the drag handler using the actual window layout.
     let dock = std::env::var("GIRABRANI_DOCK").ok();
     let preview = dock
         .as_deref()
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| (0.0..=2.0).contains(v));
-    let steps = match std::env::var("GIRABRANI_MEASURE").as_deref() {
+    let mode = std::env::var("GIRABRANI_MEASURE");
+    let home = mode.as_deref() == Ok("home");
+    let steps = match mode.as_deref() {
         Ok("startup") => 0,
+        Ok("home") => std::env::var("GIRABRANI_STEPS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|&n| (120..=36_000).contains(&n))
+            .unwrap_or(if cfg!(target_os = "android") {
+                2400
+            } else {
+                600
+            }),
         Ok("scroll" | "list") => 600,
         Err(_) if dock.as_deref() == Some("sweep") || preview.is_some() => 360,
         _ => return app,
@@ -390,10 +486,10 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
             .push((frame.seq(), time, start.elapsed().as_nanos()));
     })
     .on_frame_drawn(move |rt| {
-        if rt.state.catalog.tracks().is_empty() {
+        if drawn.len() > steps || rt.state.catalog.tracks().is_empty() {
             return;
         }
-        let offset = if rt.state.benchmark {
+        let offset = if rt.state.benchmark || home {
             rt.scroll_offset_f64("viewport")
                 .expect("catalog viewport")
                 .1
@@ -412,7 +508,7 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
             return;
         }
         drawn.push((start.elapsed().as_nanos(), offset));
-        if drawn.len() <= steps && !rt.state.benchmark {
+        if drawn.len() <= steps && !rt.state.benchmark && !home {
             let width = rt.find("tab-library").unwrap().0 - rt.find("tab-home").unwrap().0;
             let step = (drawn.len() - 1) % 120;
             let pos = preview.unwrap_or_else(|| step.abs_diff(60) as f32 / 30.);
@@ -420,12 +516,26 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
                 super::navigation::DockDrag::update(s, tx, pos.round() as usize, pos * width);
             });
         } else if drawn.len() <= steps {
-            let y = drawn.len() as f64 * 40.0;
+            let y = if home {
+                home_offset(drawn.len())
+            } else {
+                drawn.len() as f64 * 40.0
+            };
             handle.update(move |_, tx| {
                 tx.instant();
                 tx.scroll_to_y_f64("viewport", y);
             });
         } else {
+            if home {
+                let elapsed = drawn[steps].0 - drawn[120].0;
+                println!("home,{},{steps},{elapsed}", rt.state.catalog.tracks().len());
+            }
+            // The Android log buffer can drop thousands of lines at once.
+            // Long runs use SurfaceFlinger for presentation timestamps.
+            if cfg!(target_os = "android") && home && steps > 600 {
+                handle.quit();
+                return;
+            }
             for (time, offset) in &drawn {
                 println!("drawn,{time},{offset}");
             }

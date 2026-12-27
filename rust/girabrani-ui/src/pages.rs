@@ -328,6 +328,7 @@ impl State {
         self.pages.album_scrolled = false;
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
+            Route::Theme => self.settings.theme_draft = theme::Draft::current(self),
             Route::Queue => {
                 self.pages.queue_search = false;
                 self.pages.queue_menu = QueueMenu::Closed;
@@ -423,6 +424,7 @@ impl State {
                 self.pages.services.failed = false;
             }
             Some(Route::Design) => self.pages.designs.cancel(),
+            Some(Route::Theme) => self.settings.theme_draft = Default::default(),
             Some(Route::Listener | Route::Card) => self.pages.listener.cancel(),
             Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
             _ => {}
@@ -619,7 +621,7 @@ impl Route {
         match self {
             Self::Design => t.customize,
             Self::Fonts(target) => target.title(t),
-            Self::Theme => t.app_color,
+            Self::Theme => t.theme_editor,
             Self::Motion => t.motion_cover,
             Self::ArtistInfo(_) => t.artist_info,
             Self::Browse => t.browse,
@@ -1366,6 +1368,7 @@ pub(super) fn page(
     let floating_back = || {
         l.album_back(t)
             .key("page-back")
+            .press_on_return()
             .absolute(left + margin + 8., top + 4.)
             .on_press(State::leave)
     };
@@ -1422,7 +1425,10 @@ pub(super) fn page(
     }
     let header = toolbar.preferences_header(
         title,
-        l.back_button(t).key("page-back").on_press(State::leave),
+        l.back_button(t)
+            .key("page-back")
+            .press_on_return()
+            .on_press(State::leave),
         true,
     );
     page = page.child(
@@ -2242,6 +2248,38 @@ mod tests {
         }
         assert!(rt.find("no-track-playlists").is_some());
         assert!(rt.find("track-playlist-0").is_none());
+    }
+
+    #[test]
+    fn track_menu_favorite_label_and_back_match_across_widths() {
+        let label = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("track-favorite"))
+                .unwrap()
+                .label
+                .unwrap()
+        };
+        for width in [390., 1440.] {
+            let mut rt = album_runtime(width, 900., 1.);
+            rt.update(|s, tx| {
+                s.settings.language = 1;
+                s.show(Route::Track(1), tx);
+            });
+            rt.frame(0.016);
+            assert_eq!(label(&rt), crate::strings::IT.favorite);
+            tap(&mut rt, "track-favorite");
+            assert_eq!(label(&rt), crate::strings::IT.unfavorite);
+            rt.update(|_, tx| tx.focus("page-back", true));
+            rt.frame(0.016);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.016);
+            assert!(rt.state.pages.current().is_none());
+            assert!(rt.state.favorites[1]);
+        }
     }
 
     #[test]

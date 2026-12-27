@@ -23,6 +23,7 @@ fn main() {
         Some("--bench-settings") => return girabrani_ui::measure_settings(),
         Some("--bench-dock") => return girabrani_ui::measure_dock(),
         Some("--bench-library") => return girabrani_ui::measure_library(),
+        Some("--bench-120") => return girabrani_ui::measure_120(),
         _ => {}
     }
     girabrani_ui::start();

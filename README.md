@@ -62,7 +62,7 @@ Mobile and source builds link to the [release page](https://github.com/cmdr-char
 Choose **Add music** to start your library. Girabrani is available in English and Italian.
 
 - **Desktop** · Drop files, folders or M3U/M3U8 playlists into the window.
-- **Android** · Use **Link folder** to play files in place or **Copy folder** to keep a private copy. Girabrani copies files if the provider cannot grant persistent access with seeking.
+- **Android** · Tap **Music on this device** to add songs from Android’s media index without copying them. Girabrani requests audio access when you choose this option. Tap again to check for new songs. You can also use **Link folder** for a specific folder or **Copy folder** to keep a private copy. Girabrani copies files if the provider cannot grant persistent access with seeking.
 
 Android and iOS also accept individual files and scan subfolders for music and matching playlists.
 

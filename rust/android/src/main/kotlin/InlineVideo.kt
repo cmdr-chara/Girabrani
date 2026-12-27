@@ -16,6 +16,8 @@ import java.lang.ref.WeakReference
 class InlineVideo internal constructor(activity: ProbeActivity, private val html: String) {
     private val owner = WeakReference(activity)
     private var view: WebView? = null
+    private val clip = Rect()
+    private var cornerRadius = 0
     private var reading = false
     @Volatile private var progress = intArrayOf(-1, 0, 0)
     @Volatile private var metadata: String? = null
@@ -26,6 +28,13 @@ class InlineVideo internal constructor(activity: ProbeActivity, private val html
         val video = WebView(host)
         view = video
         video.setBackgroundColor(Color.BLACK)
+        // Android refreshes the outline on resize. Moving the sheet leaves it intact.
+        video.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, cornerRadius.toFloat())
+            }
+        }
+        video.clipToOutline = true
         host.addContentView(video, FrameLayout.LayoutParams(1, 1))
         video.loadStream(html, true) { fail() }
         return video
@@ -47,18 +56,22 @@ class InlineVideo internal constructor(activity: ProbeActivity, private val html
             // translation alone can leave stale tiles when the queue opens.
             val bounds = video.layoutParams as FrameLayout.LayoutParams
             if (bounds.width != width || bounds.height != height || bounds.leftMargin != x || bounds.topMargin != y) {
-                video.layoutParams = FrameLayout.LayoutParams(width, height).apply {
-                    leftMargin = x
-                    topMargin = y
-                }
+                bounds.width = width
+                bounds.height = height
+                bounds.leftMargin = x
+                bounds.topMargin = y
+                video.layoutParams = bounds
             }
-            video.clipBounds = Rect(0, (top - y).coerceIn(0, height), width, (bottom - y).coerceIn(0, height))
-            video.outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, width, height, radius.toFloat())
-                }
+            val clipTop = (top - y).coerceIn(0, height)
+            val clipBottom = (bottom - y).coerceIn(0, height)
+            if (clip.top != clipTop || clip.right != width || clip.bottom != clipBottom) {
+                clip.set(0, clipTop, width, clipBottom)
+                video.clipBounds = clip
             }
-            video.clipToOutline = true
+            if (cornerRadius != radius) {
+                cornerRadius = radius
+                video.invalidateOutline()
+            }
         }
     }
 

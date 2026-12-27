@@ -3,6 +3,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[
@@ -228,10 +229,47 @@ pub fn read_selection(mut reader: impl io::Read) -> io::Result<Vec<PathBuf>> {
 
 const READY: &str = "girabrani-catalog-ready";
 const INVALID: &str = "girabrani-invalid-track ";
+const PREPARED: &str = "girabrani-prepared ";
 const WINDOW: &str = "GIRABRANI_LOCAL_WINDOW";
+const WITH_PROGRESS: &str = "progress";
 
 pub fn launched_window() -> bool {
     std::env::var_os(WINDOW).is_some()
+}
+
+/// Shared by the file readers of a newly launched window, only on the first import.
+pub struct OpenProgress {
+    done: AtomicUsize,
+    total: usize,
+    step: usize,
+}
+
+impl OpenProgress {
+    pub fn requested(total: usize) -> Option<Self> {
+        (total > 0 && std::env::var_os(WINDOW).is_some_and(|mode| mode == WITH_PROGRESS))
+            .then(|| Self::new(total))
+    }
+
+    fn new(total: usize) -> Self {
+        Self {
+            done: AtomicUsize::new(0),
+            total,
+            step: total.div_ceil(100).max(1),
+        }
+    }
+
+    fn advance(&self) -> Option<usize> {
+        let done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        // Show the first result promptly, then send at most 100 more updates.
+        (done == 1 || done == self.total || done.is_multiple_of(self.step)).then_some(done)
+    }
+
+    pub fn prepared(&self) {
+        if let Some(done) = self.advance() {
+            let mut out = io::stdout().lock();
+            let _ = writeln!(out, "{PREPARED}{done}").and_then(|_| out.flush());
+        }
+    }
 }
 
 pub fn ready() {
@@ -259,9 +297,27 @@ impl From<io::Error> for OpenError {
 
 /// Run on a worker. A successful spawn alone does not mean all files decoded.
 pub fn open_window(files: &[PathBuf]) -> Result<(), OpenError> {
+    launch(files, None)
+}
+
+pub fn open_window_with_progress(
+    files: &[PathBuf],
+    mut progress: impl FnMut(usize),
+) -> Result<(), OpenError> {
+    launch(files, Some(&mut progress))
+}
+
+fn launch(files: &[PathBuf], progress: Option<&mut dyn FnMut(usize)>) -> Result<(), OpenError> {
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--open")
-        .env(WINDOW, "1")
+        .env(
+            WINDOW,
+            if progress.is_some() {
+                WITH_PROGRESS
+            } else {
+                "1"
+            },
+        )
         .env_remove("GIRABRANI_PAGE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -271,27 +327,50 @@ pub fn open_window(files: &[PathBuf]) -> Result<(), OpenError> {
         return Err(error.into());
     }
     let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let result = read_catalog(&mut reader, files.len(), progress);
+    if result.is_ok() {
+        std::thread::spawn(move || {
+            let _ = io::copy(&mut reader, &mut io::sink());
+            let _ = child.wait();
+        });
+    } else {
+        drop(reader);
+        child.wait()?;
+    }
+    result
+}
+
+fn read_catalog(
+    reader: &mut impl BufRead,
+    total: usize,
+    mut progress: Option<&mut dyn FnMut(usize)>,
+) -> Result<(), OpenError> {
+    let mut last = 0;
     let mut line = String::new();
     while reader.read_line(&mut line)? != 0 {
-        if let Some(index) = line
-            .trim_end()
+        let message = line.trim_end();
+        if message == READY {
+            return Ok(());
+        }
+        if let Some(index) = message
             .strip_prefix(INVALID)
             .and_then(|value| value.parse::<usize>().ok())
-            .filter(|&i| i < files.len())
+            .filter(|&i| i < total)
         {
-            child.wait()?;
             return Err(OpenError::InvalidTrack(index));
         }
-        if line.trim_end() == READY {
-            std::thread::spawn(move || {
-                let _ = io::copy(&mut reader, &mut io::sink());
-                let _ = child.wait();
-            });
-            return Ok(());
+        // Concurrent readers may take the stdout lock in a different order.
+        if let Some(report) = &mut progress
+            && let Some(done) = message
+                .strip_prefix(PREPARED)
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&n| n > last && n <= total)
+        {
+            last = done;
+            report(done);
         }
         line.clear();
     }
-    child.wait()?;
     Err(OpenError::Failed)
 }
 
@@ -299,6 +378,36 @@ pub fn open_window(files: &[PathBuf]) -> Result<(), OpenError> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn preparation_reports_the_first_and_last_file_in_bounded_batches() {
+        for total in [1, 2, 100, 101, 50_000, 50_001] {
+            let counter = OpenProgress::new(total);
+            let updates: Vec<_> = (0..total).filter_map(|_| counter.advance()).collect();
+            assert_eq!(updates.first(), Some(&1));
+            assert_eq!(updates.last(), Some(&total));
+            assert!(updates.len() <= 101);
+            assert!(updates.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
+
+    #[test]
+    fn child_progress_never_regresses_or_replaces_ready() {
+        let messages = format!(
+            "log\n{PREPARED}0\n{PREPARED}2\r\n{PREPARED}1\n{PREPARED}2\n{PREPARED}5\n{PREPARED}4\n"
+        );
+        let mut counts = Vec::new();
+        let result = read_catalog(&mut messages.as_bytes(), 4, Some(&mut |n| counts.push(n)));
+        assert!(matches!(result, Err(OpenError::Failed)));
+        assert_eq!(counts, [2, 4]);
+        let ready = format!("{messages}{READY}\n");
+        assert!(read_catalog(&mut ready.as_bytes(), 4, None).is_ok());
+        let invalid = format!("{PREPARED}2\n{INVALID}1\n");
+        assert!(matches!(
+            read_catalog(&mut invalid.as_bytes(), 4, None),
+            Err(OpenError::InvalidTrack(1))
+        ));
+    }
 
     #[test]
     fn expand_mixes_files_folders_and_playlists_without_repeats() {

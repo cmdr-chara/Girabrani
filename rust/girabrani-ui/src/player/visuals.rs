@@ -432,29 +432,60 @@ pub(super) fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
         .inert()
 }
 
+/// The needle moves every tick, but the angles and modulation only change
+/// when a whole wave enters or leaves the ring. Keep just that one profile.
+fn groove_points(center: f32, radius: f32) -> Vec<[f32; 2]> {
+    thread_local! {
+        static PROFILE: std::cell::RefCell<Vec<[f32; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let waves = (radius * TAU / 26.).round().max(1.);
+    let steps = (waves * 16.) as usize;
+    PROFILE.with_borrow_mut(|profile| {
+        if profile.len() != steps + 1 {
+            profile.clear();
+            profile.extend((0..=steps).map(|i| {
+                let angle = i as f32 / steps as f32 * TAU;
+                let swell = 0.55 + 0.45 * (angle * 3.).sin() * (angle * 5.).cos();
+                let (sin, cos) = angle.sin_cos();
+                [cos, sin, 3.4 * swell * (angle * waves).sin()]
+            }));
+        }
+        profile
+            .iter()
+            .map(|&[x, y, offset]| {
+                let r = radius + offset;
+                [center + r * x, center + r * y]
+            })
+            .collect()
+    })
+}
+
 /// The groove under the needle: the seek bar's wave, closed into a circle.
 pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
     let ink = Color::srgb(colors[1]).mix(Color::WHITE, 0.72);
     let center = side * 0.5;
-    let radius = center * needle;
-    let waves = (radius * TAU / 26.).round();
-    let steps = (waves * 16.) as u32;
-    let point = |i: u32| {
-        let turn = i as f32 / steps as f32;
-        // The wave swells and settles around the circle, like a passage of music.
-        let swell = 0.55 + 0.45 * (turn * TAU * 3.).sin() * (turn * TAU * 5.).cos();
-        let radius = radius + 3.4 * swell * (turn * TAU * waves).sin();
-        let (sin, cos) = (turn * TAU).sin_cos();
-        [center + radius * cos, center + radius * sin]
-    };
-    let mut path = rune::Path::new().move_to(point(0));
-    for i in 1..=steps {
-        path = path.line_to(point(i));
-    }
+    let points = groove_points(center, center * needle);
     el().size(side, side)
         .absolute(0., 0.)
-        .shape(rune::Shape::new().stroke_path(&path, 2., rune::LineCap::Round, ink))
+        .shape(rune::Shape::new().stroke(points, 2., ink))
         .inert()
+}
+
+#[test]
+fn groove_tracks_subpixel_seeks_and_resizes_without_rounding_the_radius() {
+    for (center, radius) in [(240., 180.), (240., 179.85), (480., 370.), (240., 180.)] {
+        let points = groove_points(center, radius);
+        let waves = (radius * TAU / 26.).round();
+        let steps = (waves * 16.) as usize;
+        assert_eq!(points.len(), steps + 1);
+        for (i, &point) in points.iter().enumerate() {
+            let angle = i as f32 / steps as f32 * TAU;
+            let swell = 0.55 + 0.45 * (angle * 3.).sin() * (angle * 5.).cos();
+            let r = radius + 3.4 * swell * (angle * waves).sin();
+            let (sin, cos) = angle.sin_cos();
+            assert_eq!(point, [center + r * cos, center + r * sin]);
+        }
+    }
 }
 
 /// The arm of the lit record, turned to `angle` about a pivot at the origin.

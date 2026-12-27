@@ -10,6 +10,8 @@ use std::f32::consts::PI;
 mod choreography;
 mod phrase;
 
+const HISTORY: usize = 36;
+
 struct Scene {
     style: LyricView,
     layout: Layout,
@@ -19,7 +21,7 @@ struct Scene {
     bass: f32,
     treble: f32,
     /// Two bands every 40 ms, from now backwards.
-    history: Vec<[f32; 2]>,
+    history: [[f32; 2]; HISTORY],
     light: Color,
     pale: Color,
     paper: Color,
@@ -66,7 +68,11 @@ fn composition(s: &State, scene: &Scene, ms: u32) -> El {
     let cue = Cue::at(lines, index);
     let now = i64::from(position);
     let aside = note(s, cue.line);
-    let phrase = Phrase::new(&cue, now).filter(|_| scene.effects && !s.settings.line_only);
+    let phrase = if scene.effects && !s.settings.line_only {
+        Phrase::new(&cue, now)
+    } else {
+        None
+    };
     let Some(phrase) = phrase else {
         return scene
             .stage(art, None)
@@ -199,12 +205,31 @@ pub(crate) fn view(
         .unwrap_or_else(|| s.player.elapsed())
         .min(girabrani_library::duration_ms(s.selected));
     let effects = s.lyric_effects(cx);
+    let mut history = [[0.; 2]; HISTORY];
     let [bass, treble] = if effects {
+        // Only four scenes use the full trail. The others need the three envelope taps.
+        let taps = match style {
+            LyricView::Grooves | LyricView::Echo | LyricView::Tide | LyricView::Sunburst => HISTORY,
+            _ => 3,
+        };
+        for (i, sample) in history.iter_mut().take(taps).enumerate() {
+            let Some(at) = ms.checked_sub(i as u32 * 40) else {
+                break;
+            };
+            *sample = tools::dynamics(s, at);
+        }
         // Short, causal envelope: a fast attack and two decaying taps.
         // Always read from the source to make pauses and scrubs repeatable.
-        let [low, high] = tools::dynamics(s, ms);
-        let [low1, high1] = tools::dynamics(s, ms.saturating_sub(40));
-        let [low2, high2] = tools::dynamics(s, ms.saturating_sub(80));
+        let tap = |i: usize| {
+            if ms < i as u32 * 40 {
+                tools::dynamics(s, 0)
+            } else {
+                history[i]
+            }
+        };
+        let [low, high] = tap(0);
+        let [low1, high1] = tap(1);
+        let [low2, high2] = tap(2);
         [
             (low + 0.6 * low1 + 0.4 * low2).min(1.),
             (1.4 * high + 0.7 * high1 + 0.4 * high2).min(1.),
@@ -219,12 +244,6 @@ pub(crate) fn view(
         .mix(Color::WHITE, 0.62);
     // Three inks whose overprint is close to black.
     let turn = |angle| ColorMatrix::hue_rotate(angle).apply(light);
-    let history = (0..36)
-        .map(|i| match (effects, ms.checked_sub(i * 40)) {
-            (true, Some(at)) => tools::dynamics(s, at),
-            _ => [0.; 2],
-        })
-        .collect();
     layout.primary = Color::WHITE;
     layout.accent = pale;
     layout.dark = true;
@@ -267,17 +286,6 @@ pub(crate) fn view(
         .size(scene.w, scene.h)
         .fill(Color::BLACK)
         .child(stage);
-    if s.player.scene_moving.get() {
-        // A running loop ties frames to the display. A timer drifts across its refresh.
-        root = root.child(
-            el().key("visualizer-clock")
-                .absolute(0., 0.)
-                .size(1., 1.)
-                .fill(Color::BLACK)
-                .looping(rune::LoopSpec::rotation(4.))
-                .inert(),
-        );
-    }
     if s.player.visualizer_controls {
         root = root.child(controls(s, &scene, cx, t, ms));
     }

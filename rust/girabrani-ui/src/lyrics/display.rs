@@ -32,6 +32,22 @@ impl<'a> Cue<'a> {
     }
 }
 
+/// Static verses only need a wake at their next cue. An animated final verse
+/// must also release the display clock once its last movement has finished.
+pub(crate) fn moving(s: &State, lines: &[Line], position: u32) -> bool {
+    let Some(i) = girabrani_lyrics::active(lines, position) else {
+        return false;
+    };
+    if s.player.open
+        && s.settings.lyric_view.animated()
+        && !(s.settings.lyric_view == LyricView::Spotlight && s.settings.line_only)
+        && i64::from(position) < Cue::at(lines, i).end
+    {
+        return true;
+    }
+    !s.settings.line_only && super::lighting_word(&lines[i], position).is_some()
+}
+
 fn artwork(s: &State) -> Option<&Pixels> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {

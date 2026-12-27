@@ -1072,6 +1072,72 @@ pub(super) fn empty(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
     scene(Step::Music, s, cx, l, t, None).children(skip_music(s, cx, l, t))
 }
 
+/// Called only after restore has confirmed an empty library. A user who
+/// skipped onboarding can still start their first import from Home.
+pub(super) fn first_import(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> Option<El> {
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    let panel = crate::pages::music::first_import(s, l, t);
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    let panel = None;
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
+    let panel = panel.or_else(|| crate::pages::imports::progress_panel(s, l, t));
+    let panel = panel?;
+    let [top, right, bottom, left] = crate::safe_area(cx);
+    let f = Frame::new(cx, l);
+    let setup = s.welcome == Some(Step::Music);
+    let height = (f.height - if setup { HEADER } else { 0. }).max(0.);
+    let body = col()
+        .w(f.text_width())
+        .self_center()
+        .min_h(height)
+        .py(20.)
+        .center()
+        .gap(16.)
+        .child(crate::branded_record(
+            (height * 0.28).clamp(64., 132.),
+            !cx.is_reduced_motion(),
+        ))
+        .child(crate::label("Girabrani", 28. * l.scale, 800., l.primary))
+        .child(panel);
+    let screen = col()
+        .key("first-import")
+        .w_full()
+        .h_full()
+        .fill(l.background)
+        .pt(if setup { 0. } else { top })
+        .pb(bottom)
+        .pl(left)
+        .pr(right)
+        .children(setup.then(|| header(s, Step::Music, l, t, top, f)))
+        .child(
+            col()
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        );
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "android",
+        target_env = "ohos",
+        feature = "capture"
+    ))]
+    let screen = if s.pages.import.busy() {
+        screen.on_escape(back)
+    } else {
+        screen
+    };
+    Some(screen)
+}
+
 fn heading(title: &str, hint: &str, l: Layout) -> El {
     col()
         .w_full()

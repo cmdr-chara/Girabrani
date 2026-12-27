@@ -1,8 +1,10 @@
 package dev.cmdrchara.girabrani
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaRouter2
 import android.net.Uri
 import android.os.Build
@@ -34,6 +36,15 @@ class ProbeActivity : RuneActivity() {
         System.loadLibrary(nativeLibraryName())
         AudioHost.initialize(applicationContext)
         super.onCreate(savedInstanceState)
+        // The window can draw before Rune's SurfaceView presents its first frame.
+        splashScreen.setOnExitAnimationListener { splash ->
+            if (runeView.hasPresentedFirstFrame || runeView.renderError != null || isFinishing || isDestroyed) {
+                splash.remove()
+            } else {
+                // Rune also releases its splash hook on terminal errors, preserving the diagnostic.
+                runeView.onFirstFrameInternal = { splash.remove() }
+            }
+        }
         ExitReport.offer(this)
     }
 
@@ -72,6 +83,24 @@ class ProbeActivity : RuneActivity() {
         inlineVideo?.close()
         stream?.dismiss()
         stream = null
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode !in FOLDER_REQUESTS) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+            return
+        }
+        when {
+            grantResults.isEmpty() -> AudioHost.deviceResult(requestCode, DEVICE_CANCELLED)
+            permissions.singleOrNull() == Manifest.permission.READ_MEDIA_AUDIO &&
+                grantResults.singleOrNull() == PackageManager.PERMISSION_GRANTED ->
+                scanDeviceMusic(applicationContext, requestCode)
+            else -> AudioHost.deviceResult(requestCode, DEVICE_DENIED)
+        }
     }
 
     @Deprecated("RuneActivity routes document results by request code")
@@ -126,6 +155,10 @@ object AudioHost : Player.Listener {
     @Volatile internal var activity = WeakReference<ProbeActivity>(null)
     external fun folderResult(requestCode: Int, files: Array<String>?, failed: Boolean, linked: Boolean = false)
     external fun folderActive(requestCode: Int): Boolean
+    external fun devicePending(requestCode: Int): Boolean
+    external fun deviceMatches(stamp: ByteArray): Boolean
+    external fun deviceBatch(requestCode: Int, bytes: ByteArray): Boolean
+    external fun deviceResult(requestCode: Int, status: Int, stamp: ByteArray? = null)
 
     @Volatile internal var linkRequest = -1
         private set
@@ -171,6 +204,21 @@ object AudioHost : Player.Listener {
         }
     }
 
+    fun chooseDevice(requestCode: Int): Boolean = main.post {
+        // Check the request identity without starting the read timeout while
+        // the system permission dialog is on screen.
+        if (!devicePending(requestCode)) return@post
+        runCatching {
+            val host = checkNotNull(activity.get())
+            val permission = Manifest.permission.READ_MEDIA_AUDIO
+            if (host.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+                scanDeviceMusic(host.applicationContext, requestCode)
+            } else {
+                host.requestPermissions(arrayOf(permission), requestCode)
+            }
+        }.onFailure { deviceResult(requestCode, DEVICE_FAILED) }
+    }
+
     fun chooseFolder(requestCode: Int, link: Boolean): Boolean = main.post {
         runCatching {
             val host = checkNotNull(activity.get())
@@ -181,12 +229,16 @@ object AudioHost : Player.Listener {
         }.onFailure { folderResult(requestCode, null, true) }
     }
 
-    // A folder import can continue while the Activity is in the background.
+    // Catalog restore can start before onStart and continue while the Activity is detached.
+    @Volatile private var documentContext: Context? = null
+
+    fun devicePermitted(): Boolean =
+        documentContext?.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     fun openDocument(uri: String): Int = runCatching {
-        resolver?.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() ?: -1
+        documentContext?.contentResolver?.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() ?: -1
     }.getOrDefault(-1)
 
-    @Volatile private var resolver: android.content.ContentResolver? = null
     private val main = Handler(Looper.getMainLooper())
     private var binding: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -237,7 +289,7 @@ object AudioHost : Player.Listener {
     }
 
     fun initialize(app: Context) {
-        resolver = app.applicationContext.contentResolver
+        documentContext = app.applicationContext
         check(connect())
     }
 

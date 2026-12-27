@@ -99,6 +99,15 @@ impl Player {
                     .inert()
                     .live_opacity(frames),
             ),
+            // Share the display clock with the visualizer and active lyric animations.
+            // Keep the driver below the sheet and out of its layout and hit testing.
+            _ if self.scene_moving.get() => Some(
+                el().key("lyrics-clock")
+                    .absolute(0., 0.)
+                    .size(1., 1.)
+                    .inert()
+                    .looping(rune::LoopSpec::rotation(4.)),
+            ),
             _ => None,
         }
     }

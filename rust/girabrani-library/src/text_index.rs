@@ -17,7 +17,7 @@ impl TextIndex {
         let mut ends = Vec::with_capacity(catalog.tracks.len());
         for (index, track) in catalog.tracks.iter().enumerate() {
             let mut field = |value: &str| {
-                text.push_str(&fold(value));
+                crate::forgiving::fold_into(value, &mut text);
                 text.push(FIELD_END);
             };
             field(&track.title_key);
@@ -55,12 +55,17 @@ impl TextIndex {
         let (mut at, mut track) = (0, 0);
         while let Some(found) = finder.find(&self.text.as_bytes()[at..]) {
             let position = at + found;
-            track += self.ends[track..].partition_point(|&end| end <= position);
+            // Both the matches and the track boundaries advance monotonically.
+            // Common letters can hit nearly every track in a large catalog.
+            while self.ends[track] <= position {
+                track += 1;
+            }
             hits[track] = true;
             at = self.ends[track];
         }
-        if at == 0 {
-            let mut forgiving = Forgiving::new(&needle);
+        if at == 0
+            && let Some(mut forgiving) = Forgiving::after_miss(&needle)
+        {
             let mut start = 0;
             for (hit, &end) in hits.iter_mut().zip(&self.ends) {
                 *hit = forgiving.matches(&self.text[start..end]);

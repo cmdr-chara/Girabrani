@@ -468,10 +468,12 @@ impl Layout {
         button.child(words)
     }
 
-    pub fn verse_fade(self, height: f32, effects: bool) -> rune::ScrollFade {
+    pub fn verse_fade(self, height: f32) -> rune::ScrollFade {
         if height < 150. * self.scale {
             rune::ScrollFade::strength(0.)
-        } else if self.style == Style::Liquid && effects {
+        } else if self.glass {
+            // Glass already respects the blur level and system contrast.
+            // Reducing motion only changes how the lyrics move.
             rune::ScrollFade::strength((height * 0.30).min(210.)).blur(8.)
         } else {
             rune::ScrollFade::strength((height * 0.12).min(64.))

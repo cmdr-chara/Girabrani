@@ -573,9 +573,25 @@ fn shuffle_by_artist_keeps_groups_contiguous_and_current_first() {
     assert_eq!(s.queue, (0..8).collect::<Vec<_>>());
 }
 
-fn progress(s: &State) -> f32 {
-    let duration = girabrani_library::duration_ms(s.selected);
-    (s.player.elapsed() as f32 / duration.max(1) as f32).clamp(0.0, 1.0)
+/// Show the seek preview in the clock, waveform and progress ring.
+pub(crate) fn mini_position(s: &State, total: u32) -> (u32, f32) {
+    let value = s
+        .player
+        .preview
+        .unwrap_or_else(|| s.player.elapsed())
+        .min(total);
+    (value, value as f32 / total.max(1) as f32)
+}
+
+#[test]
+fn mini_position_follows_seek_preview_and_handles_unknown_duration() {
+    let mut s = State::default();
+    s.player.preview = Some(15_000);
+    assert_eq!(mini_position(&s, 60_000), (15_000, 0.25));
+    assert_eq!(mini_position(&s, 12_000), (12_000, 1.));
+    assert_eq!(mini_position(&s, 0), (0, 0.));
+    s.player.preview = None;
+    assert_eq!(mini_position(&s, 60_000), (0, 0.));
 }
 
 fn mini_play(s: &State, layout: Layout, symbol: &'static Icon) -> El {
@@ -598,7 +614,7 @@ fn mini_play(s: &State, layout: Layout, symbol: &'static Icon) -> El {
                 rune::LineCap::Round,
                 layout.accent.alpha(0.16),
             );
-            let amount = progress(s);
+            let (_, amount) = mini_position(s, girabrani_library::duration_ms(s.selected));
             if amount > 0.0 {
                 let arc = rune::Path::arc([24.0, 24.0], 21.5, -FRAC_PI_2, TAU * amount - FRAC_PI_2);
                 ring = ring.stroke_path(&arc, 3.0, rune::LineCap::Round, layout.accent);
@@ -937,24 +953,27 @@ fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
     }
 }
 
+pub(crate) fn current_credit<'a>(
+    s: &'a State,
+    strings: &'a Strings,
+) -> (&'a str, std::borrow::Cow<'a, str>) {
+    let track = &s.catalog.tracks()[s.selected];
+    let (title, artist) = player::song_credit(&track.title, s.playback_credit(s.selected));
+    if s.status == Status::Failed {
+        (title, strings.failed.into())
+    } else {
+        (title, artist)
+    }
+}
+
 fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
     let layout = dock.layout;
-    let track = &s.catalog.tracks()[s.selected];
     let desktop = dock.transport() == Transport::Desktop;
     let total = girabrani_library::duration_ms(s.selected);
-    let value = s
-        .player
-        .preview
-        .unwrap_or_else(|| s.player.elapsed())
-        .min(total);
+    let (value, fraction) = mini_position(s, total);
     let stamp = player::time(value / 1000);
     let ink = dock.ink(layout.secondary);
-    let (title, artist) = player::song_credit(&track.title, s.playback_credit(s.selected));
-    let artist = if s.status == Status::Failed {
-        strings.failed
-    } else {
-        &artist
-    };
+    let (title, artist) = current_credit(s, strings);
     let mut title = row().w_full().center_y().gap(6.).child(
         Layout::player_text(
             title,
@@ -974,9 +993,8 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
         .min_w(0.0)
         .gap(1.0)
         .child(title)
-        .child(Layout::player_text(artist, 13. * layout.scale, 480., ink).truncate());
+        .child(Layout::player_text(&artist, 13. * layout.scale, 480., ink).truncate());
     if desktop {
-        let fraction = value as f32 / total.max(1) as f32;
         let stamp = format!("{} / {}", stamp, player::time(total / 1000));
         let labels = row()
             .w_full()
@@ -991,6 +1009,7 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
             ));
         let seek = player::seek_slider(strings, value, total)
             .key("mini-seek")
+            .disabled(total == 0)
             .claims_drag_axis(true)
             .h(20.)
             .center()
@@ -1013,7 +1032,7 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
     meta.child(player::progress_wave(
         layout,
         dock.wave_width(),
-        progress(s),
+        fraction,
         0.,
     ))
 }

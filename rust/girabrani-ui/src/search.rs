@@ -60,12 +60,7 @@ pub(super) fn suggest_album(s: &State, layout: Layout, t: &Strings, width: f32) 
     } else {
         s.library_ids().next().unwrap_or(0)
     };
-    let key = library::album_key(first);
-    let tracks: Vec<_> = s
-        .library_ids()
-        .filter(|&id| library::album_key(id) == key)
-        .collect();
-    collection(s, layout, t, width, None, &tracks)
+    collection(s, layout, t, width, None, &s.suggested_release(first))
 }
 
 fn collection(
@@ -74,7 +69,7 @@ fn collection(
     t: &Strings,
     width: f32,
     artist: Option<(usize, &'static str)>,
-    tracks: &[usize],
+    tracks: &Arc<[usize]>,
 ) -> El {
     let first = tracks[0];
     let (key, name, kind, image) = match artist {
@@ -125,12 +120,9 @@ fn collection(
             Some((_, name)) => Target::Artist(name),
             None => Target::Album(first),
         }));
-    // An artist or a demo release plays in Library's order, resolved on press.
-    let release = (artist.is_none() && girabrani_library::local_count() > 0).then(|| {
-        let mut tracks = tracks.to_vec();
-        library::sort_album(&mut tracks);
-        tracks
-    });
+    // Resolve the playback order only when the button is pressed.
+    let release =
+        (artist.is_none() && girabrani_library::local_count() > 0).then(|| tracks.clone());
     let play = row()
         .key(format!("play-{key}"))
         .role("button")
@@ -139,11 +131,15 @@ fn collection(
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.blur();
             s.remember_search();
-            let ids = release.clone().unwrap_or_else(|| {
+            let ids = if let Some(release) = &release {
+                let mut ids = release.to_vec();
+                library::sort_album(&mut ids);
+                ids
+            } else {
                 let mut ids = s.matching_tracks("");
                 ids.retain(|&id| artist.is_none_or(|(i, _)| s.catalog.artist_index(id) == i));
                 ids
-            });
+            };
             s.play_collection(ids, false);
         });
     let subtitle = if let Some(credit) = credit {
@@ -448,6 +444,38 @@ mod tests {
     };
     use girabrani_library::Playlist;
     use rune::TextEdit;
+
+    #[test]
+    fn artist_and_album_rows_follow_visible_tracks_in_catalog_order() {
+        let mut s = State {
+            catalog: girabrani_library::Catalog::album(),
+            ..State::default()
+        };
+        let artists = s.artist_rows();
+        let album = s.suggested_release(1);
+        assert_eq!(&*artists, &[0, 1, 3, 4]);
+        assert_eq!(&*album, &[0, 1, 2, 3, 4, 5, 6, 7]);
+        assert!(Arc::ptr_eq(&artists, &s.artist_rows()));
+        assert!(Arc::ptr_eq(&album, &s.suggested_release(2)));
+
+        s.ratings[2] = 4;
+        s.ratings[1] = 5;
+        s.settings.filter.minimum_rating = 4;
+        assert_eq!(&*s.artist_rows(), &[2, 1]);
+        assert_eq!(&*s.suggested_release(1), &[1, 2]);
+        s.ratings[0] = 5;
+        assert_eq!(&*s.artist_rows(), &[0, 1]);
+        assert_eq!(&*s.suggested_release(2), &[0, 1, 2]);
+
+        s.collection = Page::Artist("Luce");
+        let queue = s.artist_tracks();
+        assert_eq!(&*queue, &[0, 2]);
+        assert!(Arc::ptr_eq(&queue, &s.artist_tracks()));
+        s.settings.reverse_sort = true;
+        assert_eq!(&*s.artist_tracks(), &[2, 0]);
+        s.collection = Page::Artist("Echo Park");
+        assert_eq!(&*s.artist_tracks(), &[1]);
+    }
 
     #[test]
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]

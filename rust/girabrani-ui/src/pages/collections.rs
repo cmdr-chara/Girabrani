@@ -61,13 +61,19 @@ pub(super) fn track_selection(s: &State, l: Layout, t: &Strings) -> El {
         550.,
         l.secondary,
     ));
-    let mut songs = l.song_group();
-    for (position, &(id, checked)) in choices.iter().enumerate() {
-        let item = track_choice(s, l, id, checked)
-            .key(format!("choose-track-{id}"))
-            .on_press(move |s: &mut State| s.pages.track_choices[position].1 ^= true);
-        songs = l.append_song(songs, position, item);
-    }
+    let songs = library::track_rows(
+        s,
+        l.song_group(),
+        choices.iter().map(|&(id, _)| id).collect(),
+        l.height,
+        move |rows, s, position, ids| {
+            let id = ids[position];
+            let item = track_choice(s, l, id, s.pages.track_choices[position].1)
+                .key(format!("choose-track-{id}"))
+                .on_press(move |s: &mut State| s.pages.track_choices[position].1 ^= true);
+            l.append_song(rows, position, item)
+        },
+    );
     col()
         .key("track-selection")
         .w_full()
@@ -93,28 +99,66 @@ fn track_choice(s: &State, l: Layout, id: usize, checked: bool) -> El {
     .child(l.radio(checked))
 }
 
+#[cfg(test)]
+#[test]
+fn large_selection_mounts_only_nearby_choices_and_keeps_edits_after_scrolling() {
+    use crate::tests::{album_runtime, tap};
+    let mut rt = album_runtime(390., 844., 1.);
+    rt.update(|s, tx| {
+        s.catalog = girabrani_library::Catalog::fixture(1000);
+        s.ratings.items.resize(1000, 0);
+        s.favorites.items.resize(1000, false);
+        s.pages.covers.items.resize(1000, None);
+        s.pages.artwork.saved.items.resize(1000, None);
+        s.query = Default::default();
+        s.tab = crate::Tab::Library;
+        s.collection = library::Page::Songs;
+        s.pages.select_tracks(&(0..1000).collect::<Vec<_>>());
+        s.show(Route::SelectTracks, tx);
+    });
+    rt.frame(1. / 120.);
+    assert!(rt.find("choose-track-999").is_none());
+    tap(&mut rt, "choose-track-0");
+    rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 5000.));
+    rt.frame(1. / 120.);
+    assert!(rt.scroll_offset_f64("page-body").unwrap().1 > 4000.);
+    assert!(rt.find("choose-track-0").is_none());
+    rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 0.));
+    rt.frame(1. / 120.);
+    assert!(!rt.state.pages.track_choices[0].1);
+    tap(&mut rt, "choose-track-0");
+    assert!(rt.state.pages.track_choices[0].1);
+}
+
 fn songs(s: &State, l: Layout, t: &Strings, ids: &[usize]) -> El {
     if ids.is_empty() {
         return note(t.empty, l);
     }
-    let mut group = l.song_group();
-    for (position, &i) in ids.iter().enumerate() {
-        let mut item = row().w_full().center_y().child(
-            el().min_w(0.)
-                .grow(1.)
-                .child(crate::track_row(s, i, l).key(format!("detail-{i}"))),
-        );
-        // Keep the smart-list preview from opening a nested editor over this draft.
-        if !matches!(s.pages.current(), Some(Route::Editor(_))) {
-            item = item.child(more(i, l, t));
-        } else {
-            item = item.child(
-                crate::label(&player::time(duration_ms(i) / 1000), 14., 450., l.secondary).pr(16.),
+    let label = t.more;
+    library::track_rows(
+        s,
+        l.song_group(),
+        ids.into(),
+        l.height,
+        move |group, s, position, ids| {
+            let i = ids[position];
+            let mut item = row().w_full().center_y().child(
+                el().min_w(0.)
+                    .grow(1.)
+                    .child(crate::track_row(s, i, l).key(format!("detail-{i}"))),
             );
-        }
-        group = l.append_song(group, position, item);
-    }
-    group
+            // Keep the smart-list preview from opening a nested editor over this draft.
+            if !matches!(s.pages.current(), Some(Route::Editor(_))) {
+                item = item.child(more_button(i, l, label));
+            } else {
+                item = item.child(
+                    crate::label(&player::time(duration_ms(i) / 1000), 14., 450., l.secondary)
+                        .pr(16.),
+                );
+            }
+            l.append_song(group, position, item)
+        },
+    )
 }
 
 fn facet<'a>(s: &'a State, k: usize, i: usize, t: &Strings) -> &'a str {

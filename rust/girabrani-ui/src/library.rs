@@ -72,15 +72,6 @@ impl State {
         (0..self.catalog.tracks().len()).filter(|&i| self.visible_in_library(i))
     }
 
-    // Preserve catalog order and pick one visible song per artist in a single pass.
-    fn artist_rows(&self) -> Vec<usize> {
-        let mut first = vec![None; self.catalog.artists().count()];
-        for i in self.library_ids() {
-            first[self.catalog.artist_index(i)].get_or_insert(i);
-        }
-        first.into_iter().flatten().collect()
-    }
-
     pub(super) fn playlist_ids(&self, list: &girabrani_library::Playlist) -> Vec<usize> {
         let mut ids = list.resolve(
             &self.favorites,
@@ -528,7 +519,7 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
             .take(RECORDS)
             .collect(),
         Shelf::Albums => Vec::new(),
-        Shelf::Artists => s.artist_rows().into_iter().take(RECORDS).collect(),
+        Shelf::Artists => s.artist_rows().iter().copied().take(RECORDS).collect(),
     };
     let releases = (shelf == Shelf::Albums).then(|| s.library_releases());
     let releases = releases.as_deref().unwrap_or_default();
@@ -910,15 +901,8 @@ pub(super) fn toggle_pin(s: &mut State, page: Page) {
     s.save_settings();
 }
 
-fn artist_tracks(s: &State) -> Vec<usize> {
-    s.matching_tracks("")
-        .into_iter()
-        .filter(|&i| s.collection == Page::Artist(s.catalog.artist(i)))
-        .collect()
-}
-
 pub(super) fn artist_tools(s: &State, l: Layout, t: &Strings) -> El {
-    let ids = artist_tracks(s);
+    let ids = s.artist_tracks();
     if ids.is_empty() {
         return el().inert();
     }
@@ -926,7 +910,7 @@ pub(super) fn artist_tools(s: &State, l: Layout, t: &Strings) -> El {
         .cover_action(&super::look::SHUFFLE, t.shuffle)
         .key("shuffle-artist")
         .on_press(|s: &mut State| {
-            if s.play_collection(artist_tracks(s), true) {
+            if s.play_collection(s.artist_tracks().to_vec(), true) {
                 s.player.expand();
             }
         });
@@ -942,7 +926,7 @@ pub(super) fn artist_tools(s: &State, l: Layout, t: &Strings) -> El {
 }
 
 pub(super) fn artist_info(s: &State, name: &str, l: Layout, t: &Strings) -> El {
-    let ids = artist_tracks(s);
+    let ids = s.artist_tracks();
     let count: u64 = ids.iter().map(|&i| u64::from(s.play_counts[i])).sum();
     col()
         .w_full()
@@ -972,7 +956,9 @@ fn artist_albums(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
                 l,
                 t,
                 width,
-                releases(artist_tracks(s).into_iter()).into_iter().collect(),
+                releases(s.artist_tracks().iter().copied())
+                    .into_iter()
+                    .collect(),
             ));
     }
     let tile = l
@@ -998,8 +984,8 @@ pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f3
         view: 24.,
         body: r#"<g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v2"/></g>"#,
     };
-    let mut ids = artist_tracks(s);
-    if ids.is_empty() {
+    let queue = s.artist_tracks();
+    if queue.is_empty() {
         return section(t.empty, l);
     }
     let page = s.collection;
@@ -1041,7 +1027,7 @@ pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f3
         .fill(l.accent)
         .child(icon(&super::controls::PLAY, 28.).color(l.media_background()))
         .on_press(|s: &mut State| {
-            if s.play_collection(artist_tracks(s), false) {
+            if s.play_collection(s.artist_tracks().to_vec(), false) {
                 s.player.expand();
             }
         });
@@ -1053,7 +1039,7 @@ pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f3
         .child(info)
         .child(play)
         .child(pin);
-    let first = ids[0];
+    let first = queue[0];
     let release = l
         .media_row(
             album_key(first).title,
@@ -1069,14 +1055,15 @@ pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f3
         .border(0.75, l.primary.alpha(0.12))
         .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(first, tx))
         .holds(Some(Target::Album(first)));
-    let queue: std::sync::Arc<[usize]> = ids.clone().into();
+    let mut ids = queue.to_vec();
     ids.sort_by_key(|&i| std::cmp::Reverse(s.play_counts[i]));
-    let mut body = col()
+    let body = col()
         .w_full()
         .child(controls)
         .child(el().w_full().px(20.).py(10.).child(release))
         .child(section(t.top_songs, l).px(20.));
-    for i in ids {
+    let body = track_rows(s, body, ids.into(), l.height, move |body, s, at, ids| {
+        let i = ids[at];
         let tracks = queue.clone();
         let count = s.play_counts[i];
         let album = album_key(i).title;
@@ -1101,17 +1088,16 @@ pub(super) fn artist_detail(s: &State, l: Layout, t: &'static Strings, width: f3
                 s.select_track(i, Some(tracks.to_vec()));
             })
             .holds(Some(Target::Track(i)));
-        body = body
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .px(20.)
-                    .child(tap)
-                    .child(super::pages::more(i, l, t)),
-            )
-            .child(l.divider(82.));
-    }
+        body.child(
+            row()
+                .w_full()
+                .center_y()
+                .px(20.)
+                .child(tap)
+                .child(super::pages::more(i, l, t)),
+        )
+        .child(l.divider(82.))
+    });
     body.child(artist_albums(s, l, t, width))
 }
 
@@ -1188,10 +1174,10 @@ pub(super) fn compact_header(
 
 pub(super) fn collection_detail(s: &State, layout: Layout, t: &'static Strings, width: f32) -> El {
     let page = s.collection;
-    let mut ids: Vec<_> = s.library_ids().collect();
+    let ids: Arc<[usize]>;
     let albums;
     let (kind, subtitle) = if matches!(page, Page::Artist(_)) {
-        ids = artist_tracks(s);
+        ids = s.artist_tracks();
         let count = releases(ids.iter().copied()).len();
         albums = format!(
             "{count} {}",
@@ -1199,9 +1185,13 @@ pub(super) fn collection_detail(s: &State, layout: Layout, t: &'static Strings, 
         );
         (t.artist, Some(albums.as_str()))
     } else if let Page::AlbumArtist(name) = page {
-        ids.retain(|&i| album_artist(s, i) == name);
+        ids = s
+            .library_ids()
+            .filter(|&i| album_artist(s, i) == name)
+            .collect();
         (t.album_artists, None)
     } else {
+        ids = s.library_ids().collect();
         (t.album, Some(t.various_artists))
     };
     if ids.is_empty() {
@@ -1212,7 +1202,6 @@ pub(super) fn collection_detail(s: &State, layout: Layout, t: &'static Strings, 
         .collection_pin(t, s.pages.pinned_collections.contains(&page))
         .on_press(move |s: &mut State| toggle_pin(s, page));
     let actions = collection_actions(&ids, layout, t, false, Some(width));
-    let ids: std::sync::Arc<[usize]> = ids.into();
     let scope = ids.clone();
     let tags = layout
         .bulk_action(t)
@@ -1377,7 +1366,7 @@ pub(super) fn content(
                 return track_rows(
                     s,
                     rows.px(10.),
-                    s.artist_rows().into(),
+                    s.artist_rows(),
                     layout.height,
                     move |rows, s, at, ids| {
                         let index = ids[at];

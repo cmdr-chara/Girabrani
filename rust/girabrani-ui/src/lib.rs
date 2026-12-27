@@ -11,7 +11,7 @@ pub use art::{inspect_track, load_tracks};
 #[cfg(feature = "capture")]
 mod capture;
 #[cfg(feature = "capture")]
-pub use capture::{measure_dock, measure_library, measure_phone, measure_settings};
+pub use capture::{measure_120, measure_dock, measure_library, measure_phone, measure_settings};
 mod controls;
 mod desktop;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -121,6 +121,7 @@ struct State {
     pressed_knob: Option<u64>,
     /// The Home section being moved to another place.
     home_drag: Option<home_order::Section>,
+    home_rows: std::cell::RefCell<Option<navigation::HomeRows>>,
     queue: Vec<usize>,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
@@ -130,6 +131,10 @@ struct State {
     library_ready: bool,
     music_deferred: bool,
     opened_files: bool,
+    // The desktop picker opens the library in a different process. Its own
+    // catalog stays empty even after that process has confirmed the import.
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    imported_music: bool,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     dropping: bool,
     query: rune::TextEdit,
@@ -192,6 +197,7 @@ struct State {
     home_edges: std::sync::OnceLock<[rune::Live<f32>; 2]>,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
+    desktop_queue: std::cell::RefCell<Option<desktop::QueueCache>>,
     desktop_move: Option<desktop::Move>,
     desktop_verse: Option<lyrics::ScrollPosition>,
     history: Vec<library::Visit>,
@@ -365,6 +371,8 @@ fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bo
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Only the visible player can opt into continuous redraws in schedule_progress.
+    s.player.scene_moving.set(false);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     cx.keyboard_focus_only();
     if s.settings.reduce_motion {
@@ -383,6 +391,10 @@ fn safe_area(cx: &Cx<State>) -> [f32; 4] {
 }
 
 impl State {
+    fn restoring_library(&self) -> bool {
+        !self.library_ready && self.catalog.tracks().is_empty()
+    }
+
     /// Material takes the app's color from the song in the player.
     fn song_theme(&self) -> Option<girabrani_themes::Seed> {
         if self.style != Style::Material
@@ -483,7 +495,6 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         cx.titlebar_height(desktop::COMPACT_BAR);
     }
     let (layout, strings) = appearance(s, cx);
-    let scale = layout.scale;
     let mut player_bar = None;
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {
@@ -491,24 +502,18 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         let body = session.sheet(s, cx, layout, strings);
         return desktop::window(s, cx, layout, strings, body, None);
     }
-    let body = if !s.library_ready && s.catalog.tracks().is_empty() {
-        col()
-            .w_full()
-            .h_full()
-            .fill(layout.background)
-            .center()
-            .gap(16.)
-            .child(branded_record(132., !cx.is_reduced_motion()))
-            .child(
-                col()
-                    .center()
-                    .gap(6.)
-                    .child(label("Girabrani", 28. * scale, 800., layout.primary))
-                    .child(label(strings.loading, 14. * scale, 500., layout.secondary)),
-            )
-    } else {
-        page(s, cx, layout, strings, &mut player_bar)
-    };
+    if s.library_ready
+        && s.catalog.tracks().is_empty()
+        && let Some(screen) = welcome::first_import(s, cx, layout, strings)
+    {
+        return desktop::window(s, cx, layout, strings, screen, None);
+    }
+    let body = page(s, cx, layout, strings, &mut player_bar);
+    // The incoming snapshot can replace State. Mount Home immediately, but
+    // don't dispatch clicks or file drops to a catalog that's about to change.
+    if s.restoring_library() {
+        return desktop::window(s, cx, layout, strings, body.inert(), None);
+    }
     let root = desktop::window(s, cx, layout, strings, body, player_bar);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let root = dropped::layer(root, s, layout, strings);
@@ -538,7 +543,7 @@ fn page(
         return welcome::ready(s, cx, layout, strings, summary);
     }
     let empty = s.catalog.tracks().is_empty();
-    if empty && !s.music_deferred {
+    if empty && s.library_ready && !s.music_deferred {
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if s.pages.current() == Some(pages::Route::OpenMusic) {
             return pages::page(
@@ -649,8 +654,12 @@ fn page(
         .pt(if mobile_album { 0. } else { top + 12.0 })
         .pb(bottom + 12.0)
         .pl(left + margin)
-        .pr(right + trailing)
-        .fill(background);
+        .pr(right + trailing);
+    // On Android the root already paints this exact color under Home. Keep
+    // the cover gradient and the entrance animation, skip a full-screen fill.
+    if !cfg!(target_os = "android") || !local_home || desktop {
+        page = page.fill(background);
+    }
     if !s.settings.open && !empty {
         if desktop && album && !mobile_album {
             page = page_layout.album_wash(page, s.album_cover());
@@ -716,7 +725,13 @@ fn page(
     let progress = s
         .player
         .progress(cx, navigation::DockLayout::reduced_motion(cx, &s.settings));
-    let list = if sources && !s.pages.sources.includes_local() {
+    // The desktop preferences pane replaces Search. Unmount its text input and
+    // results together so restoring keyboard focus never targets a hidden tree.
+    let covered_search = searching && preferences;
+    let list = if s.restoring_library()
+        || covered_search
+        || (sources && !s.pages.sources.includes_local())
+    {
         None
     } else if s.benchmark {
         let list = col()
@@ -1171,6 +1186,15 @@ fn page(
     if mobile_album && !mobile_artist {
         let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
         viewport = library::watch_banner(viewport, false, threshold);
+    } else if desktop && searching {
+        // Desktop Search unmounts while Preferences occupies its column.
+        let offset = s.scroll_positions[Tab::Search as usize];
+        viewport = viewport
+            .on_mount_any(move |tx| tx.scroll_to_instant("viewport", 0., offset))
+            .on_scroll_offset_state(|s: &mut State, pos, tx| {
+                s.scroll_positions[Tab::Search as usize] = pos.offset[1];
+                tx.live_only();
+            });
     } else if dock.shrinks() {
         viewport = viewport.on_scroll_offset_state(crate::navigation::DockScroll::follow);
     }
@@ -1244,7 +1268,10 @@ fn page(
             .opacity_motion(rune::Spring::NONE)
             .child(page.absolute(0., 0.).h(height))
     };
-    let mut root = el().w_full().h_full().child(page);
+    let mut root = el()
+        .w_full()
+        .h_full()
+        .children((!covered_search).then_some(page));
     // The page fades in over its own color, never over a bare window.
     root = root.fill(if desktop_collection {
         dock_layout.background
@@ -1656,13 +1683,18 @@ pub fn start() {
                 boot::pending().expect("just started")
             });
             std::thread::spawn(move || {
-                if let Ok(boot) = pending.recv() {
-                    worker.update(move |s, tx| {
-                        tx.instant();
-                        boot.apply(s);
-                        boot::opened(s, tx);
-                    });
-                }
+                let result = pending.recv();
+                worker.update(move |s, tx| {
+                    tx.instant();
+                    match result {
+                        Ok(boot) => boot.apply(s),
+                        Err(_) => {
+                            s.library_ready = true;
+                            s.settings.failed = true;
+                        }
+                    }
+                    boot::opened(s, tx);
+                });
             });
         });
     })
@@ -1674,7 +1706,16 @@ rune::android_main!(start);
 rune::ohos_main!(start);
 
 fn initial_state() -> State {
+    #[cfg(feature = "capture")]
+    if std::env::var("GIRABRANI_MEASURE").as_deref() == Ok("home") {
+        return capture::home_state();
+    }
     let mut state = State {
+        tab: if boot::plain_launch() {
+            Tab::Home
+        } else {
+            Tab::default()
+        },
         #[cfg(feature = "capture")]
         benchmark: std::env::var_os("GIRABRANI_MEASURE").is_some(),
         #[cfg(feature = "capture")]
@@ -1686,10 +1727,6 @@ fn initial_state() -> State {
     state.populate_tags(0);
     if let Some(boot) = boot::early() {
         boot.apply(&mut state);
-    }
-    #[cfg(not(target_os = "android"))]
-    if state.catalog.tracks().is_empty() {
-        art::prepare_welcome();
     }
     art::prepare_player();
     state
@@ -1781,6 +1818,64 @@ pub fn measure_scroll() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_restore_mounts_home_without_the_loader_or_empty_library_actions() {
+        for width in [390., 1280.] {
+            let state = State {
+                tab: Tab::Home,
+                ..State::default()
+            };
+            let mut rt = rune::Runtime::new(state, view, (width, 820.), rune::Env::default());
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.);
+            assert!(rt.panic_report().is_none());
+            assert!(rt.find("tab-home").is_some());
+            for key in [
+                "record-label",
+                "first-import",
+                "welcome",
+                "empty-add-music",
+                "pick-folder",
+            ] {
+                assert!(rt.find(key).is_none(), "{key} visible at {width}");
+            }
+            rt.update(|s, tx| {
+                tx.instant();
+                s.catalog = Catalog::album();
+                s.library_ready = true;
+            });
+            rt.frame(0.016);
+            assert!(rt.find("shuffle-all").is_some());
+            assert!(rt.find("first-import").is_none());
+            tap(&mut rt, "tab-search");
+            assert!(rt.state.tab == Tab::Search);
+        }
+    }
+
+    #[test]
+    fn restore_with_no_music_shows_onboarding_or_the_deferred_home() {
+        let state = State {
+            tab: Tab::Home,
+            ..State::default()
+        };
+        let mut rt = rune::Runtime::new(state, view, (390., 820.), rune::Env::default());
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.);
+        rt.update(|s, _| {
+            s.library_ready = true;
+            s.welcome = Some(welcome::Step::Intro);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("welcome-heading").is_some());
+        rt.update(|s, _| {
+            s.welcome = None;
+            s.music_deferred = true;
+        });
+        rt.frame(0.016);
+        assert!(rt.find("empty-add-music").is_some());
+        assert!(rt.find("first-import").is_none());
+    }
 
     pub(super) fn album_runtime(width: f32, height: f32, scale: f32) -> rune::Runtime<State> {
         let state = State {

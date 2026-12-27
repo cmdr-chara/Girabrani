@@ -193,6 +193,8 @@ pub(super) struct Settings {
     pub album_list: bool,
     blur: Option<usize>,
     pub theme: Option<girabrani_themes::Seed>,
+    // Local to the theme editor. Never included in playback or settings snapshots.
+    pub theme_draft: crate::pages::theme::Draft,
     pub glass: Option<u16>,
     pub opaque: bool,
     pub reduce_dock_motion: bool,
@@ -2594,6 +2596,7 @@ fn sections(
             let terms: &[&str] = match route {
                 super::pages::Route::Eq => &[t.bass, t.voice, t.treble, t.bands, t.flat, t.eq_lock],
                 super::pages::Route::Home => &[t.frequent, t.favorites, t.explore, t.playlists],
+                super::pages::Route::Theme => &[t.app_color, t.glass, t.ui_style],
                 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
                 super::pages::Route::Output => &[t.device, "USB", t.sample_rate, "Hz", "Hi-Res"],
                 #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]

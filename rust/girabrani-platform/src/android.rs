@@ -179,6 +179,10 @@ pub(super) fn choose_folder(request: i32, link: bool) -> bool {
     )
 }
 
+pub(super) fn choose_device(request: i32) -> bool {
+    call_host("chooseDevice", "(I)Z", &[JValue::Int(request)])
+}
+
 fn call_host(method: &str, signature: &str, args: &[JValue]) -> bool {
     with_host(|env, host| env.call_method(host, method, signature, args)?.z())
 }
@@ -205,8 +209,18 @@ pub(super) fn open_document(uri: &str) -> std::io::Result<std::fs::File> {
     use std::io::{Error, ErrorKind};
     use std::os::fd::FromRawFd;
     let (vm, host) = HOST.get().ok_or(ErrorKind::NotConnected)?;
-    let mut env = vm.attach_current_thread().map_err(Error::other)?;
-    let uri = env.auto_local(env.new_string(uri).map_err(Error::other)?);
+    // Reuse the attachment across the worker's batch. JNI detaches a native
+    // thread on exit, and the URI reference below is released after each open.
+    let mut env = vm
+        .attach_current_thread_permanently()
+        .map_err(Error::other)?;
+    let text = env
+        .new_string(uri)
+        .inspect_err(|_| {
+            let _ = env.exception_clear();
+        })
+        .map_err(Error::other)?;
+    let uri = env.auto_local(text);
     let fd = env
         .call_method(
             host.as_obj(),

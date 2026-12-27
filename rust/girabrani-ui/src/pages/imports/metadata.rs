@@ -1,8 +1,93 @@
 use super::*;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+
+// Keep a small window of already-checked descriptors for metadata. If tags
+// are slower than the provider, let normal recovery reopen the overflow.
+// Only the import thread can publish tags, after the manifest is committed.
+pub(crate) struct Prefetch {
+    send: SyncSender<(usize, PathBuf, fs::File)>,
+    ready: Receiver<(usize, LocalTrack)>,
+    loaded: Vec<usize>,
+}
+
+impl Prefetch {
+    pub(super) fn new() -> Self {
+        let (send, files) = mpsc::sync_channel::<(usize, PathBuf, fs::File)>(8);
+        let (tags, ready) = mpsc::sync_channel(16);
+        std::thread::spawn(move || {
+            for (id, path, file) in files {
+                if let Ok(track) = girabrani_audio::read_metadata(&path, file, |_| {})
+                    && tags.try_send((id, track)).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            send,
+            ready,
+            loaded: Vec::new(),
+        }
+    }
+
+    pub(super) fn offer(&self, id: usize, path: &Path, file: fs::File) {
+        let _ = self.send.try_send((id, path.to_owned(), file));
+    }
+
+    // Merge completed reads into their existing slots, so a large import
+    // never accumulates a second catalog waiting for the UI.
+    pub(super) fn drain(&mut self, start: usize, batch: &mut Batch) {
+        for (id, mut track) in self.ready.try_iter() {
+            let slot = &mut batch[id - start].0;
+            track.document = slot.document.take();
+            *slot = track;
+            self.loaded.push(id);
+        }
+    }
+
+    pub(super) fn loaded(&self, id: usize) -> bool {
+        self.loaded.binary_search(&id).is_ok()
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
+    pub(super) fn finish(self) -> Receiver<(usize, LocalTrack)> {
+        self.ready
+    }
+}
 
 // Each page is independently replaceable so an interrupted migration or a
 // later import only invalidates the slots that still need to be inspected.
 const PAGE: usize = 512;
+
+#[test]
+fn draining_tags_updates_only_the_matching_linked_slot() {
+    let (send, _files) = mpsc::sync_channel(1);
+    let (tags, ready) = mpsc::sync_channel(1);
+    let mut prefetch = Prefetch {
+        send,
+        ready,
+        loaded: Vec::new(),
+    };
+    let mut linked = unread("New.mp3".into());
+    linked.document = Some(LinkedDocument {
+        uri: "content://music/42".to_owned(),
+        open: |_| panic!("already open"),
+    });
+    let mut batch = vec![(unread("Old.mp3".into()), None), (linked, None)];
+    let mut track = unread("New.mp3".into());
+    track.title = "From tag".into();
+    assert!(tags.send((42, track)).is_ok());
+    prefetch.drain(41, &mut batch);
+    assert!(!prefetch.loaded(41));
+    assert!(prefetch.loaded(42));
+    assert_eq!(batch[0].0.title, "Old");
+    assert_eq!(batch[1].0.title, "From tag");
+    assert_eq!(
+        batch[1].0.document.as_ref().unwrap().uri,
+        "content://music/42"
+    );
+}
+
 type Tags = (
     (String, Option<String>),
     (String, String, Option<String>, Option<String>),
@@ -95,7 +180,11 @@ pub(super) fn load(dir: &Path, tracks: &mut [LocalTrack], missing: &mut Vec<usiz
 }
 
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
-pub(crate) fn recover(handle: rune::AppHandle<State>, mut missing: Vec<usize>) {
+pub(crate) fn recover(
+    handle: rune::AppHandle<State>,
+    mut missing: Vec<usize>,
+    prefetch: Option<Prefetch>,
+) {
     use girabrani_library::local_track;
     if missing.is_empty() {
         return;
@@ -108,15 +197,32 @@ pub(crate) fn recover(handle: rune::AppHandle<State>, mut missing: Vec<usize>) {
     let mut pending = Vec::new();
     let mut last = Instant::now();
     let mut reading_links = false;
+    #[cfg(target_os = "android")]
+    let mut device_allowed = None;
+    // Both queues keep slot order. Wait for in-flight reads only now that
+    // the songs are on screen. Startup recovery has no open descriptors.
+    let mut tags = prefetch.into_iter().flat_map(Prefetch::finish).peekable();
     for i in missing {
+        #[cfg(target_os = "android")]
+        if local_track(i)
+            .and_then(|track| track.document.as_ref())
+            .is_some_and(|doc| doc.uri.starts_with("content://media/"))
+            && !*device_allowed.get_or_insert_with(girabrani_platform::folder::device_permitted)
+        {
+            continue;
+        }
         if !reading_links && local_track(i).is_some_and(|source| source.document.is_some()) {
             // Commit completed copies before touching a potentially offline provider.
             publish_tags(&handle, &dir, std::mem::take(&mut pending));
             reading_links = true;
         }
         if let Some(source) = local_track(i)
-            && let Ok(file) = source.open()
-            && let Ok(mut track) = girabrani_audio::read_metadata(&source.path, file, |_| {})
+            && let Some(mut track) = tags
+                .next_if(|(id, _)| *id == i)
+                .map(|(_, track)| track)
+                .or_else(|| {
+                    girabrani_audio::read_metadata(&source.path, source.open().ok()?, |_| {}).ok()
+                })
         {
             track.document = source.document.clone();
             pending.push((i, track));

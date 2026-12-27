@@ -4,10 +4,19 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Lowercase text without Latin, Greek or Cyrillic accents.
 pub fn fold(text: &str) -> String {
-    if text.is_ascii() {
-        return text.to_ascii_lowercase();
-    }
     let mut folded = String::with_capacity(text.len());
+    fold_into(text, &mut folded);
+    folded
+}
+
+/// The catalog index can append each field directly into its shared buffer.
+pub(super) fn fold_into(text: &str, folded: &mut String) {
+    if text.is_ascii() {
+        let start = folded.len();
+        folded.push_str(text);
+        folded[start..].make_ascii_lowercase();
+        return;
+    }
     // Kana voicing marks lie outside this range: they change the letter.
     for c in text
         .nfkd()
@@ -27,7 +36,6 @@ pub fn fold(text: &str) -> String {
             _ => folded.push(c),
         }
     }
-    folded
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -39,6 +47,8 @@ struct Word {
     text: String,
     letters: Vec<char>,
     typos: usize,
+    // Three distance rows, reused across every candidate in this query.
+    scratch: Vec<usize>,
 }
 
 /// A folded query whose words may each hold a typo or two, in any order.
@@ -49,6 +59,18 @@ pub struct Forgiving<'a> {
 }
 
 impl<'a> Forgiving<'a> {
+    /// Once the literal search fails, a single unmodified word with no typo
+    /// allowance cannot match a prefix either. Keep punctuation and multiple
+    /// words on the fallback path because tokenization can change the result.
+    pub fn after_miss(query: &str) -> Option<Self> {
+        let matcher = Self::new(query);
+        match matcher.words.as_slice() {
+            [] => None,
+            [word] if word.typos == 0 && word.text == query => None,
+            _ => Some(matcher),
+        }
+    }
+
     pub fn new(query: &str) -> Self {
         let words = words(query)
             .take(u32::BITS as usize)
@@ -65,6 +87,7 @@ impl<'a> Forgiving<'a> {
                     text: word.into(),
                     letters,
                     typos,
+                    scratch: Vec::new(),
                 }
             })
             .collect();
@@ -81,10 +104,11 @@ impl<'a> Forgiving<'a> {
         for word in words(text) {
             let hits = *self.seen.entry(word).or_insert_with(|| {
                 self.words
-                    .iter()
+                    .iter_mut()
                     .enumerate()
-                    .filter(|(_, wanted)| wanted.matches(word))
-                    .fold(0, |bits, (i, _)| bits | 1 << i)
+                    .fold(0, |bits, (i, wanted)| {
+                        bits | (u32::from(wanted.matches(word)) << i)
+                    })
             });
             found |= u64::from(hits);
             if found == all {
@@ -96,7 +120,7 @@ impl<'a> Forgiving<'a> {
 }
 
 impl Word {
-    fn matches(&self, word: &str) -> bool {
+    fn matches(&mut self, word: &str) -> bool {
         // Short words match from the start, or "a" would match nearly everything.
         if word.starts_with(&self.text) || self.typos > 0 && word.contains(&self.text) {
             return true;
@@ -106,13 +130,19 @@ impl Word {
 
     /// Whether some beginning of `word` is within the allowed typos, so results show while typing.
     /// A typo is a wrong, missing, extra or swapped letter.
-    fn near(&self, word: &str) -> bool {
+    fn near(&mut self, word: &str) -> bool {
         let wanted = &self.letters;
-        let mut before = vec![0; wanted.len() + 1];
-        let mut last: Vec<usize> = (0..=wanted.len()).collect();
+        let stride = wanted.len() + 1;
+        self.scratch.resize(3 * stride, 0);
+        let (mut before, rows) = self.scratch.split_at_mut(stride);
+        let (mut last, mut row) = rows.split_at_mut(stride);
+        // The transposition row is never read until the second letter.
+        for (i, cost) in last.iter_mut().enumerate() {
+            *cost = i;
+        }
         let mut previous = None;
         for (i, letter) in word.chars().take(wanted.len() + self.typos).enumerate() {
-            let mut row = vec![i + 1; wanted.len() + 1];
+            row[0] = i + 1;
             for j in 0..wanted.len() {
                 let mut cost = (last[j] + usize::from(wanted[j] != letter))
                     .min(last[j + 1] + 1)
@@ -128,7 +158,7 @@ impl Word {
             if row.iter().min() > Some(&self.typos) {
                 return false;
             }
-            before = std::mem::replace(&mut last, row);
+            (before, last, row) = (last, row, before);
             previous = Some(letter);
         }
         false
@@ -147,6 +177,31 @@ mod tests {
         );
         assert_eq!(fold("İstanbul Don’t"), "istanbul don't");
         assert_ne!(fold("ガ"), fold("カ"));
+    }
+
+    #[test]
+    fn a_literal_miss_only_skips_redundant_fallbacks() {
+        for query in ["a", "zzz", "1998", "雪", "?!"] {
+            assert!(Forgiving::after_miss(query).is_none());
+        }
+        for (query, text) in [("halo", "hallo"), ("fox!", "fox"), ("b a", "a b")] {
+            assert!(Forgiving::after_miss(query).unwrap().matches(text));
+        }
+    }
+
+    #[test]
+    fn successive_candidates_do_not_inherit_distances_after_early_returns() {
+        let mut query = Forgiving::new("harbor");
+        for (candidate, expected) in [
+            ("xxxx", false),
+            ("habror", true),
+            ("har", false),
+            ("harbo", true),
+            ("hzzz", false),
+            ("harbour", true),
+        ] {
+            assert_eq!(query.matches(candidate), expected, "{candidate}");
+        }
     }
 
     #[test]
