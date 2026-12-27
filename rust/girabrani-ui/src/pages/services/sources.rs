@@ -6,6 +6,8 @@ use girabrani_platform::services::{public_apple_search, public_youtube_search};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+pub(crate) mod youtube_home;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Source {
     #[default]
@@ -54,6 +56,10 @@ struct Group {
 }
 
 impl Sources {
+    pub(crate) fn youtube_only(&self) -> bool {
+        self.selected == Source::Online(Service::YouTube)
+    }
+
     pub(crate) fn includes_local(&self) -> bool {
         !matches!(self.selected, Source::Online(_))
     }
@@ -126,10 +132,19 @@ fn picker(s: &State, l: Layout, t: &Strings) -> El {
     commands(options, l)
 }
 
-pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+pub(crate) fn panel(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    settings: Option<El>,
+    short: bool,
+) -> El {
     let src = &s.pages.sources;
     let selected = src.selected;
     let search = s.tab == Tab::Search;
+    let music_home = !search && src.youtube_only();
+    let compact = music_home && width < 340. * l.scale;
     let online = selected != Source::Local && (!search || s.search_filter != Filter::Lyrics);
     let name = selected.name(t);
     let radius = match l.style {
@@ -141,35 +156,58 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .key("source-picker")
         .role("button")
         .focusable(true)
+        .tab_always(music_home)
         .press_on_return()
         .label(format!("{}: {name}", t.source))
         .min_h(44.)
         .min_w(0.)
         .center_y()
         .gap(8.)
-        .px(14.)
         .radius(radius)
-        .fill(if l.style == Style::Miuix {
-            l.surface()
-        } else {
-            l.accent.alpha(0.13)
-        })
         .press_fill(l.accent.alpha(0.22))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.pages.sources.picker ^= true;
             tx.blur();
-        })
-        .child(rune::icon(&library::NOTE, 16.).color(l.accent))
-        .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
-        .child(
-            rune::icon(&library::CHEVRON, 12.)
-                .color(l.secondary)
-                .rotate(if src.picker { -FRAC_PI_2 } else { FRAC_PI_2 }),
-        );
+        });
+    let toggle = if music_home {
+        let size = if compact {
+            17.
+        } else if width < 400. * l.scale {
+            19.
+        } else {
+            25.
+        };
+        toggle
+            .gap(if compact { 5. } else { 8. })
+            .shrink()
+            .child(
+                el().size(32., 32.)
+                    .radius(16.)
+                    .center()
+                    .fill(l.accent)
+                    .child(rune::icon(&library::NOTE, 18.).color(l.background)),
+            )
+            .child(l.home_label(name, size, 710., l.primary).min_w(0.))
+    } else {
+        toggle
+            .px(14.)
+            .fill(if l.style == Style::Miuix {
+                l.surface()
+            } else {
+                l.accent.alpha(0.13)
+            })
+            .child(rune::icon(&library::NOTE, 16.).color(l.accent))
+            .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
+    };
+    let toggle = toggle.child(
+        rune::icon(&library::CHEVRON, 12.)
+            .color(l.secondary)
+            .rotate(if src.picker { -FRAC_PI_2 } else { FRAC_PI_2 }),
+    );
     let mut bar = row()
         .w_full()
         .center_y()
-        .gap(8.)
+        .gap(if compact { 2. } else { 8. })
         .child(toggle)
         .child(el().grow(1.));
     let term = s.search_query.text.trim();
@@ -196,6 +234,7 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .role("button")
             .label(title)
             .focusable(true)
+            .tab_always(music_home)
             .press_on_return()
             .min_h(44.)
             .min_w(44.)
@@ -217,7 +256,12 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         }
         bar = bar.child(go);
     }
-    let mut body = col().w_full().gap(8.).px(6.).pb(12.).child(bar);
+    let mut body = col()
+        .w_full()
+        .gap(if short { 4. } else { 8. })
+        .px(6.)
+        .pb(12.)
+        .child(bar.children(settings));
     if src.picker {
         return body.child(picker(s, l, t)).child(note(t.mixed_hint, l));
     }
@@ -243,6 +287,9 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .iter()
             .find(|shelf| shelf.service == service);
         let guest = shelf.is_none() && s.pages.accounts.get(service).is_none();
+        if selected == Source::Mixed && !search && guest {
+            continue;
+        }
         let action = if guest {
             t.connect
         } else if group.is_some() {
@@ -264,6 +311,7 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .w_full()
             .min_h(44.)
             .focusable(true)
+            .tab_always(music_home)
             .press_on_return()
             .role("button")
             .center_y()
@@ -309,6 +357,12 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             body = body.child(card);
             continue;
         }
+        if music_home {
+            body = body.child(youtube_home::sections(s, l, t, width, short));
+            if !s.pages.youtube_home.show_playlists(s) {
+                continue;
+            }
+        }
         body = body.child(heading);
         if let Some(group) = group {
             if guest && service == Service::Apple && selected != Source::Mixed {
@@ -323,7 +377,12 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         {
             let mut links = Vec::new();
             let tile = |name: &str, cover: Option<&art::Sleeve>, icon: &'static rune::Icon| {
-                if l.style == Style::Liquid {
+                if music_home {
+                    l.image_shortcut(name, cover.map(|c| c.palette), |side, _| {
+                        youtube_home::artwork(l, cover, side, icon)
+                    })
+                    .tab_always(true)
+                } else if l.style == Style::Liquid {
                     l.tall_card(
                         name,
                         service.name(),
@@ -372,7 +431,7 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             }
             body = body.child(if links.is_empty() {
                 note(t.account_empty, l)
-            } else if l.style == Style::Liquid {
+            } else if l.style == Style::Liquid && !music_home {
                 l.shelf(
                     row()
                         .key(format!("source-lists-{service:?}"))
@@ -740,7 +799,10 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
     };
     let mut embedded = !external && videos::EMBEDS;
     if service == Service::YouTube {
-        let Some(v) = src.youtube.page.as_ref().and_then(|p| p.videos.get(i)) else {
+        let Some(page) = src.youtube.page.clone() else {
+            return;
+        };
+        let Some(v) = page.videos.get(i) else {
             return;
         };
         let Some(video) = v.id.as_deref().and_then(Stream::youtube_video) else {
@@ -748,6 +810,11 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
         };
         stream = video;
         embedded &= v.embeddable;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if embedded {
+            let images = src.youtube.images.clone();
+            return videos::play_in_player(s, tx, page, i, images);
+        }
     }
     let link = stream.link().to_owned();
     src.link = Some(link.clone());
@@ -1093,6 +1160,28 @@ mod tests {
         assert_eq!(rt.take_url_requests().len(), 1);
         assert_eq!(rt.state.queue, queue);
         assert!(rt.state.status == status);
+    }
+
+    #[test]
+    fn mixed_home_only_shows_connected_services() {
+        let mut rt = album_runtime(1280., 1200., 1.);
+        rt.update(|s, _| preview(s, "online-home"));
+        rt.frame(0.016);
+        assert!(rt.find("source-list-Apple-0").is_some());
+
+        rt.update(|s, _| {
+            s.pages
+                .accounts
+                .shelves
+                .retain(|shelf| shelf.service == Service::YouTube);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("source-account-Apple").is_none());
+        assert!(rt.find("source-list-YouTube-0").is_some());
+
+        rt.update(|s, tx| choose(s, tx, Source::Online(Service::Apple)));
+        rt.frame(0.016);
+        assert!(rt.find("source-account-Apple").is_some());
     }
 
     #[test]

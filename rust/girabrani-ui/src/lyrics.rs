@@ -6,6 +6,8 @@ use rune::{
 
 mod offline;
 mod online;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) mod streaming;
 pub(crate) use offline::OfflineLyrics;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod words;
@@ -501,14 +503,14 @@ pub(super) fn current(
     single(s, layout, [width, height], position, effects)
 }
 
-fn single(
+pub(crate) fn single(
     s: &State,
     layout: Layout,
     [width, height]: [f32; 2],
     position: u32,
     effects: bool,
 ) -> El {
-    let lines = s.lines();
+    let lines = displayed_lyrics(s).1;
     let current = girabrani_lyrics::active(lines, position);
     let index = current.unwrap_or(0);
     let height = height.max(48.);
@@ -567,7 +569,15 @@ pub(super) fn panel(
     verses(s, layout, strings, width, height, position, effects)
 }
 
-fn verses(
+fn displayed_lyrics(s: &State) -> (&TrackLyrics, &[Line], usize) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(session) = &s.player.youtube {
+        return session.lyrics();
+    }
+    (&s.lyrics[s.selected], s.lines(), s.selected)
+}
+
+pub(crate) fn verses(
     s: &State,
     layout: Layout,
     strings: &Strings,
@@ -576,8 +586,11 @@ fn verses(
     position: u32,
     effects: bool,
 ) -> El {
-    let track = &s.lyrics[s.selected];
-    let lines = s.lines();
+    let (track, lines, index) = displayed_lyrics(s);
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if lines.is_empty() && s.youtube_active() {
+        return streaming::empty(s, track, layout, strings, width, height);
+    }
     if lines.is_empty() && !track.failed && !track.loading {
         let title = strings.open_lyrics;
         let online = online::offer(s, layout, strings, width);
@@ -637,7 +650,7 @@ fn verses(
     if width >= 480. && height >= 520. && verse_layout.scale <= 1. {
         verse_layout.scale *= (width / 510.).clamp(1.18, 1.45);
     }
-    let view = if s.player.open {
+    let view = if s.player.open && !s.youtube_active() {
         s.settings.lyric_view
     } else {
         LyricView::Cover
@@ -663,7 +676,7 @@ fn verses(
         })
         .scroll_fade(verse_layout.verse_fade(height, effects));
     let rows = col()
-        .key(format!("verse-{}-{}", s.selected, track.revision))
+        .key(format!("verse-{index}-{}", track.revision))
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows(
@@ -671,7 +684,7 @@ fn verses(
             line_height,
             |_: &State, i| format!("lyric-{i}").into(),
             move |s: &State, i| {
-                let Some(line) = s.lines().get(i) else {
+                let Some(line) = displayed_lyrics(s).1.get(i) else {
                     return el().h(line_height);
                 };
                 if current == Some(i)
@@ -703,7 +716,7 @@ fn verses(
         .virtual_overscan(0.5, 0.25);
     // The trigger lives outside the virtual rows so distant seeks can mount their target.
     // Only cue changes recenter the list. Word changes preserve manual scrolling.
-    let desktop = !s.player.open && s.desktop_lyrics;
+    let desktop = !s.player.open && s.desktop_lyrics && !s.youtube_active();
     if desktop {
         let revision = track.revision;
         let track = s.selected;
@@ -730,7 +743,7 @@ fn verses(
         let follow =
             s.following_lyrics() || (s.player.preview.is_none() && s.player.tapped_lyric.is_some());
         list = list.child(
-            el().key(format!("active-{}-{i}-{}", s.selected, track.revision))
+            el().key(format!("active-{index}-{i}-{}", track.revision))
                 .absolute(0.0, 0.0)
                 .size(0.0, 0.0)
                 .on_mount_any(move |tx| {
@@ -744,7 +757,7 @@ fn verses(
         );
     } else if current.is_none() {
         list = list.child(
-            el().key(format!("start-{}-{}", s.selected, track.revision))
+            el().key(format!("start-{index}-{}", track.revision))
                 .absolute(0.0, 0.0)
                 .size(0.0, 0.0)
                 .on_mount_any(|tx| tx.scroll_to_y_f64("lyrics-list", 0.0)),
@@ -771,11 +784,18 @@ fn verses(
                 .label(format!("{status} {}", strings.dismiss))
                 .min_h(48.0)
                 .press_fill(layout.accent.alpha(0.14))
-                .on_press(|s: &mut State| s.lyrics[s.selected].failed = false);
+                .on_press(|s: &mut State| {
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    if let Some(session) = &mut s.player.youtube {
+                        session.current_lyrics().dismiss_error();
+                        return;
+                    }
+                    s.lyrics[s.selected].failed = false;
+                });
         }
         body = body.child(notice);
     }
-    if !s.settings.hide_romaji && s.lacks_readings() {
+    if !s.youtube_active() && !s.settings.hide_romaji && s.lacks_readings() {
         body = body.child(offer(s, layout, strings));
     }
     body.child(list.child(rows))
@@ -869,7 +889,9 @@ fn lyric_row(
             .press_fill(layout.accent.alpha(0.14))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 let target = ms.saturating_add_signed(s.settings.offset_ms);
-                s.player.tapped_lyric = Some(target);
+                if !s.youtube_active() {
+                    s.player.tapped_lyric = Some(target);
+                }
                 tx.animated();
                 s.seek(target);
             });

@@ -7,10 +7,13 @@ mod account;
 mod apple;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod google;
+pub use account::YouTubeImport;
 pub use account::{Account, AccountError, CatalogHit, Service, Video, VideoFeed, VideoPage};
 pub use account::{public_apple_search, public_youtube_search};
 
 mod thumbnails;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub mod youtube_player;
 
 #[cfg(target_vendor = "apple")]
 pub fn close_stream() {

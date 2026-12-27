@@ -1466,7 +1466,14 @@ impl DockLayout {
         }
     }
 
-    pub fn draw(self, s: &State, strings: &Strings, travel: f32, progress: f32) -> El {
+    pub fn draw(
+        self,
+        s: &State,
+        strings: &Strings,
+        travel: f32,
+        progress: f32,
+        resume: bool,
+    ) -> El {
         if self.mini_height == 0. {
             return el()
                 .w(self.width)
@@ -1477,21 +1484,24 @@ impl DockLayout {
         // Move the mini-player with the sheet, keeping its original drag target
         // in place so reversing the gesture never transfers pointer capture.
         let lift = super::player::motion::lift(progress);
-        let transport = el()
-            .key("mini-drag")
-            .w_full()
-            .h(self.mini_height)
-            .claims_drag_axis(false)
-            .touch_drag_axis(false)
-            .drag_threshold(8.0)
-            .on_drag(move |s: &mut State, drag, tx| s.player.drag(drag, travel, tx))
-            .child(
-                super::controls::transport(s, self, strings, s.player.open || progress > 0.)
-                    .offset(0., -travel * progress)
-                    .offset_motion(Spring::NONE)
-                    .opacity(1. - lift)
-                    .opacity_motion(Spring::NONE),
-            );
+        let transport = if resume {
+            s.pages.youtube_home.mini(self, strings)
+        } else {
+            el().key("mini-drag")
+                .w_full()
+                .h(self.mini_height)
+                .claims_drag_axis(false)
+                .touch_drag_axis(false)
+                .drag_threshold(8.0)
+                .on_drag(move |s: &mut State, drag, tx| s.player.drag(drag, travel, tx))
+                .child(
+                    super::controls::transport(s, self, strings, s.player.open || progress > 0.)
+                        .offset(0., -travel * progress)
+                        .offset_motion(Spring::NONE)
+                        .opacity(1. - lift)
+                        .opacity_motion(Spring::NONE),
+                )
+        };
         let dock = col()
             .w(self.width)
             .h(self.height())

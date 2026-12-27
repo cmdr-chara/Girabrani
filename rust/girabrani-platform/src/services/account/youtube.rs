@@ -9,6 +9,7 @@ pub enum VideoFeed {
     Playlist(usize),
     Search(String),
     Liked,
+    LikedMusic,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,13 @@ fn video_page(
 ) -> Result<VideoPage, AccountError> {
     let base = Url::parse(Service::YouTube.endpoint()).map_err(|_| Unavailable)?;
     let mut url = match feed {
+        // LM is YouTube Music's own Liked Music playlist. The ratings
+        // endpoint includes unrelated videos from the main YouTube site.
+        VideoFeed::LikedMusic => {
+            account.ok_or(Unavailable)?;
+            base.join("playlistItems?part=contentDetails&playlistId=LM")
+                .map_err(|_| Unavailable)?
+        }
         VideoFeed::Playlist(index) => {
             let id = account
                 .ok_or(Unavailable)?
@@ -181,7 +189,7 @@ impl VideoFeed {
         match self {
             // A private playlist can still contain public videos. Use the
             // video's own status from videos.list for playback decisions.
-            Self::Playlist(_) => video_id(&item["contentDetails"]["videoId"])
+            Self::Playlist(_) | Self::LikedMusic => video_id(&item["contentDetails"]["videoId"])
                 .or_else(|| video_id(&item["snippet"]["resourceId"]["videoId"])),
             Self::Search(_) => video_id(&item["id"]["videoId"]),
             Self::Liked => video_id(&item["id"]),
@@ -190,6 +198,21 @@ impl VideoFeed {
 }
 
 impl Video {
+    pub fn display_channel(&self) -> &str {
+        self.channel
+            .strip_suffix(" - Topic")
+            .unwrap_or(&self.channel)
+    }
+
+    pub fn display_title(&self) -> &str {
+        self.title
+            .split_once(" - ")
+            .filter(|(artist, title)| {
+                artist.eq_ignore_ascii_case(self.display_channel()) && !title.is_empty()
+            })
+            .map_or(&self.title, |(_, title)| title)
+    }
+
     fn placeholder(item: &Value, playlist: bool) -> Self {
         let snippet = &item["snippet"];
         // A playlist item's channelTitle identifies the curator.
@@ -358,6 +381,30 @@ mod tests {
         }).unwrap();
         assert_eq!(page.videos[0].title, "A&B");
         assert_eq!(page.videos[1].id, None);
+    }
+
+    #[test]
+    fn liked_music_uses_the_music_playlist_even_without_created_playlists() {
+        let mut user = account();
+        user.playlists.clear();
+        let page = user
+            .video_page(&VideoFeed::LikedMusic, None, |url| {
+                assert_eq!(param(url, "myRating"), None);
+                if url.path() == "/youtube/v3/playlistItems" {
+                    assert_eq!(param(url, "playlistId").as_deref(), Some("LM"));
+                    assert_eq!(param(url, "maxResults").as_deref(), Some("10"));
+                    return Ok(json!({"items":[
+                        {"contentDetails":{"videoId":"abcdefghijk"}},
+                        {"contentDetails":{"videoId":"01234567890"}}
+                    ]}));
+                }
+                assert_eq!(url.path(), "/youtube/v3/videos");
+                assert_eq!(param(url, "id").as_deref(), Some("abcdefghijk,01234567890"));
+                Ok(json!({"items":[{"id":"01234567890"},{"id":"abcdefghijk"}]}))
+            })
+            .unwrap();
+        assert_eq!(page.videos.len(), 2);
+        assert_eq!(page.videos[0].id.as_deref(), Some("abcdefghijk"));
     }
 
     #[test]

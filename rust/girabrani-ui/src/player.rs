@@ -15,6 +15,8 @@ pub(crate) use landscape::setup_turntable;
 pub(super) mod motion;
 pub(crate) mod video;
 mod visuals;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) mod youtube;
 pub(super) use visuals::{blank_record, preview_record};
 
 const ART_GAP: f32 = 16.0;
@@ -71,6 +73,8 @@ enum Panel {
 
 #[derive(Default)]
 pub(super) struct Player {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub(crate) youtube: Option<youtube::Session>,
     #[cfg(target_os = "ios")]
     route_picker: std::cell::OnceCell<Option<rune::NativeView>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -102,6 +106,43 @@ pub(super) struct Player {
 }
 
 impl State {
+    pub(crate) fn youtube_active(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        return self.player.youtube.is_some();
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        false
+    }
+
+    pub(crate) fn transport_playing(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(session) = &self.player.youtube {
+            return session.progress.playing;
+        }
+        self.status.active()
+    }
+
+    pub(crate) fn transport_elapsed(&self) -> u32 {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(session) = &self.player.youtube {
+            return session.progress.elapsed;
+        }
+        self.player.elapsed()
+    }
+
+    pub(crate) fn transport_press(&mut self, step: Option<Step>) {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(session) = &mut self.player.youtube {
+            self.player.preview = None;
+            session.press(step);
+            return;
+        }
+        if let Some(step) = step {
+            self.press_skip(step);
+        } else {
+            self.request(self.selected, !self.status.active());
+        }
+    }
+
     pub(super) fn plain_player(&self) -> bool {
         self.player.panel == Panel::Cover
             && self.settings.player_view == PlayerView::Fullscreen
@@ -937,8 +978,7 @@ pub(super) fn seek_slider(strings: &Strings, value: u32, total: u32) -> El {
         .range_step(1.0)
         .on_step(|s: &mut State, step, _| {
             s.seek(
-                s.player
-                    .elapsed()
+                s.transport_elapsed()
                     .saturating_add_signed(step.saturating_mul(1000)),
             )
         })

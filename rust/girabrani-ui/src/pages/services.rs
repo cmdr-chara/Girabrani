@@ -54,14 +54,21 @@ fn play(s: &mut State, tx: &mut Tx, link: &str, embedded: bool) {
     play_stream(s, tx, link, embedded.then(|| Stream::parse(link)).flatten());
 }
 
-fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>) {
+fn pause_local(s: &mut State, tx: &mut Tx) -> bool {
     tx.blur();
     if s.status.active() {
         s.request(s.selected, false);
         if s.status != girabrani_platform::Status::Paused {
             s.pages.services.failed = true;
-            return;
+            return false;
         }
+    }
+    true
+}
+
+fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>) {
+    if !pause_local(s, tx) {
+        return;
     }
     s.pages.services.failed = if let Some(_stream) = embedded {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]

@@ -2,6 +2,9 @@ use super::*;
 use girabrani_platform::services::{Account, AccountError};
 use std::sync::Arc;
 
+mod saved;
+pub(super) use saved::toggle_import;
+
 const PAGE: usize = 10;
 
 #[derive(Default)]
@@ -24,6 +27,7 @@ struct Form {
     selected: Option<usize>,
     start: usize,
     error: Option<AccountError>,
+    saved: saved::Panel,
 }
 
 impl Sessions {
@@ -135,46 +139,52 @@ fn connect(s: &mut State, tx: &mut Tx, service: Service, native: bool) {
             s.pages.playlist_transfer = Transfer::Idle;
             match result {
                 Ok(account) => {
-                    let account = Arc::new(account);
-                    let items: Vec<_> = account
-                        .playlists()
-                        .take(6)
-                        .map(|name| (name.to_owned(), None))
-                        .collect();
-                    let count = items.len();
-                    s.pages.accounts.shelves.push(Shelf { service, items });
-                    let weak = Arc::downgrade(&account);
-                    s.pages.accounts.connected.push(account);
+                    if service == Service::YouTube {
+                        s.pages.youtube_home = Default::default();
+                    }
+                    install_account(s, handle, account);
                     s.pages.artist_sources.reset_results();
                     sources::load_artist(s);
-                    std::thread::spawn(move || {
-                        for i in 0..count {
-                            let Some(bytes) = weak.upgrade().and_then(|a| a.playlist_artwork(i))
-                            else {
-                                continue;
-                            };
-                            let Some(image) = art::Sleeve::decode(&bytes).map(art::Sleeve::new)
-                            else {
-                                continue;
-                            };
-                            let source = weak.clone();
-                            handle.update(move |s, _| {
-                                let accounts = &mut s.pages.accounts;
-                                if accounts
-                                    .get(service)
-                                    .is_some_and(|a| source.ptr_eq(&Arc::downgrade(a)))
-                                    && let Some(shelf) =
-                                        accounts.shelves.iter_mut().find(|p| p.service == service)
-                                {
-                                    shelf.items[i].1 = Some(image);
-                                }
-                            });
-                        }
-                    });
                 }
                 Err(error) => s.pages.accounts.form.error = Some(error),
             }
         });
+    });
+}
+
+fn install_account(s: &mut State, handle: rune::AppHandle<State>, account: Account) {
+    let service = account.service();
+    s.pages.accounts.disconnect(service);
+    let account = Arc::new(account);
+    let items: Vec<_> = account
+        .playlists()
+        .take(6)
+        .map(|name| (name.to_owned(), None))
+        .collect();
+    let count = items.len();
+    s.pages.accounts.shelves.push(Shelf { service, items });
+    let weak = Arc::downgrade(&account);
+    s.pages.accounts.connected.push(account);
+    std::thread::spawn(move || {
+        for i in 0..count {
+            let Some(bytes) = weak.upgrade().and_then(|a| a.playlist_artwork(i)) else {
+                continue;
+            };
+            let Some(image) = art::Sleeve::decode(&bytes).map(art::Sleeve::new) else {
+                continue;
+            };
+            let source = weak.clone();
+            handle.update(move |s, _| {
+                let accounts = &mut s.pages.accounts;
+                if accounts
+                    .get(service)
+                    .is_some_and(|a| source.ptr_eq(&Arc::downgrade(a)))
+                    && let Some(shelf) = accounts.shelves.iter_mut().find(|p| p.service == service)
+                {
+                    shelf.items[i].1 = Some(image);
+                }
+            });
+        }
     });
 }
 
@@ -302,7 +312,12 @@ fn library_page(s: &State, account: &Account, l: Layout, t: &Strings) -> El {
     let start = form.start;
     let mut body = col().w_full().gap(12.);
     if service == Service::YouTube {
-        body = body.child(videos::destinations(l, t));
+        body = body
+            .child(videos::destinations(l, t))
+            .children(saved::panel(&form.saved, l, t));
+        if s.pages.services.failed {
+            body = body.child(note(t.service_failed, l));
+        }
     }
     if let Some(index) = form.selected
         && let Some(name) = account.playlists().nth(index)
@@ -356,26 +371,41 @@ fn library_page(s: &State, account: &Account, l: Layout, t: &Strings) -> El {
     if count == 0 {
         return body.child(note(t.account_empty, l));
     }
-    let rows = account
-        .playlists()
-        .enumerate()
-        .skip(start)
-        .take(PAGE)
-        .map(|(i, name)| {
-            entry(&format!("account-list-{i}"), name, l)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if service == Service::YouTube {
-                        videos::playlist(s, tx, i);
-                    } else {
-                        select(s, tx, Some(i), start);
-                    }
-                })
-                .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
-        })
-        .collect();
-    body = body
-        .child(section(&format!("{} · {}", t.playlists, count), l))
-        .child(commands(rows, l));
+    let saved = account.saved_playlist_count();
+    let end = (start + PAGE).min(count);
+    for (range, title) in [
+        (start..end.min(saved), t.youtube_saved),
+        (start.max(saved)..end, t.playlists),
+    ] {
+        if range.is_empty() {
+            continue;
+        }
+        let total = if range.start < saved {
+            saved
+        } else {
+            count - saved
+        };
+        let rows = account
+            .playlists()
+            .enumerate()
+            .skip(range.start)
+            .take(range.len())
+            .map(|(i, name)| {
+                entry(&format!("account-list-{i}"), name, l)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if service == Service::YouTube {
+                            videos::playlist(s, tx, i);
+                        } else {
+                            select(s, tx, Some(i), start);
+                        }
+                    })
+                    .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
+            })
+            .collect();
+        body = body
+            .child(section(&format!("{title} · {total}"), l))
+            .child(commands(rows, l));
+    }
     if start > 0 {
         body = body.child(action("account-previous", t.back, l).on_press(
             move |s: &mut State, tx: &mut Tx| select(s, tx, None, start.saturating_sub(PAGE)),
@@ -414,6 +444,9 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
         let disconnect = action("account-disconnect", t.disconnect, l).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.pages.accounts.disconnect(service);
+                if service == Service::YouTube {
+                    s.pages.youtube_home = Default::default();
+                }
                 s.pages.sources.reset_results();
                 s.pages.artist_sources.reset_results();
                 sources::load_artist(s);
@@ -422,7 +455,9 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
         );
         let library = library_page(s, account, l, t);
         if service == Service::YouTube {
-            body.child(library).child(disconnect)
+            body.child(library)
+                .child(saved::web_library(l, t))
+                .child(disconnect)
         } else {
             body.child(disconnect).child(library)
         }

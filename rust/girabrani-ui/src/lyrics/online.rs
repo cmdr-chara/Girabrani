@@ -118,7 +118,7 @@ pub(super) fn keep(file: &Path, lyrics: &str) -> Option<()> {
 }
 
 /// `None` when LRCLIB could not be asked, so the song is tried again another time.
-fn find(
+pub(super) fn find(
     query: &LyricsQuery,
     folder: Option<&Path>,
     ask: impl FnOnce(&LyricsQuery) -> LyricsAnswer,

@@ -71,18 +71,18 @@ impl State {
     }
 
     fn pressed(&mut self, press: Press) {
-        if self.catalog.tracks().is_empty() {
+        if !self.youtube_active() && self.catalog.tracks().is_empty() {
             return;
         }
-        let active = self.status.active();
+        let active = self.transport_playing();
         match press {
             Press::Play if active => {}
             Press::Pause if !active => {}
-            Press::Play | Press::Pause | Press::Toggle => self.request(self.selected, !active),
-            Press::Skip(step) => self.press_skip(step),
+            Press::Play | Press::Pause | Press::Toggle => self.transport_press(None),
+            Press::Skip(step) => self.transport_press(Some(step)),
             Press::SeekTo(ms) => self.seek(ms),
             Press::SeekBy(ms) => {
-                let target = i64::from(self.player.elapsed()).saturating_add(ms);
+                let target = i64::from(self.transport_elapsed()).saturating_add(ms);
                 self.seek(target.clamp(0, u32::MAX.into()) as u32);
             }
         }

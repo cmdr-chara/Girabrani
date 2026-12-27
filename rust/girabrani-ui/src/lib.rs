@@ -467,6 +467,12 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let (layout, strings) = appearance(s, cx);
     let scale = layout.scale;
     let mut player_bar = None;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(session) = &s.player.youtube {
+        let layout = session.palette(layout);
+        let body = session.sheet(s, cx, layout, strings);
+        return desktop::window(s, cx, layout, strings, body, None);
+    }
     let body = if !s.library_ready && s.catalog.tracks().is_empty() {
         col()
             .w_full()
@@ -531,6 +537,9 @@ fn page(
     }
     let searching = s.tab == Tab::Search;
     let home = !s.benchmark && s.tab == Tab::Home;
+    let youtube_browse = (home || searching) && s.pages.sources.youtube_only();
+    let youtube_home = home && youtube_browse;
+    let short_youtube = youtube_home && cx.window_height() < 560.;
     let overview = !s.benchmark && s.tab == Tab::Library && s.collection == library::Page::Overview;
     let landing = home || overview;
     let home_layout = layout.home_palette();
@@ -607,6 +616,7 @@ fn page(
     // and the detail pane. In a narrower window lend Settings that column.
     let show_queue = desktop
         && !empty
+        && !(youtube_browse && !s.status.active() && !preferences)
         && (!preferences || available - margin - queue_width >= 760. * scale.max(1.));
     let trailing = if desktop && !show_queue {
         24.
@@ -624,7 +634,7 @@ fn page(
     if !s.settings.open && !empty {
         if desktop && album && !mobile_album {
             page = page_layout.album_wash(page, s.album_cover());
-        } else if landing {
+        } else if landing && !youtube_home {
             page = home_layout.home_wash(page, s.cover_id(s.selected));
         }
     }
@@ -731,7 +741,21 @@ fn page(
             cx,
         ))
     };
-    let online = sources.then(|| pages::sources::panel(s, page_layout, strings, width - 32.));
+    let (switch, settings) = if youtube_home && !desktop {
+        (el(), Some(switch))
+    } else {
+        (switch, None)
+    };
+    let online = sources.then(|| {
+        pages::sources::panel(
+            s,
+            page_layout,
+            strings,
+            width - 32.,
+            settings,
+            short_youtube,
+        )
+    });
     let mut list = col()
         .key("results")
         .w_full()
@@ -953,10 +977,12 @@ fn page(
         heading = col().key("tools").w_full().child(heading).child(tools);
     }
     // Let the header scroll away when it would crowd out the list and dock.
-    if !s.benchmark && (nested || cx.window_height() - top - bottom < 210.0 + 265.0 * scale) {
-        viewport = viewport.child(heading);
-    } else {
-        page = page.child(heading);
+    if !youtube_home {
+        if !s.benchmark && (nested || cx.window_height() - top - bottom < 210.0 + 265.0 * scale) {
+            viewport = viewport.child(heading);
+        } else {
+            page = page.child(heading);
+        }
     }
     if s.benchmark {
         return page.child(viewport.child(list));
@@ -992,8 +1018,16 @@ fn page(
         let theme = dock.mini_theme();
         dock.mini_height = theme.art_size.max(35. * scale + 18.) + 2. * theme.art_inset;
     }
-    let idle_home = home && !desktop && !s.player.has_session && !s.player.open;
-    if empty {
+    let hide_local = youtube_browse
+        && !s.player.open
+        && !s.status.active()
+        && !s.settings.open
+        && s.pages.current().is_none();
+    let resume = hide_local && s.pages.youtube_home.can_resume(s);
+    let idle_home = home && !desktop && !s.player.has_session && !s.player.open && !resume;
+    if resume {
+        dock.mini_height = (40. * scale + 20.).max(64.);
+    } else if empty || hide_local {
         dock.mini_height = 0.;
     } else if idle_home {
         dock.mini_height = 0.;
@@ -1005,18 +1039,19 @@ fn page(
     } else if home {
         viewport = viewport.scroll_edge_fade(28.);
     }
-    let clearance = if bottom > 0.0 || ((mobile_album || browser.is_some()) && dock.stacked) {
-        8.0
-    } else if desktop {
-        16.
-    } else {
-        28.0
-    };
+    let clearance =
+        if short_youtube || bottom > 0.0 || ((mobile_album || browser.is_some()) && dock.stacked) {
+            8.0
+        } else if desktop {
+            16.
+        } else {
+            28.0
+        };
     // Pages keep the room of the full dock, so shrinking it never moves what is being read.
     let reserved = dock.height() + clearance;
     // A playlist ends above the dock instead of running under it.
     let under = !matches!(browser, Some(pages::Route::List(_)));
-    if under && dock.shrinks() && s.dock_scroll.small {
+    if under && !resume && dock.shrinks() && s.dock_scroll.small {
         dock.shrink();
     }
     s.schedule_progress(
@@ -1039,10 +1074,10 @@ fn page(
         s.metal_motion
             .update(cx, dock.motion != rune::Spring::NONE && settled);
     }
-    let bar = if empty && desktop {
+    let bar = if (empty || hide_local) && desktop && !resume {
         el().inert()
     } else {
-        dock.draw(s, strings, travel, progress)
+        dock.draw(s, strings, travel, progress, resume)
     }
     .pin(Some(left + margin), None, None, Some(bottom + clearance));
     // Let the lens sample the scrolling page. Keep the same end position so
@@ -1058,7 +1093,7 @@ fn page(
         // The native host draws edge to edge, including behind the IME.
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
-    } else if (mobile_album || mobile_library) && dock.stacked {
+    } else if youtube_browse || ((mobile_album || mobile_library) && dock.stacked) {
         reserved + 8.
     } else if dock.floats() || dock.frosted() {
         list = list.pb(reserved + 16.);
@@ -1322,6 +1357,8 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let redraw = player::youtube::poll(s, now, tx) | redraw;
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let redraw = s.turntable.poll(now, tx) | redraw;
     #[cfg(any(

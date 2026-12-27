@@ -6,6 +6,8 @@ use url::Url;
 use zeroize::Zeroizing;
 
 mod apple_search;
+mod saved;
+pub use saved::YouTubeImport;
 mod tidal_search;
 mod youtube;
 pub use apple_search::public_apple_search;
@@ -45,7 +47,9 @@ pub struct Account {
     playlists: Vec<Playlist>,
 }
 
+#[derive(Clone)]
 struct Playlist {
+    saved: bool,
     name: String,
     artwork: Option<String>,
     link: String,
@@ -261,6 +265,7 @@ impl Service {
             return None;
         }
         Some(Playlist {
+            saved: false,
             name: name.replace(['\r', '\n'], " "),
             artwork: match self {
                 Self::Apple => attrs["artwork"]["url"].as_str(),

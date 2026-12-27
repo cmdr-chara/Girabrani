@@ -130,11 +130,15 @@ pub(super) fn window(
     };
     let margin = leading.max(trailing + 48.);
     let room = cx.window_width() - 2. * margin;
-    let track = s
-        .catalog
-        .tracks()
-        .get(s.selected)
-        .filter(|_| s.player.has_session && room >= 160.);
+    let track = s.catalog.tracks().get(s.selected).filter(|_| {
+        s.player.has_session
+            && !s.youtube_active()
+            && room >= 160.
+            && (!matches!(s.tab, crate::Tab::Home | crate::Tab::Search)
+                || !s.pages.sources.youtube_only()
+                || s.status.active()
+                || s.player.open)
+    });
     let accent = if visibility > 0. && track.is_some() && !l.own_color() {
         l.album_palette(s.cover_id(s.selected)).accent
     } else {
