@@ -350,37 +350,46 @@ fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
         .collect();
     let first = *next.first()?;
     let pulled = s.pages.pulled.filter(|i| next.contains(i)).unwrap_or(first);
-    let height = if l.wide_home(width) { 236. } else { 196. };
+    let front = next.iter().position(|&i| i == pulled)?;
+    let count = next.len();
+    let size = super::look::Crate::new(l, width - 40., l.wide_home(width));
+    let sleeve = |i: usize| super::look::Sleeve {
+        cover: s.cover_id(i),
+        title: &s.catalog.tracks()[i].title,
+        credit: s.playback_credit(i),
+        action: &super::controls::PLAY,
+    };
     let records = next
         .iter()
-        .map(|&i| {
-            let open = i == pulled;
-            let spine = super::look::Spine {
-                cover: s.cover_id(i),
-                title: &s.catalog.tracks()[i].title,
-                credit: s.playback_credit(i),
-                full: super::look::song_full(i),
-                action: &super::controls::PLAY,
-                open,
-            };
-            l.spine(&spine, height)
+        .enumerate()
+        .map(|(at, &i)| {
+            l.record(size, &sleeve(i), at, front)
                 .key(format!("next-{i}"))
                 .press_on_return()
-                .on_press(move |s: &mut State| {
-                    if open {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if at == front {
                         s.select_track(i, None);
                     } else {
                         s.pages.pulled = Some(i);
+                        tx.scroll_to("home-next", size.offset(at, count), 0.);
                     }
                 })
                 .holds(Some(Target::Track(i)))
         })
         .collect();
+    let crate_of = l.records(
+        "home-next",
+        records,
+        front,
+        &sleeve(pulled),
+        move |s, at| {
+            s.pages.pulled = next.get(at).copied();
+        },
+    );
     let shelf = col()
         .w_full()
-        .gap(12.)
         .child(l.home_title(t.upcoming))
-        .child(l.spines(records).key("home-next"));
+        .child(crate_of);
     Some(l.shelf_card(shelf).key("next-shelf"))
 }
 

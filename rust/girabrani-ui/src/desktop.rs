@@ -14,7 +14,7 @@ mod caption;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod mini;
 mod queue;
-pub(super) use queue::{Move, landing, toggle};
+pub(super) use queue::{Move, toggle};
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
@@ -462,11 +462,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             // The list being played stands out of the row.
             let playing =
                 s.status.active() && s.player.queue_playlist.as_deref() == Some(list.name.as_str());
-            let art = if covers.is_empty() {
-                l.playlist_art(&covers, 32., 6.)
-            } else {
-                l.thin_spines(&covers)
-            };
+            let art = l.playlist_art(&covers, 34., 7.);
             links = links.child(
                 row()
                     .w_full()
@@ -1160,6 +1156,8 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("desktop-earlier").is_some());
         assert!(rt.find("desktop-duration-2").is_some());
+        rt.update(|_, tx| tx.scroll_center_in("viewport", "explore-strip-forward"));
+        rt.frame(0.016);
         tap(&mut rt, "explore-strip-forward");
         for _ in 0..30 {
             rt.frame(0.016);

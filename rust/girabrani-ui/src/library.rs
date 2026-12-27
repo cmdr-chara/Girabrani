@@ -544,15 +544,30 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
                 .any(|(_, tracks)| tracks[0] == *i)
     };
     let pulled = s.pages.shelf_pulled.filter(known).unwrap_or(first);
-    let height = if l.wide_home(width) { 252. } else { 224. };
-    let record = |i: usize, [title, credit]: [&str; 2], full: f32| {
-        let open = i == pulled;
-        let action = if shelf == Shelf::Songs {
-            &super::controls::PLAY
-        } else {
-            &CHEVRON
-        };
-        let spine = super::look::Spine {
+    let size = super::look::Crate::new(l, width - 12., l.wide_home(width));
+    let entries: Vec<(usize, [&str; 2])> = match shelf {
+        Shelf::Songs => ids
+            .iter()
+            .map(|&i| {
+                let title = s.catalog.tracks()[i].title.as_ref();
+                (i, [title, s.playback_credit(i)])
+            })
+            .collect(),
+        Shelf::Albums => releases
+            .iter()
+            .take(RECORDS)
+            .map(|(key, tracks)| (tracks[0], [key.title, album_credit(*key, s, tracks, t)]))
+            .collect(),
+        Shelf::Artists => ids
+            .iter()
+            .map(|&i| (i, [t.artist_name(s.catalog.artist(i)), ""]))
+            .collect(),
+    };
+    let front = entries.iter().position(|(i, _)| *i == pulled)?;
+    let count = entries.len();
+    let sleeve = |at: usize| {
+        let (i, [title, credit]) = entries[at];
+        super::look::Sleeve {
             cover: if shelf == Shelf::Songs {
                 s.cover_id(i)
             } else {
@@ -560,51 +575,46 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
             },
             title,
             credit,
-            full,
-            action,
-            open,
-        };
-        l.spine(&spine, height)
-            .key(format!("library-cover-{i}"))
-            .press_on_return()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if !open {
-                    s.pages.shelf_pulled = Some(i);
-                    return;
-                }
-                match shelf {
-                    Shelf::Songs => s.select_track(i, None),
-                    Shelf::Albums => s.open_album(i, tx),
-                    Shelf::Artists => Page::Artist(s.catalog.artist(i)).open(s, tx),
-                }
-            })
-            .holds(match shelf {
-                Shelf::Songs => Some(Target::Track(i)),
-                Shelf::Albums => Some(Target::Album(i)),
-                Shelf::Artists => Some(Target::Artist(s.catalog.artist(i))),
-            })
+            action: if shelf == Shelf::Songs {
+                &super::controls::PLAY
+            } else {
+                &CHEVRON
+            },
+        }
     };
-    let records = match shelf {
-        Shelf::Songs => ids
-            .iter()
-            .map(|&i| {
-                let words = [s.catalog.tracks()[i].title.as_ref(), s.playback_credit(i)];
-                record(i, words, super::look::song_full(i))
-            })
-            .collect(),
-        Shelf::Albums => releases
-            .iter()
-            .take(RECORDS)
-            .map(|(key, tracks)| {
-                let words = [key.title, album_credit(*key, s, tracks, t)];
-                record(tracks[0], words, tracks.len() as f32 / 16.)
-            })
-            .collect(),
-        Shelf::Artists => ids
-            .iter()
-            .map(|&i| record(i, [t.artist_name(s.catalog.artist(i)), ""], 0.25))
-            .collect(),
-    };
+    let records = (0..count)
+        .map(|at| {
+            let i = entries[at].0;
+            l.record(size, &sleeve(at), at, front)
+                .key(format!("library-cover-{i}"))
+                .press_on_return()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if at != front {
+                        s.pages.shelf_pulled = Some(i);
+                        tx.scroll_to("library-covers", size.offset(at, count), 0.);
+                        return;
+                    }
+                    match shelf {
+                        Shelf::Songs => s.select_track(i, None),
+                        Shelf::Albums => s.open_album(i, tx),
+                        Shelf::Artists => Page::Artist(s.catalog.artist(i)).open(s, tx),
+                    }
+                })
+                .holds(match shelf {
+                    Shelf::Songs => Some(Target::Track(i)),
+                    Shelf::Albums => Some(Target::Album(i)),
+                    Shelf::Artists => Some(Target::Artist(s.catalog.artist(i))),
+                })
+        })
+        .collect();
+    let order: Vec<usize> = entries.iter().map(|(i, _)| *i).collect();
+    let crate_of = l.records(
+        "library-covers",
+        records,
+        front,
+        &sleeve(front),
+        move |s, at| s.pages.shelf_pulled = order.get(at).copied(),
+    );
     let choices = [
         (Shelf::Songs, t.tracks),
         (Shelf::Albums, t.albums),
@@ -626,9 +636,8 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
         .collect();
     let content = col()
         .w_full()
-        .gap(14.)
         .child(row().child(l.segments(choices).role("radiogroup")))
-        .child(l.spines(records).key("library-covers"));
+        .child(crate_of);
     Some(el().w_full().px(6.).pb(16.).child(l.shelf_card(content)))
 }
 

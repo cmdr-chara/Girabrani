@@ -61,9 +61,9 @@ mod home;
 pub(super) use home::SHUFFLE;
 pub(super) mod metal;
 mod playback;
+mod records;
 mod search;
-mod spine;
-pub(crate) use spine::{Spine, song_full};
+pub(crate) use records::{Crate, Sleeve};
 pub(super) mod welcome;
 
 const BACK: Icon = Icon {

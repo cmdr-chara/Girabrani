@@ -190,7 +190,6 @@ struct State {
     dock_scroll: navigation::DockScroll,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
-    desktop_hover: Option<usize>,
     desktop_move: Option<desktop::Move>,
     desktop_verse: Option<lyrics::ScrollPosition>,
     history: Vec<library::Visit>,
@@ -1924,7 +1923,7 @@ mod tests {
                 widths.push(width(&rt, "next-2"));
             }
             let open = *widths.last().unwrap();
-            assert!(open > closed + 150., "{style:?} {widths:?}");
+            assert!(open > closed + 80., "{style:?} {widths:?}");
             assert!(
                 widths
                     .iter()

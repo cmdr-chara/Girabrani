@@ -1,9 +1,11 @@
 use super::*;
 use crate::knob::Press;
-use crate::look::Spine;
 use girabrani_library::duration_ms;
 use girabrani_themes::Style;
 use std::sync::Arc;
+
+const GAP: f32 = 4.;
+const ROW: f32 = 60. + GAP;
 
 /// A song on its way to another place in the pile.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -45,7 +47,7 @@ pub(crate) fn landing(heights: &[f32], from: usize, dy: f32) -> usize {
     }
 }
 
-fn drag(s: &mut State, l: Layout, id: usize, drag: &mut rune::Drag) {
+fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
     use rune::Phase;
     let (mut ids, ahead) = pile(s);
     ids.truncate(ahead);
@@ -59,10 +61,7 @@ fn drag(s: &mut State, l: Layout, id: usize, drag: &mut rune::Drag) {
             if s.desktop_move.is_none() && drag.dy.abs() < 6. {
                 return;
             }
-            let heights: Vec<_> = ids
-                .iter()
-                .map(|&i| l.strip_height(crate::look::song_full(i)) + l.spine_gap())
-                .collect();
+            let heights: Vec<_> = ids.iter().map(|_| ROW).collect();
             let to = landing(&heights, from, drag.dy);
             s.desktop_move = Some(Move { id, to });
         }
@@ -147,7 +146,7 @@ pub(super) fn panel(
         s,
         list,
         ids.into(),
-        l.strip_height(0.25) + l.spine_gap(),
+        ROW,
         move |group, s, at, ids: &Arc<[usize]>| {
             let heading = if at == 0 && ahead > 0 {
                 Some(("desktop-upcoming", t.upcoming, format!("{ahead} · {left}")))
@@ -172,7 +171,7 @@ pub(super) fn panel(
             group.child(
                 col()
                     .w_full()
-                    .pb(l.spine_gap())
+                    .pb(GAP)
                     .key(format!("desktop-entry-{i}"))
                     .children(heading)
                     .child(strip(s, l, t, i, at < ahead)),
@@ -262,47 +261,61 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
     let title = &s.catalog.tracks()[i].title;
     let credit = s.playback_credit(i);
     let length = player::time(duration_ms(i) / 1000);
-    let spine = Spine {
-        cover: s.cover_id(i),
-        title,
-        credit,
-        full: crate::look::song_full(i),
-        action: &player::LIST,
-        open: s.desktop_hover == Some(i),
-    };
     let held = s.desktop_move.is_some_and(|m| m.id == i);
-    let (item, words, ink) = l.strip(&spine, held);
-    let button = words
+    let words = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(2.)
+        .child(l.home_label(title, 15., 620., l.primary).truncate())
+        .child(l.home_label(credit, 13., 440., l.secondary).truncate());
+    let button = row()
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
+        .center_y()
+        .gap(12.)
         .key(format!("desktop-track-{i}"))
         .role("button")
         .focusable(true)
         .press_on_return()
         .label(format!("{title}, {credit}"))
         .on_press(move |s: &mut State| s.request(i, !s.settings.pause_on_select))
+        .child(l.record_art(s.cover_id(i), 46.))
+        .child(words)
         .child(
-            l.home_label(&length, 12., 540., ink.alpha(0.86))
+            l.home_label(&length, 12., 500., l.secondary)
                 .key(format!("desktop-duration-{i}")),
         );
-    let on_color = Layout { primary: ink, ..l };
-    let mut item = item
-        .key(format!("desktop-item-{i}"))
-        .on_hover_change(move |s: &mut State, over, _| {
-            if over {
-                s.desktop_hover = Some(i);
-            } else if s.desktop_hover == Some(i) {
-                s.desktop_hover = None;
-            }
+    let mut item = row()
+        .w_full()
+        .h(ROW - GAP)
+        .center_y()
+        .pl(8.)
+        .radius(match l.style {
+            Style::Liquid => 12.,
+            Style::Material => 20.,
+            Style::Miuix => 16.,
         })
+        .hover_fill(l.primary.alpha(0.06))
+        .key(format!("desktop-item-{i}"))
         .child(button)
         .child(
-            pages::more(i, on_color, t)
+            pages::more(i, l, t)
                 .size(40., 40.)
                 .key(format!("desktop-more-{i}")),
         );
+    if l.style == Style::Material {
+        item = item.fill(l.primary.alpha(0.05));
+    }
+    if held {
+        item = item
+            .fill(l.background)
+            .shadow(6., 18., Color::BLACK.alpha(0.30));
+    }
     if moves {
         item = item
             .claims_drag_axis(false)
-            .on_drag(move |s: &mut State, d, _| drag(s, l, i, d));
+            .on_drag(move |s: &mut State, d, _| drag(s, i, d));
     }
     item
 }
@@ -353,7 +366,6 @@ mod tests {
             let (x, y) = rt.find("desktop-track-4").unwrap();
             rt.pointer_move(x, y);
             rt.frame(0.016);
-            assert_eq!(rt.state.desktop_hover, Some(4));
 
             // Song 4 trades places with song 3 and the one on now stays put.
             let above = rt.find("desktop-track-3").unwrap().1;
