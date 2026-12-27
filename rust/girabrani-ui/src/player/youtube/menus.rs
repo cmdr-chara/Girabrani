@@ -337,6 +337,20 @@ impl Session {
                     },
                 ),
             )
+            .children(crate::pages::youtube_edits::connected(s).then(|| {
+                item(
+                    "youtube-manage",
+                    t.youtube_manage,
+                    &crate::player::HEART_FILLED,
+                )
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    if let Some(session) = &s.player.youtube {
+                        let video = session.current_video().clone();
+                        close(s, tx);
+                        crate::pages::youtube_edits::track(s, tx, video);
+                    }
+                })
+            }))
             .child(
                 item("youtube-copy", t.youtube_copy, &crate::pages::COPY).on_press(
                     move |s: &mut State, tx: &mut Tx| {

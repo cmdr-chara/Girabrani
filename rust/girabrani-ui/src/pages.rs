@@ -32,6 +32,8 @@ pub(crate) mod imports;
 pub(super) mod music;
 mod playlists;
 mod services;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) use services::accounts::edits as youtube_edits;
 pub(crate) use services::sources;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) use services::videos::EXTERNAL;

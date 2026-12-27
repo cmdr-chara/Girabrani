@@ -81,6 +81,8 @@ fn paste(s: &mut State, tx: &mut Tx) {
 
 fn web_link(key: &str, title: &str, url: &'static str, l: Layout) -> El {
     entry(key, title, l)
+        .tab_always(true)
+        .press_on_return()
         .child(rune::icon(&videos::EXTERNAL, 16.).color(l.secondary))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.pages.services.failed = tx
@@ -93,9 +95,15 @@ fn web_link(key: &str, title: &str, url: &'static str, l: Layout) -> El {
         })
 }
 
-pub(super) fn web_library(l: Layout, t: &Strings) -> El {
+pub(in crate::pages::services) fn web_library(l: Layout, t: &Strings) -> El {
     commands(
         vec![
+            web_link(
+                "youtube-collection",
+                t.youtube_library,
+                "https://music.youtube.com/library/playlists",
+                l,
+            ),
             web_link(
                 "youtube-mixes",
                 t.youtube_mixes,

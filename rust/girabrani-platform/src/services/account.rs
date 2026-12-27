@@ -1,4 +1,4 @@
-//! Read-only accounts. Player URLs are rebuilt from IDs; API tokens never enter web views.
+//! Player URLs are rebuilt from IDs. API tokens never enter web views.
 use super::{CatalogPlaylist, identifier};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -10,9 +10,11 @@ mod saved;
 pub use saved::YouTubeImport;
 mod tidal_search;
 mod youtube;
+mod youtube_edits;
 pub use apple_search::public_apple_search;
 pub use youtube::public_youtube_search;
 pub use youtube::{Video, VideoFeed, VideoPage};
+pub use youtube_edits::{YouTubeEdit, YouTubeEditor};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Service {
@@ -23,6 +25,7 @@ pub enum Service {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
+    AlreadyAdded,
     Unauthorized,
     Quota,
     Unavailable,

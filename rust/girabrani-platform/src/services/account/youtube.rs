@@ -21,6 +21,8 @@ pub struct VideoPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Video {
     pub id: Option<String>,
+    /// Playlist and item IDs identify a specific occurrence of a song.
+    pub playlist_item: Option<(String, String)>,
     pub title: String,
     pub channel: String,
     pub duration: Option<u64>,
@@ -156,10 +158,20 @@ impl VideoFeed {
         Ok(items
             .iter()
             .map(|item| {
-                self.source_id(item)
+                let mut video = self
+                    .source_id(item)
                     .and_then(|id| details.iter().find(|detail| detail["id"] == id))
                     .map(Video::from_item)
-                    .unwrap_or_else(|| Video::placeholder(item, matches!(self, Self::Playlist(_))))
+                    .unwrap_or_else(|| Video::placeholder(item, matches!(self, Self::Playlist(_))));
+                if matches!(self, Self::Playlist(_))
+                    && let Some(list) = item["snippet"]["playlistId"].as_str()
+                    && let Some(id) = item["id"].as_str()
+                    && identifier(list)
+                    && identifier(id)
+                {
+                    video.playlist_item = Some((list.to_owned(), id.to_owned()));
+                }
+                video
             })
             .collect())
     }
@@ -223,6 +235,7 @@ impl Video {
         };
         Self {
             id: None,
+            playlist_item: None,
             title: snippet["title"].as_str().unwrap_or_default().to_owned(),
             channel: snippet[owner].as_str().unwrap_or_default().to_owned(),
             duration: None,
@@ -326,10 +339,10 @@ mod tests {
                     assert_eq!(param(url,"pageToken").as_deref(),Some("a&b"));
                     assert_eq!(param(url,"maxResults").as_deref(),Some("10"));
                     Ok(json!({"items":[
-                        {"contentDetails":{"videoId":"abcdefghijk"}},
+                        {"id":"first","snippet":{"playlistId":"PL123"},"contentDetails":{"videoId":"abcdefghijk"}},
                         {"snippet":{"title":"Deleted video","channelTitle":"Curator","resourceId":{"videoId":"00000000000"}}},
                         {"contentDetails":{"videoId":"ABCDEFGHIJK"}},
-                        {"snippet":{"resourceId":{"videoId":"abcdefghijk"}}},
+                        {"id":"second","snippet":{"playlistId":"PL123","resourceId":{"videoId":"abcdefghijk"}}},
                         {"contentDetails":{"videoId":"11111111111"},"status":{"privacyStatus":"private"}}
                     ],"nextPageToken":"next"}))
                 }
@@ -350,7 +363,9 @@ mod tests {
         assert_eq!(page.next.as_deref(), Some("next"));
         let rows = page.videos;
         assert_eq!(rows.len(), 5);
-        assert_eq!(rows[0], rows[3]);
+        assert_eq!(rows[0].id, rows[3].id);
+        assert_eq!(rows[0].playlist_item.as_ref().unwrap().1, "first");
+        assert_eq!(rows[3].playlist_item.as_ref().unwrap().1, "second");
         assert_eq!(rows[0].title, "First");
         assert_eq!(rows[0].channel, "Artist");
         assert_eq!(rows[0].duration, Some(185));

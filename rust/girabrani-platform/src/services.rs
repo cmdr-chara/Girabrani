@@ -9,6 +9,7 @@ mod apple;
 mod google;
 pub use account::YouTubeImport;
 pub use account::{Account, AccountError, CatalogHit, Service, Video, VideoFeed, VideoPage};
+pub use account::{YouTubeEdit, YouTubeEditor};
 pub use account::{public_apple_search, public_youtube_search};
 
 mod thumbnails;

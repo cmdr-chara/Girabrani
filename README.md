@@ -200,7 +200,7 @@ Unique local matches appear first when the title and artist match and the durati
 <details>
 <summary><strong>Connect an account for personal playlists</strong></summary>
 
-Open **Playlists → Music services → My accounts**. Girabrani keeps a read-only snapshot in memory until you disconnect or quit.
+Open **Playlists → Music services → My accounts**. Girabrani keeps the account session in memory until you disconnect or quit.
 Reconnect to refresh it or renew an expired token. Disconnecting ends the local session. Browser cookies and account permissions remain with the provider. Revoke access in the provider’s settings.
 
 - **YouTube Music** · On desktop builds configured for Google OAuth, select **Sign in with Google** and grant read-only access in your browser. To configure a build, enable YouTube Data API v3, add the `youtube.readonly` scope to the consent screen, and create a Google OAuth [Desktop app client](https://developers.google.com/identity/protocols/oauth2/native-app). Desktop sign-in uses PKCE. Set `GIRABRANI_YOUTUBE_CLIENT_ID` before compiling. If Google requires a client secret, set `GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET` to the matching **Desktop app** value at compile time. Anyone with the binary can recover this value. Keep it out of version control and never use a web client secret. For local testing, set `GIRABRANI_YOUTUBE_CLIENT_SECRET` at launch. A different client ID at launch uses only its own runtime secret. On [Android](https://developer.android.com/identity/authorization), register `dev.cmdrchara.girabrani` and the signing certificate’s SHA-1. On iOS and OpenHarmony use an OAuth access token.
@@ -212,6 +212,10 @@ For **Use a token**, paste only the raw access token in the masked field. Keep p
 YouTube shows playlists owned by the signed-in channel, including private lists available to the API. **Liked videos** covers all categories.
 **Search YouTube** returns up to ten music videos per page. Select a video for the visible official player or use the arrow to open YouTube.
 Videos with embedding disabled open externally. Inaccessible entries stay disabled.
+
+Choose **… → Likes and playlists** in the YouTube player or **…** beside a video in your account to change a like or add a song to a playlist. Open your own playlist to rename it or remove a specific entry. New playlists are private.
+
+The first edit requires separate authorization for the same YouTube channel. Add the `youtube` scope to your Google consent configuration for editing. On platforms without Google sign-in, enter a token with that scope when prompted. Review the action and select **Confirm change** to update YouTube. Imported playlists are read-only. Mixes, listening history and the saved library open in YouTube Music.
 
 </details>
 

@@ -37,6 +37,11 @@ pub(crate) struct Home {
 }
 
 impl Home {
+    pub(in crate::pages::services) fn refresh_likes(&mut self) {
+        self.liked = videos::Browser::default();
+        self.loading = false;
+    }
+
     fn active(&self, s: &State) -> Filter {
         if self.filter == Filter::Recent && s.settings.private_session {
             Filter::All
@@ -47,6 +52,10 @@ impl Home {
 
     pub(super) fn show_playlists(&self, s: &State) -> bool {
         matches!(self.active(s), Filter::All | Filter::Playlists)
+    }
+
+    pub(super) fn playlists_only(&self) -> bool {
+        self.filter == Filter::Playlists
     }
 
     pub(crate) fn can_resume(&self, s: &State) -> bool {

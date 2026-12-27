@@ -1,4 +1,4 @@
-//! Desktop OAuth for read-only YouTube access.
+//! Desktop OAuth for YouTube access.
 //! https://developers.google.com/identity/protocols/oauth2/native-app
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
@@ -15,6 +15,7 @@ const BUILD_CLIENT_ID: Option<&str> = option_env!("GIRABRANI_YOUTUBE_CLIENT_ID")
 // Only embed a desktop client value when the packager explicitly opts in.
 const BUILD_CLIENT_SECRET: Option<&str> = option_env!("GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET");
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
+const MANAGE: &str = "https://www.googleapis.com/auth/youtube";
 
 fn client_id(id: &str) -> Option<&str> {
     let id = id.trim();
@@ -53,6 +54,18 @@ fn client_secret<'a>(
 }
 
 pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Option<String> {
+    request_access(open, active, SCOPE)
+}
+
+pub fn authorize_edits(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Option<String> {
+    request_access(open, active, MANAGE)
+}
+
+fn request_access(
+    open: impl FnOnce(String),
+    active: &impl Fn() -> bool,
+    scope: &str,
+) -> Option<String> {
     let client = selected_client_id()?;
     let runtime = std::env::var(CLIENT_SECRET).ok().map(Zeroizing::new);
     let secret = client_secret(
@@ -67,12 +80,12 @@ pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Optio
     listener.set_nonblocking(true).ok()?;
     let host = listener.local_addr().ok()?.to_string();
     let redirect = format!("http://{host}/");
-    open(authorization_url(&client, &redirect, &state, &verifier)?.into());
+    open(authorization_url(&client, &redirect, &state, &verifier, scope)?.into());
     let code = wait_for_code(listener, &host, &state, active)?;
     if !active() {
         return None;
     }
-    exchange(&client, secret, &redirect, &verifier, &code)
+    exchange(&client, secret, &redirect, &verifier, &code, scope)
 }
 
 fn nonce() -> Option<String> {
@@ -81,14 +94,20 @@ fn nonce() -> Option<String> {
     Some(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn authorization_url(client: &str, redirect: &str, state: &str, verifier: &str) -> Option<Url> {
+fn authorization_url(
+    client: &str,
+    redirect: &str,
+    state: &str,
+    verifier: &str,
+    scope: &str,
+) -> Option<Url> {
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let mut url = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").ok()?;
     url.query_pairs_mut().extend_pairs([
         ("client_id", client),
         ("redirect_uri", redirect),
         ("response_type", "code"),
-        ("scope", SCOPE),
+        ("scope", scope),
         ("state", state),
         ("code_challenge_method", "S256"),
         ("code_challenge", &challenge),
@@ -228,6 +247,7 @@ fn exchange(
     redirect: &str,
     verifier: &str,
     code: &str,
+    scope: &str,
 ) -> Option<String> {
     let form = exchange_form(client, secret, redirect, verifier, code);
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -249,16 +269,16 @@ fn exchange(
         .limit(64 * 1024)
         .read_to_vec()
         .ok()?;
-    access_token(&bytes)
+    access_token(&bytes, scope)
 }
 
-fn access_token(bytes: &[u8]) -> Option<String> {
+fn access_token(bytes: &[u8], expected: &str) -> Option<String> {
     let body: Value = serde_json::from_slice(bytes).ok()?;
     if !body
         .get("token_type")?
         .as_str()?
         .eq_ignore_ascii_case("Bearer")
-        || body.get("scope").is_some_and(|scope| scope != SCOPE)
+        || body.get("scope").is_some_and(|scope| scope != expected)
     {
         return None;
     }
@@ -286,7 +306,7 @@ mod tests {
     fn browser_url_uses_rfc7636_challenge_and_only_read_access() {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         let redirect = "http://127.0.0.1:12345/";
-        let url = authorization_url("client", redirect, "unique", verifier).unwrap();
+        let url = authorization_url("client", redirect, "unique", verifier, SCOPE).unwrap();
         assert_eq!(
             url.origin().ascii_serialization(),
             "https://accounts.google.com"
@@ -402,12 +422,25 @@ mod tests {
     #[test]
     fn accepts_only_valid_read_only_bearer_tokens() {
         let valid = br#"{"access_token":"sample","token_type":"Bearer","scope":"https://www.googleapis.com/auth/youtube.readonly"}"#;
-        assert_eq!(access_token(valid).as_deref(), Some("sample"));
-        assert!(access_token(br#"{"error":"invalid_grant"}"#).is_none());
-        assert!(access_token(br#"{"access_token":"bad\nvalue","token_type":"Bearer"}"#).is_none());
+        assert_eq!(access_token(valid, SCOPE).as_deref(), Some("sample"));
+        assert!(access_token(valid, MANAGE).is_none());
+        let edit = br#"{"access_token":"sample","token_type":"Bearer","scope":"https://www.googleapis.com/auth/youtube"}"#;
+        assert_eq!(access_token(edit, MANAGE).as_deref(), Some("sample"));
+        assert!(access_token(edit, SCOPE).is_none());
+        assert!(access_token(br#"{"error":"invalid_grant"}"#, SCOPE).is_none());
         assert!(
-            access_token(br#"{"access_token":"x","token_type":"Bearer","scope":"write"}"#)
-                .is_none()
+            access_token(
+                br#"{"access_token":"bad\nvalue","token_type":"Bearer"}"#,
+                SCOPE
+            )
+            .is_none()
+        );
+        assert!(
+            access_token(
+                br#"{"access_token":"x","token_type":"Bearer","scope":"write"}"#,
+                SCOPE
+            )
+            .is_none()
         );
     }
 }

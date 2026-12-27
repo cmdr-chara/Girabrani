@@ -131,9 +131,18 @@ pub fn show_output_switcher() -> bool {
 /// Worker thread only. Android waits up to two minutes for YouTube read access.
 /// Use the returned bearer token in memory for the current import.
 pub fn authorize_youtube() -> Option<String> {
+    youtube_access(false)
+}
+
+pub(crate) fn youtube_access(manage: bool) -> Option<String> {
     with_host(|env, host| {
         let value = env
-            .call_method(host, "authorizeYouTube", "()Ljava/lang/String;", &[])?
+            .call_method(
+                host,
+                "authorizeYouTube",
+                "(Z)Ljava/lang/String;",
+                &[JValue::Bool(manage.into())],
+            )?
             .l()?;
         if value.is_null() {
             return Ok(None);

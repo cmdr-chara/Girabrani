@@ -443,6 +443,7 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 #[test]
 fn skips_unavailable_and_external_only_videos_in_both_directions() {
     let track = |id: Option<&str>, embeddable| Video {
+        playlist_item: None,
         id: id.map(str::to_owned),
         title: String::new(),
         channel: String::new(),

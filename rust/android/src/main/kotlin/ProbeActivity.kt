@@ -126,12 +126,12 @@ object AudioHost : Player.Listener {
         private set
 
     // JNI enters on the import worker. Only the main looper touches the Activity.
-    fun authorizeYouTube(): String? {
+    fun authorizeYouTube(manage: Boolean): String? {
         if (Looper.myLooper() == main.looper) return null
         val result = CompletableFuture<String?>()
         val posted = main.post {
             val host = activity.get()
-            if (host == null) result.complete(null) else host.youtube.begin(result)
+            if (host == null) result.complete(null) else host.youtube.begin(result, manage)
         }
         if (!posted) return null
         return try {
