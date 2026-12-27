@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 const CLIENT_ID: &str = "GIRABRANI_YOUTUBE_CLIENT_ID";
 const CLIENT_SECRET: &str = "GIRABRANI_YOUTUBE_CLIENT_SECRET";
 const BUILD_CLIENT_ID: Option<&str> = option_env!("GIRABRANI_YOUTUBE_CLIENT_ID");
+// Only embed a desktop client value when the packager explicitly opts in.
+const BUILD_CLIENT_SECRET: Option<&str> = option_env!("GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET");
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 
 fn client_id(id: &str) -> Option<&str> {
@@ -35,9 +37,30 @@ fn selected_client_id() -> Option<String> {
     }
 }
 
+fn client_secret<'a>(
+    client: &str,
+    runtime: Option<&'a str>,
+    build_id: Option<&str>,
+    build_secret: Option<&'a str>,
+) -> Option<&'a str> {
+    let secret = match runtime {
+        Some(value) => value,
+        None if build_id.map(str::trim) == Some(client) => build_secret?,
+        None => return None,
+    };
+    let secret = secret.trim();
+    (!secret.is_empty()).then_some(secret)
+}
+
 pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Option<String> {
     let client = selected_client_id()?;
-    let secret = std::env::var(CLIENT_SECRET).ok().map(Zeroizing::new);
+    let runtime = std::env::var(CLIENT_SECRET).ok().map(Zeroizing::new);
+    let secret = client_secret(
+        &client,
+        runtime.as_ref().map(|value| value.as_str()),
+        BUILD_CLIENT_ID,
+        BUILD_CLIENT_SECRET,
+    );
     let state = nonce()?;
     let verifier = nonce()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
@@ -49,16 +72,7 @@ pub fn authorize(open: impl FnOnce(String), active: &impl Fn() -> bool) -> Optio
     if !active() {
         return None;
     }
-    exchange(
-        &client,
-        secret
-            .as_ref()
-            .map(|secret| secret.trim())
-            .filter(|s| !s.is_empty()),
-        &redirect,
-        &verifier,
-        &code,
-    )
+    exchange(&client, secret, &redirect, &verifier, &code)
 }
 
 fn nonce() -> Option<String> {
@@ -354,7 +368,18 @@ mod tests {
     }
 
     #[test]
-    fn token_exchange_relies_on_pkce_and_sends_only_runtime_client_secret() {
+    fn embedded_secret_only_applies_to_the_matching_desktop_client() {
+        let select = |id, runtime| client_secret(id, runtime, Some("desktop "), Some(" value "));
+        assert_eq!(select("desktop", None), Some("value"));
+        assert_eq!(select("other", None), None);
+        assert_eq!(select("other", Some("test")), Some("test"));
+        assert_eq!(select("desktop", Some("local")), Some("local"));
+        assert_eq!(select("desktop", Some(" ")), None);
+        assert_eq!(client_secret("desktop", None, Some("desktop"), None), None);
+    }
+
+    #[test]
+    fn token_exchange_uses_pkce_with_or_without_a_client_secret() {
         let redirect = "http://127.0.0.1:12345/";
         let form = exchange_form("client", None, redirect, "verifier", "code");
         assert!(form.contains(&("client_id", "client")));
