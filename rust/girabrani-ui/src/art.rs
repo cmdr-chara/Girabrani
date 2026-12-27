@@ -791,6 +791,31 @@ pub(super) fn welcome_palette(index: usize) -> Artwork {
     *COLORS[index].get_or_init(|| extract(welcome_cover(index)))
 }
 
+/// Decode the welcome sleeves on workers, front first. Decoding one as it rolls into
+/// view would hold the frame.
+pub(super) fn prepare_welcome() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    const ORDER: [usize; PREVIEW_COVERS] = [1, 0, 2, 7, 3, 6, 4, 5];
+    for _ in 0..3 {
+        std::thread::spawn(|| {
+            while let Some(&index) = ORDER.get(NEXT.fetch_add(1, Ordering::Relaxed)) {
+                welcome_palette(index);
+            }
+        });
+    }
+}
+
+/// Decode the parts of the record player before it first opens.
+pub(super) fn prepare_player() {
+    std::thread::spawn(|| {
+        record();
+        tonearm();
+        pivot();
+        vinyl();
+    });
+}
+
 /// Settings can preview a cover before the listener has imported any tracks.
 #[derive(Clone, Copy)]
 pub(crate) struct PreviewCover(Option<usize>);
