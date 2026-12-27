@@ -581,9 +581,9 @@ impl Layout {
             20.
         };
         let side = if compact {
-            (width * 0.27).min(90.)
+            (width * 0.42).min(148.)
         } else if stacked {
-            ((width - inset * 2.) / 1.76).min((height * 0.14).clamp(110., 162.))
+            ((width - inset * 2.) / 1.76).min((height * 0.2).clamp(132., 176.))
         } else {
             (width * 0.26).min((height * 0.22).clamp(140., 230.))
         };

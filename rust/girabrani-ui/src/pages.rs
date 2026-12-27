@@ -190,6 +190,10 @@ pub(super) struct Pages {
     pub years: crate::PerTrack<String>,
     pub marked: Vec<(usize, u32)>,
     pub pins: Vec<usize>,
+    /// The record pulled out of the shelf on Home.
+    pub pulled: Option<usize>,
+    pub shelf: library::Shelf,
+    pub shelf_pulled: Option<usize>,
     model: TextEdit,
     model_matches: std::cell::OnceCell<Vec<usize>>,
     limit: usize,

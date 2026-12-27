@@ -338,6 +338,52 @@ fn arrows(l: Layout, t: &Strings, shelf: &'static str, stride: f32) -> El {
 }
 
 /// What opens Home, then the new albums and the songs to explore.
+/// What plays next, standing on a shelf. A touch pulls a record out, another plays it.
+fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
+    let order = s.queue_order();
+    let after = order.iter().position(|&i| i == s.selected)? + 1;
+    let next: Vec<_> = order[after..]
+        .iter()
+        .copied()
+        .filter(|&i| s.visible_in_library(i))
+        .take(18)
+        .collect();
+    let first = *next.first()?;
+    let pulled = s.pages.pulled.filter(|i| next.contains(i)).unwrap_or(first);
+    let height = if l.wide_home(width) { 236. } else { 196. };
+    let records = next
+        .iter()
+        .map(|&i| {
+            let open = i == pulled;
+            let spine = super::look::Spine {
+                cover: s.cover_id(i),
+                title: &s.catalog.tracks()[i].title,
+                credit: s.playback_credit(i),
+                full: super::look::song_full(i),
+                action: &super::controls::PLAY,
+                open,
+            };
+            l.spine(&spine, height)
+                .key(format!("next-{i}"))
+                .press_on_return()
+                .on_press(move |s: &mut State| {
+                    if open {
+                        s.select_track(i, None);
+                    } else {
+                        s.pages.pulled = Some(i);
+                    }
+                })
+                .holds(Some(Target::Track(i)))
+        })
+        .collect();
+    let shelf = col()
+        .w_full()
+        .gap(12.)
+        .child(l.home_title(t.upcoming))
+        .child(l.spines(records).key("home-next"));
+    Some(l.shelf_card(shelf).key("next-shelf"))
+}
+
 fn listening_shelves(
     s: &State,
     l: Layout,
@@ -391,7 +437,12 @@ fn listening_shelves(
         t.from_library
     };
     let prefix = if history { "recent" } else { "tile" };
+    let next = (!recent.is_empty())
+        .then(|| upcoming_shelf(s, l, t, width))
+        .flatten();
     if let Some((&first, rest)) = recent.split_first() {
+        // Before anything was played, the shelf below already holds these songs.
+        let rest = if history || next.is_none() { rest } else { &[] };
         let room = width - 32.;
         let opener =
             |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
@@ -479,6 +530,7 @@ fn listening_shelves(
             }
         }
     }
+    opening.extend(next);
     // Local IDs follow import order, independently of the user's sort in Library.
     let local_count = girabrani_library::local_count();
     let mut seen = std::collections::HashSet::new();

@@ -62,6 +62,8 @@ pub(super) use home::SHUFFLE;
 pub(super) mod metal;
 mod playback;
 mod search;
+mod spine;
+pub(crate) use spine::{Spine, song_full};
 pub(super) mod welcome;
 
 const BACK: Icon = Icon {
@@ -496,23 +498,6 @@ impl Layout {
                 .continuous_corners()
                 .fill(self.home_surface()),
         }
-    }
-
-    pub fn library_strip(self, width: f32) -> Option<(El, f32)> {
-        if self.style != Style::Liquid {
-            return None;
-        }
-        let side = ((width - 56.) / 2.65).clamp(104., 168.) * self.scale.min(1.5);
-        let strip = row()
-            .key("library-covers")
-            .w_full()
-            .gap(14.)
-            .px(8.)
-            .pb(14.)
-            .scroll_x()
-            .scroll_edge_fade(20.)
-            .scroll_mouse_drag(true);
-        Some((strip, side))
     }
 
     pub fn song_group(self) -> El {

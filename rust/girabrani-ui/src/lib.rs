@@ -1897,6 +1897,56 @@ mod tests {
     }
 
     #[test]
+    fn a_record_leaves_the_shelf_before_it_plays_or_opens() {
+        let width = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap().0[2];
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(430., 840., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.tab = Tab::Home;
+                s.query = rune::TextEdit::default();
+                s.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+                s.sync_playback(0, Status::Paused, 0);
+                tx.scroll_center_in("viewport", "next-2");
+            });
+            rt.frame(0.016);
+            rt.set_system_reduced_motion(false);
+            let closed = width(&rt, "next-2");
+            tap(&mut rt, "next-2");
+            assert_eq!((rt.state.selected, rt.state.pages.pulled), (0, Some(2)));
+            // The sleeve slides: it passes through the widths between.
+            let mut widths = vec![closed];
+            for _ in 0..60 {
+                rt.frame(1. / 60.);
+                widths.push(width(&rt, "next-2"));
+            }
+            let open = *widths.last().unwrap();
+            assert!(open > closed + 150., "{style:?} {widths:?}");
+            assert!(
+                widths
+                    .iter()
+                    .any(|w| (closed + 20.0..open - 20.).contains(w)),
+                "{style:?} {widths:?}"
+            );
+            rt.set_system_reduced_motion(true);
+            tap(&mut rt, "next-2");
+            assert_eq!(rt.state.selected, 2);
+
+            rt.update(|s, tx| {
+                s.tab = Tab::Library;
+                tx.scroll_to_instant("viewport", 0., 0.);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "library-shelf-2");
+            assert_eq!(rt.state.pages.shelf, library::Shelf::Artists);
+            tap(&mut rt, "library-cover-1");
+            assert_eq!(rt.state.collection, library::Page::Overview);
+            tap(&mut rt, "library-cover-1");
+            assert_eq!(rt.state.collection, library::Page::Artist("Echo Park"));
+        }
+    }
+
+    #[test]
     fn library_drill_down_and_home_links_keep_the_original_track_and_view() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = album_runtime(430.0, 840.0, 1.0);
