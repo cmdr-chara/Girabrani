@@ -167,7 +167,7 @@ impl Layout {
     }
 
     /// What rows lie on. Liquid lets the page's light through.
-    fn group_surface(self) -> Color {
+    pub(crate) fn group_surface(self) -> Color {
         match self.style {
             Style::Liquid if self.theme.is_none() && self.tint.is_none() => {
                 if self.dark {

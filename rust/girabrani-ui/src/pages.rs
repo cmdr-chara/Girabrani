@@ -565,7 +565,7 @@ impl Route {
             l.mobile_album_palette(id, s.settings.artwork)
         } else if let Some(id) = self.wears_song(s, l) {
             l.song_sheet(s.cover_id(id))
-        } else if self.shows_dock() {
+        } else if self.shows_dock() && self != Self::Stats {
             Layout {
                 background: l.media_background(),
                 ..l

@@ -70,6 +70,8 @@ pub(crate) struct Listener {
     distinct_draft: [TextEdit; 3],
     period: Option<replay::Period>,
     chart: Chart,
+    /// The square that was touched. Without one, the last day with music.
+    day: Option<i32>,
     all: bool,
     busy: bool,
     photo_failed: bool,
@@ -119,6 +121,7 @@ impl Listener {
     pub(super) fn open(&mut self, route: Route) {
         self.cancel();
         self.all = false;
+        self.day = None;
         if route == Route::Listener {
             self.distinct_draft = self.distinct.map(|value| {
                 if value == 0 {
@@ -257,65 +260,118 @@ fn figures(s: &State, t: &Strings) -> [(String, &'static str); 5] {
     ]
 }
 
-/// The figures side by side, or in two lines on a phone.
-fn metrics(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    let figure = |(value, name): &(String, &'static str)| {
-        col()
-            .w(0.)
-            .grow(1.)
-            .min_w(0.)
-            .center()
-            .gap(2.)
-            .px(6.)
-            .py(12.)
-            .label(format!("{name}, {value}"))
-            .child(
-                l.home_label(value, 17., 620., l.primary)
-                    .align(rune::Align::Center),
-            )
-            .child(
-                l.home_label(name, 13., 440., l.secondary)
-                    .align(rune::Align::Center),
-            )
-    };
-    let figures = figures(s, t);
-    let lines: Vec<_> = if width < 560. * l.scale {
-        vec![&figures[..2], &figures[2..]]
-    } else {
-        vec![&figures[..]]
-    };
-    let mut body = col().w_full();
-    if l.style == Style::Material {
-        body = body.gap(6.);
-    } else {
-        body = body.radius(l.tokens().group_radius).continuous_corners();
-        body = if l.style == Style::Miuix {
-            body.fill(l.surface())
+/// The run of days with music, over the week it is part of.
+fn streak(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let now = today();
+    let (current, longest) = s.listening.streaks(now);
+    let monday = now - weekday(now) as i32;
+    let side = ((width - 32.) / 7. - 6.).min(36.);
+    let week = row().w_full().children((0..7).map(|at| {
+        let date = monday + at;
+        let heard = s.listening.on(date).is_some_and(|day| day.plays > 0);
+        let name = t.weekdays[at as usize];
+        let initial = name.chars().next().map(String::from).unwrap_or_default();
+        let (fill, ink) = if heard {
+            (l.accent, l.background)
         } else {
-            body.border(1., l.primary.alpha(0.10))
+            (l.primary.alpha(0.07), l.secondary)
         };
-    }
-    for (index, line) in lines.into_iter().enumerate() {
-        let mut cells = row().w_full();
-        if l.style == Style::Material {
-            cells = cells
-                .gap(6.)
-                .children(line.iter().map(|f| figure(f).radius(20.).fill(l.surface())));
+        let mark = el()
+            .size(side, side)
+            .radius(side / 2.)
+            .center()
+            .fill(fill)
+            .child(l.home_label(&initial, 13., 620., ink));
+        row().w(0.).grow(1.).center().child(if date == now {
+            mark.border(
+                2.,
+                if heard {
+                    l.primary.alpha(0.35)
+                } else {
+                    l.accent
+                },
+            )
         } else {
-            if index > 0 {
-                body = body.child(el().w_full().h(1.).fill(l.primary.alpha(0.08)));
-            }
-            cells = cells.center_y();
-            for (at, f) in line.iter().enumerate() {
-                if at > 0 {
-                    cells = cells.child(el().size(1., 30.).fill(l.primary.alpha(0.10)));
-                }
-                cells = cells.child(figure(f));
-            }
+            mark
+        })
+    }));
+    let record = format!("{} · {}", t.longest_streak, days(longest, t));
+    panel(l)
+        .px(16.)
+        .py(16.)
+        .gap(14.)
+        .label(format!(
+            "{}, {}. {record}",
+            t.current_streak,
+            days(current, t)
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(12.)
+                .center_y()
+                .child(l.home_label(&current.to_string(), 52., 720., l.accent))
+                .child(
+                    col()
+                        .w(0.)
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(1.)
+                        .child(l.home_label(
+                            t.in_a_row[usize::from(current != 1)],
+                            18.,
+                            640.,
+                            l.primary,
+                        ))
+                        .child(l.home_label(&record, 14., 440., l.secondary)),
+                ),
+        )
+        .child(week.inert())
+}
+
+/// The surface each style gives a group of settings.
+fn panel(l: Layout) -> El {
+    let radius = if l.style == Style::Material {
+        26.
+    } else {
+        l.tokens().group_radius
+    };
+    col()
+        .w_full()
+        .radius(radius)
+        .continuous_corners()
+        .fill(l.group_surface())
+}
+
+/// The totals side by side.
+fn metrics(s: &State, l: Layout, t: &Strings) -> El {
+    let [plays, peak, heard, ..] = figures(s, t);
+    let mut cells = row().w_full().center_y();
+    for (at, (value, name)) in [plays, heard, peak].into_iter().enumerate() {
+        if at > 0 {
+            cells = cells.child(el().size(1., 30.).fill(l.primary.alpha(0.10)));
         }
-        body = body.child(cells);
+        cells = cells.child(
+            col()
+                .w(0.)
+                .grow(1.)
+                .min_w(0.)
+                .center()
+                .gap(2.)
+                .px(6.)
+                .py(14.)
+                .label(format!("{name}, {value}"))
+                .child(
+                    l.home_label(&value, 17., 640., l.primary)
+                        .align(rune::Align::Center),
+                )
+                .child(
+                    l.home_label(name, 13., 440., l.secondary)
+                        .align(rune::Align::Center),
+                ),
+        );
     }
-    body
+    panel(l).child(cells)
 }
 
 /// The last weeks as squares, one per day, on a grid of `columns` weeks.
@@ -325,6 +381,7 @@ fn squares(
     columns: usize,
     [side, gap]: [f32; 2],
     [quiet, tint]: [Color; 2],
+    selected: Option<(i32, Color)>,
 ) -> El {
     let start = today - weekday(today) as i32 - 7 * (columns as i32 - 1);
     let most = heard
@@ -350,7 +407,11 @@ fn squares(
                 let step = (plays * 4).div_ceil(most).clamp(1, 4);
                 tint.alpha([0.32, 0.54, 0.77, 1.][step as usize - 1])
             };
-            line = line.child(el().size(side, side).radius(side * 0.28).fill(fill));
+            let square = el().size(side, side).radius(side * 0.28).fill(fill);
+            line = line.child(match selected {
+                Some((day, ink)) if day == date => square.border(2., ink),
+                _ => square,
+            });
         }
         grid = grid.child(line);
     }
@@ -392,7 +453,9 @@ fn annual_goal(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let now = today();
     let (year, plays) = year_to_date(&heard, now);
     let pace = replay::year_fraction(now);
-    let meter = |title: &str, fraction: f32| {
+    let inner = width - 32.;
+    let mut rows = Vec::new();
+    let mut meter = |name: &str, value: String, fraction: f32| {
         let status = if fraction >= 1. {
             t.goal_pace[2]
         } else if fraction >= pace {
@@ -400,14 +463,53 @@ fn annual_goal(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         } else {
             t.goal_pace[0]
         };
-        progress(l, width, title, fraction).child(l.home_label(status, 14., 520., l.secondary))
+        rows.push(
+            col()
+                .w_full()
+                .px(16.)
+                .py(12.)
+                .gap(8.)
+                .label(format!("{name}, {value}, {status}"))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.)
+                        .child(
+                            l.home_label(name, 15., 560., l.primary)
+                                .w(0.)
+                                .grow(1.)
+                                .min_w(0.),
+                        )
+                        .child(l.home_label(&value, 15., 520., l.secondary)),
+                )
+                .child(
+                    // The notch is where the year is today.
+                    el().size(inner, 14.)
+                        .child(
+                            el().absolute(0., 4.)
+                                .size(inner, 6.)
+                                .radius(3.)
+                                .fill(l.primary.alpha(0.10)),
+                        )
+                        .child(
+                            el().absolute(0., 4.)
+                                .size((inner * fraction).max(6.), 6.)
+                                .radius(3.)
+                                .fill(l.accent),
+                        )
+                        .child(
+                            el().absolute(inner * pace - 1., 0.)
+                                .size(2., 14.)
+                                .radius(1.)
+                                .fill(l.primary),
+                        )
+                        .inert(),
+                ),
+        );
     };
-    let mut body = col().w_full().gap(16.).key("annual-progress");
     if goal > 0 {
-        let unit = t.plays_count[usize::from(goal != 1)];
-        let title = format!("{} {year} · {plays} / {goal} {unit}", t.goal);
         let fraction = plays.min(u64::from(goal)) as f32 / goal as f32;
-        body = body.child(meter(&title, fraction));
+        meter(t.total_plays, format!("{plays} / {goal}"), fraction);
     }
     if hours > 0 {
         let ms = heard
@@ -417,53 +519,60 @@ fn annual_goal(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .take_while(|d| calendar(d.date).year == year)
             .map(|d| u64::from(d.millis))
             .sum::<u64>();
-        let title = format!("{} {year} · {} / {hours} h", t.goal, time(ms));
-        body = body.child(meter(
-            &title,
+        meter(
+            t.time_heard,
+            format!("{} / {hours} h", time(ms)),
             (ms as f32 / 3_600_000. / hours as f32).min(1.),
-        ));
+        );
     }
     if distinct != [0; 3] {
         let counts = discoveries(s, now);
         for (i, unit) in [t.tracks, t.artists, t.albums].into_iter().enumerate() {
             let target = distinct[i];
             if target > 0 {
-                let title = format!("{unit} {year} · {} / {target}", counts[i]);
-                body = body.child(meter(&title, (counts[i] as f32 / target as f32).min(1.)));
+                meter(
+                    unit,
+                    format!("{} / {target}", counts[i]),
+                    (counts[i] as f32 / target as f32).min(1.),
+                );
             }
         }
     }
-    body
-}
-
-fn progress(l: Layout, width: f32, title: &str, fraction: f32) -> El {
     col()
         .w_full()
         .gap(8.)
-        .child(l.home_label(title, 17., 620., l.primary).w_full())
-        .child(
-            row()
-                .w_full()
-                .h(8.)
-                .radius(4.)
-                .fill(l.primary.alpha(0.10))
-                .child(el().size(width * fraction, 8.).radius(4.).fill(l.accent))
-                .inert(),
-        )
+        .key("annual-progress")
+        .child(l.settings_heading(&format!("{} {year}", t.goal)))
+        .child(l.settings_group(rows, 16.))
 }
 
 fn activity(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let chart = s.pages.listener.chart;
     let today = today();
     let heard = s.listening.days();
-    let gap = 3.;
-    let columns = (((width + gap) / (12. + gap)) as usize).clamp(12, 53);
-    let side = ((width + gap) / columns as f32 - gap).min(18.);
+    let outer = width;
+    let width = width - 32.;
+    // Squares a finger can tell apart on a phone, a whole year in a window.
+    let (gap, least) = if width < 480. { (4., 15.) } else { (3., 11.) };
+    let columns = (((width + gap) / (least + gap)) as usize).clamp(12, 53);
+    let side = ((width + gap) / columns as f32 - gap).min(20.);
+    let shown = s
+        .pages
+        .listener
+        .day
+        .or_else(|| heard.iter().rev().find(|d| d.date <= today).map(|d| d.date));
     let start = today - weekday(today) as i32 - 7 * (columns as i32 - 1);
     let week = |date: i32| (date - start).div_euclid(7);
     let quiet = l.primary.alpha(0.07);
     let picture = if chart == Chart::Days {
-        squares(heard, today, columns, [side, gap], [quiet, l.accent])
+        squares(
+            heard,
+            today,
+            columns,
+            [side, gap],
+            [quiet, l.accent],
+            shown.map(|day| (day, l.primary)),
+        )
     } else {
         let mut bars = vec![0_u64; columns];
         for day in heard
@@ -523,40 +632,161 @@ fn activity(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .key(format!("activity-{i}"))
                 .on_press(move |s: &mut State| s.pages.listener.chart = value)
         });
-    let title = l.home_label(t.activity, 17., 620., l.primary);
     let choices = l.segments(choices.collect());
-    let header = if width < 480. * l.scale {
-        col()
-            .w_full()
-            .gap(10.)
-            .child(title)
-            .child(row().child(choices))
-    } else {
-        row()
-            .w_full()
-            .center_y()
-            .child(title.grow(1.).min_w(0.))
-            .child(choices)
-    };
+    let mut picture = col()
+        .key("activity-chart")
+        .w_full()
+        .gap(8.)
+        .role("img")
+        .label(format!("{}, {} {}", t.activity, t.active_days, heard.len()))
+        .child(picture.inert())
+        .child(months.inert());
+    if chart == Chart::Days {
+        // A finger moving sideways reads the days. Moving up and down still scrolls.
+        picture = picture
+            .touch_drag_axis(true)
+            .on_drag(move |s: &mut State, drag, _: &mut Tx| {
+                if drag.cancelled() || drag.phase == rune::Phase::Down {
+                    return;
+                }
+                let at = |v: f32, last: i32| ((v / (side + gap)) as i32).clamp(0, last);
+                let date = start + at(drag.x, columns as i32 - 1) * 7 + at(drag.y, 6);
+                s.pages.listener.day = Some(date.min(today));
+            });
+    }
+    let day = shown
+        .filter(|_| chart == Chart::Days)
+        .map(|date| day_card(s, l, t, date, today));
+    let body = panel(l)
+        .w(outer)
+        .px(16.)
+        .py(16.)
+        .gap(14.)
+        .child(row().child(choices))
+        .child(picture)
+        .children(day);
     col()
         .w_full()
-        .gap(14.)
-        .child(header)
-        .child(
-            col()
-                .key("activity-chart")
-                .w_full()
-                .gap(8.)
-                .role("img")
-                .label(format!("{}, {} {}", t.activity, t.active_days, heard.len()))
-                .child(picture)
-                .child(months)
-                .inert(),
-        )
+        .gap(8.)
+        .child(l.settings_heading(t.activity))
+        .child(body)
         .children(heard.is_empty().then(|| {
             l.preference_label(t.activity_starts, 14., 440., l.secondary)
                 .w_full()
         }))
+}
+
+/// What was heard on the chosen square, with a way to its neighbors.
+fn day_card(s: &State, l: Layout, t: &Strings, date: i32, today: i32) -> El {
+    let day = s.listening.on(date);
+    let at = calendar(date);
+    let title = format!(
+        "{} {} {}",
+        t.weekdays[weekday(date)],
+        at.day,
+        t.months[at.month as usize - 1]
+    );
+    let detail = day.map_or_else(
+        || t.quiet_day.to_owned(),
+        |day| {
+            let unit = t.plays_count[usize::from(day.plays != 1)];
+            format!("{} {unit} · {}", day.plays, time(u64::from(day.millis)))
+        },
+    );
+    let step = |key: &str, name: &str, to: i32, angle: f32, off: bool| {
+        el().key(key)
+            .size(44., 44.)
+            .center()
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .press_on_return()
+            .disabled(off)
+            .on_press(move |s: &mut State| s.pages.listener.day = Some(to))
+            .child(
+                rune::icon(&library::CHEVRON, 15.)
+                    .rotate(angle)
+                    .color(l.primary.alpha(if off { 0.25 } else { 0.8 })),
+            )
+    };
+    let mut heard: Vec<_> = s.listening.songs_on(date).collect();
+    heard.sort_by_key(|&(_, plays)| std::cmp::Reverse(plays));
+    let songs = heard.into_iter().take(3).map(|(i, plays)| {
+        let title = &s.catalog.tracks()[i].title;
+        let artist = s.playback_credit(i);
+        row()
+            .key(format!("day-song-{i}"))
+            .w_full()
+            .min_h(52.)
+            .gap(12.)
+            .center_y()
+            .radius(10.)
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(format!("{title}, {artist}, {} {plays}", t.played))
+            .press_fill(l.accent.alpha(0.12))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+            .holds(Some(Target::Track(i)))
+            .child(
+                el().size(40., 40.)
+                    .radius(8.)
+                    .pixels(art::sleeve(s.cover_id(i))),
+            )
+            .child(
+                col()
+                    .w(0.)
+                    .grow(1.)
+                    .min_w(0.)
+                    .child(l.home_label(title, 15., 560., l.primary).truncate())
+                    .child(l.home_label(artist, 13.5, 420., l.secondary).truncate()),
+            )
+            .child(l.home_label(&format!("{plays}×"), 14., 580., l.secondary))
+    });
+    col()
+        .key("activity-day")
+        .w_full()
+        .gap(4.)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    col()
+                        .w(0.)
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(1.)
+                        .child(l.home_label(&title, 16., 620., l.primary))
+                        .child(l.home_label(&detail, 14., 440., l.secondary)),
+                )
+                .child(step(
+                    "day-before",
+                    t.previous_day,
+                    date - 1,
+                    std::f32::consts::PI,
+                    false,
+                ))
+                .child(step("day-after", t.next_day, date + 1, 0., date >= today)),
+        )
+        .children(songs)
+}
+
+/// The genre behind most plays, when the files name one.
+fn top_genre(counts: &[u32]) -> Option<String> {
+    let mut genres = std::collections::BTreeMap::<String, u64>::new();
+    for (i, &plays) in counts.iter().enumerate().filter(|(_, plays)| **plays > 0) {
+        if let Some(genre) =
+            girabrani_library::local_track(i).and_then(|track| track.genre.as_ref())
+            && !genre.trim().is_empty()
+        {
+            *genres.entry(genre.trim().to_owned()).or_default() += u64::from(plays);
+        }
+    }
+    genres
+        .into_iter()
+        .max_by_key(|&(_, plays)| plays)
+        .map(|(genre, _)| genre)
 }
 
 fn insights(s: &State, l: Layout, t: &Strings, songs: usize, artists: usize) -> El {
@@ -568,6 +798,7 @@ fn insights(s: &State, l: Layout, t: &Strings, songs: usize, artists: usize) -> 
         ),
         (t.artists_heard, artists.to_string()),
     ];
+    facts.extend(top_genre(&s.play_counts.items).map(|genre| (t.genre, genre)));
     if let Some(best) = s.listening.best() {
         let plays: u64 = heard.iter().map(|day| u64::from(day.plays)).sum();
         let mut week = [0_u64; 7];
@@ -590,7 +821,7 @@ fn insights(s: &State, l: Layout, t: &Strings, songs: usize, artists: usize) -> 
             ),
         ]);
     }
-    let inset = if l.style == Style::Liquid { 0. } else { 16. };
+    let inset = 16.;
     let rows = facts
         .into_iter()
         .map(|(name, value)| {
@@ -613,13 +844,13 @@ fn insights(s: &State, l: Layout, t: &Strings, songs: usize, artists: usize) -> 
     col()
         .w_full()
         .gap(8.)
-        .child(l.home_label(t.insights, 17., 620., l.primary))
+        .child(l.settings_heading(t.insights))
         .child(l.settings_group(rows, inset))
 }
 
 /// One ranked line: position, picture, names and plays.
 fn ranked(l: Layout, position: usize, picture: El, [title, detail]: [&str; 2], plays: u64) -> El {
-    let inset = if l.style == Style::Liquid { 0. } else { 14. };
+    let inset = 14.;
     let mut names = col()
         .grow(1.)
         .min_w(0.)
@@ -685,7 +916,7 @@ fn top_songs(s: &State, l: Layout, t: &Strings, songs: &[usize], counts: &[u32])
     col()
         .w_full()
         .gap(8.)
-        .child(l.home_label(t.most_songs, 17., 620., l.primary))
+        .child(l.settings_heading(t.most_songs))
         .child(l.settings_group(rows, 0.))
         .children(more)
 }
@@ -726,7 +957,7 @@ fn top_artists(
     col()
         .w_full()
         .gap(8.)
-        .child(l.home_label(t.most_artists, 17., 620., l.primary))
+        .child(l.settings_heading(t.most_artists))
         .child(l.settings_group(rows, 0.))
 }
 
@@ -780,18 +1011,36 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .truncate(),
             )
     } else {
-        col()
-            .center()
-            .gap(12.)
-            .child(listener.avatar(72., l.accent))
+        let since = s.listening.days().first().map(|day| {
+            let first = calendar(day.date);
+            let month = t.months[first.month as usize - 1];
+            l.home_label(
+                &format!("{} {month} {}", t.listening_since, first.year),
+                14.,
+                440.,
+                l.secondary,
+            )
+        });
+        row()
+            .center_y()
+            .gap(14.)
+            .child(listener.avatar(64., l.accent))
             .child(
-                l.home_label(listener.name(t), 25., 680., l.primary)
-                    .align(rune::Align::Center),
+                col()
+                    .w(0.)
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(2.)
+                    .child(l.home_label(listener.name(t), 23., 680., l.primary))
+                    .children(since),
             )
     };
+    let stacked = replay.is_none() && width < 620. * l.scale;
     let command = |key, symbol, name| {
         if compact {
             l.queue_command(key, name, symbol)
+        } else if stacked {
+            chip(key, symbol, name, l).w(0.).grow(1.)
         } else {
             chip(key, symbol, name, l)
         }
@@ -823,11 +1072,10 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     } else {
         col()
             .w_full()
-            .center()
-            .gap(12.)
+            .gap(14.)
             .pt(8.)
-            .child(profile)
-            .child(actions)
+            .child(profile.w_full())
+            .child(actions.w_full())
     };
     let mut body = col()
         .w(width)
@@ -848,9 +1096,10 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .child(body.child(panel.key("listener-replay")));
     }
     body = body
-        .child(metrics(s, l, t, width).key("listener-metrics"))
-        .child(annual_goal(s, l, t, width))
-        .child(activity(s, l, t, width).key("listener-activity"));
+        .child(streak(s, l, t, width).key("listener-streak"))
+        .child(activity(s, l, t, width).key("listener-activity"))
+        .child(metrics(s, l, t).key("listener-metrics"))
+        .child(annual_goal(s, l, t, width));
     if songs.is_empty() {
         body = body.child(note(t.no_history, l).key("listener-empty"));
     } else {
@@ -1273,7 +1522,7 @@ fn card(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             let (columns, gap) = (26, 3. * k);
             let side = (376. * k + gap) / columns as f32 - gap;
             let quiet = Color::srgb(0xe9e9ee);
-            squares(heard, today(), columns, [side, gap], [quiet, tint])
+            squares(heard, today(), columns, [side, gap], [quiet, tint], None)
         })
     };
     let mut footer = row().w_full().center_y();
@@ -1421,6 +1670,8 @@ mod tests {
                 s.show(Route::Stats, tx);
             });
             rt.frame(0.016);
+            rt.update(|_, tx| tx.scroll_center_in("page-body", "set-goal"));
+            rt.frame(0.016);
             tap(&mut rt, "set-goal");
             rt.update(|s, _| {
                 s.pages.listener.goal_draft = TextEdit::new("500");
@@ -1438,6 +1689,8 @@ mod tests {
             assert_eq!(Listener::load(None, &data).goal, 500);
             assert_eq!(Listener::load(None, &data).hours, 70);
             assert_eq!(Listener::load(None, &data).distinct, [10, 7, 5]);
+            rt.update(|_, tx| tx.scroll_center_in("page-body", "edit-listener"));
+            rt.frame(0.016);
             tap(&mut rt, "edit-listener");
             assert_eq!(rt.state.pages.listener.goal_draft.text, "500");
             assert_eq!(rt.state.pages.listener.hours_draft.text, "70");
@@ -1486,6 +1739,35 @@ mod tests {
                 tap(&mut rt, "activity-2");
                 assert!(rt.state.pages.listener.chart == Chart::Total);
             }
+        }
+    }
+
+    #[test]
+    fn a_square_shows_what_was_heard_that_day() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(390., 900., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.play_counts[2] = 90;
+                let now = today();
+                s.listening
+                    .restore((0..90).rev().map(|ago| (now - ago, 1, 0)).collect());
+                let songs = (0..90).map(|ago| (now - ago, 2, 1)).collect();
+                s.listening.restore_recordings(songs, 8);
+                s.show(Route::Stats, tx);
+            });
+            rt.frame(0.016);
+            assert!(rt.find("activity-day").is_some());
+            rt.update(|_, tx| tx.scroll_center_in("page-body", "activity-chart"));
+            rt.frame(0.016);
+            tap(&mut rt, "activity-chart");
+            let day = rt.state.pages.listener.day.expect("a square was tapped");
+            assert!(day < today());
+            assert!(rt.find("day-song-2").is_some());
+            tap(&mut rt, "day-after");
+            assert_eq!(rt.state.pages.listener.day, Some(day + 1));
+            tap(&mut rt, "day-before");
+            assert_eq!(rt.state.pages.listener.day, Some(day));
         }
     }
 
