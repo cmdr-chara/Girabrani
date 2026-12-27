@@ -7,7 +7,8 @@ use std::{
 };
 
 /// How long the first frame may wait for the library. A slower read shows "Loading" first.
-const FIRST_FRAME: Duration = Duration::from_millis(150);
+const FIRST_FRAME: Duration =
+    Duration::from_millis(if cfg!(target_os = "android") { 16 } else { 150 });
 
 static PENDING: Mutex<Option<(mpsc::Receiver<Boot>, Instant)>> = Mutex::new(None);
 
@@ -87,6 +88,12 @@ fn read(worker: rune::AppHandle<State>, needs_catalog: bool, benchmark: bool) ->
         _ => false,
     };
     let local = girabrani_library::local_track(0).is_some();
+    // Start decoding before building the view. A slow library restore can show
+    // a loading frame, but doesn't need the eight onboarding sleeves.
+    #[cfg(target_os = "android")]
+    if !local {
+        crate::art::prepare_welcome();
+    }
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let new_window = local && girabrani_platform::music::launched_window();
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]

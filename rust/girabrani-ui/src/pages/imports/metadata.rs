@@ -116,7 +116,7 @@ pub(crate) fn recover(handle: rune::AppHandle<State>, mut missing: Vec<usize>) {
         }
         if let Some(source) = local_track(i)
             && let Ok(file) = source.open()
-            && let Ok(mut track) = girabrani_audio::inspect_file(&source.path, file, |_| {})
+            && let Ok(mut track) = girabrani_audio::read_metadata(&source.path, file, |_| {})
         {
             track.document = source.document.clone();
             pending.push((i, track));

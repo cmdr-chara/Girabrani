@@ -150,6 +150,9 @@ pub(super) struct Save {
     #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     local: bool,
     data: Snapshot,
+    session: Session,
+    positions: (Vec<u32>, Vec<usize>),
+    recordings: Vec<(i32, usize, u32)>,
     lyrics: Vec<Option<Arc<str>>>,
 }
 
@@ -189,7 +192,6 @@ impl Save {
             s.recently_played.clone(),
             s.play_counts.items.clone(),
         );
-        data.insert(SESSION.into(), session.to_prefs_value().unwrap());
         if let Some(name) = &s.player.queue_playlist {
             data.insert("queue-playlist".into(), Value::String(name.clone()));
         }
@@ -198,17 +200,9 @@ impl Save {
             Value::Bool(s.player.playing_addition),
         );
         data.insert(
-            "positions-v1".into(),
-            (&s.resume.items, &s.additions).to_prefs_value().unwrap(),
-        );
-        data.insert(
             "listening-v1".into(),
             s.listening.save().to_prefs_value().unwrap(),
         );
-        let recordings: Vec<_> = s.listening.recordings().collect();
-        if !recordings.is_empty() {
-            data.insert("replay-v1".into(), recordings.to_prefs_value().unwrap());
-        }
         data.insert(
             TUNING.into(),
             (s.settings.gains, s.settings.offset_ms)
@@ -219,11 +213,28 @@ impl Save {
             #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
             local: girabrani_library::local_count() > 0,
             data,
+            session,
+            positions: (s.resume.items.clone(), s.additions.clone()),
+            recordings: s.listening.recordings().collect(),
             lyrics: s.lyrics.iter().map(|t| t.source.clone()).collect(),
         }
     }
 
     pub(super) fn into_snapshot(mut self) -> Snapshot {
+        // Only expand per-track numbers into preference values for the snapshot
+        // the writer will actually persist. Queues can span the entire library.
+        self.data
+            .insert(SESSION.into(), self.session.to_prefs_value().unwrap());
+        self.data.insert(
+            "positions-v1".into(),
+            self.positions.to_prefs_value().unwrap(),
+        );
+        if !self.recordings.is_empty() {
+            self.data.insert(
+                "replay-v1".into(),
+                self.recordings.to_prefs_value().unwrap(),
+            );
+        }
         if self.lyrics.iter().any(Option::is_some) {
             let sources = self.lyrics.iter().map(|v| v.as_deref()).collect::<Vec<_>>();
             self.data

@@ -100,6 +100,29 @@ impl super::State {
             image.with_rgba(|w, h, rgba| rune::image::encode_png_rgba8(w, h, rgba).ok())?
         }));
     }
+
+    // A color change tints a million pixels. Do it while the mini player is
+    // showing, once the selected cover has arrived and rapid skips have settled.
+    pub(crate) fn prepare_record(&self) {
+        use crate::{settings::PlayerView, track_reader::TrackReader};
+        static PRESS: OnceLock<TrackReader> = OnceLock::new();
+        if !matches!(
+            self.settings.player_view,
+            PlayerView::Vinyl | PlayerView::Turntable
+        ) {
+            return;
+        }
+        let id = self.cover_id(self.selected);
+        if id < girabrani_library::local_count() && ORIGINALS[id].thumb.get().is_some() {
+            PRESS
+                .get_or_init(|| {
+                    TrackReader::new(|i, _| {
+                        pressed(palette(i).vinyl_colors());
+                    })
+                })
+                .request(id);
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -353,20 +376,25 @@ pub(super) fn prepare_track(
     covers: &mut CoverCache,
 ) -> Result<(girabrani_library::LocalTrack, PreparedCover), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    prepare_file(index, path, file, covers)
+    prepare_file(index, path, file, covers, true)
 }
 
-pub(super) fn prepare_file(
+fn prepare_file(
     index: usize,
     path: &std::path::Path,
     file: std::fs::File,
     covers: &mut CoverCache,
+    verify: bool,
 ) -> Result<(girabrani_library::LocalTrack, PreparedCover), String> {
     let preview = index >= TRACKS;
     let mut decoded = None;
-    let track =
-        girabrani_audio::inspect_file(path, file, |bytes| decoded = covers.decode(bytes, preview))
-            .map_err(|error| error.to_string())?;
+    let cover = |bytes: &[u8]| decoded = covers.decode(bytes, preview);
+    let track = if verify {
+        girabrani_audio::inspect_file(path, file, cover)
+    } else {
+        girabrani_audio::read_metadata(path, file, cover)
+    }
+    .map_err(|error| error.to_string())?;
     // Mobile storage contains only the copied audio. Scanning the same directory
     // for sidecar images once per track makes a large folder quadratic.
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -477,7 +505,7 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
             let cover = track
                 .open()
                 .ok()
-                .and_then(|file| prepare_file(i, &track.path, file, &mut covers).ok())
+                .and_then(|file| prepare_file(i, &track.path, file, &mut covers, false).ok())
                 .map(|(_, cover)| cover);
             // The album cover it may borrow is known once every file has been read.
             #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -494,6 +522,7 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
                 tx.instant();
                 #[cfg(target_os = "android")]
                 if s.player.has_session && s.cover_id(s.selected) == i {
+                    s.prepare_record();
                     s.publish_artwork();
                 }
                 #[cfg(not(target_os = "android"))]
@@ -583,7 +612,7 @@ pub(super) fn promote(index: usize) {
             let mut image = None;
             if mate.is_some() || has_local_cover(i) || ORIGINALS[i].thumb.get().is_none() {
                 if let Ok(file) = track.open() {
-                    let _ = girabrani_audio::inspect_file(&track.path, file, |bytes| {
+                    let _ = girabrani_audio::read_metadata(&track.path, file, |bytes| {
                         if current() {
                             image = decode_cover(bytes);
                         }
@@ -808,11 +837,14 @@ pub(super) fn prepare_welcome() {
 
 /// Decode the parts of the record player before it first opens.
 pub(super) fn prepare_player() {
-    std::thread::spawn(|| {
-        record();
-        tonearm();
-        pivot();
-        vinyl();
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            record();
+            tonearm();
+            pivot();
+            vinyl();
+        });
     });
 }
 
@@ -869,17 +901,23 @@ pub fn record() -> &'static Pixels {
 /// The record pressed in the colors of its cover.
 pub fn pressed(colors: [u32; 3]) -> Pixels {
     const KEPT: usize = 3;
-    static MADE: Mutex<Vec<([u32; 3], Pixels)>> = Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
-        return record.clone();
-    }
-    let record = press(pressing(colors));
-    if made.len() == KEPT {
-        made.remove(0);
-    }
-    made.push((colors, record.clone()));
-    record
+    type Record = Arc<OnceLock<Pixels>>;
+    static MADE: Mutex<Vec<([u32; 3], Record)>> = Mutex::new(Vec::new());
+    // Tinting the next disc must not lock out a frame using a cached one.
+    let record = {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
+            record.clone()
+        } else {
+            if made.len() == KEPT {
+                made.remove(0);
+            }
+            let record = Record::default();
+            made.push((colors, record.clone()));
+            record
+        }
+    };
+    record.get_or_init(|| press(pressing(colors))).clone()
 }
 
 /// A smaller pressing for the crates and lists, where many records stand together.

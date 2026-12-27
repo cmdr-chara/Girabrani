@@ -13,7 +13,9 @@ mod lyrics;
 pub use lyrics::embedded_lyrics;
 
 mod stream;
-pub use stream::{FileStream, file_waveform, inspect, inspect_file, inspect_with_cover};
+pub use stream::{
+    FileStream, file_waveform, inspect, inspect_file, inspect_with_cover, read_metadata,
+};
 
 // Integer cycles, identical channels and exact wrap point. Generate outside the callback.
 pub fn fixture_wav() -> Vec<u8> {
