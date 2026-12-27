@@ -537,6 +537,7 @@ fn page(
     }
     let searching = s.tab == Tab::Search;
     let home = !s.benchmark && s.tab == Tab::Home;
+    let local_home = home && s.pages.sources.local_only();
     let youtube_browse = (home || searching) && s.pages.sources.youtube_only();
     let youtube_home = home && youtube_browse;
     let short_youtube = youtube_home && cx.window_height() < 560.;
@@ -849,7 +850,7 @@ fn page(
             None,
         )
     } else if landing {
-        let heading = if home && s.pages.sources.local_only() {
+        let heading = if local_home {
             pages::sources::source_button(s, home_layout, strings, width - 32., true)
         } else {
             heading
@@ -1053,11 +1054,7 @@ fn page(
     } else if desktop || overview || spotlight.is_some() || searching {
         viewport = viewport.scroll_edge_fade(16.);
     } else if home {
-        let fade = if layout.style == Style::Liquid && s.pages.sources.local_only() {
-            8.
-        } else {
-            28.
-        };
+        let fade = if local_home { 8. } else { 28. };
         viewport = viewport.scroll_edge_fade(fade);
     }
     let clearance =
@@ -1115,7 +1112,7 @@ fn page(
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
     } else if youtube_browse
-        || (home && !nested && s.pages.sources.local_only() && layout.style == Style::Liquid)
+        || (local_home && !nested)
         || ((mobile_album || mobile_library) && dock.stacked)
     {
         reserved + 8.
