@@ -1129,7 +1129,7 @@ fn page(
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
     } else if youtube_browse
-        || (local_home && !nested)
+        || (local_home && !nested && !dock.floats() && !dock.frosted())
         || ((mobile_album || mobile_library) && dock.stacked)
     {
         reserved + 8.

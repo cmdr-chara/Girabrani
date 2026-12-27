@@ -3503,8 +3503,10 @@ mod tests {
             }
         };
         assert!(rt.find("tab-home").is_some());
+        assert!(rt.find("next").is_some());
         scroll(&mut rt, 200.);
         assert!(rt.find("tab-home").is_none());
+        assert!(rt.find("next").is_none(), "The title needs the room");
         tap(&mut rt, "dock-tabs");
         assert!(rt.find("tab-home").is_some());
         scroll(&mut rt, 60.);

@@ -617,6 +617,8 @@ fn mini_play(s: &State, layout: Layout, symbol: &'static Icon) -> El {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Transport {
     Compact,
+    /// Beside the folded tabs, where only play fits next to the title.
+    Small,
     Desktop,
     Expanded,
     Player(f32),
@@ -634,6 +636,7 @@ impl DockLayout {
         let actions = match self.transport() {
             _ if self.stacked => 16., // Extra padding around the stacked title.
             Transport::Desktop => 7. * 48. + 6.,
+            Transport::Small => 48.,
             _ => 2. * 48. + 6.,
         };
         let width = self.width
@@ -648,6 +651,8 @@ impl DockLayout {
     fn transport(self) -> Transport {
         if self.tab_height == 0. {
             Transport::Desktop
+        } else if self.small {
+            Transport::Small
         } else {
             Transport::Compact
         }
@@ -655,7 +660,11 @@ impl DockLayout {
 }
 
 pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: Transport) -> El {
-    let expanded = !matches!(transport, Transport::Compact | Transport::Desktop);
+    let expanded = !matches!(
+        transport,
+        Transport::Compact | Transport::Small | Transport::Desktop
+    );
+    let compact = matches!(transport, Transport::Compact | Transport::Small);
     let plain = matches!(transport, Transport::Fullscreen(_));
     let tokens = layout.tokens();
     let playing = s.transport_playing();
@@ -825,7 +834,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 )
                 .color(layout.primary)
             }
-        } else if transport == Transport::Compact && tokens.dock.play == MiniPlay::Plain {
+        } else if compact && tokens.dock.play == MiniPlay::Plain {
             let symbol = if !primary {
                 &SKIP_FORWARD
             } else if playing {
@@ -881,7 +890,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             .child(glyph)
     };
     let mut actions = row().gap(gap).center_y();
-    if transport != Transport::Compact {
+    if !compact {
         actions = actions.child(button(
             "previous",
             strings.previous,
@@ -889,14 +898,15 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             Some(Step::Previous),
         ));
     }
-    let actions = actions
-        .child(button(
-            "play",
-            if playing { strings.pause } else { strings.play },
-            if playing { &PAUSE } else { &PLAY },
-            None,
-        ))
-        .child(button("next", strings.next, &NEXT, Some(Step::Next)));
+    let mut actions = actions.child(button(
+        "play",
+        if playing { strings.pause } else { strings.play },
+        if playing { &PAUSE } else { &PLAY },
+        None,
+    ));
+    if transport != Transport::Small {
+        actions = actions.child(button("next", strings.next, &NEXT, Some(Step::Next)));
+    }
     if transport != Transport::Desktop || s.youtube_active() {
         return actions;
     }
