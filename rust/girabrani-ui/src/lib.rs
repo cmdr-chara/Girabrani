@@ -48,6 +48,11 @@ use girabrani_themes::Style;
 use navigation::Tab;
 use rune::{App, AppSpec, Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text};
 
+const PREWARMED: rune::PrewarmEffects = rune::PrewarmEffects::ISOLATION
+    .with(rune::PrewarmEffects::LAYER_BLUR)
+    .with(rune::PrewarmEffects::BACKDROP_BLUR)
+    .with(rune::PrewarmEffects::AFFINE);
+
 /// Per-track UI data shares the stable ID space of the active catalog.
 #[derive(Clone)]
 struct PerTrack<T> {
@@ -1498,6 +1503,9 @@ pub fn start() {
     let app = App::new(spec)
         .on_frame_drawn(look::metal::Motion::observe_scroll)
         .effect_compositor(lens::Glass::default())
+        // The player draws these first. Compile them before it opens, not during its opening.
+        .prewarm_effects(PREWARMED)
+        .prewarm_shaders([look::metal::shader()])
         .chrome(rune::Chrome {
             full_size_content: false,
             ..rune::Chrome::DEFAULT
