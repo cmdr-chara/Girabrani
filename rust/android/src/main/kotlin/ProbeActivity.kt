@@ -25,6 +25,7 @@ import java.util.concurrent.TimeoutException
 class ProbeActivity : RuneActivity() {
     internal val youtube = YouTubeAuthorization(this)
     private var stream: StreamDialog? = null
+    internal var inlineVideo: InlineVideo? = null
     internal var resumed = false
         private set
 
@@ -68,6 +69,7 @@ class ProbeActivity : RuneActivity() {
     }
 
     internal fun closeStream() {
+        inlineVideo?.close()
         stream?.dismiss()
         stream = null
     }
@@ -147,6 +149,11 @@ object AudioHost : Player.Listener {
         } finally {
             result.cancel(false)
         }
+    }
+
+    fun createVideo(html: String): InlineVideo? {
+        val host = activity.get() ?: return null
+        return InlineVideo(host, html)
     }
 
     fun openStream(html: String, autoplay: Boolean): Boolean {

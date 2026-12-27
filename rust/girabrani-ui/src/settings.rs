@@ -2730,7 +2730,7 @@ pub(super) fn page(
     if floats {
         body = dock
             .fade_under_dock(body.pb(reserved + 16.), reserved)
-            .on_scroll_offset_state(|s: &mut State, pos, tx| s.dock_scroll.follow(pos, tx));
+            .on_scroll_offset_state(crate::navigation::DockScroll::follow);
     }
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
     let button = layout.back_button(t).key("settings-back").on_press(back);
@@ -3492,8 +3492,43 @@ mod tests {
     }
 
     #[test]
+    fn mini_player_travels_between_dock_rows() {
+        let mut rt = album_runtime(393., 852., 1.);
+        rt.core_mut().enable_motion_needs_cause();
+        rt.poll = Some(crate::poll);
+        rt.update(show_overview);
+        rt.frame(0.016);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.016);
+        for (start, dy) in [(0., -160.), (1., 160.)] {
+            let mut positions = vec![rt.find("mini-drag").unwrap().1];
+            rt.touch(1, rune::TouchPhase::Started, 196., 400., start);
+            for step in 1..=60 {
+                let y = 400. + dy * step as f32 / 60.;
+                rt.touch(
+                    1,
+                    rune::TouchPhase::Moved,
+                    196.,
+                    y,
+                    start + step as f64 / 120.,
+                );
+                rt.frame(1. / 120.);
+                positions.push(rt.find("mini-drag").unwrap().1);
+            }
+            rt.touch(1, rune::TouchPhase::Ended, 196., 400. + dy, start + 0.7);
+            rt.frame(0.016);
+            assert!((positions[0] - positions[60]).abs() > 60., "{positions:?}");
+            assert!(
+                positions.windows(2).all(|p| (p[1] - p[0]).abs() < 20.),
+                "{positions:?}"
+            );
+        }
+    }
+
+    #[test]
     fn scrolling_folds_the_dock_until_the_way_back() {
         let mut rt = album_runtime(393., 852., 1.);
+        rt.poll = Some(crate::poll);
         rt.update(show_overview);
         rt.frame(0.016);
         let scroll = |rt: &mut rune::Runtime<State>, dy: f32| {

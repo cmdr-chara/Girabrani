@@ -87,7 +87,7 @@ impl Home {
         order
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     pub(crate) fn remember(
         &mut self,
         page: &Arc<VideoPage>,
@@ -116,6 +116,9 @@ impl Home {
         if let Some(last) = self.recent.first_mut()
             && last.video.id == video.id
         {
+            if last.video != *video {
+                last.video = video.clone();
+            }
             last.elapsed = elapsed;
         } else if progress.playing {
             self.recent.retain(|item| item.video.id != video.id);
@@ -228,7 +231,7 @@ pub(in crate::pages::services) fn refresh_likes(s: &mut State) {
 }
 
 fn resume(s: &mut State, tx: &mut Tx) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     {
         let home = &s.pages.youtube_home;
         let Some(queue) = home.queue.as_ref() else {
@@ -240,7 +243,7 @@ fn resume(s: &mut State, tx: &mut Tx) {
             session.resume_at = elapsed;
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
     let _ = (s, tx);
 }
 
@@ -269,12 +272,12 @@ fn play(s: &mut State, tx: &mut Tx, filter: Filter, index: usize) {
         return;
     };
     let embedded = videos::EMBEDS && video.embeddable;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if embedded {
         videos::play_in_player(s, tx, page, index, images);
         return;
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
     let _ = images;
     let link = stream.link().to_owned();
     s.pages.sources.link = Some(link.clone());
@@ -289,7 +292,8 @@ pub(super) fn artwork(
 ) -> El {
     let tile = el()
         .size(side, side)
-        .clip_rounded(l.tokens().cover_radius.min(side * 0.2))
+        .radius(l.tokens().cover_radius.min(side * 0.14))
+        .continuous_corners()
         .center();
     match image {
         Some(image) => tile.pixels_fit(&image.pixels, SurfaceFit::Fill),
@@ -634,62 +638,78 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
     if matches!(active, Filter::All | Filter::Picks) {
         if let Some(page) = picks {
             let scale = l.scale.max(1.);
-            let per_page = if short {
-                1
-            } else if width >= 840. * scale {
-                5
-            } else {
-                3
-            };
             let order = home.picks(page, s.settings.private_session);
-            let step = if short {
-                (width * 0.74).clamp(180., 300.) + 12.
+            if !l.wide_home(width) {
+                let side = l.shelf_side(width);
+                let cards = order.iter().enumerate().map(|(index, &i)| {
+                    let video = &page.videos[i];
+                    let image = artwork(l, home.liked.images[i].as_ref(), side, &library::NOTE);
+                    let tile =
+                        l.cover_tile(image, side, video.display_title(), video.display_channel());
+                    track_button(tile, Filter::Picks, index, video)
+                });
+                let items = row().key("youtube-picks").children(cards);
+                body = body.child(
+                    l.shelf_card(l.home_shelf(t.for_you, items))
+                        .key("youtube-for-you"),
+                );
             } else {
-                width + 12.
-            };
-            let cards = order.chunks(per_page).enumerate().map(|(group, picks)| {
-                let card = |offset: usize, size, lead| {
-                    let i = picks[offset];
-                    pick(
-                        l,
-                        size,
-                        lead,
-                        group * per_page + offset,
-                        &page.videos[i],
-                        home.liked.images[i].as_ref(),
-                    )
-                };
-                if short {
-                    card(0, [step - 12., 162. * scale], false)
+                let per_page = if short {
+                    1
+                } else if width >= 840. * scale {
+                    5
                 } else {
-                    spread(width, scale, picks.len(), card)
-                }
-            });
-            let shelf = l
-                .shelf(row().key("youtube-picks").children(cards))
-                .scroll_edge_fade(if short { 16. } else { 0. })
-                .on_scroll_offset_state(|s: &mut State, pos, tx| {
-                    let edges = (pos.offset[0] < 1., pos.max[0] - pos.offset[0] < 1.);
-                    let home = &mut s.pages.youtube_home;
-                    if (home.at_start, home.at_end) == edges {
-                        tx.live_only();
+                    3
+                };
+                let step = if short {
+                    (width * 0.74).clamp(180., 300.) + 12.
+                } else {
+                    width + 12.
+                };
+                let cards = order.chunks(per_page).enumerate().map(|(group, picks)| {
+                    let card = |offset: usize, size, lead| {
+                        let i = picks[offset];
+                        pick(
+                            l,
+                            size,
+                            lead,
+                            group * per_page + offset,
+                            &page.videos[i],
+                            home.liked.images[i].as_ref(),
+                        )
+                    };
+                    if short {
+                        card(0, [step - 12., 162. * scale], false)
                     } else {
-                        (home.at_start, home.at_end) = edges;
+                        spread(width, scale, picks.len(), card)
                     }
                 });
-            if short {
-                body = body.child(shelf);
-            } else {
-                let mut heading = row()
-                    .w_full()
-                    .center_y()
-                    .child(l.home_title(t.for_you).grow(1.).min_w(0.));
-                if page.videos.len() > per_page {
-                    heading = heading
-                        .child(page_button(l, t, false, step, home.at_start))
-                        .child(page_button(l, t, true, step, home.at_end));
+                let shelf = l
+                    .shelf(row().key("youtube-picks").children(cards))
+                    .scroll_edge_fade(if short { 16. } else { 0. })
+                    .on_scroll_offset_state(|s: &mut State, pos, tx| {
+                        let edges = (pos.offset[0] < 1., pos.max[0] - pos.offset[0] < 1.);
+                        let home = &mut s.pages.youtube_home;
+                        if (home.at_start, home.at_end) == edges {
+                            tx.live_only();
+                        } else {
+                            (home.at_start, home.at_end) = edges;
+                        }
+                    });
+                if short {
+                    body = body.child(shelf);
+                } else {
+                    let mut heading = row()
+                        .w_full()
+                        .center_y()
+                        .child(l.home_title(t.for_you).grow(1.).min_w(0.));
+                    if page.videos.len() > per_page {
+                        heading = heading
+                            .child(page_button(l, t, false, step, home.at_start))
+                            .child(page_button(l, t, true, step, home.at_end));
+                    }
+                    body = body.child(col().w_full().gap(10.).child(heading).child(shelf));
                 }
-                body = body.child(col().w_full().gap(10.).child(heading).child(shelf));
             }
         } else if let Some(error) = &home.liked.error {
             let message = if matches!(error, AccountError::Quota) {
@@ -701,29 +721,78 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
                 .child(note(message, l))
                 .child(action("youtube-home-retry", t.youtube_retry, l).on_press(load));
         } else if home.loading.is_some() {
-            body = body.child(note(t.loading, l));
+            body = body.child(note(t.loading, l).key("youtube-home-loading"));
+        } else if home.liked.page.is_some() && !recent {
+            body = body.child(note(t.youtube_likes_empty, l).key("youtube-home-empty"));
         }
     }
     if recent && matches!(active, Filter::All | Filter::Recent) {
-        let tracks = home
-            .recent
-            .iter()
-            .enumerate()
-            .map(|(i, item)| recent_row(l, i, item));
-        body = body.child(
-            col()
-                .w_full()
-                .gap(8.)
-                .child(l.home_title(t.recent_short))
-                .children(tracks),
-        );
+        body = body.child(self::recent(s, l, t));
     }
     body
+}
+
+pub(super) fn recent(s: &State, l: Layout, t: &Strings) -> El {
+    let home = &s.pages.youtube_home;
+    if home.recent.is_empty() || s.settings.private_session {
+        return el().h(0.);
+    }
+    let tracks = home
+        .recent
+        .iter()
+        .enumerate()
+        .map(|(i, item)| recent_row(l, i, item));
+    l.shelf_card(
+        col()
+            .w_full()
+            .gap(8.)
+            .child(l.home_title(t.recent_short))
+            .children(tracks),
+    )
+    .key("youtube-recent")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_liked_music_keeps_playlists_and_recent_tracks_reachable() {
+        let mut rt = crate::tests::album_runtime(320., 720., 1.);
+        rt.update(|s, _| {
+            super::super::preview(s, "online-home");
+            s.pages.sources.selected = Source::Online(Service::YouTube);
+            s.pages.youtube_home.loading = Some(Arc::new(()));
+        });
+        rt.frame(0.016);
+        assert!(rt.find("youtube-home-loading").is_some());
+        rt.update(|s, _| {
+            let home = &mut s.pages.youtube_home;
+            home.loading = None;
+            home.liked.page = Some(Arc::new(VideoPage {
+                videos: vec![],
+                next: None,
+            }));
+        });
+        rt.frame(0.016);
+        assert!(rt.find("youtube-home-loading").is_none());
+        assert!(rt.find("youtube-home-empty").is_some());
+        assert!(rt.find("source-liked").is_some());
+        rt.update(|s, _| {
+            videos::preview(s);
+            s.pages.youtube_home.recent.push(Listen {
+                video: s.pages.videos.page.as_ref().unwrap().videos[0].clone(),
+                image: None,
+                elapsed: 1234,
+            });
+        });
+        rt.frame(0.016);
+        assert!(rt.find("youtube-home-empty").is_none());
+        assert!(rt.find("youtube-home-Recent-0").is_some());
+        rt.update(|s, _| s.settings.private_session = true);
+        rt.frame(0.016);
+        assert!(rt.find("youtube-home-Recent-0").is_none());
+    }
 
     #[test]
     fn picks_prefer_unplayed_music_from_recent_artists_except_in_private() {

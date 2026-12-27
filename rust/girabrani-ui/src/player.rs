@@ -15,7 +15,7 @@ pub(crate) use landscape::setup_turntable;
 pub(super) mod motion;
 pub(crate) mod video;
 mod visuals;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) mod youtube;
 pub(super) use visuals::{blank_record, preview_record, stage_record};
 
@@ -73,7 +73,7 @@ enum Panel {
 
 #[derive(Default)]
 pub(super) struct Player {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     pub(crate) youtube: Option<youtube::Session>,
     #[cfg(target_os = "ios")]
     route_picker: std::cell::OnceCell<Option<rune::NativeView>>,
@@ -113,14 +113,14 @@ pub(super) struct Player {
 
 impl State {
     pub(crate) fn youtube_active(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         return self.player.youtube.is_some();
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         false
     }
 
     pub(crate) fn transport_playing(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &self.player.youtube {
             return session.progress.playing;
         }
@@ -128,7 +128,7 @@ impl State {
     }
 
     pub(crate) fn transport_elapsed(&self) -> u32 {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &self.player.youtube {
             return session.progress.elapsed;
         }
@@ -136,7 +136,7 @@ impl State {
     }
 
     pub(crate) fn transport_press(&mut self, step: Option<Step>) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &mut self.player.youtube {
             self.player.preview = None;
             session.press(step);
@@ -2342,9 +2342,15 @@ pub(super) fn sheet(
             false,
         ));
     }
-    let mini = 1. - motion::reveal(progress, handoff * 0.60, handoff);
+    // The turntable fades in as a whole, without a growing album sleeve.
+    // Keep the compact controls legible until the record has appeared.
+    let mini = if stage.is_some() && !wide {
+        1. - motion::reveal(progress, 0.20, 0.41)
+    } else {
+        1. - motion::reveal(progress, handoff * 0.60, handoff)
+    };
     if mini > 0. && dock.mini_height > 0. {
-        let edge = if showing_panel {
+        let edge = if showing_panel || stage.is_some() {
             inset + tokens.dock.art_size
         } else if fullscreen && !wide {
             (left + inset) * (1. - grow) - left + reveal(cx.window_width())

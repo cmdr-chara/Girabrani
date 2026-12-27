@@ -241,7 +241,14 @@ pub(crate) fn panel(
         .child(toggle)
         .child(el().grow(1.));
     let term = s.search_query.text.trim();
+    #[cfg(target_os = "android")]
+    let youtube_link = search
+        && src.youtube_only()
+        && Stream::parse(term).is_some_and(|stream| stream.youtube_id().is_some());
+    #[cfg(not(target_os = "android"))]
+    let youtube_link = false;
     if online
+        && !youtube_link
         && !src.picker
         && (!search
             || (!term.is_empty()
@@ -301,6 +308,9 @@ pub(crate) fn panel(
     if s.pages.services.failed && src.link.is_some() {
         body = body.child(note(t.service_failed, l));
     }
+    if youtube_link {
+        return body.child(action("youtube-link-play", t.embed_player, l).on_press(submit));
+    }
     let submitted = search && !term.is_empty() && src.term == term;
     if submitted && selected == Source::Mixed {
         body = body.children(preferred(s, l, t));
@@ -357,6 +367,40 @@ pub(crate) fn panel(
             } else {
                 t.guest_web
             };
+            if music_home {
+                body = body
+                    .child(
+                        col()
+                            .w_full()
+                            .padding(16.)
+                            .gap(12.)
+                            .radius(l.tokens().group_radius)
+                            .fill(l.home_surface())
+                            .child(
+                                l.preference_label(description, 15., 460., l.secondary)
+                                    .w_full(),
+                            )
+                            .child(
+                                l.playlist_action(&library::NOTE, t.connect)
+                                    .key("source-account-YouTube")
+                                    .press_on_return()
+                                    .on_press(|s: &mut State, tx: &mut Tx| {
+                                        s.show(Route::Account(Service::YouTube), tx)
+                                    }),
+                            )
+                            .child(
+                                l.playlist_action(&videos::EXTERNAL, t.shared_link)
+                                    .key("youtube-shared-link")
+                                    .press_on_return()
+                                    .on_press(|s: &mut State, tx: &mut Tx| {
+                                        s.show(Route::Services, tx)
+                                    }),
+                            ),
+                    )
+                    .child(accounts::web_library(l, t))
+                    .child(youtube_home::recent(s, l, t));
+                continue;
+            }
             let mut card = col()
                 .w_full()
                 .px(16.)
@@ -563,6 +607,16 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
     }
     let selected = s.pages.sources.selected;
     let term = s.search_query.text.trim();
+    #[cfg(target_os = "android")]
+    if s.pages.sources.youtube_only()
+        && s.search_filter != Filter::Lyrics
+        && let Some(stream) = Stream::parse(term)
+        && stream.youtube_id().is_some()
+    {
+        let link = stream.link().to_owned();
+        s.pages.sources.link = Some(link.clone());
+        return play_stream(s, tx, &link, Some(stream));
+    }
     if term.is_empty()
         || selected == Source::Local
         || s.search_filter == Filter::Lyrics
@@ -854,7 +908,7 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
         };
         stream = video;
         embedded &= v.embeddable;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if embedded {
             let images = src.youtube.images.clone();
             return videos::play_in_player(s, tx, page, i, images);
@@ -1204,6 +1258,30 @@ mod tests {
         assert_eq!(rt.take_url_requests().len(), 1);
         assert_eq!(rt.state.queue, queue);
         assert!(rt.state.status == status);
+    }
+
+    #[test]
+    fn narrow_youtube_home_switches_between_tracks_and_playlists() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(320., 720., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                preview(s, "online-home");
+                s.pages.sources.selected = Source::Online(Service::YouTube);
+                videos::preview(s);
+                s.pages.youtube_home.liked = std::mem::take(&mut s.pages.videos);
+            });
+            rt.frame(0.016);
+            assert!(rt.find("youtube-home-Picks-0").is_some());
+            assert!(rt.find("source-liked").is_some());
+            tap(&mut rt, "youtube-filter-Playlists");
+            assert!(rt.find("youtube-picks").is_none());
+            assert!(rt.find("source-list-YouTube-0").is_some());
+            tap(&mut rt, "youtube-filter-Picks");
+            assert!(rt.find("source-liked").is_none());
+            assert!(rt.find("youtube-home-Picks-0").is_some());
+            assert!(rt.take_url_requests().is_empty());
+        }
     }
 
     #[test]

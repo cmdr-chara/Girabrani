@@ -32,10 +32,10 @@ pub(crate) mod imports;
 pub(super) mod music;
 mod playlists;
 mod services;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) use services::accounts::edits as youtube_edits;
 pub(crate) use services::sources;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) use services::videos::EXTERNAL;
 #[cfg(feature = "capture")]
 pub(super) use services::videos::preview as preview_videos;
@@ -1289,8 +1289,7 @@ pub(super) fn page(
         if !playlist && dock.liquid_glass() && !dock.stacked {
             scroll = dock.fade_under_dock(scroll, reserved).pb(reserved + 16.);
             if cover.is_none() && dock.shrinks() {
-                scroll = scroll
-                    .on_scroll_offset_state(|s: &mut State, pos, tx| s.dock_scroll.follow(pos, tx));
+                scroll = scroll.on_scroll_offset_state(crate::navigation::DockScroll::follow);
             }
         } else {
             inset = reserved + 8.;

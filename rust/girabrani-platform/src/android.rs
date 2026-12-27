@@ -183,7 +183,9 @@ fn call_host(method: &str, signature: &str, args: &[JValue]) -> bool {
     with_host(|env, host| env.call_method(host, method, signature, args)?.z())
 }
 
-fn with_host<T: Default>(call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> T {
+pub(crate) fn with_host<T: Default>(
+    call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>,
+) -> T {
     let Some((vm, host)) = HOST.get() else {
         return T::default();
     };

@@ -381,6 +381,10 @@ impl Layout {
                 .border(1., self.primary.alpha(0.08))
                 .inert(),
         );
+        self.cover_tile(art, side, title, credit)
+    }
+
+    pub fn cover_tile(self, art: El, side: f32, title: &str, credit: &str) -> El {
         col()
             .w(side)
             .hover_group()

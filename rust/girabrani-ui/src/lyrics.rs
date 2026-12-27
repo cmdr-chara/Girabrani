@@ -8,7 +8,7 @@ mod display;
 pub(super) use display::visualizer;
 mod offline;
 mod online;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) mod streaming;
 pub(crate) use offline::OfflineLyrics;
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -572,7 +572,7 @@ pub(super) fn panel(
 }
 
 fn displayed_lyrics(s: &State) -> (&TrackLyrics, &[Line], usize) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {
         return session.lyrics();
     }
@@ -589,7 +589,7 @@ pub(crate) fn verses(
     effects: bool,
 ) -> El {
     let (track, lines, index) = displayed_lyrics(s);
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if lines.is_empty() && s.youtube_active() {
         return streaming::empty(s, track, layout, strings, width, height);
     }
@@ -801,7 +801,7 @@ pub(crate) fn verses(
                 .min_h(48.0)
                 .press_fill(layout.accent.alpha(0.14))
                 .on_press(|s: &mut State| {
-                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                     if let Some(session) = &mut s.player.youtube {
                         session.current_lyrics().dismiss_error();
                         return;

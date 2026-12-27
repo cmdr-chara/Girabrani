@@ -21,7 +21,6 @@ internal class StreamDialog(activity: Activity) :
     Dialog(activity, android.R.style.Theme_DeviceDefault_NoActionBar) {
     private var player: WebView? = null
 
-    @SuppressLint("SetJavaScriptEnabled") // Official iframe players require JS. No native bridge.
     fun open(html: String, autoplay: Boolean) {
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -44,43 +43,7 @@ internal class StreamDialog(activity: Activity) :
         val view = WebView(context)
         player = view
         content.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        view.settings.apply {
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            mediaPlaybackRequiresUserGesture = !autoplay
-            javaScriptCanOpenWindowsAutomatically = false
-            // Without a WebChromeClient, new windows are rejected instead of replacing the player.
-            setSupportMultipleWindows(true)
-            domStorageEnabled = true
-            javaScriptEnabled = true
-        }
-        view.setDownloadListener { _, _, _, _, _ -> }
-        view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (request.isForMainFrame || request.url.scheme != "https") return true
-                return when (request.url.encodedAuthority) {
-                    "www.youtube.com", "www.youtube-nocookie.com",
-                    "embed.music.apple.com", "embed.tidal.com" -> false
-                    else -> true
-                }
-            }
-
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                // Form POSTs bypass shouldOverrideUrlLoading.
-                if (request.isForMainFrame && request.method != "GET") {
-                    return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
-                }
-                return null
-            }
-
-            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                dismiss()
-                return true
-            }
-        }
-        // YouTube identifies the embedding app by the HTTPS Referer of the local document.
-        view.loadDataWithBaseURL("https://${context.packageName}/", html, "text/html", "UTF-8", null)
+        view.loadStream(html, autoplay) { dismiss() }
     }
 
     override fun onStop() {
@@ -91,4 +54,46 @@ internal class StreamDialog(activity: Activity) :
         player = null
         super.onStop()
     }
+}
+
+@SuppressLint("SetJavaScriptEnabled") // Official iframe players require JS. No native bridge.
+internal fun WebView.loadStream(html: String, autoplay: Boolean, onGone: () -> Unit) {
+    val view = this
+    view.settings.apply {
+        allowFileAccess = false
+        allowContentAccess = false
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        mediaPlaybackRequiresUserGesture = !autoplay
+        javaScriptCanOpenWindowsAutomatically = false
+        // Without a WebChromeClient, new windows are rejected instead of replacing the player.
+        setSupportMultipleWindows(true)
+        domStorageEnabled = true
+        javaScriptEnabled = true
+    }
+    view.setDownloadListener { _, _, _, _, _ -> }
+    view.webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (request.isForMainFrame || request.url.scheme != "https") return true
+            return when (request.url.encodedAuthority) {
+                "www.youtube.com", "www.youtube-nocookie.com",
+                "embed.music.apple.com", "embed.tidal.com" -> false
+                else -> true
+            }
+        }
+
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            // Form POSTs bypass shouldOverrideUrlLoading.
+            if (request.isForMainFrame && request.method != "GET") {
+                return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+            }
+            return null
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            onGone()
+            return true
+        }
+    }
+    // YouTube identifies the embedding app by the HTTPS Referer of the local document.
+    view.loadDataWithBaseURL("https://${context.packageName}/", html, "text/html", "UTF-8", null)
 }

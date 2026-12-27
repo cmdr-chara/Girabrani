@@ -485,7 +485,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let (layout, strings) = appearance(s, cx);
     let scale = layout.scale;
     let mut player_bar = None;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {
         let layout = session.palette(layout);
         let body = session.sheet(s, cx, layout, strings);
@@ -1172,8 +1172,7 @@ fn page(
         let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
         viewport = library::watch_banner(viewport, false, threshold);
     } else if dock.shrinks() {
-        viewport =
-            viewport.on_scroll_offset_state(|s: &mut State, pos, tx| s.dock_scroll.follow(pos, tx));
+        viewport = viewport.on_scroll_offset_state(crate::navigation::DockScroll::follow);
     }
     // Swap the header and rows as one surface. Only the matched sleeve should
     // survive the route change, never the outgoing search results.
@@ -1446,9 +1445,14 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     {
         use rune::ColorScheme;
         #[cfg(target_os = "android")]
-        let immersive = s.player.open
-            && (s.pages.current().is_none() || desktop::behind_player(s))
-            && s.player.dark_header.get();
+        let immersive = if s.youtube_active() {
+            // Liquid's video sheet always uses a dark palette.
+            s.style == Style::Liquid
+        } else {
+            s.player.open
+                && (s.pages.current().is_none() || desktop::behind_player(s))
+                && s.player.dark_header.get()
+        };
         #[cfg(not(target_os = "android"))]
         let immersive = false;
         let scheme = if s.welcome == Some(welcome::Step::Intro) || immersive {
@@ -1471,14 +1475,15 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = s.player.scene_moving.get()
+    let redraw = s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
+        | s.player.scene_moving.get()
         | s.player.poll_record()
         | s.poll_lyric_search()
         | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     let redraw = player::youtube::poll(s, now, tx) | redraw;
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let redraw = s.turntable.poll(now, tx) | redraw;

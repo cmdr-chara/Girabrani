@@ -67,6 +67,23 @@ fn pause_local(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>) {
+    #[cfg(target_os = "android")]
+    if let Some(id) = embedded.as_ref().and_then(Stream::youtube_id) {
+        let track = girabrani_platform::services::Video {
+            id: Some(id.to_owned()),
+            playlist_item: None,
+            title: id.to_owned(),
+            channel: "YouTube Music".to_owned(),
+            duration: None,
+            thumbnail: None,
+            embeddable: true,
+        };
+        let page = girabrani_platform::services::VideoPage {
+            videos: vec![track],
+            next: None,
+        };
+        return videos::play_in_player(s, tx, std::sync::Arc::new(page), 0, vec![None]);
+    }
     if !pause_local(s, tx) {
         return;
     }

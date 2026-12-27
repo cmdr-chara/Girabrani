@@ -1018,18 +1018,38 @@ pub(super) fn software_renderer(cx: &rune::Cx<State>) -> bool {
 #[derive(Default)]
 pub(super) struct DockScroll {
     pub small: bool,
+    target: bool,
     anchor: f32,
 }
 
 impl DockScroll {
     const TRIP: f32 = 24.;
 
-    /// Whether this scroll folded or unfolded the dock.
-    pub fn moves(&mut self, pos: rune::ScrollPos) -> bool {
+    // Rune delivers scroll offsets after layout. Commit the row change from
+    // poll, where animated() applies to the frame that lays out the new dock.
+    pub fn poll(&mut self, tx: &mut Tx, reduced: bool) -> bool {
+        if self.small == self.target {
+            return false;
+        }
+        self.small = self.target;
+        if !reduced {
+            tx.animated();
+            tx.motion_curve(rune::Curve::tween(0.18, rune::Easing::EASE_IN_OUT));
+        }
+        true
+    }
+
+    pub fn track(&mut self, pos: rune::ScrollPos, tx: &mut Tx) {
+        if self.update(pos) {
+            tx.wake_at(0.);
+        }
+    }
+
+    fn update(&mut self, pos: rune::ScrollPos) -> bool {
         let y = pos.offset[1].clamp(0., pos.max[1].max(0.));
-        let was = self.small;
+        let was = self.target;
         if y <= Self::TRIP {
-            self.small = false;
+            self.target = false;
             self.anchor = y;
             return was;
         }
@@ -1047,18 +1067,17 @@ impl DockScroll {
             y - self.anchor
         };
         if ahead > Self::TRIP {
-            self.small = !was;
+            self.target = !was;
         }
         if ahead > Self::TRIP || ahead < 0. {
             self.anchor = y;
         }
-        self.small != was
+        self.target != was
     }
 
-    pub fn follow(&mut self, pos: rune::ScrollPos, tx: &mut Tx) {
-        if !self.moves(pos) {
-            tx.live_only();
-        }
+    pub fn follow(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        s.dock_scroll.track(pos, tx);
+        tx.live_only();
     }
 }
 
@@ -1469,7 +1488,7 @@ impl DockLayout {
             .focusable(true)
             .press_scale(self.button_press(size))
             .press_scale_snap_reduced_motion(true)
-            .on_press(|s: &mut State| s.dock_scroll.small = false)
+            .on_press(|s: &mut State| s.dock_scroll.target = false)
             .child(icon(symbol, 26.).color(tint));
         self.surface(button, size / 2.)
     }
