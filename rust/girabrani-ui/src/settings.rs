@@ -210,6 +210,7 @@ pub(super) struct Settings {
     pub hide_discover: bool,
     pub hide_frequent: bool,
     pub hide_lists: bool,
+    pub hide_queue: bool,
     pub home: super::home_order::HomeOrder,
     pub gains: [i8; 10],
     pub preamp: i8,
@@ -553,6 +554,7 @@ impl State {
             ("hide_discover".into(), self.settings.hide_discover as usize),
             ("hide_frequent".into(), self.settings.hide_frequent as usize),
             ("hide_lists".into(), self.settings.hide_lists as usize),
+            ("hide_queue".into(), self.settings.hide_queue as usize),
             ("style".into(), self.style as usize),
             ("language".into(), self.settings.language),
             (
@@ -711,6 +713,7 @@ impl State {
         self.settings.hide_frequent = get("hide_frequent") == 1;
         self.settings.hide_discover = get("hide_discover") == 1;
         self.settings.hide_lists = get("hide_lists") == 1;
+        self.settings.hide_queue = get("hide_queue") == 1;
         self.settings.home =
             super::home_order::HomeOrder::restore(get, self.settings.hide_discover);
         if let Some(library) = data.get("library-v1") {
@@ -3183,7 +3186,7 @@ mod tests {
             rt.update(|s, _| s.settings.query = TextEdit::new("limit"));
             rt.frame(0.016);
             assert!(rt.find("limiter").is_some() && rt.find("pane-sound").is_some());
-            tap(&mut rt, "desktop-artists");
+            tap(&mut rt, "desktop-favorites");
             assert!(!rt.state.settings.open);
             assert!(rt.find("desktop-queue").is_some());
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
@@ -3238,7 +3241,7 @@ mod tests {
         assert!(rt.state.settings.dark == Some(true) && rt.state.settings.picker.is_none());
         // The sidebar leaves Settings together with its page.
         tap(&mut rt, "settings-Home");
-        tap(&mut rt, "desktop-artists");
+        tap(&mut rt, "desktop-favorites");
         assert!(!rt.state.settings.open && rt.state.pages.current().is_none());
         assert_eq!(rt.state.player.elapsed(), 8500);
     }

@@ -332,6 +332,45 @@ pub(super) fn lit_record(
         .child(groove)
 }
 
+/// The record beside the desktop queue. It shares its turn with the player's,
+/// and rests as a plain picture while the player covers it.
+pub(crate) fn stage_record(s: &State, side: f32, effects: bool, covered: bool) -> El {
+    let cover = s.cover_id(s.selected);
+    let colors = art::palette(cover).vinyl_colors();
+    let label = side * PRINT;
+    let picture = el().size(label, label).pixels(art::large(cover));
+    let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
+    if covered {
+        let phase = turned((ms % TURN + s.player.spin_offset_ms) % TURN);
+        return el()
+            .size(side, side)
+            .radius(side * 0.5)
+            .center()
+            .pixels(&art::pressed(colors))
+            .child(
+                picture
+                    .radius(label * 0.5)
+                    .rotate(if effects { phase } else { 0. })
+                    .rotate_motion(rune::Spring::NONE),
+            );
+    }
+    let speed = (100 + i16::from(s.player.tempo_delta)) as f32 / 100.;
+    let playing = effects && s.status.active() && s.player.preview.is_none();
+    let mut held = s.player.spin.borrow_mut();
+    let platter = platter_position(s, ms, held.as_ref());
+    let spin = keep_spin(&mut held, (platter, speed), playing);
+    disc(
+        colors,
+        (side, label),
+        1.,
+        if effects { turned(platter) } else { 0. },
+        if playing { lag(speed) } else { 0. },
+        spin,
+        picture,
+        false,
+    )
+}
+
 /// Light on the grooves already played, strongest beside the needle.
 pub(super) fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
     const RIM: f32 = 0.955;

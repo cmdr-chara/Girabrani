@@ -190,6 +190,10 @@ pub(super) struct Pages {
     pub years: crate::PerTrack<String>,
     pub marked: Vec<(usize, u32)>,
     pub pins: Vec<usize>,
+    /// The record pulled out of the shelf on Home.
+    pub pulled: Option<usize>,
+    pub shelf: library::Shelf,
+    pub shelf_pulled: Option<usize>,
     model: TextEdit,
     model_matches: std::cell::OnceCell<Vec<usize>>,
     limit: usize,
@@ -1632,7 +1636,7 @@ mod tests {
             for end in [Cancelled, Ended] {
                 let (x, y) = rt.find("queue-grip-3").unwrap();
                 let target = rt.find("queue-grip-5").unwrap().1;
-                assert!(target - y < 150.);
+                assert!(target - y < 340.);
                 rt.touch(1, Started, x, y, 0.);
                 for step in 1..=10 {
                     rt.touch(
@@ -1645,7 +1649,9 @@ mod tests {
                     rt.frame(0.016);
                 }
                 assert_eq!(rt.state.queue, [3, 1, 5, 0, 2]);
-                assert!((rt.find("queue-grip-3").unwrap().1 - target).abs() < 1.);
+                // Rows differ in height, so check the order it previews.
+                let row = |id| rt.find(&format!("queue-grip-{id}")).unwrap().1;
+                assert!(row(5) < row(3) && row(3) < row(0));
                 rt.touch(1, end, x, target, 0.25);
                 rt.frame(0.016);
                 assert!(rt.find("queue-menu").is_none());

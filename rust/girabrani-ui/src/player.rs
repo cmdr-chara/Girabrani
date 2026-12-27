@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod actions;
 mod landscape;
-pub(super) use actions::{playback_modes, utilities};
+pub(super) use actions::{QUEUE, playback_modes, utilities};
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(crate) use landscape::setup_turntable;
 pub(super) mod motion;
@@ -17,7 +17,7 @@ pub(crate) mod video;
 mod visuals;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod youtube;
-pub(super) use visuals::{blank_record, preview_record};
+pub(super) use visuals::{blank_record, preview_record, stage_record};
 
 const ART_GAP: f32 = 16.0;
 

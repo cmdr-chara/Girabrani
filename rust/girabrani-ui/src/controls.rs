@@ -624,15 +624,24 @@ pub(super) enum Transport {
 }
 
 impl DockLayout {
+    /// How far the record stands out of the mini-player's sleeve.
+    fn peek(self) -> f32 {
+        (self.mini_theme().art_size * 0.24).round()
+    }
+
     pub(super) fn wave_width(self) -> f32 {
         let theme = self.mini_theme();
         let actions = match self.transport() {
             _ if self.stacked => 16., // Extra padding around the stacked title.
-            Transport::Desktop => 6. * 48. + 6.,
+            Transport::Desktop => 7. * 48. + 6.,
             _ => 2. * 48. + 6.,
         };
-        let width =
-            self.width - 2. * (self.inset() + theme.art_inset) - theme.art_size - 10. - actions;
+        let width = self.width
+            - 2. * (self.inset() + theme.art_inset)
+            - theme.art_size
+            - self.peek()
+            - 10.
+            - actions;
         width.max(1.)
     }
 
@@ -902,6 +911,14 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         .child(repeat.hover_fill(hover))
 }
 
+fn dock_buttons(s: &State, dock: DockLayout, strings: &Strings) -> El {
+    let actions = buttons(s, dock.layout, strings, dock.transport());
+    if dock.transport() != Transport::Desktop || s.youtube_active() {
+        return actions;
+    }
+    actions.child(crate::desktop::toggle(s, dock.layout, strings))
+}
+
 fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
     if s.status == Status::Failed {
         strings.failed
@@ -1007,7 +1024,7 @@ pub(super) fn lifted_transport(
     } else {
         mini_info(s, dock, strings)
     };
-    let actions = buttons(s, layout, strings, dock.transport());
+    let actions = dock_buttons(s, dock, strings);
     let panel = if dock.stacked {
         col()
             .center()
@@ -1016,7 +1033,7 @@ pub(super) fn lifted_transport(
                 row()
                     .w_full()
                     .center_y()
-                    .pl(edge + 10.)
+                    .pl(edge + dock.peek() + 10.)
                     .pr(8.)
                     .min_h(theme.art_size)
                     .child(info),
@@ -1025,7 +1042,7 @@ pub(super) fn lifted_transport(
     } else {
         row()
             .center_y()
-            .pl(edge + 10.)
+            .pl(edge + dock.peek() + 10.)
             .gap(6.)
             .child(info)
             .child(actions)
@@ -1034,7 +1051,6 @@ pub(super) fn lifted_transport(
 }
 
 pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: bool) -> El {
-    let layout = dock.layout;
     let theme = dock.mini_theme();
     let track = &s.catalog.tracks()[s.selected];
     let caption = caption(s, strings);
@@ -1045,6 +1061,17 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .key("mini-art")
         .size(theme.art_size, theme.art_size)
         .corners(theme.art_corners);
+    let disc = theme.art_size * 0.92;
+    let colors = super::art::palette(s.cover_id(s.selected)).vinyl_colors();
+    let record = el()
+        .absolute(
+            theme.art_size + dock.peek() - disc,
+            (theme.art_size - disc) * 0.5,
+        )
+        .size(disc, disc)
+        .radius(disc * 0.5)
+        .pixels(&super::art::pressed(colors))
+        .inert();
     let mut info = row()
         .key("expand")
         .role("button")
@@ -1071,7 +1098,11 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .press_scale_snap_reduced_motion(true)
         .opacity(if lifted { 0. } else { 1. })
         .opacity_motion(rune::Spring::NONE)
-        .child(cover)
+        .child(
+            el().size(theme.art_size + dock.peek(), theme.art_size)
+                .child(record)
+                .child(cover),
+        )
         .child(mini_info(s, dock, strings));
     let panel = if dock.stacked {
         info = info.w_full().px(8.0);
@@ -1108,7 +1139,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         })
         .child(info)
         .child(
-            buttons(s, layout, strings, dock.transport())
+            dock_buttons(s, dock, strings)
                 .key("mini-actions")
                 .opacity(if lifted { 0. } else { 1. })
                 .opacity_motion(rune::Spring::NONE),

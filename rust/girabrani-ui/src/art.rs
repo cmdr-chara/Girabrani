@@ -917,22 +917,69 @@ pub fn pressed(colors: [u32; 3]) -> Pixels {
             record
         }
     };
+    record.get_or_init(|| press(pressing(colors))).clone()
+}
+
+/// A smaller pressing for the crates and lists, where many records stand together.
+pub fn small_record(colors: [u32; 3]) -> Pixels {
+    const KEPT: usize = 48;
+    static MADE: Mutex<Vec<([u32; 3], Pixels)>> = Mutex::new(Vec::new());
+    static LIGHT: OnceLock<(u32, u32, Vec<u8>)> = OnceLock::new();
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
+        return record.clone();
+    }
+    let (width, height, light) = LIGHT.get_or_init(|| quarter(record_light()));
+    let record = press_from([*width, *height], light, pressing(colors));
+    if made.len() == KEPT {
+        made.remove(0);
+    }
+    made.push((colors, record.clone()));
     record
-        .get_or_init(|| {
-            let [vivid, light, dominant] = colors.map(Color::srgb);
-            let ink = dominant.mix(vivid, 0.6).mix(Color::BLACK, 0.18);
-            press([ink, light.mix(Color::WHITE, 0.28)])
-        })
-        .clone()
+}
+
+/// Averages each block of 4 by 4 pixels, so fine grooves don't shimmer.
+fn quarter(image: &rune::image::RgbaImage) -> (u32, u32, Vec<u8>) {
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let raw = image.as_raw();
+    let mut small = Vec::with_capacity(width * height / 4);
+    for y in 0..height / 4 {
+        for x in 0..width / 4 {
+            for channel in 0..4 {
+                let sum: u32 = (0..16)
+                    .map(|n| (y * 4 + n / 4) * width + x * 4 + n % 4)
+                    .map(|pixel| u32::from(raw[pixel * 4 + channel]))
+                    .sum();
+                small.push((sum / 16) as u8);
+            }
+        }
+    }
+    (width as u32 / 4, height as u32 / 4, small)
+}
+
+fn pressing(colors: [u32; 3]) -> [Color; 2] {
+    let [vivid, light, dominant] = colors.map(Color::srgb);
+    [
+        dominant.mix(vivid, 0.6).mix(Color::BLACK, 0.18),
+        light.mix(Color::WHITE, 0.28),
+    ]
+}
+
+fn record_light() -> &'static rune::image::RgbaImage {
+    static LIGHT: OnceLock<rune::image::RgbaImage> = OnceLock::new();
+    LIGHT.get_or_init(|| {
+        rune::image::png_rgba8(include_bytes!("../assets/record.png")).expect("valid record")
+    })
 }
 
 /// The render keeps its light apart: red is the vinyl itself, green the light that
 /// takes its color, blue the light that stays white. Each is stored as a square root.
 fn press(colors: [Color; 2]) -> Pixels {
-    static LIGHT: OnceLock<rune::image::RgbaImage> = OnceLock::new();
-    let light = LIGHT.get_or_init(|| {
-        rune::image::png_rgba8(include_bytes!("../assets/record.png")).expect("valid record")
-    });
+    let light = record_light();
+    press_from([light.width(), light.height()], light.as_raw(), colors)
+}
+
+fn press_from([width, height]: [u32; 2], light: &[u8], colors: [Color; 2]) -> Pixels {
     let [ink, tint] = colors.map(|color| {
         let [r, g, b, _] = color.premul_srgb(1.);
         [r, g, b].map(|channel| channel.clamp(0., 1.).powf(2.2))
@@ -941,7 +988,7 @@ fn press(colors: [Color; 2]) -> Pixels {
     let encoded: Vec<u8> = (0..=4095)
         .map(|i| ((i as f32 / 4095.).powf(1. / 2.2) * 255.).round() as u8)
         .collect();
-    let mut rgba = light.as_raw().to_vec();
+    let mut rgba = light.to_vec();
     for pixel in rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] > 0) {
         let [body, sheen, white] = [0, 1, 2].map(|i| square[usize::from(pixel[i])]);
         for i in 0..3 {
@@ -949,7 +996,7 @@ fn press(colors: [Color; 2]) -> Pixels {
             pixel[i] = encoded[(lit.min(1.) * 4095.) as usize];
         }
     }
-    Pixels::from_rgba(light.width(), light.height(), rgba)
+    Pixels::from_rgba(width, height, rgba)
 }
 
 pub fn tonearm() -> &'static Pixels {

@@ -8,7 +8,6 @@ use super::{
     track_row,
 };
 use crate::held::{Holds, Target};
-use crate::knob::Press;
 use girabrani_library::{Sort, duration_ms};
 use rune::{El, Icon, TextStyle, Tx, col, el, icon, row, text};
 use std::sync::Arc;
@@ -506,64 +505,140 @@ fn albums(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
     )
 }
 
-// Imported tracks have stable IDs in import order. Keep the sample album in
-// its original sequence, and never mix demo tracks into recent additions.
+/// What a record on the Library shelf stands for.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Shelf {
+    #[default]
+    Songs,
+    Albums,
+    Artists,
+}
+
+/// The library as records on a shelf. A touch pulls one out, another plays or opens it.
 fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
-    let count = girabrani_library::local_count();
-    let ids: Vec<_> = if count == 0 {
-        s.library_ids().take(12).collect()
-    } else {
-        (0..count)
+    const RECORDS: usize = 40;
+    let shelf = s.pages.shelf;
+    let local = girabrani_library::local_count();
+    // Imported songs have stable IDs in import order, so the newest come first.
+    let ids: Vec<usize> = match shelf {
+        Shelf::Songs if local == 0 => s.library_ids().take(RECORDS).collect(),
+        Shelf::Songs => (0..local)
             .rev()
             .filter(|&i| s.visible_in_library(i))
-            .take(12)
-            .collect()
+            .take(RECORDS)
+            .collect(),
+        Shelf::Albums => Vec::new(),
+        Shelf::Artists => s.artist_rows().into_iter().take(RECORDS).collect(),
     };
-    if ids.is_empty() {
-        return None;
-    }
-    let title = if count == 0 {
-        t.from_library
-    } else {
-        t.recent_additions
+    let releases = (shelf == Shelf::Albums).then(|| s.library_releases());
+    let releases = releases.as_deref().unwrap_or_default();
+    let first = match releases.first() {
+        Some((_, tracks)) => tracks[0],
+        None => *ids.first()?,
     };
-    // iOS shows recent additions as a grid. Everywhere else they stay on one shelf.
-    let columns = if l.style == Style::Liquid && !l.wide_home(width) && l.scale <= 1.45 {
-        2
-    } else {
-        0
+    let known = |i: &usize| {
+        ids.contains(i)
+            || releases
+                .iter()
+                .take(RECORDS)
+                .any(|(_, tracks)| tracks[0] == *i)
     };
-    let room = width - 32.;
-    let side = if columns > 0 {
-        (room - 14.) / columns as f32
-    } else {
-        l.shelf_side(width)
+    let pulled = s.pages.shelf_pulled.filter(known).unwrap_or(first);
+    let size = super::look::Crate::new(l, width - 12., l.wide_home(width));
+    let entries: Vec<(usize, [&str; 2])> = match shelf {
+        Shelf::Songs => ids
+            .iter()
+            .map(|&i| {
+                let title = s.catalog.tracks()[i].title.as_ref();
+                (i, [title, s.playback_credit(i)])
+            })
+            .collect(),
+        Shelf::Albums => releases
+            .iter()
+            .take(RECORDS)
+            .map(|(key, tracks)| (tracks[0], [key.title, album_credit(*key, s, tracks, t)]))
+            .collect(),
+        Shelf::Artists => ids
+            .iter()
+            .map(|&i| (i, [t.artist_name(s.catalog.artist(i)), ""]))
+            .collect(),
     };
-    let mut covers = ids.into_iter().map(|i| {
-        let title = &s.catalog.tracks()[i].title;
-        l.home_cover(s.cover_id(i), side, title, s.playback_credit(i))
-            .key(format!("library-cover-{i}"))
-            .on_press(move |s: &mut State| s.select_track(i, None))
-            .holds(Some(Target::Track(i)))
-    });
-    if columns == 0 {
-        let strip = covers.fold(row().key("library-covers"), El::child);
-        let shelf = l.shelf_card(l.home_shelf(title, strip));
-        return Some(el().w_full().px(6.).pb(16.).child(shelf));
-    }
-    let mut grid = col()
-        .key("library-covers")
-        .w_full()
-        .gap(18.)
-        .child(l.home_title(title));
-    for _ in 0..2 {
-        let line: Vec<_> = covers.by_ref().take(columns).collect();
-        if line.is_empty() {
-            break;
+    let front = entries.iter().position(|(i, _)| *i == pulled)?;
+    let count = entries.len();
+    let sleeve = |at: usize| {
+        let (i, [title, credit]) = entries[at];
+        super::look::Sleeve {
+            cover: if shelf == Shelf::Songs {
+                s.cover_id(i)
+            } else {
+                s.release_cover(i)
+            },
+            title,
+            credit,
+            action: if shelf == Shelf::Songs {
+                &super::controls::PLAY
+            } else {
+                &CHEVRON
+            },
         }
-        grid = grid.child(row().w_full().gap(14.).children(line));
-    }
-    Some(grid.px(6.).pb(20.))
+    };
+    let records = (0..count)
+        .map(|at| {
+            let i = entries[at].0;
+            l.record(size, &sleeve(at), at, front)
+                .key(format!("library-cover-{i}"))
+                .press_on_return()
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if at != front {
+                        s.pages.shelf_pulled = Some(i);
+                        tx.scroll_to("library-covers", size.offset(at, count), 0.);
+                        return;
+                    }
+                    match shelf {
+                        Shelf::Songs => s.select_track(i, None),
+                        Shelf::Albums => s.open_album(i, tx),
+                        Shelf::Artists => Page::Artist(s.catalog.artist(i)).open(s, tx),
+                    }
+                })
+                .holds(match shelf {
+                    Shelf::Songs => Some(Target::Track(i)),
+                    Shelf::Albums => Some(Target::Album(i)),
+                    Shelf::Artists => Some(Target::Artist(s.catalog.artist(i))),
+                })
+        })
+        .collect();
+    let order: Vec<usize> = entries.iter().map(|(i, _)| *i).collect();
+    let crate_of = l.records(
+        "library-covers",
+        records,
+        front,
+        &sleeve(front),
+        move |s, at| s.pages.shelf_pulled = order.get(at).copied(),
+    );
+    let choices = [
+        (Shelf::Songs, t.tracks),
+        (Shelf::Albums, t.albums),
+        (Shelf::Artists, t.artists),
+    ];
+    let count = choices.len();
+    let choices = choices
+        .into_iter()
+        .enumerate()
+        .map(|(n, (value, name))| {
+            l.segment("library-shelf", name, [n, count], shelf == value)
+                .key(format!("library-shelf-{n}"))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.pages.shelf = value;
+                    s.pages.shelf_pulled = None;
+                    tx.scroll_to_instant("library-covers", 0., 0.);
+                })
+        })
+        .collect();
+    let content = col()
+        .w_full()
+        .child(row().child(l.segments(choices).role("radiogroup")))
+        .child(crate_of);
+    Some(el().w_full().px(6.).pb(16.).child(l.shelf_card(content)))
 }
 
 /// The first visit after skipping import still has the regular tabs and settings.
@@ -1270,6 +1345,7 @@ pub(super) fn content(
     if !searching && query.trim().is_empty() && !s.favorites_only {
         match s.collection {
             Page::Overview => {
+                rows = rows.children(library_shelf(s, layout, strings, width));
                 if !s.pages.pinned_collections.is_empty() {
                     rows = rows.child(pinned(s, layout, strings, width));
                 }
@@ -1287,74 +1363,12 @@ pub(super) fn content(
                 if !desktop && !s.catalog.tracks().is_empty() && s.library_ids().next().is_none() {
                     rows = rows.child(filtered_library(layout, strings));
                 }
-                // Liquid on desktop has a scrolling strip for the entire library.
-                let strip = desktop.then(|| layout.library_strip(width)).flatten();
-                if strip.is_none()
-                    && let Some(shelf) = library_shelf(s, layout, strings, width)
-                {
-                    rows = rows.child(shelf);
-                }
                 rows = rows
                     .child(super::pages::shortcuts(s, layout, strings, width).key("library-tools"));
                 if !desktop || s.catalog.tracks().is_empty() {
                     return rows;
                 }
-                let matches = desktop_tracks.insert(s.matching_rows(query));
-                if let Some((strip, side)) = strip
-                    && !matches.is_empty()
-                {
-                    let ids = matches.clone();
-                    let cover = move |s: &State, at: usize| {
-                        let i = ids[at];
-                        let title = &s.catalog.tracks()[i].title;
-                        col()
-                            .w(side)
-                            .gap(4.)
-                            .key(format!("library-cover-{i}"))
-                            .role("button")
-                            .focusable(true)
-                            .label(format!("{title}, {}", s.playback_credit(i)))
-                            .pressed(layout, 0.97)
-                            .press_scale_snap_reduced_motion(true)
-                            .on_press(move |s: &mut State| s.select_track(i, None))
-                            .holds(Some(Target::Track(i)))
-                            .child(
-                                el().size(side, side)
-                                    .radius(10.)
-                                    .pixels(art::large(s.cover_id(i))),
-                            )
-                            .child(label(title, 16. * layout.scale, 570., layout.primary).w_full())
-                            .child(
-                                label(
-                                    s.playback_credit(i),
-                                    14. * layout.scale,
-                                    420.,
-                                    layout.secondary,
-                                )
-                                .w_full(),
-                            )
-                    };
-                    let count = matches.len();
-                    let strip = if count <= 24 {
-                        strip.children((0..count).map(|at| cover(s, at)))
-                    } else {
-                        let keys = matches.clone();
-                        strip.child(
-                            row()
-                                .key("library-cover-row")
-                                .gap(14.)
-                                .virtual_rows_version(&keys)
-                                .virtual_cols(
-                                    count,
-                                    side + 14.,
-                                    move |_: &State, at| format!("cover-{}", keys[at]).into(),
-                                    cover,
-                                )
-                                .virtual_overscan(0.5, 0.25),
-                        )
-                    };
-                    rows = rows.child(strip);
-                }
+                desktop_tracks = Some(s.matching_rows(query));
             }
             Page::Albums if s.library_ids().next().is_some() => {
                 return albums(s, layout, strings, width);
