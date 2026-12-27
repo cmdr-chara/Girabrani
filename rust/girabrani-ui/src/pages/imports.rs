@@ -20,7 +20,8 @@ type Links = Vec<(usize, String, String, String, u32)>;
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const EXTENSIONS: &[&str] = &["mp3", "m4a", "flac", "wav", "aac", "ogg", "oga", "opus"];
-type Batch = Vec<(LocalTrack, art::PreparedCover)>;
+/// A linked song joins the library before its file is read, so it has no cover yet.
+type Batch = Vec<(LocalTrack, Option<art::PreparedCover>)>;
 
 #[derive(Default)]
 pub(crate) enum Progress {
@@ -235,6 +236,22 @@ fn read_library(prefs: &Prefs) -> io::Result<Restored> {
     restore_tracks(prefs, document)
 }
 
+/// What a file name alone says about a song.
+fn unread(path: PathBuf) -> LocalTrack {
+    LocalTrack {
+        replay_gain: [1.; 2],
+        quality: "—".into(),
+        artist: "—".into(),
+        title: path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path,
+        ..Default::default()
+    }
+}
+
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 fn restore_tracks(prefs: &Prefs, document: fn(String) -> LinkedDocument) -> io::Result<Restored> {
     let dir = directory(prefs)?;
@@ -244,18 +261,7 @@ fn restore_tracks(prefs: &Prefs, document: fn(String) -> LinkedDocument) -> io::
     let mut missing = Vec::new();
     for (i, name) in names.into_iter().enumerate() {
         let path = dir.join(name);
-        let mut track = LocalTrack {
-            replay_gain: [1.; 2],
-            quality: "—".into(),
-            artist: "—".into(),
-            title: path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            path,
-            ..Default::default()
-        };
+        let mut track = unread(path);
         if let Some((_, uri, title, artist, duration_ms)) = links.next_if(|entry| entry.0 == i) {
             track.document = Some(document(uri));
             track.title = title;
@@ -292,7 +298,7 @@ type Selection = Vec<(PathBuf, FileHandle, Option<LinkedDocument>)>;
 
 enum Incoming {
     Copy(bool),
-    Link(LinkedDocument, fs::File),
+    Link(LinkedDocument),
     Known(usize),
 }
 
@@ -372,8 +378,9 @@ fn prepare_source(
             return Ok(id);
         }
         // A previous import may have stopped before publishing its manifest.
-        batch
-            .push(art::prepare_track(index, &target, &mut stage.covers).map_err(io::Error::other)?);
+        let (track, cover) =
+            art::prepare_track(index, &target, &mut stage.covers).map_err(io::Error::other)?;
+        batch.push((track, Some(cover)));
         return Ok(index);
     }
     let mut staged = stage.path.join("tracks").join(relative);
@@ -393,9 +400,9 @@ fn prepare_source(
             if let Some(&id) = known.get(&target) {
                 return Ok(id);
             }
-            batch.push(
-                art::prepare_track(index, &target, &mut stage.covers).map_err(io::Error::other)?,
-            );
+            let (track, cover) =
+                art::prepare_track(index, &target, &mut stage.covers).map_err(io::Error::other)?;
+            batch.push((track, Some(cover)));
             return Ok(index);
         }
         let stem = relative.file_stem().unwrap().to_string_lossy();
@@ -404,11 +411,10 @@ fn prepare_source(
         staged.set_file_name(target.file_name().unwrap());
         suffix += 1;
     }
-    if let Incoming::Link(doc, file) = incoming {
-        let (mut track, cover) =
-            art::prepare_file(index, &target, file, &mut stage.covers).map_err(io::Error::other)?;
+    if let Incoming::Link(doc) = incoming {
+        let mut track = unread(target);
         track.document = Some(doc);
-        batch.push((track, cover));
+        batch.push((track, None));
         return Ok(index);
     }
     fs::create_dir_all(staged.parent().unwrap())?;
@@ -419,7 +425,7 @@ fn prepare_source(
         })
         .map_err(io::Error::other)?;
     track.0.path = target;
-    batch.push(track);
+    batch.push((track.0, Some(track.1)));
     Ok(index)
 }
 
@@ -511,7 +517,7 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
                     }
                     let mut input = (doc.open)(&doc.uri)?;
                     if !target.try_exists()? && input.rewind().is_ok() {
-                        return Ok(Incoming::Link(doc.clone(), input));
+                        return Ok(Incoming::Link(doc.clone()));
                     }
                     Box::new(input)
                 } else {
@@ -572,6 +578,7 @@ fn import(prefs: &mut Prefs, start: usize, files: &Selection, job: &Job) -> io::
             batch
                 .iter()
                 .enumerate()
+                .filter(|(_, (_, cover))| cover.is_some())
                 .map(|(offset, (track, _))| (start + offset, track)),
         );
     }
@@ -587,7 +594,9 @@ fn publish(start: usize, batch: Batch) -> Result<Catalog, &'static str> {
     let (files, covers): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
     girabrani_library::append_tracks(start, files)?;
     for (i, cover) in covers.into_iter().enumerate() {
-        art::install_original(start + i, cover);
+        if let Some(cover) = cover {
+            art::install_original(start + i, cover);
+        }
     }
     let catalog = Catalog::album();
     art::index_covers(&catalog);
@@ -813,14 +822,30 @@ fn run_import(handle: rune::AppHandle<State>, files: Selection, job: Arc<Job>) {
     let start = local_count();
     let mut prefs = Prefs::open("dev.cmdrchara.girabrani");
     let result = import(&mut prefs, start, &files, &job);
-    handle.update(move |s, tx| {
+    let unread: Vec<_> = result
+        .iter()
+        .flat_map(|imported| imported.batch.iter().enumerate())
+        .filter(|(_, (_, cover))| cover.is_none())
+        .map(|(offset, _)| start + offset)
+        .collect();
+    let (installed, ready) = std::sync::mpsc::sync_channel(1);
+    let app = handle.clone();
+    app.update(move |s, tx| {
         if s.pages.import.owns(&job) {
             match result {
-                Ok(imported) => s.finish_import(start, imported, tx),
+                Ok(imported) => {
+                    s.finish_import(start, imported, tx);
+                    let _ = installed.send(());
+                }
                 Err(_) => s.pages.import = Progress::Failed,
             }
         }
     });
+    // The songs are on screen. Read their tags in pages, as after a restore.
+    if !unread.is_empty() && ready.recv().is_ok() {
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+        recover(handle, unread);
+    }
 }
 
 fn selection(files: Vec<FileHandle>) -> Selection {
@@ -1386,8 +1411,10 @@ mod tests {
         assert!(!root.join("Music/Show/Live.wav").exists());
         let mut prefs = Prefs::at(&path);
         let restored = restore_tracks(&prefs, document).unwrap();
-        assert!(restored.missing.is_empty());
+        // The linked song was listed without reading it.
+        assert_eq!(restored.missing, [1]);
         let restored = restored.tracks;
+        assert_eq!(restored[1].title, "Live");
         assert!(restored[0].document.is_none());
         assert!(restored[1].document.is_some());
         assert!(girabrani_audio::file_waveform(&restored[1]).is_ok());
