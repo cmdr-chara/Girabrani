@@ -13,7 +13,7 @@ pub use account::{YouTubeEdit, YouTubeEditor};
 pub use account::{public_apple_search, public_youtube_search};
 
 mod thumbnails;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub mod youtube_player;
 
 #[cfg(target_vendor = "apple")]
@@ -188,6 +188,11 @@ impl Stream {
 
     fn video(id: &str) -> Option<(String, String)> {
         (id.len() == 11 && identifier(id)).then(|| (format!("watch?v={id}"), id.into()))
+    }
+
+    pub fn youtube_id(&self) -> Option<&str> {
+        let id = self.embed.strip_prefix("https://www.youtube.com/embed/")?;
+        (id.len() == 11 && identifier(id)).then_some(id)
     }
 
     pub fn name(&self) -> &'static str {

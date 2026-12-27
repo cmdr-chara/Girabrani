@@ -304,8 +304,28 @@ impl Session {
                 8.,
                 24.,
                 Color::BLACK.alpha(if l.dark { 0.26 } else { 0.12 }),
-            )
-            .native_view(self.video.view());
+            );
+        #[cfg(target_vendor = "apple")]
+        let video = video.native_view(self.video.view());
+        #[cfg(target_os = "android")]
+        let video = {
+            // Rune's Android canvas has no NativeView host. Position the
+            // WebView at the drawn rect, clipping it below the sheet header.
+            let header = top + if short { 56. } else { 72. };
+            let end = cx.window_height() - bottom;
+            let index = self.index;
+            video
+                .key(format!("youtube-artwork-{index}"))
+                .transition(rune::Transition::none())
+                .on_drawn_layout_tx(move |s: &mut State, rect, tx| {
+                    if let Some(session) = &s.player.youtube
+                        && session.index == index
+                    {
+                        session.video.place(rect, radius, header, end, tx.scale());
+                    }
+                    tx.live_only();
+                })
+        };
         let mut player = col()
             .w(video_width)
             .center()
@@ -426,9 +446,33 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     session.next_read = now + 0.25;
     tx.wake_at(session.next_read);
     let Some(progress) = session.video.progress() else {
+        #[cfg(target_os = "android")]
+        {
+            close(s, tx);
+            return true;
+        }
+        #[cfg(target_vendor = "apple")]
         return false;
     };
     let changed = progress != session.progress;
+    // Shared links have no catalog metadata. Use the official player's
+    // title for the queue, the player, and subsequent resume actions.
+    #[cfg(target_os = "android")]
+    let changed = if progress.duration > 0
+        && session.current_video().id.as_ref() == Some(&session.current_video().title)
+        && let Some((title, channel)) = session.video.metadata()
+        && !title.is_empty()
+        && title != session.current_video().title
+    {
+        let track = &mut Arc::make_mut(&mut session.page).videos[session.index];
+        track.title = title;
+        if !channel.is_empty() {
+            track.channel = channel;
+        }
+        true
+    } else {
+        changed
+    };
     session.progress = progress;
     if let Some(backward) = progress.tab_backward {
         let target = if backward {

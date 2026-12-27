@@ -188,6 +188,8 @@ struct State {
     collection: library::Page,
     album_scrolled: bool,
     dock_scroll: navigation::DockScroll,
+    #[cfg(target_os = "android")]
+    home_edges: std::sync::OnceLock<[rune::Live<f32>; 2]>,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
     desktop_move: Option<desktop::Move>,
@@ -220,6 +222,8 @@ struct Layout {
     style: Style,
     background: Color,
     player_glass: bool,
+    /// Paint tinted controls in the main pass, without sampling the backdrop.
+    inline_glass: bool,
     /// Buttons over artwork are glass.
     glass: bool,
     /// Material's glass takes the color of what it controls.
@@ -424,6 +428,8 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
+        // High blur explicitly opts back into the multi-pass renderer on Android.
+        inline_glass: cfg!(target_os = "android") && s.settings.blur_scale() <= 1.,
         glass: s.style == Style::Liquid
             && !s.settings.metal
             && tokens.blur * s.settings.blur_scale() > 0.
@@ -479,7 +485,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let (layout, strings) = appearance(s, cx);
     let scale = layout.scale;
     let mut player_bar = None;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {
         let layout = session.palette(layout);
         let body = session.sheet(s, cx, layout, strings);
@@ -707,6 +713,9 @@ fn page(
     let query = if searching { &s.search_query } else { &s.query };
     let result_count = s.benchmark.then_some(count);
     let sources = !s.benchmark && (home || searching);
+    let progress = s
+        .player
+        .progress(cx, navigation::DockLayout::reduced_motion(cx, &s.settings));
     let list = if sources && !s.pages.sources.includes_local() {
         None
     } else if s.benchmark {
@@ -738,12 +747,26 @@ fn page(
             cx.window_height() - top - bottom,
         ))
     } else if s.tab == Tab::Home {
-        Some(navigation::home(
-            s,
-            home_layout,
-            strings,
-            [width, cx.window_height() - top - bottom],
-        ))
+        let height = cx.window_height() - top - bottom;
+        let feed = || navigation::home(s, home_layout, strings, [width, height]);
+        // Keep the shelves still behind the player or Settings. Build from live
+        // state again as soon as Home is interactive, including on cancellation.
+        Some(if !desktop && (progress > 0. || s.settings.open) {
+            let pose = (
+                s.settings.open,
+                progress == 1.,
+                s.selected,
+                s.catalog.revision(),
+                count,
+                tokens.name,
+                layout.dark,
+                width.to_bits(),
+                height.to_bits(),
+            );
+            rune::memo("home-feed", pose, feed)
+        } else {
+            feed()
+        })
     } else if searching && query.text.trim().is_empty() {
         Some(navigation::artists(s, layout, strings, width))
     } else if mobile_artist && spotlight.is_some() {
@@ -1095,7 +1118,6 @@ fn page(
         desktop.then(|| dock.wave_width()),
     );
     let travel = (cx.window_height() - bottom - clearance - dock.height()).max(1.0);
-    let progress = s.player.progress(cx, dock.motion == rune::Spring::NONE);
     if layout.metal || s.settings.previews_metal() {
         // Freeze reflections during the handoff, then resume on the visible
         // controls with the same phase as the mini-player.
@@ -1115,6 +1137,10 @@ fn page(
         dock.draw(s, strings, travel, progress, resume)
     }
     .pin(Some(left + margin), None, None, Some(bottom + clearance));
+    // The sheet's frame driver appears before the dock while settling. Keep
+    // Rune from mounting a second dock and crossfading the two full layers.
+    #[cfg(target_os = "android")]
+    let bar = bar.key("player-dock");
     // Let the lens sample the scrolling page. Keep the same end position so
     // the final row can still scroll fully above the floating controls.
     // With two rows of transport controls, keep enlarged track labels
@@ -1146,8 +1172,7 @@ fn page(
         let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
         viewport = library::watch_banner(viewport, false, threshold);
     } else if dock.shrinks() {
-        viewport =
-            viewport.on_scroll_offset_state(|s: &mut State, pos, tx| s.dock_scroll.follow(pos, tx));
+        viewport = viewport.on_scroll_offset_state(crate::navigation::DockScroll::follow);
     }
     // Swap the header and rows as one surface. Only the matched sleeve should
     // survive the route change, never the outgoing search results.
@@ -1169,19 +1194,57 @@ fn page(
     } else {
         ["home", "library", "search"][s.tab as usize]
     };
+    let content = viewport.child(list);
+    #[cfg(target_os = "android")]
+    let content = if local_home && !empty {
+        let widths = if dock.floats() || dock.frosted() {
+            [16., reserved * 0.5]
+        } else if idle_home {
+            [52.; 2]
+        } else {
+            [8.; 2]
+        };
+        let edges = s
+            .home_edges
+            .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
+        home_layout.fade_home_edges(content, s.cover_id(s.selected), widths, edges.clone())
+    } else {
+        content
+    };
     let page = look::entering(
         el().key(format!("surface-{surface}"))
             .w_full()
             .h_full()
-            .child(page.child(viewport.child(list))),
+            .child(page.child(content)),
         [0., 10.],
     );
-    let mut root = el()
-        .w_full()
-        .h_full()
-        // Settings covers the tab. Retain its scroll and input state without
-        // laying out and painting the whole library under every settings frame.
-        .child(page.hidden(s.settings.open || desktop_collection));
+    let page = page.hidden(s.settings.open || browser.is_some());
+    // Clip the paint, not the scroll viewport. Resizing the viewport would
+    // move rows under the user's finger when a swipe reverses.
+    let page = if desktop {
+        page
+    } else {
+        let height = cx.window_height();
+        let visible = if progress == 1. {
+            0.
+        } else if !cfg!(target_os = "android")
+            && player::motion::lift(progress) == 1.
+            && available < player::WIDE
+        {
+            travel * (1. - progress) + dock.sheet_radius(progress)
+        } else {
+            // On Android a moving clip resizes offscreen targets for the
+            // tilted sleeves every frame. Keep them stable until covered.
+            height
+        };
+        el().w_full()
+            .h(visible)
+            .clip_y()
+            .opacity(if visible == 0. { 0. } else { 1. })
+            .opacity_motion(rune::Spring::NONE)
+            .child(page.absolute(0., 0.).h(height))
+    };
+    let mut root = el().w_full().h_full().child(page);
     // The page fades in over its own color, never over a bare window.
     root = root.fill(if desktop_collection {
         dock_layout.background
@@ -1296,7 +1359,7 @@ fn page(
                 width,
                 Some((dock, reserved)),
             );
-            root.child(prefs).child(page.child(bar))
+            root.child(prefs.hidden(true)).child(page.child(bar))
         } else {
             root.child(prefs.child(bar))
         };
@@ -1337,7 +1400,7 @@ fn page(
         {
             *player_bar = Some(header);
         }
-        root.child(sheet)
+        root.child(sheet.hidden(over.is_some()))
     } else if desktop_collection {
         root.on_escape(State::leave)
     } else if nested && browser.is_none() && !s.settings.open {
@@ -1382,9 +1445,14 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     {
         use rune::ColorScheme;
         #[cfg(target_os = "android")]
-        let immersive = s.player.open
-            && (s.pages.current().is_none() || desktop::behind_player(s))
-            && s.player.dark_header.get();
+        let immersive = if s.youtube_active() {
+            // Liquid's video sheet always uses a dark palette.
+            s.style == Style::Liquid
+        } else {
+            s.player.open
+                && (s.pages.current().is_none() || desktop::behind_player(s))
+                && s.player.dark_header.get()
+        };
         #[cfg(not(target_os = "android"))]
         let immersive = false;
         let scheme = if s.welcome == Some(welcome::Step::Intro) || immersive {
@@ -1407,13 +1475,15 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = s.player.scene_moving.get()
+    let redraw = s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
+        | s.player.scene_moving.get()
+        | s.player.poll_record()
         | s.poll_lyric_search()
         | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     let redraw = player::youtube::poll(s, now, tx) | redraw;
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let redraw = s.turntable.poll(now, tx) | redraw;
@@ -1440,6 +1510,10 @@ pub fn start() {
     #[cfg(feature = "capture")]
     let started = std::time::Instant::now();
     let spec = AppSpec::<State> {
+        setup: Some(|s, waker| {
+            s.player.pressing =
+                rune::Latest::new(waker).debounce(std::time::Duration::from_millis(60));
+        }),
         poll: Some(poll),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         on_key: Some(shortcuts::fallback),
@@ -2151,6 +2225,35 @@ mod tests {
     }
 
     #[test]
+    fn inline_glass_keeps_the_dock_and_player_in_the_main_pass() {
+        fn phone(s: &State, cx: &mut Cx<State>) -> El {
+            let (mut layout, strings) = appearance(s, cx);
+            layout.inline_glass = true;
+            page(s, cx, layout, strings, &mut None)
+        }
+
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut state = State {
+                style,
+                tab: Tab::Home,
+                catalog: Catalog::album(),
+                selected: 1,
+                ..State::default()
+            };
+            state.settings.player_view = settings::PlayerView::Classic;
+            state.sync_playback(1, Status::Paused, 8500);
+            let mut rt = rune::Runtime::new(state, phone, (390., 866.), rune::Env::default());
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.);
+            assert!(rt.find("tab-library").is_some());
+            assert_eq!(rt.effect_slots().count(), 0, "{style:?} dock");
+            tap(&mut rt, "expand");
+            assert!(rt.find("collapse").is_some());
+            assert_eq!(rt.effect_slots().count(), 0, "{style:?} player");
+        }
+    }
+
+    #[test]
     fn liquid_dock_respects_glass_density_and_keeps_stacked_controls_readable() {
         let mut rt = album_runtime(390., 800., 1.);
         let surface = |rt: &rune::Runtime<State>| {
@@ -2332,6 +2435,39 @@ mod tests {
                 }
             }
             rt.touch(1, TouchPhase::Ended, x, y, 1.);
+        }
+    }
+
+    #[test]
+    fn home_keeps_its_scroll_and_refreshes_after_a_covered_track_change() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(390., 866., 1.);
+            rt.update(move |s, _| {
+                s.tab = Tab::Home;
+                s.style = style;
+                s.settings.player_view = settings::PlayerView::Turntable;
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            rt.update(|_, tx| tx.scroll_to_instant("viewport", 0., 82.));
+            rt.frame(0.016);
+            let offset = rt.scroll_offset_f64("viewport").unwrap();
+            assert!(offset.1 > 0.);
+            assert!(rt.find("next-2").is_some());
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open);
+            rt.update(|s, _| s.sync_playback(2, Status::Paused, 0));
+            rt.frame(0.016);
+            tap(&mut rt, "collapse");
+            assert!(!rt.state.player.open);
+            assert_eq!(rt.state.selected, 2);
+            assert_eq!(rt.scroll_offset_f64("viewport").unwrap(), offset);
+            assert!(rt.find("next-2").is_none());
+            assert!(rt.find("next-3").is_some());
+            assert!(rt.find("mini-song-2").is_some());
+            tap(&mut rt, "expand");
+            assert!(rt.state.player.open);
+            assert!(rt.find("stage-song-2").is_some());
         }
     }
 
@@ -2692,6 +2828,58 @@ mod tests {
         tap(&mut rt, "player-next");
         assert_eq!(rt.state.selected, 1);
         assert_eq!(rt.state.status, Status::Paused);
+    }
+
+    #[test]
+    fn material_classic_keeps_the_playing_title_below_the_photo() {
+        for (width, height) in [(360., 800.), (390., 866.), (430., 956.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, _| {
+                s.style = Style::Material;
+                s.settings.artwork = settings::ArtworkStyle::FullBleed;
+                s.settings.player_view = settings::PlayerView::Classic;
+                s.sync_playback(1, Status::Playing, 8500);
+                s.player.open = true;
+            });
+            rt.frame(0.016);
+            let elements = rt.elements();
+            let rect = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+                    .rect
+            };
+            let [_, top, _, size] = rect("player-art");
+            let title = rect("song-title-1")[1];
+            assert!(
+                title >= top + size + 12.,
+                "{width}: photo ends at {}, title at {title}",
+                top + size
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_art_fills_the_phone_with_or_without_the_controls_panel() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for plain in [false, true] {
+                let mut rt = album_runtime(390., 866., 1.);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.settings.player_view = settings::PlayerView::Fullscreen;
+                    s.settings.hide_controls_panel = plain;
+                    s.player.open = true;
+                });
+                rt.frame(0.016);
+                let art = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some("player-art"))
+                    .unwrap();
+                assert_eq!(art.rect, [0., 0., 390., 866.], "{style:?} {plain}");
+            }
+        }
     }
 
     #[test]

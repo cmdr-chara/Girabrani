@@ -476,7 +476,7 @@ fn enters(layer: El, reduced: bool, effect: Transition) -> El {
         return layer.mount_whole().transition(Transition::none());
     }
     layer.transition(effect).transition_motion(
-        Spring::new(0.32, 0.18),
+        crate::look::PANEL_SWITCH,
         Curve::tween(0.14, Easing::EASE_OUT),
     )
 }

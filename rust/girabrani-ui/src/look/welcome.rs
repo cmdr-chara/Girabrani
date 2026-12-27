@@ -542,10 +542,14 @@ impl Layout {
             .corners([radius, radius, 0., 0.])
             .shadow(-6., 36., Color::BLACK.alpha(0.3));
         if self.style == Style::Liquid {
-            sheet
-                .fill(self.background.alpha(if self.dark { 0.72 } else { 0.8 }))
-                .backdrop_blur(rune::BackdropBlur::new(26.).saturate(1.7))
-                .border_gradient(1., Color::WHITE.alpha(0.3), Color::WHITE.alpha(0.))
+            let sheet = if self.inline_glass {
+                sheet.fill(self.background.alpha(0.94))
+            } else {
+                sheet
+                    .fill(self.background.alpha(if self.dark { 0.72 } else { 0.8 }))
+                    .backdrop_blur(rune::BackdropBlur::new(26.).saturate(1.7))
+            };
+            sheet.border_gradient(1., Color::WHITE.alpha(0.3), Color::WHITE.alpha(0.))
         } else {
             sheet.fill(self.background)
         }

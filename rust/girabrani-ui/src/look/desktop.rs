@@ -29,8 +29,7 @@ impl Layout {
         if self.style != Style::Liquid || self.theme.is_some() {
             return page;
         }
-        let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
-        let at = |share: f32| bg.mix(tint, share * if self.dark { 0.11 } else { 0.12 });
+        let at = self.aura_colors(cover, bg);
         // Eased stops: a straight ramp shows where it ends.
         page.linear_gradient(
             std::f32::consts::PI,
@@ -43,6 +42,11 @@ impl Layout {
                 (1., at(0.5)),
             ],
         )
+    }
+
+    pub(super) fn aura_colors(self, cover: usize, bg: Color) -> impl Fn(f32) -> Color {
+        let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
+        move |share: f32| bg.mix(tint, share * if self.dark { 0.11 } else { 0.12 })
     }
 
     pub fn album_palette(mut self, id: usize) -> Self {

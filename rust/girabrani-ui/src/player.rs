@@ -15,7 +15,7 @@ pub(crate) use landscape::setup_turntable;
 pub(super) mod motion;
 pub(crate) mod video;
 mod visuals;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) mod youtube;
 pub(super) use visuals::{blank_record, preview_record, stage_record};
 
@@ -73,7 +73,7 @@ enum Panel {
 
 #[derive(Default)]
 pub(super) struct Player {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     pub(crate) youtube: Option<youtube::Session>,
     #[cfg(target_os = "ios")]
     route_picker: std::cell::OnceCell<Option<rune::NativeView>>,
@@ -100,6 +100,8 @@ pub(super) struct Player {
     position_ms: u32,
     started: Option<Instant>,
     spin: std::cell::RefCell<Option<visuals::Spin>>,
+    pub(super) pressing: rune::Latest<([u32; 3], rune::Pixels)>,
+    record: Option<([u32; 3], rune::Pixels)>,
     /// The Visualizer is on screen and moving, so every display frame rebuilds it.
     pub(super) scene_moving: std::cell::Cell<bool>,
     spin_offset_ms: u32,
@@ -111,14 +113,14 @@ pub(super) struct Player {
 
 impl State {
     pub(crate) fn youtube_active(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         return self.player.youtube.is_some();
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         false
     }
 
     pub(crate) fn transport_playing(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &self.player.youtube {
             return session.progress.playing;
         }
@@ -126,7 +128,7 @@ impl State {
     }
 
     pub(crate) fn transport_elapsed(&self) -> u32 {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &self.player.youtube {
             return session.progress.elapsed;
         }
@@ -134,7 +136,7 @@ impl State {
     }
 
     pub(crate) fn transport_press(&mut self, step: Option<Step>) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &mut self.player.youtube {
             self.player.preview = None;
             session.press(step);
@@ -533,6 +535,7 @@ pub(super) const THEME: Icon = Icon {
 
 /// The narrowest player with a rail of tools and the wide arrangements.
 pub(super) const ROOMY: f32 = 900.;
+pub(super) const WIDE: f32 = 720.;
 
 fn header(
     s: &State,
@@ -853,6 +856,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             style: s.style,
             background: Color::BLACK,
             player_glass: false,
+            inline_glass: false,
             glass: false,
             pressed_knob: None,
             dense: false,
@@ -1483,6 +1487,18 @@ pub(super) struct SheetHeader {
     pub accent: Color,
 }
 
+// The sheet drives the fade directly. On Android fade individual paints
+// during travel to avoid a resizing offscreen target for each group.
+// At zero keep Rune's opacity so invisible controls stay out of hit testing.
+pub(super) fn sheet_fade(element: El, alpha: f32) -> El {
+    let element = if cfg!(target_os = "android") && alpha > 0. && alpha < 1. {
+        element.dim(alpha)
+    } else {
+        element.opacity(alpha)
+    };
+    element.opacity_motion(rune::Spring::NONE)
+}
+
 pub(super) fn sheet(
     s: &State,
     cx: &mut Cx<State>,
@@ -1533,7 +1549,7 @@ pub(super) fn sheet(
         && !railed
         && stage.is_none()
         && matches!(lyric_view, LyricView::Card | LyricView::Backdrop);
-    let wide = width >= 720.0 && !centered && !compact_art;
+    let wide = width >= WIDE && !centered && !compact_art;
     let arrangement = if railed && listening && lyric_view.custom_art() {
         lyric_view
     } else {
@@ -1674,6 +1690,7 @@ pub(super) fn sheet(
     let extent = (height - controls - picker + top + 48.0).min(width * 1.32);
     let effects =
         !cx.system_reduced_transparency() && !cx.system_increased_contrast() && !s.settings.opaque;
+    let blur_background = effects && dock.blur > 0. && !layout.inline_glass;
     let extent = layout.artwork_extent(extent, width, cx.window_height());
     let immersive = !wide
         && full_bleed
@@ -1681,6 +1698,19 @@ pub(super) fn sheet(
         && effects
         && extent >= width * 0.72
         && layout.scale <= 1.2;
+    // Material has a hard lower edge. Measure the controls independently of
+    // the photo, including wrapped credits and the live lyric preview.
+    let material_cover = immersive && layout.style == girabrani_themes::Style::Material;
+    let extent = if material_cover {
+        let space = cx
+            .layout_size("material-player-controls")
+            .map_or(side, |[_, controls]| {
+                (height - controls - ART_GAP).max(side)
+            });
+        extent.min(top + 48. + space)
+    } else {
+        extent
+    };
     #[cfg(target_os = "android")]
     s.player
         .dark_header
@@ -1713,7 +1743,7 @@ pub(super) fn sheet(
     let surface = motion::reveal(progress, 0., 0.055);
     let expanded = motion::reveal(progress, 0.20, 0.58);
     let compact = 1. - lift;
-    let radius = tokens.dock.mini_radius.min(dock.mini_height / 2.) * remaining;
+    let radius = dock.sheet_radius(progress);
     // The navigation rail and queue are different widths on desktop.
     let margin = leading + dock.inset();
     let mini_width = dock.width - 2. * dock.inset();
@@ -1767,17 +1797,17 @@ pub(super) fn sheet(
     };
     let (body, moving_art) = if let Some(stage) = &stage {
         (
-            stage
-                .body(s, layout, strings, s.lyric_effects(cx))
-                .opacity(expanded)
-                .opacity_motion(rune::Spring::NONE),
+            sheet_fade(
+                stage.body(s, layout, strings, s.lyric_effects(cx)),
+                expanded,
+            ),
             None,
         )
     } else {
         let (info, playback) = details(s, ink, strings, pane, motion, panel_header, show_preview);
         let (info, playback) = if fullscreen && !s.settings.hide_controls_panel {
             (
-                visuals::glass(info, pane, effects && dock.blur > 0., expanded),
+                visuals::glass(info, pane, blur_background, expanded),
                 playback,
             )
         } else {
@@ -1852,10 +1882,7 @@ pub(super) fn sheet(
         let visual = if wide && !alternate && !backdrop && !reduced && progress == 1. {
             visual
                 .matched("listening-cover")
-                .matched_motion(rune::Curve::tween(
-                    0.38,
-                    rune::Easing::cubic(0.5, 0., 0.1, 1.),
-                ))
+                .matched_motion(crate::look::PANEL_SWITCH)
         } else {
             visual
         };
@@ -2014,13 +2041,17 @@ pub(super) fn sheet(
                 .child(row().w_full().child(visual))
                 .child(col().w(pane).child(info).child(playback))
         } else {
+            let mut controls = col().w(pane).child(info).child(playback);
+            if material_cover {
+                controls = controls.key("material-player-controls");
+            }
             col()
                 .w(pane)
                 .min_h(height)
                 .self_center()
                 .gap(if alternate { 8. } else { ART_GAP })
                 .child(col().w_full().grow(1.0).center().child(visual))
-                .child(col().w(pane).child(info).child(playback))
+                .child(controls)
         };
         let body = if matches!(arrangement, LyricView::Center | LyricView::Card) {
             col().w_full().min_h(height).center().child(main)
@@ -2077,38 +2108,28 @@ pub(super) fn sheet(
         compact
     };
     let panel_height = cx.window_height() - offset - bottom_gap * backdrop_compact;
+    let lower_radius = radius * backdrop_compact;
+    let corners = [radius, radius, lower_radius, lower_radius];
     let mut background = el()
         .absolute((margin + left) * backdrop_compact, 0.)
         .w(cx.window_width() - (cx.window_width() - mini_width) * backdrop_compact)
         .h(panel_height)
-        .corners([
-            radius,
-            radius,
-            radius * backdrop_compact,
-            radius * backdrop_compact,
-        ])
+        .corners(corners)
         .gradient(if immersive { bg } else { tint }, bg)
         .inert();
     if let Some(movie) = movie {
         background = background.child(movie);
     } else if listening && lyric_view.animated() {
-        background = visuals::backdrop(
-            background,
-            cover_id,
-            false,
-            width,
-            effects && dock.blur > 0.,
-        )
-        .child(
+        background = visuals::backdrop(background, cover_id, false, width, blur_background).child(
             el().absolute(0., 0.)
                 .w_full()
                 .h_full()
                 .fill(Color::BLACK.alpha(0.55)),
         );
-    } else if fullscreen && wide {
-        background =
-            visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
-    } else if backdrop {
+    } else if fullscreen && !wide {
+        // The moving cover itself fills the sheet, including behind the controls.
+        background = background.fill(bg);
+    } else if fullscreen || backdrop {
         background =
             visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
         if compact_art {
@@ -2126,7 +2147,7 @@ pub(super) fn sheet(
             cover_id,
             vinyl || turntable,
             width,
-            effects && dock.blur > 0.,
+            blur_background,
         );
         if turntable {
             // Verses need a calmer field than a title and a few controls.
@@ -2149,6 +2170,16 @@ pub(super) fn sheet(
             background = layout.player_glow(background, palette, width, panel_height);
         }
     }
+    // A rounded ancestor forces Rune to rasterize the rotating groove into a
+    // disc-sized layer. In portrait the turntable sits below the header, so
+    // only the background reaches the rounded corners.
+    let clip_background = cfg!(target_os = "android")
+        && turntable
+        && stage.as_ref().is_some_and(|stage| stage.tall)
+        && !video_controls;
+    if clip_background {
+        background = background.clip_corners(corners);
+    }
     let mut root = col()
         .key("now-playing")
         // The gesture drives the whole sheet, including the background fade.
@@ -2157,7 +2188,6 @@ pub(super) fn sheet(
         .offset(0.0, offset)
         .offset_motion(rune::Spring::NONE)
         .radius(radius)
-        .clip_rounded(radius)
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -2165,11 +2195,12 @@ pub(super) fn sheet(
         .pb(bottom + footer)
         .pl(left)
         .pr(right)
-        .child(
-            background
-                .opacity(surface)
-                .opacity_motion(rune::Spring::NONE),
-        );
+        .child(sheet_fade(background, surface));
+    root = if clip_background {
+        root.clip_y()
+    } else {
+        root.clip_rounded(radius)
+    };
     if video_controls {
         // Windows can resize a frame after the controls reappear. Follow
         // that viewport immediately, keeping the explicit fades and zoom.
@@ -2179,16 +2210,13 @@ pub(super) fn sheet(
         return (video::cinema(root, strings), sheet_header);
     }
     if fullscreen && !wide {
-        let size = reveal(width);
-        let y = ((top + 48. + side * 0.5 - width * 0.5).max(0.)) * grow;
+        // Grow out of the mini sleeve to the window edges, beyond the safe area.
+        let x = (left + inset) * (1. - grow);
         root = root.child(
-            el().size(size, size)
-                .absolute(left + art_x(width), tokens.dock.art_inset * compact + y)
-                .clip_fade(0., size * 0.17 * grow, 0., size * 0.22 * grow)
-                .child(
-                    artwork(s, strings, size)
-                        .corners(tokens.dock.art_corners.map(|v| v * (1. - grow))),
-                )
+            artwork(s, strings, reveal(cx.window_width()))
+                .h(reveal(cx.window_height()))
+                .absolute(x, mini_y * compact)
+                .corners(tokens.dock.art_corners.map(|v| v * (1. - grow)))
                 .inert(),
         );
     } else if immersive {
@@ -2216,8 +2244,10 @@ pub(super) fn sheet(
                     .inert(),
             );
     }
-    if fullscreen && s.settings.hide_controls_panel {
-        // The continuous scrim protects the controls even on bright covers.
+    if fullscreen && (!wide || s.settings.hide_controls_panel) {
+        // Shade the system icons and controls while keeping the artwork visible.
+        let plain = s.settings.hide_controls_panel;
+        let controls_start = ((top + side + 48.) / cx.window_height()).min(0.88);
         root = root.child(
             el().absolute(0., 0.)
                 .w_full()
@@ -2225,13 +2255,14 @@ pub(super) fn sheet(
                 .linear_gradient(
                     std::f32::consts::PI,
                     [
-                        (0., Color::TRANSPARENT),
-                        ((top + side * 0.65) / cx.window_height(), Color::TRANSPARENT),
+                        (0., Color::BLACK.alpha(0.48)),
+                        (0.16, Color::TRANSPARENT),
+                        (controls_start * 0.7, Color::TRANSPARENT),
                         (
-                            (top + side + 48.) / cx.window_height(),
-                            Color::BLACK.alpha(0.58),
+                            controls_start,
+                            Color::BLACK.alpha(if plain { 0.62 } else { 0.12 }),
                         ),
-                        (1., Color::BLACK.alpha(0.38)),
+                        (1., Color::BLACK.alpha(0.62)),
                     ],
                 )
                 .opacity(expanded)
@@ -2248,34 +2279,35 @@ pub(super) fn sheet(
     };
     if let Some(stage) = &stage {
         for part in stage.backdrop(s, layout, strings, [reduced, hidden], expanded) {
+            // Rotated children can still allocate layers under zero opacity.
+            let part = if cfg!(target_os = "android") && expanded == 0. {
+                part.hidden(true)
+            } else {
+                part
+            };
             root = root.child(
-                part.opacity(expanded)
-                    .opacity_motion(rune::Spring::NONE)
+                sheet_fade(part, expanded)
                     .transition(rune::Transition::opacity())
                     .transition_motion(
-                        rune::Curve::tween(0.26, rune::Easing::EASE_OUT),
+                        crate::look::PANEL_SWITCH,
                         rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
                     ),
             );
         }
     }
+    let header = header(
+        s,
+        strings,
+        layout,
+        travel,
+        immersive || alternate || stage.is_some(),
+        railed,
+        cx,
+    )
+    .key("player-header");
     root = root
         .children(moving_art)
-        .child(controls(
-            header(
-                s,
-                strings,
-                layout,
-                travel,
-                immersive || alternate || stage.is_some(),
-                railed,
-                cx,
-            )
-            .key("player-header")
-            .opacity(expanded)
-            .opacity_motion(rune::Spring::NONE),
-            true,
-        ))
+        .child(controls(sheet_fade(header, expanded), true))
         .child(controls(
             {
                 let area = col()
@@ -2310,12 +2342,18 @@ pub(super) fn sheet(
             false,
         ));
     }
-    let mini = 1. - motion::reveal(progress, handoff * 0.60, handoff);
+    // The turntable fades in as a whole, without a growing album sleeve.
+    // Keep the compact controls legible until the record has appeared.
+    let mini = if stage.is_some() && !wide {
+        1. - motion::reveal(progress, 0.20, 0.41)
+    } else {
+        1. - motion::reveal(progress, handoff * 0.60, handoff)
+    };
     if mini > 0. && dock.mini_height > 0. {
-        let edge = if showing_panel {
+        let edge = if showing_panel || stage.is_some() {
             inset + tokens.dock.art_size
         } else if fullscreen && !wide {
-            art_x(width) + reveal(width)
+            (left + inset) * (1. - grow) - left + reveal(cx.window_width())
         } else if immersive {
             art_x(art_width) + reveal(art_width)
         } else if wide {
@@ -2335,24 +2373,21 @@ pub(super) fn sheet(
                     .inert(),
             );
         }
-        root = root.child(
-            super::controls::lifted_transport(
-                s,
-                DockLayout {
-                    layout: ink,
-                    ..dock
-                },
-                strings,
-                edge - margin,
-                grows,
-            )
-            .key("lifted-transport")
-            .w(mini_width)
-            .absolute(left + margin, 0.)
-            .opacity(mini)
-            .opacity_motion(rune::Spring::NONE)
-            .transition(rune::Transition::none()),
-        );
+        let transport = super::controls::lifted_transport(
+            s,
+            DockLayout {
+                layout: ink,
+                ..dock
+            },
+            strings,
+            edge - margin,
+            grows,
+        )
+        .key("lifted-transport")
+        .w(mini_width)
+        .absolute(left + margin, 0.)
+        .transition(rune::Transition::none());
+        root = root.child(sheet_fade(transport, mini));
     }
     if !s.player.open {
         return (root.inert(), sheet_header);

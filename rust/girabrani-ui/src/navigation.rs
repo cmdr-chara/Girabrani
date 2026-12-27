@@ -240,14 +240,14 @@ fn for_you(s: &State, t: &Strings, index: usize) -> [ForYou; 2] {
         ForYou {
             kind: t.album,
             name: super::library::album_key(index).title,
-            image: art::large(s.release_cover(index)),
+            image: art::home_tile(s.release_cover(index)),
             round: false,
             index,
         },
         ForYou {
             kind: t.artist,
             name: t.artist_name(s.catalog.artist(index)),
-            image: art::portrait(s.catalog.artist_index(index)),
+            image: art::portrait_tile(s.catalog.artist_index(index)),
             round: true,
             index,
         },
@@ -761,16 +761,13 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
             after_list = true;
             continue;
         }
-        // The page settles from the top down.
+        // The whole page already enters as one surface. Keep the shelf keys
+        // stable without starting a second, staggered animation for each row.
         let piece = piece.into_iter().map(|part| {
             order += 1;
-            super::look::entering(
-                el().key(format!("home-part-{section:?}-{order}"))
-                    .w_full()
-                    .child(part),
-                [0., 18.],
-            )
-            .enter_delay(0.045 * (order - 1).min(6) as f32)
+            el().key(format!("home-part-{section:?}-{order}"))
+                .w_full()
+                .child(part)
         });
         let run = shelves.take().unwrap_or_else(|| {
             runs += 1;
@@ -1021,18 +1018,38 @@ pub(super) fn software_renderer(cx: &rune::Cx<State>) -> bool {
 #[derive(Default)]
 pub(super) struct DockScroll {
     pub small: bool,
+    target: bool,
     anchor: f32,
 }
 
 impl DockScroll {
     const TRIP: f32 = 24.;
 
-    /// Whether this scroll folded or unfolded the dock.
-    pub fn moves(&mut self, pos: rune::ScrollPos) -> bool {
+    // Rune delivers scroll offsets after layout. Commit the row change from
+    // poll, where animated() applies to the frame that lays out the new dock.
+    pub fn poll(&mut self, tx: &mut Tx, reduced: bool) -> bool {
+        if self.small == self.target {
+            return false;
+        }
+        self.small = self.target;
+        if !reduced {
+            tx.animated();
+            tx.motion_curve(rune::Curve::tween(0.18, rune::Easing::EASE_IN_OUT));
+        }
+        true
+    }
+
+    pub fn track(&mut self, pos: rune::ScrollPos, tx: &mut Tx) {
+        if self.update(pos) {
+            tx.wake_at(0.);
+        }
+    }
+
+    fn update(&mut self, pos: rune::ScrollPos) -> bool {
         let y = pos.offset[1].clamp(0., pos.max[1].max(0.));
-        let was = self.small;
+        let was = self.target;
         if y <= Self::TRIP {
-            self.small = false;
+            self.target = false;
             self.anchor = y;
             return was;
         }
@@ -1050,22 +1067,29 @@ impl DockScroll {
             y - self.anchor
         };
         if ahead > Self::TRIP {
-            self.small = !was;
+            self.target = !was;
         }
         if ahead > Self::TRIP || ahead < 0. {
             self.anchor = y;
         }
-        self.small != was
+        self.target != was
     }
 
-    pub fn follow(&mut self, pos: rune::ScrollPos, tx: &mut Tx) {
-        if !self.moves(pos) {
-            tx.live_only();
-        }
+    pub fn follow(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        s.dock_scroll.track(pos, tx);
+        tx.live_only();
     }
 }
 
 impl DockLayout {
+    pub fn sheet_radius(self, progress: f32) -> f32 {
+        self.mini_theme().mini_radius.min(self.mini_height * 0.5) * (1. - progress)
+    }
+
+    pub fn reduced_motion(cx: &rune::Cx<State>, settings: &super::settings::Settings) -> bool {
+        settings.reduce_dock_motion || cx.is_reduced_motion()
+    }
+
     const INSET: f32 = 16.0;
 
     /// From the window's edge to the mini player.
@@ -1169,10 +1193,17 @@ impl DockLayout {
         }
         // Keep a contrast floor even when the user opts for clearer glass.
         let blur_scale = self.blur / tokens.blur * self.density(1.);
-        let panel = super::lens::surface(base, self.layout.dark, radius, self.stacked, blur_scale);
         let opacity = self
             .density(if self.layout.dark { 0.64 } else { 0.42 })
             .max(0.32);
+        if self.layout.inline_glass {
+            // Replace the diffused light below the tint with a contrast floor.
+            let density = 0.78 + 0.22 * opacity;
+            return super::lens::tinted(base, radius, tint.alpha(density)).continuous_corners();
+        }
+        let panel =
+            self.layout
+                .glass_face(base, self.layout.dark, radius, self.stacked, blur_scale);
         panel.child(
             el().absolute(0., 0.)
                 .w_full()
@@ -1211,7 +1242,7 @@ impl DockLayout {
             blur,
             glass: f32::from(settings.glass()) / 100.,
             tab_height: 64.0 + 16.0 * (layout.scale - 1.0),
-            motion: if settings.reduce_dock_motion || cx.is_reduced_motion() {
+            motion: if Self::reduced_motion(cx, settings) {
                 Spring::NONE
             } else {
                 let duration = if layout.style == Style::Liquid {
@@ -1256,7 +1287,9 @@ impl DockLayout {
             );
         }
         let mut panel = base.radius(radius);
-        if self.blur > 0.0 {
+        if self.blur > 0.0 && self.layout.inline_glass {
+            panel = panel.fill(surface.alpha(self.density(dock.opacity).max(0.92)));
+        } else if self.blur > 0.0 {
             panel = panel
                 .fill(surface.alpha(self.density(dock.opacity)))
                 .backdrop_blur(rune::BackdropBlur::new(self.blur).saturate(dock.saturation));
@@ -1312,7 +1345,10 @@ impl DockLayout {
         let drag = s.dock_preview.as_ref();
         let preview = drag.map_or(selected, |d| d.index);
         let magnify = drag.is_some() && self.motion != Spring::NONE;
-        let refract = magnify && self.blur > 0. && (layout.style == Style::Liquid || self.floats());
+        let refract = magnify
+            && !self.layout.inline_glass
+            && self.blur > 0.
+            && (layout.style == Style::Liquid || self.floats());
         let elastic = self.motion != Spring::NONE;
         let mut bar = row()
             .key("nav-bar")
@@ -1452,7 +1488,7 @@ impl DockLayout {
             .focusable(true)
             .press_scale(self.button_press(size))
             .press_scale_snap_reduced_motion(true)
-            .on_press(|s: &mut State| s.dock_scroll.small = false)
+            .on_press(|s: &mut State| s.dock_scroll.target = false)
             .child(icon(symbol, 26.).color(tint));
         self.surface(button, size / 2.)
     }
@@ -1527,7 +1563,7 @@ impl DockLayout {
                 .offset(selected as f32 * width, 0.)
                 .offset_motion(self.motion),
         };
-        let indicator = if drag.is_some() && self.floats() {
+        let indicator = if drag.is_some() && self.floats() && !self.layout.inline_glass {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))
         } else if drag.is_some() && self.blur > 0.0 && layout.style != Style::Miuix {
@@ -1565,6 +1601,7 @@ impl DockLayout {
         // Move the mini-player with the sheet, keeping its original drag target
         // in place so reversing the gesture never transfers pointer capture.
         let lift = super::player::motion::lift(progress);
+        let fade = |element| super::player::sheet_fade(element, 1. - lift);
         let transport = if resume {
             s.pages.youtube_home.mini(self, strings)
         } else {
@@ -1575,13 +1612,11 @@ impl DockLayout {
                 .touch_drag_axis(false)
                 .drag_threshold(8.0)
                 .on_drag(move |s: &mut State, drag, tx| s.player.drag(drag, travel, tx))
-                .child(
+                .child(fade(
                     super::controls::transport(s, self, strings, s.player.open || progress > 0.)
                         .offset(0., -travel * progress)
-                        .offset_motion(Spring::NONE)
-                        .opacity(1. - lift)
-                        .opacity_motion(Spring::NONE),
-                )
+                        .offset_motion(Spring::NONE),
+                ))
         };
         let dock = col()
             .w(self.width)
@@ -1591,26 +1626,21 @@ impl DockLayout {
             .center()
             .child(transport);
         if self.small {
-            let side = |button: El| button.opacity(1. - lift).opacity_motion(Spring::NONE);
             return dock
-                .child(side(self.current_tab(s, strings)).pin(
+                .child(fade(self.current_tab(s, strings)).pin(
                     Some(Self::INSET),
                     Some(0.),
                     None,
                     None,
                 ))
                 .child(
-                    side(self.search_button(strings, s.tab == Tab::Search, s.tab == Tab::Search))
+                    fade(self.search_button(strings, s.tab == Tab::Search, s.tab == Tab::Search))
                         .pin(None, Some(0.), Some(Self::INSET), None),
                 );
         }
         if self.tab_height == 0. {
             return dock;
         }
-        dock.child(
-            self.tabs(s, strings)
-                .opacity(1. - lift)
-                .opacity_motion(Spring::NONE),
-        )
+        dock.child(fade(self.tabs(s, strings)))
     }
 }

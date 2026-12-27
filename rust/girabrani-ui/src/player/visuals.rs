@@ -86,8 +86,19 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 
 pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bool) -> El {
     let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
-    let mut field = base.gradient(dominant, dominant.mix(Color::BLACK, 0.78));
-    // The vinyl's opaque radial gradient covers the entire field.
+    let mut field = if vinyl {
+        base.radial_gradient(
+            [0.33, 0.3],
+            width * 0.85,
+            [
+                (0., light.mix(vivid, 0.55)),
+                (0.36, vivid.mix(Color::BLACK, 0.55)),
+                (1., dominant.mix(Color::BLACK, 0.94)),
+            ],
+        )
+    } else {
+        base.gradient(dominant, dominant.mix(Color::BLACK, 0.78))
+    };
     if blurred && !vinyl {
         field = field.child(
             el().absolute(0., 0.)
@@ -97,17 +108,6 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
                 .blur(42.)
                 .opacity(0.62),
         );
-    }
-    if vinyl {
-        field = field.child(el().absolute(0., 0.).w_full().h_full().radial_gradient(
-            [0.33, 0.3],
-            width * 0.85,
-            [
-                (0., light.mix(vivid, 0.55)),
-                (0.36, vivid.mix(Color::BLACK, 0.55)),
-                (1., dominant.mix(Color::BLACK, 0.94)),
-            ],
-        ));
     }
     field.child(el().absolute(0., 0.).w_full().h_full().linear_gradient(
         PI,
@@ -216,6 +216,33 @@ fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) ->
     Some(held.insert(spin))
 }
 
+impl Player {
+    pub(crate) fn request_record(&self, colors: [u32; 3]) {
+        self.pressing
+            .request_if_changed(&colors, |colors| (colors, art::pressed(colors)));
+    }
+
+    pub(crate) fn poll_record(&mut self) -> bool {
+        let Some(record) = self.pressing.take() else {
+            return false;
+        };
+        self.record = Some(record);
+        self.open && self.panel == Panel::Cover
+    }
+
+    // Never wait for a full pressing in a frame. Use the mini player's disc
+    // until the matching full-size one lands, even after rapid skips.
+    fn platter(&self, colors: [u32; 3]) -> ([u32; 3], rune::Pixels) {
+        self.request_record(colors);
+        if let Some(record) = &self.record
+            && record.0 == colors
+        {
+            return record.clone();
+        }
+        (colors, art::small_record(colors))
+    }
+}
+
 pub(super) fn record(
     s: &State,
     t: &Strings,
@@ -248,7 +275,7 @@ pub(super) fn record(
     let colors = art::palette(id).vinyl_colors();
     // Keep the motor and its coast animation mounted across track changes.
     let record = disc(
-        colors,
+        s.player.platter(colors),
         (side, print),
         grow,
         phase,
@@ -317,9 +344,17 @@ pub(super) fn lit_record(
         Some(spin) => groove.live_rotation(&spin.turn),
         None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
     };
+    // Screen blending needs a separate pipeline and a disc-sized target.
+    // On Android composite the radial light directly over the record.
+    let light = glow(colors, side, needle);
+    let light = if cfg!(target_os = "android") {
+        light
+    } else {
+        light.blend_mode(rune::BlendMode::Screen)
+    };
     el().size(side, side)
         .child(disc(
-            colors,
+            s.player.platter(colors),
             (side, label),
             1.,
             phase,
@@ -328,7 +363,7 @@ pub(super) fn lit_record(
             picture,
             !reduced,
         ))
-        .child(glow(colors, side, needle).blend_mode(rune::BlendMode::Screen))
+        .child(light)
         .child(groove)
 }
 
@@ -346,7 +381,7 @@ pub(crate) fn stage_record(s: &State, side: f32, effects: bool, covered: bool) -
             .size(side, side)
             .radius(side * 0.5)
             .center()
-            .pixels(&art::pressed(colors))
+            .pixels(&art::small_record(colors))
             .child(
                 picture
                     .radius(label * 0.5)
@@ -360,7 +395,7 @@ pub(crate) fn stage_record(s: &State, side: f32, effects: bool, covered: bool) -
     let platter = platter_position(s, ms, held.as_ref());
     let spin = keep_spin(&mut held, (platter, speed), playing);
     disc(
-        colors,
+        s.player.platter(colors),
         (side, label),
         1.,
         if effects { turned(platter) } else { 0. },
@@ -454,7 +489,7 @@ pub(crate) fn preview_record(id: usize, side: f32, phase: f32, turn: Option<f64>
         label
     };
     el().size(side, side).child(disc(
-        colors,
+        (colors, art::pressed(colors)),
         (side, side * 0.35),
         1.,
         phase,
@@ -500,7 +535,7 @@ fn tonearm(side: f32, grow: f32, played: Option<f32>) -> El {
 }
 
 fn disc(
-    colors: [u32; 3],
+    (colors, pixels): ([u32; 3], rune::Pixels),
     (side, label): (f32, f32),
     grow: f32,
     phase: f32,
@@ -517,7 +552,7 @@ fn disc(
         .absolute(0., 0.)
         .radius(radius)
         .shadow(10., 24., Color::BLACK.alpha(0.32))
-        .pixels(&art::pressed(colors));
+        .pixels(&pixels);
     let artwork = artwork
         .radius(label * (0.2 + 0.3 * grow))
         .border(1., Color::BLACK.alpha(0.30));
@@ -527,7 +562,7 @@ fn disc(
     if fly {
         sleeve = sleeve
             .matched("listening-cover")
-            .matched_motion(Curve::tween(0.32, rune::Easing::EASE_IN_OUT));
+            .matched_motion(crate::look::PANEL_SWITCH);
     }
     el().size(side, side)
         .absolute(0., 0.)

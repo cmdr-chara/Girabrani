@@ -33,7 +33,7 @@ impl<'a> Cue<'a> {
 }
 
 fn artwork(s: &State) -> Option<&Pixels> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {
         return session.artwork().map(|art| &art.pixels);
     }

@@ -495,7 +495,7 @@ impl State {
     }
 
     pub(super) fn seek(&mut self, position_ms: u32) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &self.player.youtube {
             session.seek(position_ms);
             return;
@@ -669,7 +669,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
     let tokens = layout.tokens();
     let playing = s.transport_playing();
     let can_skip = || {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let Some(session) = &s.player.youtube {
             return session.next().is_some();
         }
@@ -1080,7 +1080,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         )
         .size(disc, disc)
         .radius(disc * 0.5)
-        .pixels(&super::art::pressed(colors))
+        .pixels(&super::art::small_record(colors))
         .inert();
     let mut info = row()
         .key("expand")

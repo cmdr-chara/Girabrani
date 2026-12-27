@@ -104,8 +104,7 @@ impl super::State {
     // A color change tints a million pixels. Do it while the mini player is
     // showing, once the selected cover has arrived and rapid skips have settled.
     pub(crate) fn prepare_record(&self) {
-        use crate::{settings::PlayerView, track_reader::TrackReader};
-        static PRESS: OnceLock<TrackReader> = OnceLock::new();
+        use crate::settings::PlayerView;
         if !matches!(
             self.settings.player_view,
             PlayerView::Vinyl | PlayerView::Turntable
@@ -114,13 +113,7 @@ impl super::State {
         }
         let id = self.cover_id(self.selected);
         if id < girabrani_library::local_count() && ORIGINALS[id].thumb.get().is_some() {
-            PRESS
-                .get_or_init(|| {
-                    TrackReader::new(|i, _| {
-                        pressed(palette(i).vinyl_colors());
-                    })
-                })
-                .request(id);
+            self.player.request_record(palette(id).vinyl_colors());
         }
     }
 }
@@ -296,6 +289,8 @@ pub fn inspect_track(
 }
 
 pub(super) struct PreparedCover {
+    #[cfg(target_os = "android")]
+    home: Option<Pixels>,
     image: Cover,
     local: bool,
 }
@@ -401,7 +396,33 @@ fn prepare_file(
     let decoded = decoded.or_else(|| covers.beside(path, preview));
     let local = decoded.is_some();
     let image = decoded.unwrap_or_else(|| covers.landscapes.cover(&track, preview));
-    Ok((track, PreparedCover { image, local }))
+    Ok((
+        track,
+        PreparedCover {
+            #[cfg(target_os = "android")]
+            home: if preview {
+                None
+            } else {
+                home_thumbnail(&image.full)
+            },
+            image,
+            local,
+        },
+    ))
+}
+
+// Only the first TRACKS originals keep full-size art. Prepare a smaller copy
+// on the reader thread so scrolling them into view doesn't upload 640px each.
+#[cfg(target_os = "android")]
+static HOME_TILES: [OnceLock<Pixels>; TRACKS] = [const { OnceLock::new() }; TRACKS];
+
+#[cfg(target_os = "android")]
+fn home_thumbnail(full: &Pixels) -> Option<Pixels> {
+    const SIDE: u32 = 320;
+    full.with_rgba(|w, h, bytes| {
+        let rgba = rune::downsample_rgba(w, h, bytes, SIDE, SIDE).ok()?;
+        Some(Pixels::from_rgba(SIDE, SIDE, rgba))
+    })?
 }
 
 pub(super) fn install_original(index: usize, cover: PreparedCover) {
@@ -410,6 +431,10 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
         slot.local.get_or_init(|| ());
     }
     if index < TRACKS {
+        #[cfg(target_os = "android")]
+        if let Some(tile) = cover.home {
+            HOME_TILES[index].get_or_init(|| tile);
+        }
         slot.full.get_or_init(|| cover.image.full);
     }
     slot.thumb.get_or_init(|| cover.image.thumb);
@@ -514,6 +539,8 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
             };
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             let cover = cover.unwrap_or_else(|| PreparedCover {
+                #[cfg(target_os = "android")]
+                home: None,
                 image: landscape::fallback(track, i >= TRACKS),
                 local: false,
             });
@@ -553,6 +580,16 @@ fn pending_preview(index: usize) -> Option<&'static Pixels> {
     }
     static PLACEHOLDER: OnceLock<Pixels> = OnceLock::new();
     Some(PLACEHOLDER.get_or_init(|| landscape::fallback(&Default::default(), true).thumb))
+}
+
+pub(super) fn home_tile(index: usize) -> &'static Pixels {
+    #[cfg(target_os = "android")]
+    if index < girabrani_library::local_count()
+        && let Some(image) = HOME_TILES.get(index).and_then(OnceLock::get)
+    {
+        return image;
+    }
+    large(index)
 }
 
 /// Album tiles are much larger than song rows. Upgrade only the visible grid
@@ -840,6 +877,7 @@ pub(super) fn prepare_player() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         std::thread::spawn(|| {
+            small_light();
             record();
             tonearm();
             pivot();
@@ -920,16 +958,20 @@ pub fn pressed(colors: [u32; 3]) -> Pixels {
     record.get_or_init(|| press(pressing(colors))).clone()
 }
 
+fn small_light() -> &'static (u32, u32, Vec<u8>) {
+    static LIGHT: OnceLock<(u32, u32, Vec<u8>)> = OnceLock::new();
+    LIGHT.get_or_init(|| quarter(record_light()))
+}
+
 /// A smaller pressing for the crates and lists, where many records stand together.
 pub fn small_record(colors: [u32; 3]) -> Pixels {
     const KEPT: usize = 48;
     static MADE: Mutex<Vec<([u32; 3], Pixels)>> = Mutex::new(Vec::new());
-    static LIGHT: OnceLock<(u32, u32, Vec<u8>)> = OnceLock::new();
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
         return record.clone();
     }
-    let (width, height, light) = LIGHT.get_or_init(|| quarter(record_light()));
+    let (width, height, light) = small_light();
     let record = press_from([*width, *height], light, pressing(colors));
     if made.len() == KEPT {
         made.remove(0);
@@ -985,9 +1027,10 @@ fn press_from([width, height]: [u32; 2], light: &[u8], colors: [Color; 2]) -> Pi
         [r, g, b].map(|channel| channel.clamp(0., 1.).powf(2.2))
     });
     let square: [f32; 256] = std::array::from_fn(|i| (i as f32 / 255.).powi(2));
-    let encoded: Vec<u8> = (0..=4095)
-        .map(|i| ((i as f32 / 4095.).powf(1. / 2.2) * 255.).round() as u8)
-        .collect();
+    static ENCODED: OnceLock<[u8; 4096]> = OnceLock::new();
+    let encoded = ENCODED.get_or_init(|| {
+        std::array::from_fn(|i| ((i as f32 / 4095.).powf(1. / 2.2) * 255.).round() as u8)
+    });
     let mut rgba = light.to_vec();
     for pixel in rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] > 0) {
         let [body, sheen, white] = [0, 1, 2].map(|i| square[usize::from(pixel[i])]);
@@ -1010,12 +1053,20 @@ pub fn pivot() -> &'static Pixels {
 }
 
 pub fn portrait(credit: usize) -> &'static Pixels {
+    artist_image(credit, large)
+}
+
+pub(super) fn portrait_tile(credit: usize) -> &'static Pixels {
+    artist_image(credit, home_tile)
+}
+
+fn artist_image(credit: usize, load: fn(usize) -> &'static Pixels) -> &'static Pixels {
     if let Some(&i) = ARTIST_COVERS
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .get(credit)
     {
-        return large(i);
+        return load(i);
     }
     #[cfg(any(test, feature = "capture"))]
     {

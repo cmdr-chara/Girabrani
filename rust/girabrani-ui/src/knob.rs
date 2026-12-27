@@ -45,9 +45,9 @@ impl Layout {
     /// `face` is what the resting thumb looks like.
     pub fn knob(self, key: &str, size: [f32; 2], lens: [f32; 2], slider: bool, face: El) -> El {
         let [w, h] = size;
-        let held = self.lenses() && self.held(key);
-        // HyperOS has no lens: its thumb swells a little instead.
-        let swollen = self.style == Style::Miuix && self.held(key);
+        let held = self.lenses() && !self.inline_glass && self.held(key);
+        // Without refraction, swell the existing thumb instead.
+        let swollen = (self.style == Style::Miuix || self.inline_glass) && self.held(key);
         let face = face
             .size(w, h)
             .absolute(0., 0.)

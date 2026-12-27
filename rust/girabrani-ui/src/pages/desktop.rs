@@ -143,7 +143,7 @@ pub(crate) fn desktop_tool(
             effect
         };
         layer.transition(effect).transition_motion(
-            rune::Curve::tween(0.26, crate::look::SETTLE),
+            crate::look::PANEL_SWITCH,
             rune::Curve::tween(0.15, rune::Easing::EASE_OUT),
         )
     };

@@ -227,7 +227,7 @@ fn watch(s: &mut State, tx: &mut Tx, index: usize, external: bool) {
     let link = stream.link().to_owned();
     browser.link = Some(link.clone());
     let inside = EMBEDS && video.embeddable && !external;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if inside {
         let images = browser.images.clone();
         return play_in_player(s, tx, page, index, images);
@@ -235,7 +235,7 @@ fn watch(s: &mut State, tx: &mut Tx, index: usize, external: bool) {
     play_stream(s, tx, &link, inside.then_some(stream));
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(super) fn play_in_player(
     s: &mut State,
     tx: &mut Tx,
