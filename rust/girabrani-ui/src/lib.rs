@@ -1939,6 +1939,20 @@ mod tests {
                 tx.scroll_to_instant("viewport", 0., 0.);
             });
             rt.frame(0.016);
+            // Flipping through the crate by hand brings later records to the front.
+            let (x, y) = rt.find("library-covers").unwrap();
+            rt.pointer_down(x, y);
+            for step in 1..=10 {
+                rt.pointer_move(x - 18. * step as f32, y);
+                rt.frame(0.016);
+            }
+            rt.pointer_up(x - 180., y);
+            rt.frame(0.016);
+            assert!(
+                rt.state.pages.shelf_pulled.is_some_and(|i| i > 0),
+                "{style:?}"
+            );
+            assert_eq!(rt.state.selected, 2);
             tap(&mut rt, "library-shelf-2");
             assert_eq!(rt.state.pages.shelf, library::Shelf::Artists);
             tap(&mut rt, "library-cover-1");
