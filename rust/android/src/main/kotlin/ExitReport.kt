@@ -15,16 +15,22 @@ internal object ExitReport {
     private const val TRACE_BYTES = 4 * 1024 * 1024
     private const val TRACE_CHARS = 20_000
 
+    private data class Report(val timestamp: Long, val text: String)
+
     fun offer(activity: Activity) {
         Thread({
             val report = runCatching { unseen(activity) }.getOrNull() ?: return@Thread
             activity.runOnUiThread {
-                if (!activity.isFinishing && !activity.isDestroyed) show(activity, report)
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                val prefs = activity.getSharedPreferences("exit-report", Activity.MODE_PRIVATE)
+                if (report.timestamp <= prefs.getLong(SEEN, 0)) return@runOnUiThread
+                show(activity, report.text)
+                prefs.edit().putLong(SEEN, report.timestamp).apply()
             }
         }, "Girabrani exit report").start()
     }
 
-    private fun unseen(activity: Activity): String? {
+    private fun unseen(activity: Activity): Report? {
         val preferences = activity.getSharedPreferences("exit-report", Activity.MODE_PRIVATE)
         // An update or a restart after the crash adds its own, uninteresting exit.
         val (exit, reason) = activity.getSystemService(ActivityManager::class.java)
@@ -32,16 +38,19 @@ internal object ExitReport {
             .filter { it.processName == activity.packageName }
             .firstNotNullOfOrNull { exit -> abnormal(exit)?.let { exit to it } } ?: return null
         if (exit.timestamp <= preferences.getLong(SEEN, 0)) return null
-        preferences.edit().putLong(SEEN, exit.timestamp).apply()
-        val version = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
-        return buildString {
+        val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
+        val version = if (exit.timestamp < info.lastUpdateTime) "before update" else info.versionName
+        val text = buildString {
             appendLine("Girabrani $version: $reason")
             appendLine("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${Build.SOC_MODEL}")
             appendLine("${Date(exit.timestamp)}, status ${exit.status}, importance ${exit.importance}")
             appendLine("memory: pss ${exit.pss / 1024} MB, rss ${exit.rss / 1024} MB")
+            runCatching { trace(exit) }
+                .onSuccess { it?.let(::appendLine) }
+                .onFailure { appendLine("trace unavailable: ${it.javaClass.simpleName}") }
             exit.description?.let(::appendLine)
-            trace(exit)?.let { append('\n').append(it) }
         }
+        return Report(exit.timestamp, text)
     }
 
     private fun abnormal(exit: ApplicationExitInfo): String? {
@@ -60,7 +69,7 @@ internal object ExitReport {
     private fun trace(exit: ApplicationExitInfo): String? {
         val bytes = exit.traceInputStream?.use { it.readNBytes(TRACE_BYTES) } ?: return null
         val text = if (exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
-            runCatching { Tombstone.describe(bytes) }.getOrElse { "unreadable trace: $it" }
+            Tombstone.describe(bytes)
         } else {
             String(bytes)
         }
