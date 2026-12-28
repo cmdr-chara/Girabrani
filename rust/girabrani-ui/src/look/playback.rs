@@ -21,11 +21,13 @@ impl Layout {
         }
     }
 
-    pub fn mode_icon(self, button: El, symbol: &'static Icon, active: bool) -> El {
+    pub fn mode_icon(self, button: El, symbol: &'static Icon, active: bool, joined: bool) -> El {
         if self.inline_buttons() {
             let face = el().size(42., 42.).center();
             let (face, ink) = if active {
                 (self.play_button(face, 21.), self.background)
+            } else if joined {
+                (face, self.primary)
             } else {
                 (self.button_face(face, 21.), self.primary)
             };

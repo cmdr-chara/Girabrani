@@ -2503,6 +2503,43 @@ mod tests {
     }
 
     #[test]
+    fn liquid_button_groups_keep_independent_targets() {
+        for width in [320., 374., 430.] {
+            let mut rt = inline_phone(Style::Liquid);
+            rt.state.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+            rt.state.set_queue(vec![1, 2]);
+            rt.set_viewport((width, 800.), 1.);
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.);
+            let check = |rt: &rune::Runtime<State>, keys: &[&str]| {
+                let mut edge = 0.;
+                for key in keys {
+                    let ([x, _, w, h], _) = rt.presented(key).unwrap();
+                    assert!(x >= edge && w >= 48. && h >= 48., "{width}: {key}");
+                    edge = x + w;
+                }
+                assert!(edge <= width);
+            };
+            check(&rt, &["play", "next"]);
+            tap(&mut rt, "expand");
+            check(
+                &rt,
+                &[
+                    "player-shuffle",
+                    "player-previous",
+                    "player-play",
+                    "player-next",
+                    "player-repeat",
+                ],
+            );
+            tap(&mut rt, "player-next");
+            assert_eq!(rt.state.selected, 2);
+            tap(&mut rt, "player-previous");
+            assert_eq!(rt.state.selected, 1);
+        }
+    }
+
+    #[test]
     fn reversing_a_fold_keeps_tabs_above_the_gesture_area() {
         let mut rt = folding_phone();
         let row = rt.find("tab-home").unwrap().1;
@@ -2518,6 +2555,14 @@ mod tests {
                 rt.touch(1, phase, 196., 400. - distance, step as f64 / 100.);
             }
             rt.frame(0.01);
+            let ([left, _, width, _], _) = rt.presented("dock").unwrap();
+            let ([buttons, _, span, _], _) = rt.presented("mini-actions").unwrap();
+            assert!(
+                buttons + span <= left + width + 1.,
+                "step {step}: {} vs {}",
+                buttons + span,
+                left + width
+            );
             if step == 16 {
                 assert!(rt.find("dock-tabs").is_some());
             }
@@ -2525,8 +2570,7 @@ mod tests {
                 assert!((home - row).abs() < 1.);
                 let ([x, _, width, _], _) = rt.presented("dock").unwrap();
                 let ([next, _, side, _], opacity) = rt.presented("next").unwrap();
-                // The 38 dp face sits inside a 48 dp target.
-                assert!(opacity == 0. || next + side - 5. <= x + width);
+                assert!(opacity == 0. || next + side <= x + width + 1.);
             }
         }
         assert_eq!(rt.presented("tab-home").unwrap().1, 1.);

@@ -86,6 +86,13 @@ impl crate::Layout {
         self.glass && self.inline_glass
     }
 
+    // Adjacent targets share one rim. The buttons keep their own hit boxes.
+    pub(crate) const JOIN_GAP: f32 = 12.;
+
+    pub(crate) fn joins_buttons(self, gap: f32) -> bool {
+        self.inline_buttons() && gap <= Self::JOIN_GAP
+    }
+
     pub(crate) fn button_face(self, base: El, radius: f32) -> El {
         // Over artwork the foreground can be light even in the light theme.
         button(base, radius, self.primary.luminance() > 0.4)

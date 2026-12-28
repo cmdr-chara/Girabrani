@@ -393,14 +393,20 @@ pub(super) fn stacked_transport(layout: Layout, width: f32) -> bool {
     width < 272. || layout.scale > 1.3
 }
 
-pub(crate) fn playback_modes(s: &State, l: Layout, t: &Strings, prefix: &str) -> (El, El) {
+pub(crate) fn playback_modes(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    prefix: &str,
+    joined: bool,
+) -> (El, El) {
     let mode = |key: &str, name: &str, symbol: &'static Icon, active| {
         let action = button(key, name)
             .size(48., 48.)
             .radius(24.)
             .checked(active)
             .press_fill(l.accent.alpha(0.22));
-        l.mode_icon(action, symbol, active)
+        l.mode_icon(action, symbol, active, joined)
     };
     let shuffled = s.before_shuffle.is_some();
     let shuffle = mode(
@@ -432,14 +438,18 @@ pub(crate) fn playback_modes(s: &State, l: Layout, t: &Strings, prefix: &str) ->
 }
 
 pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    let (shuffle, repeat) = playback_modes(s, l, t, "player");
-    let controls = |span| controls::buttons(s, l, t, controls::Transport::Player(span));
     if stacked_transport(l, width) {
+        let (shuffle, repeat) = playback_modes(s, l, t, "player", false);
         return col()
             .w_full()
             .center()
             .gap(8.)
-            .child(controls(width))
+            .child(controls::buttons(
+                s,
+                l,
+                t,
+                controls::Transport::Player(width),
+            ))
             .child(
                 row()
                     .w_full()
@@ -451,12 +461,26 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let width = width.min(416.);
     // Keep the full transport on narrow phones by reducing the outer gaps.
     let span = (width - 112.).max(172.);
-    row()
+    let keys = &l.tokens().player;
+    let inner_width = span.min(keys.play_width + 2. * (keys.side_size + Layout::JOIN_GAP));
+    let joined = l.joins_buttons((width - inner_width - 2. * 48.) / 2.);
+    let (shuffle, repeat) = playback_modes(s, l, t, "player", joined);
+    let transport = if joined {
+        controls::Transport::JoinedPlayer(span)
+    } else {
+        controls::Transport::Player(span)
+    };
+    let row = row()
         .w(width)
         .self_center()
         .justify_between()
         .center_y()
         .child(shuffle)
-        .child(controls(span))
-        .child(repeat)
+        .child(controls::buttons(s, l, t, transport))
+        .child(repeat);
+    if joined {
+        l.button_face(row, keys.play_width / 2.)
+    } else {
+        row
+    }
 }
