@@ -2525,7 +2525,8 @@ mod tests {
                 assert!((home - row).abs() < 1.);
                 let ([x, _, width, _], _) = rt.presented("dock").unwrap();
                 let ([next, _, side, _], opacity) = rt.presented("next").unwrap();
-                assert!(opacity == 0. || next + side - 12. <= x + width);
+                // The 38 dp face sits inside a 48 dp target.
+                assert!(opacity == 0. || next + side - 5. <= x + width);
             }
         }
         assert_eq!(rt.presented("tab-home").unwrap().1, 1.);

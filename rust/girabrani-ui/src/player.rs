@@ -1339,6 +1339,11 @@ fn details(
     let alternate = s.player.panel == Panel::Cover && s.settings.player_view != PlayerView::Classic;
     let fullscreen = alternate && s.settings.player_view == PlayerView::Fullscreen;
     let toggle = current_favorite("favorite", s, layout, strings);
+    let toggle = if layout.inline_buttons() {
+        layout.button_face(toggle, STAR_SIZE / 2.)
+    } else {
+        toggle
+    };
     let full_size =
         if panel_header && s.player.panel == Panel::Lyrics && width < 180. * layout.scale {
             18.

@@ -22,6 +22,19 @@ impl Layout {
     }
 
     pub fn mode_icon(self, button: El, symbol: &'static Icon, active: bool) -> El {
+        if self.inline_buttons() {
+            let face = el().size(42., 42.).center();
+            let (face, ink) = if active {
+                (self.play_button(face, 21.), self.background)
+            } else {
+                (self.button_face(face, 21.), self.primary)
+            };
+            return button
+                .press_scale(1.1)
+                .press_scale_snap_reduced_motion(true)
+                .mount_whole()
+                .child(face.child(super::swapped(symbol, 24.).color(ink)));
+        }
         let (button, ink) = match (self.style, active) {
             (_, false) => (button, self.primary),
             (Style::Liquid, true) => (button.fill(self.accent), self.background),
@@ -230,7 +243,7 @@ impl Layout {
         match self.style {
             Style::Liquid => button
                 .h(48.)
-                .radius(16.)
+                .radius(if self.inline_buttons() { 24. } else { 16. })
                 .fill(self.primary.alpha(if active { 0.14 } else { 0. })),
             Style::Material => {
                 let left = if index == 0 || active { 22. } else { 6. };
@@ -279,7 +292,12 @@ impl Layout {
             Style::Material => 3.,
             Style::Miuix => 8.,
         };
-        row().w_full().gap(gap.min(((width - 240.) / 4.).max(0.)))
+        let row = row().w_full().gap(gap.min(((width - 240.) / 4.).max(0.)));
+        if self.inline_buttons() {
+            self.button_face(row, 24.)
+        } else {
+            row
+        }
     }
 
     pub fn listening_background(
@@ -353,6 +371,9 @@ impl Layout {
 
     pub fn fullscreen_button(self, base: El, width: f32, primary: bool) -> El {
         let face = base.size(width, 64.).radius(32.);
+        if self.inline_buttons() && !primary {
+            return self.button_face(face, 32.);
+        }
         if !primary {
             return face;
         }
@@ -368,7 +389,9 @@ impl Layout {
     }
 
     pub fn play_button(self, button: El, radius: f32) -> El {
-        if self.metal {
+        if self.inline_buttons() {
+            crate::lens::button(button, radius, self.primary.luminance() <= 0.4)
+        } else if self.metal {
             let face = button
                 .gradient(self.primary.alpha(0.16), self.primary.alpha(0.035))
                 .shadow(2., 8., Color::BLACK.alpha(0.12));
@@ -750,11 +773,7 @@ impl Layout {
             return face.fill(self.background.mix(Color::BLACK, 0.4));
         }
         if self.inline_glass {
-            // The record's dark backdrop supplies the tint. Keep the highlight
-            // and rim in the main pass as the sheet moves.
-            return face
-                .gradient(Color::WHITE.alpha(0.18), Color::WHITE.alpha(0.07))
-                .border_gradient(1., Color::WHITE.alpha(0.44), Color::WHITE.alpha(0.12));
+            return crate::lens::button(face, 20., true);
         }
         self.glass_face(face, true, 20., false, 1.)
     }
@@ -770,7 +789,12 @@ impl Layout {
         } else {
             (self.primary.alpha(0.08), self.primary)
         };
-        Self::stars(score, ink, 17., 2.).h(36.).radius(18.).fill(bg)
+        let stars = Self::stars(score, ink, 17., 2.).h(36.);
+        if self.inline_buttons() {
+            crate::lens::button(stars, 18., ink.luminance() > 0.4)
+        } else {
+            stars.radius(18.).fill(bg)
+        }
     }
 
     pub fn stars(score: u8, ink: Color, side: f32, gap: f32) -> El {
@@ -789,12 +813,17 @@ impl Layout {
 
     pub fn player_info(self, title: El, artist: El, favorite: El) -> El {
         let credit = col().min_w(0.).grow(1.).gap(5.).child(title).child(artist);
-        let song = row()
-            .w_full()
-            .gap(12.)
-            .center_y()
-            .child(credit)
-            .child(favorite.fill(self.primary.alpha(0.09)));
+        let song =
+            row()
+                .w_full()
+                .gap(12.)
+                .center_y()
+                .child(credit)
+                .child(if self.inline_buttons() {
+                    favorite
+                } else {
+                    favorite.fill(self.primary.alpha(0.09))
+                });
         // Ratings and sleep timer options are appended beneath this row.
         col().w_full().child(song)
     }

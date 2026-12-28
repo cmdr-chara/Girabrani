@@ -159,7 +159,17 @@ impl Layout {
         if !self.glass {
             return self.action(button, symbol);
         }
-        // Let the Home wash show through. Only the pressed control gets a tint.
+        if self.inline_glass {
+            return button
+                .size(48., 48.)
+                .center()
+                .press_scale(1.12)
+                .press_scale_snap_reduced_motion(true)
+                .child(
+                    self.button_face(el().size(44., 44.).center(), 22.)
+                        .child(icon(symbol, 24.).color(self.primary)),
+                );
+        }
         button
             .size(48., 48.)
             .center()
@@ -741,6 +751,14 @@ impl Layout {
         let shade = ink.mix(dark, 0.12);
         let disc = side * 0.97;
         let label = (disc * 0.36).max(44.);
+        let face = el().size(label, label);
+        let face = if self.inline_buttons() {
+            crate::lens::button(face, label * 0.5, false)
+        } else {
+            face.radius(label * 0.5)
+                .fill(Color::WHITE.mix(light, 0.16))
+                .border(3., Color::WHITE.alpha(0.6))
+        };
         let record = el()
             .absolute(side * 0.78, (side - disc) * 0.5)
             .size(disc, disc)
@@ -757,11 +775,7 @@ impl Layout {
                     .pixels(&art::sleeve_record(cover)),
             )
             .child(
-                el().size(label, label)
-                    .radius(label * 0.5)
-                    .fill(Color::WHITE.mix(light, 0.16))
-                    .border(3., Color::WHITE.alpha(0.6))
-                    .center()
+                face.center()
                     .group_scale(1.08)
                     .group_motion(HOVER, HOVER)
                     .child(icon(action, label * 0.5).color(ink)),

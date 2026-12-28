@@ -28,6 +28,35 @@ pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {
         )
 }
 
+// Small controls sit over a wash or a sleeve. Let that color through the
+// neutral tint directly, without a separate backdrop texture per control.
+pub(super) fn button(base: El, radius: f32, dark: bool) -> El {
+    let (top, bottom, glint, shade) = if dark {
+        (0x373737, 0x101010, 0.48, 0.08)
+    } else {
+        (0xffffff, 0xf9f9f9, 0.96, 0.12)
+    };
+    let angle = std::f32::consts::PI * 0.8;
+    base.radius(radius)
+        .linear_gradient(
+            angle,
+            [
+                (0., Color::srgb(top).alpha(0.86)),
+                (1., Color::srgb(bottom).alpha(0.54)),
+            ],
+        )
+        .border_linear_gradient(
+            1.,
+            angle,
+            [
+                (0., Color::WHITE.alpha(glint)),
+                (0.5, Color::WHITE.alpha(0.08)),
+                (1., Color::WHITE.alpha(glint * 0.55)),
+            ],
+        )
+        .shadow(1., 5., Color::BLACK.alpha(shade))
+}
+
 pub(super) fn overlay(element: rune::El) -> rune::El {
     element
         .transition(rune::Transition::none())
@@ -53,6 +82,15 @@ pub(super) fn tab_lens(element: El, dark: bool) -> El {
 }
 
 impl crate::Layout {
+    pub(crate) fn inline_buttons(self) -> bool {
+        self.glass && self.inline_glass
+    }
+
+    pub(crate) fn button_face(self, base: El, radius: f32) -> El {
+        // Over artwork the foreground can be light even in the light theme.
+        button(base, radius, self.primary.luminance() > 0.4)
+    }
+
     /// Dense glass hides more of the page below large text.
     pub(crate) fn glass_face(
         self,

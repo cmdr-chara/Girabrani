@@ -804,6 +804,8 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                     );
                 if primary {
                     control = layout.play_button(control, full.play_radius);
+                } else if layout.inline_buttons() {
+                    control = layout.button_face(control, side / 2.);
                 }
             }
             let symbol = match step {
@@ -901,7 +903,15 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 &PLAYER_PLAY
             };
-            if primary {
+            if layout.inline_buttons() {
+                let face = el().size(38., 38.).center();
+                let (face, ink) = if primary {
+                    (layout.play_button(face, 19.), layout.background)
+                } else {
+                    (layout.button_face(face, 19.), layout.primary)
+                };
+                face.child(look::swapped(symbol, 22.).color(ink))
+            } else if primary {
                 el().size(38., 38.)
                     .radius(19.)
                     .center()

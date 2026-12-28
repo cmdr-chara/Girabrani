@@ -339,6 +339,9 @@ impl Layout {
     /// A round button face that lets the artwork below bend through it.
     pub fn cover_face(self, side: f32) -> El {
         let face = el().size(side, side).center();
+        if self.inline_buttons() {
+            return self.button_face(face, side / 2.);
+        }
         if self.glass {
             // Artwork can call for light symbols in the light theme too.
             let dark = self.primary.luminance() > 0.4;
