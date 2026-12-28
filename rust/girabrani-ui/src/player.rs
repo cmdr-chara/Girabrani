@@ -1729,15 +1729,19 @@ pub(super) fn sheet(
     } else {
         extent
     };
-    #[cfg(target_os = "android")]
-    s.player
-        .dark_header
-        .set(immersive || alternate || turntable || tokens.player.immersive);
     // Crop the top and bottom on shorter phones, keeping the photo edge-to-edge.
     let art_width = extent.max(width);
     // The sheet and mini-player track the same distance, including on reversal.
     let remaining = 1.0 - progress;
     let offset = travel * remaining;
+    #[cfg(target_os = "android")]
+    if offset <= top * 0.5 && !hidden {
+        // The Android icons sit halfway down the status bar. Follow the
+        // actual sheet edge even when a drag pauses or reverses.
+        s.player
+            .dark_header
+            .set(immersive || alternate || turntable || tokens.player.immersive);
+    }
     let sheet_header = SheetHeader {
         top: offset,
         primary: layout.primary,

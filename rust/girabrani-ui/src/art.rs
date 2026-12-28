@@ -1284,14 +1284,29 @@ fn press_from([width, height]: [u32; 2], light: &[u8], colors: [Color; 2]) -> Pi
     Pixels::from_rgba(width, height, rgba)
 }
 
+fn player_part(bytes: &'static [u8]) -> Pixels {
+    #[cfg(target_os = "android")]
+    {
+        // These images first appear while the sheet is moving. Let Rune
+        // prepare their mipmaps and upload them on its background workers.
+        static CACHE: OnceLock<rune::ImageCache> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| rune::ImageCache::new(Arc::new(|| {})));
+        let image = cache.load(bytes);
+        image.warm();
+        image.pixels().clone()
+    }
+    #[cfg(not(target_os = "android"))]
+    decode(bytes)
+}
+
 pub fn tonearm() -> &'static Pixels {
     static ARM: OnceLock<Pixels> = OnceLock::new();
-    ARM.get_or_init(|| decode(include_bytes!("../assets/tonearm.png")))
+    ARM.get_or_init(|| player_part(include_bytes!("../assets/tonearm.png")))
 }
 
 pub fn pivot() -> &'static Pixels {
     static PIVOT: OnceLock<Pixels> = OnceLock::new();
-    PIVOT.get_or_init(|| decode(include_bytes!("../assets/pivot.png")))
+    PIVOT.get_or_init(|| player_part(include_bytes!("../assets/pivot.png")))
 }
 
 pub fn portrait(credit: usize) -> &'static Pixels {

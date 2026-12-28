@@ -385,7 +385,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     #[cfg(feature = "capture")]
     capture::apply_motion_preference(cx);
-    s.metal_motion.provide(s, cx)
+    #[cfg(target_os = "android")]
+    let was_dark = s.player.dark_header.replace(false);
+    let root = s.metal_motion.provide(s, cx);
+    #[cfg(target_os = "android")]
+    if was_dark != s.player.dark_header.get() {
+        // Poll once more to update the icons even if the finger stops here.
+        cx.wake_at_wall_time(cx.wall_time());
+    }
+    root
 }
 
 // Keep the window controls outside every page, including full-window sheets.
@@ -1540,9 +1548,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
             // Liquid's video sheet always uses a dark palette.
             s.style == Style::Liquid
         } else {
-            s.player.open
-                && (s.pages.current().is_none() || desktop::behind_player(s))
-                && s.player.dark_header.get()
+            s.player.dark_header.get()
         };
         #[cfg(not(target_os = "android"))]
         let immersive = false;
