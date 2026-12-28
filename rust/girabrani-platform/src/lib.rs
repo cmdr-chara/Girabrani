@@ -41,17 +41,31 @@ pub fn queue_target(
     step: girabrani_core::Step,
     repeat: girabrani_core::Repeat,
 ) -> Option<usize> {
+    queue_targets::<1>(order, index, step, repeat)[0]
+}
+
+/// Walk consecutive playback positions with just one search for the cursor.
+pub fn queue_targets<const N: usize>(
+    order: &[usize],
+    index: usize,
+    step: girabrani_core::Step,
+    repeat: girabrani_core::Repeat,
+) -> [Option<usize>; N] {
     use girabrani_core::{Slot, navigate_queue};
     let current = order.iter().position(|&id| id == index);
     let (len, at) = match current {
         Some(at) => (order.len(), at),
         None => (girabrani_library::track_count(), index),
     };
-    let next = navigate_queue(len, Some(at), repeat, step, |_| Slot {
-        available: true,
-        temporary: false,
-    })?;
-    Some(if current.is_some() { order[next] } else { next })
+    let mut cursor = Some(at);
+    std::array::from_fn(|_| {
+        let position = cursor?;
+        cursor = navigate_queue(len, Some(position), repeat, step, |_| Slot {
+            available: true,
+            temporary: false,
+        });
+        cursor.map(|next| if current.is_some() { order[next] } else { next })
+    })
 }
 
 pub fn album_step(index: usize, step: girabrani_core::Step) -> usize {

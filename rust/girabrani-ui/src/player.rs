@@ -5,7 +5,7 @@ use crate::knob::Press;
 use girabrani_core::Step;
 use girabrani_platform::Status;
 use rune::{BackGestureEvent, Color, Cx, El, Icon, Phase, ScrollSpec, col, el, icon, row};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 mod actions;
 mod landscape;
@@ -400,7 +400,7 @@ impl State {
                     delay = delay.min((until.saturating_mul(100) / speed).clamp(1, 250) as u64);
                 }
             }
-            cx.wake_at_wall_time(SystemTime::now() + Duration::from_millis(delay));
+            cx.wake_at_wall_time(cx.wall_time() + Duration::from_millis(delay));
         } else if self.player.open
             && let Some(deadline) = self.player.sleep_until
             && let Some(remaining) = deadline.checked_duration_since(Instant::now())
@@ -408,7 +408,7 @@ impl State {
             // Keep the displayed minutes current even while playback is paused.
             let minutes = remaining.as_millis().div_ceil(60_000);
             let next = remaining - Duration::from_secs(minutes.saturating_sub(1) as u64 * 60);
-            cx.wake_at_wall_time(SystemTime::now() + next);
+            cx.wake_at_wall_time(cx.wall_time() + next);
         }
     }
 
@@ -2295,22 +2295,28 @@ pub(super) fn sheet(
             element
         }
     };
-    if let Some(stage) = &stage
-        && (!cfg!(target_os = "android") || expanded > 0.)
-    {
-        for part in stage.backdrop(s, layout, strings, [reduced, hidden], expanded) {
-            // During the Android handoff, the gesture owns the fade. A mount
-            // animation would restart when reversing past the reveal point.
-            let part = sheet_fade(part, expanded);
-            root = root.child(if cfg!(target_os = "android") && progress < 1. {
-                part.transition(rune::Transition::none())
+    if let Some(stage) = &stage {
+        // Keep the platter and arm mounted through reversals. Draw the fine
+        // groove as the sheet settles, after the record has slid into place.
+        let groove = if cfg!(target_os = "android") {
+            motion::reveal(progress, 0.95, 0.999)
+        } else {
+            1.
+        };
+        for part in stage.backdrop(s, layout, strings, [reduced, hidden], expanded, groove) {
+            let part = if cfg!(target_os = "android") && expanded == 0. {
+                part.hidden(true)
             } else {
-                part.transition(rune::Transition::opacity())
+                part
+            };
+            root = root.child(
+                sheet_fade(part, expanded)
+                    .transition(rune::Transition::opacity())
                     .transition_motion(
                         crate::look::PANEL_SWITCH,
                         rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
-                    )
-            });
+                    ),
+            );
         }
     }
     let header = header(

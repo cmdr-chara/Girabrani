@@ -340,6 +340,7 @@ pub(super) fn lit_record(
     t: &Strings,
     side: f32,
     needle: f32,
+    groove_opacity: f32,
     reduced: bool,
     hidden: bool,
 ) -> El {
@@ -359,11 +360,15 @@ pub(super) fn lit_record(
     let colors = art::palette(id).vinyl_colors();
     let label = side * PRINT;
     let picture = artwork(s, t, label);
-    let groove = groove(colors, side, needle);
-    let groove = match spin {
-        Some(spin) => groove.live_rotation(&spin.turn),
-        None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
-    };
+    let line = (groove_opacity > 0.).then(|| {
+        let groove = groove(colors, side, needle);
+        let rotating = match spin {
+            Some(spin) => groove.live_rotation(&spin.turn),
+            None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
+        };
+        super::sheet_fade(rotating.key("platter-groove"), groove_opacity)
+            .transition(rune::Transition::none())
+    });
     // Screen blending needs a separate pipeline and a disc-sized target.
     // On Android composite the radial light directly over the record.
     let light = glow(colors, side, needle);
@@ -384,7 +389,7 @@ pub(super) fn lit_record(
             !reduced,
         ))
         .child(light)
-        .child(groove)
+        .children(line)
 }
 
 /// The record beside the desktop queue. It shares its turn with the player's,

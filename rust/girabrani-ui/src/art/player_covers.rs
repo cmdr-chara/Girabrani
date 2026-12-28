@@ -1,10 +1,25 @@
-//! Android playback keeps three sharp images independently of the thumbnail cache.
+//! Android playback prefetches sharp images independently of the thumbnail cache.
 //! Reusing a preview as the full image permanently capped some tracks at 320 px.
 use super::{Pixels, album_mate, landscape, raster, refresh_home};
 use girabrani_library::local_track;
 use std::sync::{Mutex, OnceLock};
 
-type Queue = [Option<usize>; 3];
+const AHEAD: usize = 5;
+type Queue = [Option<usize>; AHEAD + 2];
+
+pub(super) fn window(s: &crate::State) -> Queue {
+    use girabrani_core::Step;
+    let next =
+        girabrani_platform::queue_targets::<AHEAD>(&s.queue, s.selected, Step::Next, s.repeat);
+    // Prioritize the current track and both adjacent tracks before the rest
+    // of the lookahead. A burst of skips then consumes already decoded covers.
+    let mut tracks = [None; AHEAD + 2];
+    tracks[0] = Some(s.selected);
+    tracks[1] = next[0];
+    tracks[2] = s.step(Step::Previous);
+    tracks[3..].copy_from_slice(&next[1..]);
+    tracks.map(|track| track.map(|id| s.cover_id(id)))
+}
 
 #[derive(Default)]
 struct Cache {
@@ -40,7 +55,7 @@ impl Cache {
 
 fn cache() -> std::sync::MutexGuard<'static, Cache> {
     static CACHE: Mutex<Cache> = Mutex::new(Cache {
-        wanted: [None; 3],
+        wanted: [None; AHEAD + 2],
         images: Vec::new(),
     });
     CACHE.lock().unwrap_or_else(|e| e.into_inner())
@@ -85,7 +100,7 @@ pub(super) fn request(ids: Queue, handle: Option<rune::AppHandle<crate::State>>)
 }
 
 fn load(index: usize) -> Option<Pixels> {
-    // At most 12 MiB for the current, next and previous covers. Never upscale
+    // At most 28 MiB for seven cached 1024 px covers. Never upscale
     // a disk thumbnail into this slot, even for the first tracks in the catalog.
     const SIDE: u32 = 1024;
     let track = local_track(index)?;
@@ -108,9 +123,46 @@ fn load(index: usize) -> Option<Pixels> {
 mod tests {
     use super::*;
 
+    fn neighbors(ids: [Option<usize>; 3]) -> Queue {
+        let mut wanted = [None; AHEAD + 2];
+        wanted[..3].copy_from_slice(&ids);
+        wanted
+    }
+
+    #[test]
+    fn rapid_skips_reuse_the_original_decodes_in_playback_order() {
+        use girabrani_core::Repeat;
+        let mut s = crate::State::default();
+        for len in 1..=12 {
+            s.queue = (0..len).rev().collect();
+            for start in 0..len {
+                for repeat in [Repeat::Off, Repeat::One, Repeat::All] {
+                    s.repeat = repeat;
+                    s.selected = s.queue[start];
+                    let mut cache = Cache::default();
+                    cache.select(window(&s));
+                    for id in cache.wanted.into_iter().flatten() {
+                        cache.publish(id, Pixels::from_rgba(1, 1, vec![id as u8; 4]));
+                    }
+                    let original = cache.images.clone();
+                    for offset in 0..=AHEAD {
+                        if start + offset >= len && repeat == Repeat::Off {
+                            break;
+                        }
+                        s.selected = s.queue[(start + offset) % len];
+                        cache.select(window(&s));
+                        let expected = original.iter().find(|(id, _)| *id == s.selected).unwrap();
+                        assert_eq!(cache.image(s.selected).unwrap().id(), expected.1.id());
+                        assert!(cache.images.len() <= AHEAD + 2);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn empty_queue_has_no_player_image() {
-        request([None; 3], None);
+        request(Queue::default(), None);
         assert!(image(0).is_none());
     }
 
@@ -119,10 +171,10 @@ mod tests {
         // Include missing neighbors and repeated IDs (repeat-one). Four IDs
         // allow a completion outside any set of three distinct targets.
         let queues = (0..125).map(|code| {
-            [1, 5, 25].map(|base| match code / base % 5 {
+            neighbors([1, 5, 25].map(|base| match code / base % 5 {
                 4 => None,
                 id => Some(id),
-            })
+            }))
         });
         let pixels = [0, 1, 2, 3].map(|i| Pixels::from_rgba(1, 1, vec![i; 4]));
         for old in queues.clone() {
@@ -155,14 +207,14 @@ mod tests {
     #[test]
     fn skip_reuses_the_prefetched_image_and_rejects_late_decodes() {
         let mut cache = Cache::default();
-        cache.select([Some(2), Some(17), Some(1)]);
+        cache.select(neighbors([Some(2), Some(17), Some(1)]));
         let next = Pixels::from_rgba(1, 1, vec![255; 4]);
         assert!(!cache.publish(17, next.clone()));
-        cache.select([Some(17), Some(23), Some(2)]);
+        cache.select(neighbors([Some(17), Some(23), Some(2)]));
         assert_eq!(cache.image(17).unwrap().id(), next.id());
         assert!(!cache.publish(1, Pixels::default()));
         assert!(cache.image(1).is_none());
-        cache.select([Some(23), Some(23), Some(23)]);
+        cache.select([Some(23); AHEAD + 2]);
         assert!(cache.image(17).is_none());
         assert!(cache.publish(23, next.clone()));
         assert!(!cache.publish(23, next));

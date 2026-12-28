@@ -833,7 +833,6 @@ pub(super) fn player_image(index: usize) -> Pixels {
 
 #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
 pub(super) fn promote(s: &crate::State) {
-    use girabrani_core::Step;
     let minimum = if cfg!(target_os = "android") {
         0
     } else {
@@ -842,12 +841,15 @@ pub(super) fn promote(s: &crate::State) {
     if girabrani_library::local_count() <= minimum {
         return;
     }
-    let ids = [Some(s.selected), s.step(Step::Next), s.step(Step::Previous)]
-        .map(|id| id.map(|i| s.cover_id(i)));
     #[cfg(target_os = "android")]
-    player_covers::request(ids, s.handle.clone());
+    player_covers::request(player_covers::window(s), s.handle.clone());
     #[cfg(not(target_os = "android"))]
-    desktop::request_player(ids);
+    {
+        use girabrani_core::Step;
+        let ids = [Some(s.selected), s.step(Step::Next), s.step(Step::Previous)]
+            .map(|id| id.map(|i| s.cover_id(i)));
+        desktop::request_player(ids);
+    }
 }
 
 #[cfg(any(target_os = "ios", target_env = "ohos"))]

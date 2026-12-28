@@ -191,7 +191,13 @@ mod tests {
 
     #[test]
     fn handoff_is_bounded_monotone_and_reversible() {
-        for (start, end) in [(0., 0.055), (0., 0.2), (0.2, 0.41), (0.2, 0.58)] {
+        for (start, end) in [
+            (0., 0.055),
+            (0., 0.2),
+            (0.2, 0.41),
+            (0.2, 0.58),
+            (0.95, 0.999),
+        ] {
             let mut previous = 0.;
             for tick in -1..=1001 {
                 let progress = tick as f32 / 1000.;

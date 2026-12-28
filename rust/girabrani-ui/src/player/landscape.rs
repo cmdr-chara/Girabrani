@@ -256,6 +256,7 @@ impl Stage {
         t: &Strings,
         [reduced, hidden]: [bool; 2],
         shown: f32,
+        groove_opacity: f32,
     ) -> Vec<El> {
         let mut parts = Vec::with_capacity(4);
         let now = progress(s);
@@ -266,6 +267,7 @@ impl Stage {
                 t,
                 radius * 2.,
                 deck.groove(now.fraction),
+                groove_opacity,
                 reduced,
                 hidden,
             )
