@@ -346,6 +346,7 @@ impl Layout {
             .scroll_mouse_drag(true)
             .on_scroll_offset_state(move |s: &mut State, pos, tx: &mut Tx| {
                 use rune::ScrollSource::{Direct, Momentum};
+                crate::navigation::DockScroll::motion(s, pos, tx);
                 let by_hand = matches!(pos.source, Direct | Momentum);
                 if by_hand && pos.max[0] > 1. {
                     let part = (pos.offset[0] / pos.max[0]).clamp(0., 1.);

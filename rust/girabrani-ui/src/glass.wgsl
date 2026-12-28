@@ -203,11 +203,11 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     if (held) {
         // Only the moving lens reads the full-resolution symbols. Pull
         // their edges outward, with a narrow coloured fringe at grazing angles.
-        let bend = 1.0 - smoothstep(0.0, 13.0, depth);
+        let bend = 1.0 - smoothstep(0.0, 7.0, depth);
         let ray = normal * bend * scale;
-        let center = at - p * 0.06 - ray * 8.0;
-        rgb = vec3f(sharp_at(center - ray * 1.25).r, sharp_at(center).g,
-            sharp_at(center + ray * 1.25).b);
+        let center = at - p * (0.045 * smoothstep(0.0, 12.0, depth)) - ray * 1.6;
+        rgb = vec3f(sharp_at(center - ray * 0.22).r, sharp_at(center).g,
+            sharp_at(center + ray * 0.22).b);
         rgb = mix(rgb, vec3f(1.0), 0.08);
     } else {
         let bend = 1.0 - smoothstep(0.0, 7.0, depth);

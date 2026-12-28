@@ -1250,8 +1250,8 @@ fn page(
                 s.scroll_positions[Tab::Search as usize] = pos.offset[1];
                 tx.live_only();
             });
-    } else if dock.shrinks() {
-        viewport = viewport.on_scroll_offset_state(crate::navigation::DockScroll::follow);
+    } else {
+        viewport = dock.watch_scroll(viewport);
     }
     // Swap the header and rows as one surface. Only the matched sleeve should
     // survive the route change, never the outgoing search results.
@@ -1290,6 +1290,7 @@ fn page(
             content,
             s.cover_id(s.selected),
             [8., bottom_fade],
+            dock.refracting_tabs(),
             edges.clone(),
         )
     } else {
@@ -2502,6 +2503,23 @@ mod tests {
                 assert_eq!(marks(&rt), [lens::TABS]);
                 rt.update(|s, _| s.settings.detached_search = true);
                 rt.frame(0.016);
+                assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
+                rt.poll = Some(poll);
+                let scroll = |rt: &mut rune::Runtime<State>, source| {
+                    rt.update(|s, tx| {
+                        let mut pos = rune::ScrollPos::default();
+                        pos.source = source;
+                        navigation::DockScroll::follow(s, pos, tx);
+                    });
+                    rt.frame(0.016);
+                };
+                scroll(&mut rt, rune::ScrollSource::Direct);
+                assert!(marks(&rt).is_empty());
+                rt.frame(0.12);
+                scroll(&mut rt, rune::ScrollSource::Momentum);
+                rt.frame(0.1);
+                assert!(marks(&rt).is_empty());
+                rt.frame(0.1);
                 assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
                 rt.update(|s, _| {
                     s.restore(&[("blur".into(), rune::rune_json::Value::Int(1))].into())

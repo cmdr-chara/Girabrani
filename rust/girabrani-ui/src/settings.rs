@@ -2747,14 +2747,11 @@ pub(super) fn page(
     let mut body = sections(s, layout, t, width, pane, Part::Whole, cx.window_width());
     let floats = dock.shrinks() && (dock.floats() || dock.frosted());
     if floats {
-        body = dock
-            .fade_under_dock(body.pb(reserved + 16.), reserved)
-            .on_scroll_offset_state(crate::navigation::DockScroll::follow);
+        body = dock.fade_under_dock(body.pb(reserved + 16.), reserved);
     } else if dock.shrinks() {
-        body = body
-            .pb(12. + dock.folded_space())
-            .on_scroll_offset_state(crate::navigation::DockScroll::follow);
+        body = body.pb(12. + dock.folded_space());
     }
+    let body = dock.watch_scroll(body);
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
     let button = layout.back_button(t).key("settings-back").on_press(back);
     // The card below names the section in Liquid.

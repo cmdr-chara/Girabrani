@@ -31,6 +31,7 @@ impl Layout {
         viewport: El,
         cover: usize,
         [top, bottom]: [f32; 2],
+        glass_tabs: bool,
         [start, end]: [rune::Live<f32>; 2],
     ) -> El {
         let bg = self.home_background();
@@ -51,11 +52,14 @@ impl Layout {
             // letting shelf labels compete with the transport and tab labels.
             let edge = bottom.min(24.);
             let tint = below.alpha(if bottom > edge { 0.92 } else { 1. });
+            // Keep the mini player legible, but leave colour for the tabs
+            // to diffuse at the bottom of the viewport.
+            let floor = if glass_tabs { below.alpha(0.42) } else { below };
             col()
                 .pin(Some(0.), None, Some(0.), Some(0.))
                 .h(bottom)
                 .child(el().w_full().h(edge).gradient(below.alpha(0.), tint))
-                .child(el().w_full().grow(1.).gradient(tint, below))
+                .child(el().w_full().grow(1.).gradient(tint, floor))
                 .live_opacity(&end)
                 .inert()
         });
@@ -311,6 +315,11 @@ impl Layout {
     }
 
     pub fn shelf(self, items: El) -> El {
+        let items = if self.inline_glass && self.style == Style::Liquid {
+            items.on_scroll_offset_state(crate::navigation::DockScroll::follow_motion)
+        } else {
+            items
+        };
         items
             .w_full()
             .gap(12.)

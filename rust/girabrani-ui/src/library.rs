@@ -1112,7 +1112,7 @@ pub(super) fn collection_meta(ids: &[usize], t: &Strings) -> String {
 
 pub(super) fn watch_banner(scroll: El, secondary: bool, threshold: f32) -> El {
     scroll.on_scroll_offset_state(move |s: &mut State, pos, tx| {
-        s.dock_scroll.track(pos, tx);
+        crate::navigation::DockScroll::track(s, pos, tx);
         let collapsed = pos.offset[1] > threshold;
         let flag = if secondary {
             &mut s.pages.album_scrolled

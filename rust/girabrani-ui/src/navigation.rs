@@ -1424,6 +1424,8 @@ pub(super) struct DockLayout {
     pub stacked: bool,
     /// The tabs are folded beside the mini player.
     pub small: bool,
+    /// Use a single-pass tint while the page or the player moves.
+    pub moving: bool,
     pub mini_height: f32,
     pub tab_height: f32,
     pub width: f32,
@@ -1462,6 +1464,8 @@ pub(super) struct DockScroll {
     pub small: bool,
     target: bool,
     anchor: f32,
+    moving: bool,
+    settle_at: f64,
 }
 
 impl DockScroll {
@@ -1470,8 +1474,14 @@ impl DockScroll {
     // Rune delivers scroll offsets after layout. Commit the row change from
     // poll, where animated() applies to the frame that lays out the new dock.
     pub fn poll(&mut self, tx: &mut Tx, reduced: bool) -> bool {
+        let moving = tx.clock() < self.settle_at;
+        let changed = self.moving != moving;
+        self.moving = moving;
+        if moving {
+            tx.wake_at(self.settle_at);
+        }
         if self.small == self.target {
-            return false;
+            return changed;
         }
         self.small = self.target;
         if !reduced {
@@ -1481,9 +1491,30 @@ impl DockScroll {
         true
     }
 
-    pub fn track(&mut self, pos: rune::ScrollPos, tx: &mut Tx) {
-        if self.update(pos) {
+    pub fn track(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        Self::motion(s, pos, tx);
+        if s.dock_scroll.update(pos) {
             tx.wake_at(0.);
+        }
+    }
+
+    // Scroll reports can stop without a final zero-velocity sample. Only
+    // rebuild the dock on the two edges of a gesture, including its coast.
+    pub fn motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        if cfg!(any(target_os = "android", test))
+            && s.style == Style::Liquid
+            && s.settings.blur_scale() == 1.
+            && matches!(
+                pos.source,
+                rune::ScrollSource::Direct
+                    | rune::ScrollSource::Momentum
+                    | rune::ScrollSource::EdgeReturn
+            )
+        {
+            s.dock_scroll.settle_at = tx.clock() + 0.18;
+            if !s.dock_scroll.moving {
+                tx.wake_at(0.);
+            }
         }
     }
 
@@ -1518,7 +1549,12 @@ impl DockScroll {
     }
 
     pub fn follow(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
-        s.dock_scroll.track(pos, tx);
+        Self::track(s, pos, tx);
+        tx.live_only();
+    }
+
+    pub fn follow_motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        Self::motion(s, pos, tx);
         tx.live_only();
     }
 }
@@ -1554,6 +1590,16 @@ impl DockLayout {
 
     pub fn shrink(&mut self) {
         self.small = true;
+    }
+
+    pub fn watch_scroll(self, viewport: El) -> El {
+        if self.shrinks() {
+            viewport.on_scroll_offset_state(DockScroll::follow)
+        } else if self.refracting_tabs() {
+            viewport.on_scroll_offset_state(DockScroll::follow_motion)
+        } else {
+            viewport
+        }
     }
 
     /// The bar and the expanding sheet must use the same sleeve geometry.
@@ -1691,6 +1737,7 @@ impl DockLayout {
             layout,
             stacked,
             small: false,
+            moving: false,
             mini_height,
             width,
             blur,
@@ -1778,7 +1825,7 @@ impl DockLayout {
         }
     }
 
-    fn refracting_tabs(self) -> bool {
+    pub fn refracting_tabs(self) -> bool {
         self.liquid_glass()
             && self.layout.inline_glass
             && self.glass < 1.
@@ -1786,11 +1833,22 @@ impl DockLayout {
     }
 
     fn tab_surface(self, base: El, radius: f32) -> El {
-        if self.refracting_tabs() {
-            super::lens::tabs(base.radius(radius), self.layout.dark, self.density(0.4))
-        } else {
-            self.surface(base, radius)
+        if !self.refracting_tabs() {
+            return self.surface(base, radius);
         }
+        let dark = self.layout.dark;
+        let density = self.density(0.4);
+        if !self.moving {
+            return super::lens::tabs(base.radius(radius), dark, density);
+        }
+        // Keep the same neutral ground and rim without reading the framebuffer.
+        let ground = if dark { 0x101010 } else { 0xf9f9f9 };
+        let light = Color::WHITE.alpha(if dark { 0.27 } else { 0.83 });
+        base.radius(radius)
+            .transition(rune::Transition::none())
+            .fill(Color::srgb(ground).alpha(0.76 + 0.24 * density))
+            .border_gradient(1., light, Color::WHITE.alpha(0.10))
+            .shadow(1., 8., Color::BLACK.alpha(0.07))
     }
 
     fn tab_highlight(self, lens: El) -> El {
@@ -2089,13 +2147,14 @@ impl DockLayout {
     }
 
     pub fn draw(
-        self,
+        mut self,
         s: &State,
         strings: &Strings,
         travel: f32,
         progress: f32,
         resume: bool,
     ) -> El {
+        self.moving = s.dock_scroll.moving || progress > 0. || s.dock_preview.is_some();
         if self.mini_height == 0. {
             return el()
                 .w(self.width)
