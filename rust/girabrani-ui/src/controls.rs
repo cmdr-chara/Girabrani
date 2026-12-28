@@ -157,7 +157,7 @@ impl State {
             self.player.queue_playlist = None;
         }
         self.queue = ids;
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
         if self.player.has_session {
             super::art::promote(self);
         }
@@ -1087,7 +1087,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
     // need to decode and upload a new texture.
     let cover_id = s.cover_id(s.selected);
     let cover = el()
-        .pixels(super::art::large(cover_id))
+        .pixels(&super::art::player_image(cover_id))
         .key("mini-art")
         .size(theme.art_size, theme.art_size)
         .corners(theme.art_corners);

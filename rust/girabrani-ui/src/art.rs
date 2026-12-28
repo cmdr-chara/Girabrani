@@ -135,6 +135,8 @@ impl super::State {
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 mod desktop;
+#[cfg(any(target_os = "android", test))]
+mod player_covers;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) use desktop::{clear_featured, request_carousel};
 mod landscape;
@@ -815,26 +817,40 @@ pub(super) fn tile(index: usize) -> &'static Pixels {
 
 /// The Home row shares the player's image handles. Request the actual card
 /// size first, ahead of the album and discovery shelves farther down the page.
-pub(super) fn featured(index: usize, _pixels: f32) -> &'static Pixels {
-    let image = large(index);
+pub(super) fn featured(index: usize, _pixels: f32) -> Pixels {
+    let image = player_image(index);
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_featured(index, _pixels);
     image
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-pub(super) fn promote(s: &crate::State) {
-    use girabrani_core::Step;
-    if girabrani_library::local_count() > TRACKS {
-        desktop::request_player(
-            [Some(s.selected), s.step(Step::Next), s.step(Step::Previous)]
-                .map(|id| id.map(|i| s.cover_id(i))),
-        );
-    }
+pub(super) fn player_image(index: usize) -> Pixels {
+    #[cfg(target_os = "android")]
+    return player_covers::image(index).unwrap_or_else(|| tile(index).clone());
+    #[cfg(not(target_os = "android"))]
+    large(index).clone()
 }
 
-// Keep the smaller, single-cover working set on phones.
-#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+#[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+pub(super) fn promote(s: &crate::State) {
+    use girabrani_core::Step;
+    let minimum = if cfg!(target_os = "android") {
+        0
+    } else {
+        TRACKS
+    };
+    if girabrani_library::local_count() <= minimum {
+        return;
+    }
+    let ids = [Some(s.selected), s.step(Step::Next), s.step(Step::Previous)]
+        .map(|id| id.map(|i| s.cover_id(i)));
+    #[cfg(target_os = "android")]
+    player_covers::request(ids, s.handle.clone());
+    #[cfg(not(target_os = "android"))]
+    desktop::request_player(ids);
+}
+
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
 pub(super) fn promote(index: usize) {
     use crate::track_reader::TrackReader;
     static WORKER: OnceLock<TrackReader> = OnceLock::new();

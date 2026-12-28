@@ -168,7 +168,7 @@ impl Layout {
                     .clip_rounded(self.sleeve_radius(side))
                     .continuous_corners()
                     .shadow(5., 16., Color::BLACK.alpha(0.30))
-                    .pixels(art::large(cover)),
+                    .pixels(&art::player_image(cover)),
             )
     }
 

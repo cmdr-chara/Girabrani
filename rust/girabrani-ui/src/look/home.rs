@@ -502,7 +502,7 @@ impl Layout {
         let surface = Color::srgb(tone.top);
         let art = |side: f32| {
             el().pixels_fit(
-                art::featured(cover, side * self.pixel_scale),
+                &art::featured(cover, side * self.pixel_scale),
                 rune::SurfaceFit::Fill,
             )
             .inert()
@@ -762,7 +762,7 @@ impl Layout {
                 Color::BLACK.alpha(0.35),
             )
             .pixels_fit(
-                art::featured(cover, side * self.pixel_scale),
+                &art::featured(cover, side * self.pixel_scale),
                 rune::SurfaceFit::Fill,
             )
             .child(el().absolute(0., 0.).size(side, side).linear_gradient(

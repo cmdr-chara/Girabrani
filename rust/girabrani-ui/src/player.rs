@@ -329,9 +329,9 @@ impl State {
         }
         self.selected = index;
         self.load_embedded_lyrics();
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
         art::promote(self);
-        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+        #[cfg(any(target_os = "ios", target_env = "ohos"))]
         art::promote(index);
         #[cfg(target_os = "android")]
         self.prepare_record();
@@ -923,7 +923,10 @@ fn artwork(s: &State, strings: &Strings, side: f32) -> El {
             strings.artwork,
             s.catalog.tracks()[s.selected].title
         ))
-        .pixels_fit(art::large(s.cover_id(s.selected)), rune::SurfaceFit::Fill)
+        .pixels_fit(
+            &art::player_image(s.cover_id(s.selected)),
+            rune::SurfaceFit::Fill,
+        )
 }
 
 pub(super) fn time(seconds: u32) -> String {
@@ -2125,13 +2128,20 @@ pub(super) fn sheet(
     let panel_height = cx.window_height() - offset - bottom_gap * backdrop_compact;
     let lower_radius = radius * backdrop_compact;
     let corners = [radius, radius, lower_radius, lower_radius];
+    let record_background = cfg!(target_os = "android")
+        && (turntable || vinyl)
+        && !video_controls
+        && !fullscreen
+        && !backdrop;
     let mut background = el()
         .absolute((margin + left) * backdrop_compact, 0.)
         .w(cx.window_width() - (cx.window_width() - mini_width) * backdrop_compact)
         .h(panel_height)
         .corners(corners)
-        .gradient(if immersive { bg } else { tint }, bg)
         .inert();
+    if !record_background {
+        background = background.gradient(if immersive { bg } else { tint }, bg);
+    }
     if let Some(movie) = movie {
         background = background.child(movie);
     } else if listening && lyric_view.animated() {
@@ -2164,7 +2174,7 @@ pub(super) fn sheet(
             width,
             blur_background,
         );
-        if turntable {
+        if turntable && (!record_background || showing_panel) {
             // Verses need a calmer field than a title and a few controls.
             background = background.child(
                 el().key("stage-shade")
@@ -2192,7 +2202,8 @@ pub(super) fn sheet(
         && turntable
         && stage.as_ref().is_some_and(|stage| stage.tall)
         && !video_controls;
-    if clip_background {
+    // A single radial paint already respects the background's own corners.
+    if clip_background && (!record_background || showing_panel) {
         background = background.clip_corners(corners);
     }
     let mut root = col()
@@ -2263,27 +2274,19 @@ pub(super) fn sheet(
         // Shade the system icons and controls while keeping the artwork visible.
         let plain = s.settings.hide_controls_panel;
         let controls_start = ((top + side + 48.) / cx.window_height()).min(0.88);
-        root = root.child(
-            el().absolute(0., 0.)
-                .w_full()
-                .h_full()
-                .linear_gradient(
-                    std::f32::consts::PI,
-                    [
-                        (0., Color::BLACK.alpha(0.48)),
-                        (0.16, Color::TRANSPARENT),
-                        (controls_start * 0.7, Color::TRANSPARENT),
-                        (
-                            controls_start,
-                            Color::BLACK.alpha(if plain { 0.62 } else { 0.12 }),
-                        ),
-                        (1., Color::BLACK.alpha(0.62)),
-                    ],
-                )
-                .opacity(expanded)
-                .opacity_motion(rune::Spring::NONE)
-                .inert(),
-        );
+        root = root.child(sheet_fade(
+            Layout::artwork_shade(&[
+                (0., Color::BLACK.alpha(0.48)),
+                (0.16, Color::TRANSPARENT),
+                (controls_start * 0.7, Color::TRANSPARENT),
+                (
+                    controls_start,
+                    Color::BLACK.alpha(if plain { 0.62 } else { 0.12 }),
+                ),
+                (1., Color::BLACK.alpha(0.62)),
+            ]),
+            expanded,
+        ));
     }
     let controls = |element, header| {
         if video_controls {

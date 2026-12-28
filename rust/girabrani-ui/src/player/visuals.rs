@@ -86,6 +86,19 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 
 pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bool) -> El {
     let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
+    if cfg!(target_os = "android") && vinyl {
+        // Fold the dark overlay into the record's light. The outside of the
+        // radial gradient is already dark where the transport sits.
+        return base.radial_gradient(
+            [0.33, 0.3],
+            width * 0.85,
+            [
+                (0., light.mix(vivid, 0.55).mix(Color::BLACK, 0.30)),
+                (0.36, vivid.mix(Color::BLACK, 0.73)),
+                (1., dominant.mix(Color::BLACK, 0.98)),
+            ],
+        );
+    }
     let mut field = if vinyl {
         base.radial_gradient(
             [0.33, 0.3],
@@ -124,7 +137,7 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
 pub(super) fn cover_field(base: El, id: usize, pixels: f32) -> El {
     let layer = || el().absolute(0., 0.).w_full().h_full();
     base.fill(Color::BLACK)
-        .child(layer().pixels_fit(art::featured(id, pixels), rune::SurfaceFit::Fill))
+        .child(layer().pixels_fit(&art::featured(id, pixels), rune::SurfaceFit::Fill))
         .child(layer().fill(Color::BLACK.alpha(0.42)))
         .child(layer().linear_gradient(
             PI,
@@ -218,8 +231,15 @@ fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) ->
 
 impl Player {
     pub(crate) fn request_record(&self, colors: [u32; 3]) {
-        self.pressing
-            .request_if_changed(&colors, |colors| (colors, art::pressed(colors)));
+        self.pressing.request_if_changed(&colors, |colors| {
+            // Decode the arm with the record, before the first opening frame.
+            #[cfg(target_os = "android")]
+            {
+                art::tonearm();
+                art::pivot();
+            }
+            (colors, art::pressed(colors))
+        });
     }
 
     pub(crate) fn poll_record(&mut self) -> bool {
@@ -439,7 +459,7 @@ fn groove_points(center: f32, radius: f32) -> Vec<[f32; 2]> {
         static PROFILE: std::cell::RefCell<Vec<[f32; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let waves = (radius * TAU / 26.).round().max(1.);
-    let steps = (waves * 16.) as usize;
+    let steps = (waves * GROOVE_SAMPLES) as usize;
     PROFILE.with_borrow_mut(|profile| {
         if profile.len() != steps + 1 {
             profile.clear();
@@ -460,6 +480,10 @@ fn groove_points(center: f32, radius: f32) -> Vec<[f32; 2]> {
     })
 }
 
+// Rune emits a stroke and join per sample during the sheet fade. Eight
+// samples keep both peaks of each 26 dp wave on the Android path.
+const GROOVE_SAMPLES: f32 = if cfg!(target_os = "android") { 8. } else { 16. };
+
 /// The groove under the needle: the seek bar's wave, closed into a circle.
 pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
     let ink = Color::srgb(colors[1]).mix(Color::WHITE, 0.72);
@@ -476,7 +500,7 @@ fn groove_tracks_subpixel_seeks_and_resizes_without_rounding_the_radius() {
     for (center, radius) in [(240., 180.), (240., 179.85), (480., 370.), (240., 180.)] {
         let points = groove_points(center, radius);
         let waves = (radius * TAU / 26.).round();
-        let steps = (waves * 16.) as usize;
+        let steps = (waves * GROOVE_SAMPLES) as usize;
         assert_eq!(points.len(), steps + 1);
         for (i, &point) in points.iter().enumerate() {
             let angle = i as f32 / steps as f32 * TAU;

@@ -144,11 +144,21 @@ impl Layout {
                 background.alpha(t * t * (3. - 2. * t) * growth),
             )
         });
-        el().absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .linear_gradient(std::f32::consts::PI, stops)
-            .inert()
+        Self::artwork_shade(&stops)
+    }
+
+    pub(crate) fn artwork_shade(stops: &[(f32, Color)]) -> El {
+        let shade = col().absolute(0., 0.).w_full().h_full().inert();
+        if !cfg!(target_os = "android") {
+            return shade.linear_gradient(std::f32::consts::PI, stops);
+        }
+        // Rune draws each gradient interval across its entire box. Paint
+        // non-overlapping strips instead, keeping the original stop colors.
+        let mut shade = shade.child(el().h_frac(stops[0].0));
+        for &[(start, from), (end, to)] in stops.array_windows() {
+            shade = shade.child(el().w_full().h_frac(end - start).gradient(from, to));
+        }
+        shade.child(el().w_full().grow(1.).fill(stops.last().unwrap().1))
     }
 
     pub fn cover_header(self, alpha: f32, height: f32, top: f32) -> El {

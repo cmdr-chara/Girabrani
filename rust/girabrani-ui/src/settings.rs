@@ -516,7 +516,7 @@ impl Loaded {
         s.publish_artwork();
         s.lyrics = self.lyrics;
         s.restore_session(&self.data);
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
         if s.player.has_session {
             crate::art::promote(s);
         }
