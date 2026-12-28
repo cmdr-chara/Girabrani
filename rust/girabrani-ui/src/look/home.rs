@@ -46,24 +46,30 @@ impl Layout {
             .gradient(above, above.alpha(0.))
             .live_opacity(&start)
             .inert();
-        let footer = el()
-            .pin(Some(0.), None, Some(0.), Some(0.))
-            .h(bottom)
-            .gradient(below.alpha(0.), below)
-            .live_opacity(&end)
-            .inert();
+        let footer = (bottom > 0.).then(|| {
+            el().pin(Some(0.), None, Some(0.), Some(0.))
+                .h(bottom)
+                .gradient(below.alpha(0.), below)
+                .live_opacity(&end)
+                .inert()
+        });
         // Match ScrollFade::strength, including the hard edge at rest.
         let viewport = viewport.scroll_edge_fade(0.).on_scroll_offset(move |pos| {
             start.set((pos.offset[1] / 15.).clamp(0., 1.));
-            end.set(((pos.max[1] - pos.offset[1]) / 15.).clamp(0., 1.));
+            if bottom > 0. {
+                end.set(((pos.max[1] - pos.offset[1]) / 15.).clamp(0., 1.));
+            }
         });
-        col()
+        let mut stack = col()
             .w_full()
             .grow(1.)
             .min_h(0.)
             .child(viewport)
-            .child(header)
-            .child(footer)
+            .child(header);
+        if let Some(footer) = footer {
+            stack = stack.child(footer);
+        }
+        stack
     }
 
     pub fn home_page_title(self, name: &str) -> El {
@@ -786,12 +792,16 @@ impl Layout {
         } else {
             row().center_y().child(words.w(0.).grow(1.)).child(sleeve)
         };
-        layout
+        let card = layout
             .w(width)
             .gap(if compact || stacked { 10. } else { 16. })
-            .padding(inset)
-            .clip_rounded(24.)
-            .continuous_corners()
+            .padding(inset);
+        let card = if cfg!(target_os = "android") {
+            card.radius(24.)
+        } else {
+            card.clip_rounded(24.)
+        };
+        card.continuous_corners()
             .hover_group()
             .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
@@ -936,7 +946,16 @@ impl Layout {
             .hover_group()
             .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
-            .child(
+            .child(if cfg!(target_os = "android") {
+                el().size(side, side)
+                    .child(
+                        el().size(side, side)
+                            .absolute(0., 0.)
+                            .radius(radius)
+                            .pixels(art::home_tile(id)),
+                    )
+                    .child(overlay.radius(radius))
+            } else {
                 el().size(side, side)
                     .clip_rounded(radius)
                     .child(
@@ -944,8 +963,8 @@ impl Layout {
                             .absolute(0., 0.)
                             .pixels(art::home_tile(id)),
                     )
-                    .child(overlay),
-            )
+                    .child(overlay)
+            })
             .child(
                 col()
                     .grow(1.)
@@ -1008,7 +1027,7 @@ impl Layout {
             .min_h(side + 2. * inset)
             .role("button")
             .focusable(true)
-            .clip_rounded(corner)
+            .radius(corner)
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(image)

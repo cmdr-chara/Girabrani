@@ -947,11 +947,12 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
     let mut wave = el().size(width, height).inert();
     let end = edge - gap * expansion;
     if end > 0. {
-        let steps = (end / 1.5).ceil() as u32;
+        let stride = if cfg!(target_os = "android") { 3. } else { 1.5 };
+        let steps = (end / stride).ceil() as u32;
         let mut points = Vec::with_capacity(steps as usize + 1);
         points.push([0., mid]);
         for i in 1..=steps {
-            let x = (i as f32 * 1.5).min(end);
+            let x = (i as f32 * stride).min(end);
             let envelope = (x.min(end - x) / (wavelength * 0.4)).min(1.);
             let y = amplitude * envelope * (x * std::f32::consts::TAU / wavelength).sin();
             points.push([x, mid + y]);

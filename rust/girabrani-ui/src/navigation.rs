@@ -328,13 +328,11 @@ fn short_home_keeps_the_upcoming_credit_above_the_dock() {
             rt.frame(0.016);
             let [_, top, _, height] = rt.presented("next-shelf").unwrap().0;
             let [_, dock, _, _] = rt.presented("dock").unwrap().0;
-            let [_, y, _, visible] = rt.presented("viewport").unwrap().0;
-            assert!(y + visible <= dock, "{style:?} at {size:?}");
             assert!(
-                top + height <= y + visible,
-                "{style:?} at {size:?}, shelf ends at {}, viewport at {}",
+                top + height <= dock,
+                "{style:?} at {size:?}, shelf ends at {}, dock at {}",
                 top + height,
-                y + visible
+                dock
             );
         }
     }
@@ -1592,6 +1590,9 @@ impl DockLayout {
     }
 
     pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
+        if cfg!(target_os = "android") {
+            return viewport.scroll_edge_fade(0.).scroll_margin(reserved);
+        }
         // The desktop glass samples the page until the tabs.
         let edge = rune::ScrollFade::strength(reserved * 0.5);
         viewport

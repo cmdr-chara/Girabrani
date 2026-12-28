@@ -1107,7 +1107,13 @@ fn page(
     } else if empty || hide_local || idle_home {
         dock.mini_height = 0.;
     }
-    viewport = viewport.scroll_edge_fade(if desktop { 16. } else { 8. });
+    viewport = viewport.scroll_edge_fade(if desktop {
+        16.
+    } else if cfg!(target_os = "android") {
+        0.
+    } else {
+        8.
+    });
     let clearance =
         if short_youtube || bottom > 0.0 || ((mobile_album || browser.is_some()) && dock.stacked) {
             8.0
@@ -1116,17 +1122,18 @@ fn page(
         } else {
             28.0
         };
+    // Keep the full dock height for floating lists so folding the tab row
+    // mid-scroll never resizes the viewport or reflows the page.
+    let full_reserved = dock.height() + clearance;
     let under = !matches!(browser, Some(pages::Route::List(_)));
     if under && !resume && dock.shrinks() && s.dock_scroll.small {
         dock.shrink();
     }
-    // Reserve only the visible rows. A folded dock gives the tab row back
-    // to the page without letting controls scroll beneath the mini player.
     let reserved = dock.height() + clearance;
     s.schedule_progress(
         cx,
         show_queue && s.desktop_lyrics && !s.player.open,
-        desktop.then(|| dock.wave_width()),
+        (dock.mini_height > 0.).then(|| dock.wave_width()),
     );
     let travel = (cx.window_height() - bottom - clearance - dock.height()).max(1.0);
     if layout.metal || s.settings.previews_metal() {
@@ -1161,15 +1168,14 @@ fn page(
         // The native host draws edge to edge, including behind the IME.
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
-    } else if desktop
-        && !youtube_browse
-        && !(mobile_album && dock.stacked)
+    } else if !youtube_browse
+        && !((mobile_album || mobile_library) && dock.stacked)
         && (dock.floats() || dock.frosted())
     {
-        list = list.pb(reserved + 16.);
-        // Start the blur just above the mini-player so the next row's
-        // timestamps do not compete with the transport buttons.
-        viewport = dock.fade_under_dock(viewport, reserved);
+        list = list.pb(full_reserved + 16.);
+        // Let the page flow behind the floating dock so the glass has content
+        // underneath and folding the dock never reflows the list.
+        viewport = dock.fade_under_dock(viewport, full_reserved);
         0.
     } else {
         list = list.pb(8. + dock.folded_space());
@@ -1216,7 +1222,13 @@ fn page(
         let edges = s
             .home_edges
             .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
-        home_layout.fade_home_edges(content, s.cover_id(s.selected), [8.; 2], edges.clone())
+        let bottom_fade = if inset == 0. { 0. } else { 8. };
+        home_layout.fade_home_edges(
+            content,
+            s.cover_id(s.selected),
+            [8., bottom_fade],
+            edges.clone(),
+        )
     } else {
         content
     };
@@ -1359,7 +1371,7 @@ fn page(
         let prefs = settings::desktop(s, cx, layout, strings, area, reserved);
         root = root.child(prefs).child(bar);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, reserved, dock);
+        let prefs = settings::page(s, cx, layout, strings, width, full_reserved, dock);
         root = if let Some(route) = settings_page {
             let palette = route.palette(s, layout);
             let page = pages::page(
