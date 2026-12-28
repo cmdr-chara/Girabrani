@@ -201,20 +201,32 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     let edge = 1.0 - smoothstep(0.0, 1.55, depth);
     var rgb: vec3f;
     if (held) {
-        // Keep the centre nearly flat. The curved sides pull letters and
-        // symbols outwards while the caps reflect the strip's top and bottom.
+        // Return to the original sample at the outline so the moving rim
+        // cannot skip a letter stroke or the stem of the music note.
         let lip = 1.0 - smoothstep(0.0, 11.0, depth);
+        let inside = smoothstep(0.0, 7.0, depth);
         let ray = normal * scale;
-        let center = at - p * 0.035 - ray * (lip * 4.0);
-        let fringe = ray * lip * 1.1;
-        rgb = vec3f(sharp_at(center - fringe).r, sharp_at(center).g,
-            sharp_at(center + fringe).b);
+        let center = at - inside * (p * 0.04 + ray * (lip * 1.65));
+        let sample = sharp_at(center);
         // Only ink inside the moving lens takes on the accent. The rest of
         // each symbol retains the page's foreground as the rim passes it.
-        let contrast = select(luma(rgb), 1.0 - luma(rgb), light);
-        let ink = smoothstep(0.50, 0.86, contrast);
-        let glass = mix(rgb, vec3f(1.0), select(0.08, 0.15, light));
+        let contrast = select(luma(sample), 1.0 - luma(sample), light);
+        let ink = smoothstep(0.40, 0.81, contrast);
+        let glass = mix(sample, vec3f(1.0), select(0.055, 0.07, light));
         rgb = mix(glass, u.lens.rgb, ink);
+
+        // The lens overhangs the strip. Reflect the exposed page in two
+        // narrow bands, separating the colours only at their curved ends.
+        let cap = vec2f(max(abs(p.x) - spine, 0.0) * 0.34, abs(p.y) - radius * 0.84);
+        let distance = length(cap) / radius;
+        if (distance < 0.19) {
+            let spread = 0.026 * sign(p.x * p.y) * smoothstep(0.0, 0.10, cap.x / radius);
+            let bands = 1.0 - smoothstep(vec3f(0.065), vec3f(0.15),
+                vec3f(distance) + vec3f(spread, 0.0, -spread));
+            let outside = at + vec2f(0.0, sign(p.y) * (radius - abs(p.y) + scale));
+            let reflected = sharp_at(outside);
+            rgb = mix(rgb, reflected * 0.92, bands * 0.94);
+        }
     } else {
         let bend = 1.0 - smoothstep(0.0, 7.0, depth);
         rgb = tab_frost(at - normal * (5.0 * scale * bend));
