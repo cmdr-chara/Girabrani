@@ -1856,7 +1856,7 @@ impl DockLayout {
             && self.blur >= self.layout.tokens().blur
     }
 
-    fn tab_surface(self, base: El, radius: f32) -> El {
+    fn tab_surface(self, base: El, radius: f32, held: bool) -> El {
         if !self.refracting_tabs() {
             return self.surface(base, radius);
         }
@@ -1866,6 +1866,7 @@ impl DockLayout {
             self.density(0.4),
             self.blur / self.layout.tokens().blur,
             self.motion_wash,
+            held,
         )
     }
 
@@ -1912,8 +1913,12 @@ impl DockLayout {
             && self.blur > 0.
             && (layout.style == Style::Liquid || self.floats());
         let elastic = self.motion != Spring::NONE;
+        // Grow the shell around its centre while the finger holds the lens.
+        // The layout and the distance between drag stops stay fixed.
         let mut bar = row()
             .key("nav-bar")
+            .scale(if tab_lens { 1.06 } else { 1. })
+            .scale_motion(self.motion)
             .padding(4.0)
             .h(self.tab_height)
             .claims_drag_axis(true)
@@ -1947,7 +1952,7 @@ impl DockLayout {
             destinations.into_iter().take(slots).enumerate()
         {
             let highlighted = index == preview;
-            let tint = if highlighted {
+            let tint = if highlighted && !tab_lens {
                 self.ink(layout.accent)
             } else {
                 layout.primary
@@ -1973,8 +1978,8 @@ impl DockLayout {
             )
             .truncate()
             .max_w(width - 4.0);
-            // Keep the lettering above the lens when its rim crosses a word.
-            let caption = if refract || tab_lens {
+            // The general-purpose lens bends too strongly for lettering.
+            let caption = if refract {
                 let foreground = el()
                     .transition(rune::Transition::none())
                     .size(width, height)
@@ -2015,17 +2020,17 @@ impl DockLayout {
             let overlay = el()
                 .size(width, height)
                 .absolute(4., 4.)
-                .scale(if tab_lens { 1.4 } else { 1.22 })
+                .scale(if tab_lens { 1.32 } else { 1.22 })
                 .paint_order(1)
                 .live_offset(&preview.offset)
                 .inert();
             bar = bar.child(if tab_lens {
-                super::lens::tab_lens(overlay, layout.dark)
+                super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent))
             } else {
                 super::lens::overlay(overlay)
             });
         }
-        let panel = self.tab_surface(bar, self.tab_height / 2.);
+        let panel = self.tab_surface(bar, self.tab_height / 2., tab_lens);
         if detached {
             let search = self.search_button(strings, selected == slots, preview == slots);
             row()
@@ -2066,7 +2071,7 @@ impl DockLayout {
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.target = false)
             .child(icon(symbol, 26.).color(tint).mount_whole());
-        self.tab_surface(button, size / 2.)
+        self.tab_surface(button, size / 2., false)
     }
 
     fn button_press(self, size: f32) -> f32 {
@@ -2108,7 +2113,7 @@ impl DockLayout {
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
             .child(lens.child(icon(&SEARCH, 27.).color(tint)).mount_whole());
-        self.tab_surface(button, size / 2.)
+        self.tab_surface(button, size / 2., false)
     }
 
     fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {

@@ -11,7 +11,7 @@ struct Glass {
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
     extra: vec4f,    // target origin, density, tab mode (1 strip, -1 held lens)
-    lens: vec4f,     // push and reach in points, how wide the corners turn, how much of a pill
+    lens: vec4f,     // push, reach, corner room, pill (held tabs carry the accent in RGB)
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
 };
@@ -198,22 +198,28 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
 
     let normal = radial / max(r, 0.001);
     let glint = dot(normal, vec2f(0.55, 0.835));
-    let edge = 1.0 - smoothstep(0.0, 1.9, depth);
+    let edge = 1.0 - smoothstep(0.0, 1.55, depth);
     var rgb: vec3f;
     if (held) {
-        // Match the unwarped page at the lip. A jump in sample position
-        // there can skip a whole stroke as the rim crosses a small icon.
-        let interior = smoothstep(0.0, 12.0, depth);
-        let center = at - p * (0.105 * interior);
-        let fringe = normal * scale * (0.52 * (1.0 - interior));
+        // Keep the centre nearly flat. The curved sides pull letters and
+        // symbols outwards while the caps reflect the strip's top and bottom.
+        let lip = 1.0 - smoothstep(0.0, 11.0, depth);
+        let ray = normal * scale;
+        let center = at - p * 0.035 - ray * (lip * 4.0);
+        let fringe = ray * lip * 1.1;
         rgb = vec3f(sharp_at(center - fringe).r, sharp_at(center).g,
             sharp_at(center + fringe).b);
-        rgb = mix(rgb, vec3f(1.0), select(0.09, 0.07, light));
+        // Only ink inside the moving lens takes on the accent. The rest of
+        // each symbol retains the page's foreground as the rim passes it.
+        let contrast = select(luma(rgb), 1.0 - luma(rgb), light);
+        let ink = smoothstep(0.50, 0.86, contrast);
+        let glass = mix(rgb, vec3f(1.0), select(0.08, 0.15, light));
+        rgb = mix(glass, u.lens.rgb, ink);
     } else {
         let bend = 1.0 - smoothstep(0.0, 7.0, depth);
         rgb = tab_frost(at - normal * (5.0 * scale * bend));
     }
-    let strength = select(0.34, 0.92, light || held);
+    let strength = select(0.34, 0.92, light);
     rgb = mix(rgb, vec3f(1.0), edge * strength * (0.32 + 0.68 * glint * glint));
     let alpha = coverage + (1.0 - coverage) * shadow;
     return finish(rgb * coverage * visible, alpha * visible);
