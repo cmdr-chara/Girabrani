@@ -3157,6 +3157,8 @@ mod tests {
     #[test]
     fn a_playing_record_turns_without_rebuilding() {
         let mut rt = album_runtime(390., 844., 1.);
+        // Measure 100 ms of simulated playback even on a slow debug build.
+        rt.set_wall_time(std::time::SystemTime::now());
         rt.set_system_reduced_motion(false);
         rt.update(|s, _| {
             s.settings.player_view = settings::PlayerView::Vinyl;

@@ -24,6 +24,19 @@ pub(super) const TITLEBAR: rune::Titlebar = rune::Titlebar::new(40.)
 /// The strip left for the window's own buttons once the title bar goes away.
 pub(super) const COMPACT_BAR: f32 = 32.;
 
+#[cfg(test)]
+pub(crate) fn simulate_titlebar(rt: &mut rune::Runtime<State>) {
+    // Rune's headless Linux backend reports zero native titlebar height.
+    // Supply the same inset that a host with a custom frame would provide.
+    #[cfg(target_os = "linux")]
+    {
+        let bar = rt.titlebar_set().over(TITLEBAR);
+        rt.set_chrome_insets(rune::ChromeInsets::new(0., 0., bar.height()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+}
+
 /// Phone-sized windows drop the title bar and keep only the window's buttons.
 pub(super) fn compact(cx: &Cx<State>) -> bool {
     cx.window_width() < 500.
@@ -666,7 +679,7 @@ mod tests {
 
         for (height, scale) in [(820., 1.), (1080., 1.5)] {
             let mut rt = album_runtime(1360., height, scale);
-            rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+            simulate_titlebar(&mut rt);
             rt.set_system_reduced_motion(false);
             rt.update(|s, tx| {
                 tx.instant();
@@ -954,7 +967,7 @@ mod tests {
     fn desktop_collections_keep_the_queue_and_transport_and_restore_the_previous_page() {
         for route in [Route::Release(1), Route::LocalTracks, Route::Group(4, 1)] {
             let mut rt = album_runtime(1440., 820., 1.);
-            rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+            simulate_titlebar(&mut rt);
             rt.update(move |s, tx| {
                 s.tab = Tab::Library;
                 s.collection = Page::Favorites;
@@ -1047,7 +1060,7 @@ mod tests {
     #[test]
     fn titlebar_keeps_the_track_centered_and_makes_room_for_caption_buttons() {
         let mut rt = album_runtime(1380., 800., 1.);
-        rt.headless_chrome(rune::Chrome::DEFAULT, Some(TITLEBAR), false);
+        simulate_titlebar(&mut rt);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
         for width in [1380., 660., 540.] {
             rt.set_viewport((width, 800.), 1.);

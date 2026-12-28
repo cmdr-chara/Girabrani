@@ -168,6 +168,8 @@ mod tests {
             .titlebar(super::super::TITLEBAR)
             .on_key_capture(shortcuts::capture);
         let mut rt = app.headless_runtime(size, Env::default());
+        #[cfg(target_os = "linux")]
+        super::super::simulate_titlebar(&mut rt);
         rt.set_system_reduced_motion(true);
         rt.state.catalog = girabrani_library::Catalog::album();
         rt.state.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));

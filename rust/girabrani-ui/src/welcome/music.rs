@@ -352,6 +352,7 @@ mod tests {
 
     fn empty(width: f32, height: f32, reduced: bool) -> Runtime<State> {
         let mut rt = album_runtime(width, height, 1.);
+        #[cfg(not(target_os = "linux"))]
         rt.headless_chrome(rune::Chrome::DEFAULT, Some(crate::desktop::TITLEBAR), false);
         rt.set_system_reduced_motion(reduced);
         rt.update(|s, _| {
@@ -677,6 +678,8 @@ mod tests {
         for size in [(1280., 820.), (430., 840.), (1722., 913.)] {
             rt.set_viewport(size, 1.);
             rt.frame(0.016);
+            #[cfg(target_os = "linux")]
+            crate::desktop::simulate_titlebar(&mut rt);
             rt.frame(0.016);
             let bar = if size.0 < 500. {
                 crate::desktop::COMPACT_BAR
