@@ -115,6 +115,44 @@ mod tests {
     }
 
     #[test]
+    fn every_cache_transition_keeps_only_wanted_unique_images() {
+        // Include missing neighbors and repeated IDs (repeat-one). Four IDs
+        // allow a completion outside any set of three distinct targets.
+        let queues = (0..125).map(|code| {
+            [1, 5, 25].map(|base| match code / base % 5 {
+                4 => None,
+                id => Some(id),
+            })
+        });
+        let pixels = [0, 1, 2, 3].map(|i| Pixels::from_rgba(1, 1, vec![i; 4]));
+        for old in queues.clone() {
+            for wanted in queues.clone() {
+                let mut cache = Cache::default();
+                cache.select(old);
+                for id in old.into_iter().flatten() {
+                    cache.publish(id, pixels[id].clone());
+                }
+                cache.select(wanted);
+                for (id, picture) in pixels.iter().enumerate() {
+                    let keep = wanted.contains(&Some(id));
+                    let ready = keep && old.contains(&Some(id));
+                    assert_eq!(cache.image(id).is_some(), ready);
+                    assert_eq!(
+                        cache.publish(id, picture.clone()),
+                        !ready && wanted[0] == Some(id)
+                    );
+                    assert!(!cache.publish(id, Pixels::default()));
+                    assert_eq!(cache.image(id).map(|p| p.id()), keep.then(|| picture.id()));
+                }
+                assert_eq!(
+                    cache.images.len(),
+                    (0..4).filter(|i| wanted.contains(&Some(*i))).count()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn skip_reuses_the_prefetched_image_and_rejects_late_decodes() {
         let mut cache = Cache::default();
         cache.select([Some(2), Some(17), Some(1)]);

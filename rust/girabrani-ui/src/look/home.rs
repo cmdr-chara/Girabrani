@@ -47,9 +47,15 @@ impl Layout {
             .live_opacity(&start)
             .inert();
         let footer = (bottom > 0.).then(|| {
-            el().pin(Some(0.), None, Some(0.), Some(0.))
+            // Let the cover color show through the floating glass without
+            // letting shelf labels compete with the transport and tab labels.
+            let edge = bottom.min(24.);
+            let tint = below.alpha(if bottom > edge { 0.92 } else { 1. });
+            col()
+                .pin(Some(0.), None, Some(0.), Some(0.))
                 .h(bottom)
-                .gradient(below.alpha(0.), below)
+                .child(el().w_full().h(edge).gradient(below.alpha(0.), tint))
+                .child(el().w_full().grow(1.).gradient(tint, below))
                 .live_opacity(&end)
                 .inert()
         });

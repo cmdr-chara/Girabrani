@@ -813,7 +813,7 @@ impl State {
                 ..crate::initial_state()
             };
             self.pages.artwork.directory = directory;
-            self.queue = (0..local_count()).collect();
+            self.replace_queue((0..local_count()).collect());
             if let Some(output) = &self.output {
                 output.set_repeat(self.repeat);
                 output.set_pause_after(None);

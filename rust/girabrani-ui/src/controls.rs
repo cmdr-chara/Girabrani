@@ -6,6 +6,18 @@ use girabrani_themes::MiniPlay;
 use rune::{Color, El, Icon, col, el, row};
 use std::collections::HashSet;
 
+pub(super) fn move_track(ids: &mut [usize], id: usize, to: usize) {
+    if let Some(from) = ids.iter().position(|&i| i == id)
+        && to < ids.len()
+    {
+        if from < to {
+            ids[from..=to].rotate_left(1);
+        } else if from > to {
+            ids[to..=from].rotate_right(1);
+        }
+    }
+}
+
 const PREVIOUS: Icon = Icon {
     name: "song-previous",
     view: 24.0,
@@ -149,6 +161,13 @@ impl State {
         ids
     }
 
+    // A collection command or session restore can replace the order without
+    // issuing set_order. Invalidate Home once, without hashing it every frame.
+    pub(super) fn replace_queue(&mut self, ids: Vec<usize>) {
+        self.queue = ids;
+        self.queue_revision = girabrani_library::next_revision();
+    }
+
     pub(super) fn set_queue(&mut self, ids: Vec<usize>) {
         if let Some(output) = &self.output {
             output.set_order(&ids);
@@ -156,17 +175,17 @@ impl State {
         if ids.is_empty() {
             self.player.queue_playlist = None;
         }
-        self.queue = ids;
+        self.replace_queue(ids);
         #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
         if self.player.has_session {
             super::art::promote(self);
         }
     }
 
-    pub(super) fn edit_queue(&mut self, edit: impl FnOnce(&mut Vec<usize>)) {
+    // Reordering preserves membership, including temporary additions.
+    pub(super) fn reorder_queue(&mut self, edit: impl FnOnce(&mut [usize])) {
         let mut ids = self.queue_order();
         edit(&mut ids);
-        self.additions.retain(|id| ids.contains(id));
         self.set_queue(ids);
         self.save_settings();
     }
@@ -475,7 +494,7 @@ impl State {
             Some(super::pages::Route::List(i)) => Some(self.pages.lists[i].name.clone()),
             _ => None,
         };
-        self.queue = tracks;
+        self.replace_queue(tracks);
         self.sync_playback(
             index,
             if play {
@@ -584,12 +603,36 @@ pub(crate) fn mini_position(s: &State, total: u32) -> (u32, f32) {
 }
 
 #[test]
+fn every_queue_move_preserves_membership_and_the_order_of_other_tracks() {
+    for len in 0..=32 {
+        let order: Vec<_> = (0..len).rev().collect();
+        for id in 0..=len {
+            for to in 0..=len {
+                let mut moved = order.clone();
+                move_track(&mut moved, id, to);
+                if to >= len || id >= len {
+                    assert_eq!(moved, order);
+                    continue;
+                }
+                assert_eq!(moved.remove(to), id);
+                assert!(moved.iter().eq(order.iter().filter(|&&i| i != id)));
+            }
+        }
+    }
+}
+
+#[test]
 fn mini_position_follows_seek_preview_and_handles_unknown_duration() {
     let mut s = State::default();
-    s.player.preview = Some(15_000);
-    assert_eq!(mini_position(&s, 60_000), (15_000, 0.25));
-    assert_eq!(mini_position(&s, 12_000), (12_000, 1.));
-    assert_eq!(mini_position(&s, 0), (0, 0.));
+    for total in [0, 1, 12_000, 60_000, u32::MAX] {
+        for preview in [0, 1, 15_000, total, total.saturating_add(1), u32::MAX] {
+            s.player.preview = Some(preview);
+            let (position, fraction) = mini_position(&s, total);
+            assert_eq!(position, preview.min(total));
+            assert!((0.0..=1.0).contains(&fraction));
+            assert!((fraction as f64 - position as f64 / total.max(1) as f64).abs() < 1e-7);
+        }
+    }
     s.player.preview = None;
     assert_eq!(mini_position(&s, 60_000), (0, 0.));
 }

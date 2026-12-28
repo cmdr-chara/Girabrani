@@ -133,10 +133,13 @@ fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
             let Some(&neighbor) = ids.get(moved.to) else {
                 return;
             };
-            s.edit_queue(|queue| {
-                queue.retain(|&i| i != id);
-                if let Some(at) = queue.iter().position(|&i| i == neighbor) {
-                    queue.insert(at + usize::from(moved.to > from), id);
+            s.reorder_queue(|queue| {
+                if let Some(at) = queue
+                    .iter()
+                    .filter(|&&i| i != id)
+                    .position(|&i| i == neighbor)
+                {
+                    crate::controls::move_track(queue, id, at + usize::from(moved.to > from));
                 }
             });
         }

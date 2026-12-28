@@ -348,10 +348,16 @@ fn upcoming_shelf_refreshes_after_a_same_length_queue_edit() {
     rt.frame(1. / 120.);
     rt.frame(1. / 120.);
     assert!(rt.find("next-2").is_some());
-    rt.update(|s, _| s.set_queue(vec![1, 4, 3]));
-    rt.frame(1. / 120.);
-    assert!(rt.find("next-2").is_none());
-    assert!(rt.find("next-4").is_some());
+    for replacement in [0, 4, 5, 6, 7, 2, 4] {
+        rt.update(move |s, _| s.set_queue(vec![1, replacement, 3]));
+        rt.frame(1. / 120.);
+        for id in 0..8 {
+            assert_eq!(
+                rt.find(&format!("next-{id}")).is_some(),
+                id == replacement || id == 3
+            );
+        }
+    }
     rt.update(|s, _| {
         s.settings.filter.minimum_rating = 4;
         s.ratings[3] = 5;

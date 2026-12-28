@@ -123,6 +123,7 @@ struct State {
     home_drag: Option<home_order::Section>,
     home_rows: std::cell::RefCell<Option<navigation::HomeRows>>,
     queue: Vec<usize>,
+    queue_revision: u64,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
     before_shuffle: Option<Vec<usize>>,
@@ -785,9 +786,8 @@ fn page(
         Some(if !desktop {
             let pose = (
                 (
-                    s.settings.open,
-                    progress > 0.,
-                    progress == 1.,
+                    s.queue_revision,
+                    s.player.has_session,
                     s.selected,
                     s.status as u8,
                     s.catalog.revision(),
@@ -1270,7 +1270,13 @@ fn page(
         let edges = s
             .home_edges
             .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
-        let bottom_fade = if inset == 0. { 0. } else { 8. };
+        let bottom_fade = if inset > 0. {
+            8.
+        } else if dock.liquid_glass() {
+            dock.height() + 16.
+        } else {
+            0.
+        };
         home_layout.fade_home_edges(
             content,
             s.cover_id(s.selected),

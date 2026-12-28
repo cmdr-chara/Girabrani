@@ -190,6 +190,21 @@ mod tests {
     use crate::player::Panel;
 
     #[test]
+    fn handoff_is_bounded_monotone_and_reversible() {
+        for (start, end) in [(0., 0.055), (0., 0.2), (0.2, 0.41), (0.2, 0.58)] {
+            let mut previous = 0.;
+            for tick in -1..=1001 {
+                let progress = tick as f32 / 1000.;
+                let alpha = reveal(progress, start, end);
+                assert!((previous..=1.).contains(&alpha));
+                let reverse = reveal(start + end - progress, start, end);
+                assert!((alpha + reverse - 1.).abs() < 1e-6);
+                previous = alpha;
+            }
+        }
+    }
+
+    #[test]
     fn reversing_a_dismissal_keeps_the_panel_and_its_momentum() {
         let mut player = Player {
             open: true,

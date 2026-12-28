@@ -84,6 +84,28 @@ impl Crate {
     }
 }
 
+#[test]
+fn every_pulled_sleeve_fits_the_visible_strip() {
+    for room in (240..=480).step_by(8) {
+        for side in [104., 128., 152., 184.] {
+            let size = Crate {
+                room: room as f32,
+                side,
+            };
+            for count in 1..=18 {
+                let mut previous = 0.;
+                for at in 0..count {
+                    let offset = size.offset(at, count);
+                    let left = at as f32 * size.step() - offset;
+                    assert!(offset >= previous);
+                    assert!(left >= -0.001 && left + size.front() <= size.room + 0.001);
+                    previous = offset;
+                }
+            }
+        }
+    }
+}
+
 impl Layout {
     /// A song's color, taken from its cover.
     pub(crate) fn card(self, cover: usize) -> (Color, Color) {

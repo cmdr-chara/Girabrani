@@ -780,6 +780,21 @@ mod tests {
     }
 
     #[test]
+    fn needle_and_seek_are_inverses_across_turntable_sizes() {
+        for radius in [48., 96., 155.5, 212., 512.] {
+            let deck = Turntable::new(radius, [12. + radius, 90. + radius]);
+            let mut previous = OUTER;
+            for tick in 0..=1024 {
+                let fraction = tick as f32 / 1024.;
+                let groove = deck.groove(fraction);
+                assert!(groove <= previous + 1e-6 && groove >= INNER - 1e-6);
+                assert!((deck.fraction(deck.needle(fraction)) - fraction).abs() < 2e-6);
+                previous = groove;
+            }
+        }
+    }
+
+    #[test]
     fn dragging_the_arm_moves_through_the_song() {
         let deck = Turntable::new(260., [760., 250.]);
         for fraction in [0., 0.3, 0.5, 1.] {

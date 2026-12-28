@@ -673,7 +673,7 @@ fn reorder_buttons(layout: Layout, t: &Strings, ids: &[usize], at: usize, title:
                 // The visible order can wrap around the playing song. Swap by
                 // identity to keep the playback cursor in its original slot.
                 if let Some(other) = target {
-                    s.edit_queue(|queue| {
+                    s.reorder_queue(|queue| {
                         let from = queue.iter().position(|&id| id == index);
                         let to = queue.iter().position(|&id| id == other);
                         if let (Some(from), Some(to)) = (from, to) {
@@ -2295,22 +2295,22 @@ pub(super) fn sheet(
             element
         }
     };
-    if let Some(stage) = &stage {
+    if let Some(stage) = &stage
+        && (!cfg!(target_os = "android") || expanded > 0.)
+    {
         for part in stage.backdrop(s, layout, strings, [reduced, hidden], expanded) {
-            // Rotated children can still allocate layers under zero opacity.
-            let part = if cfg!(target_os = "android") && expanded == 0. {
-                part.hidden(true)
+            // During the Android handoff, the gesture owns the fade. A mount
+            // animation would restart when reversing past the reveal point.
+            let part = sheet_fade(part, expanded);
+            root = root.child(if cfg!(target_os = "android") && progress < 1. {
+                part.transition(rune::Transition::none())
             } else {
-                part
-            };
-            root = root.child(
-                sheet_fade(part, expanded)
-                    .transition(rune::Transition::opacity())
+                part.transition(rune::Transition::opacity())
                     .transition_motion(
                         crate::look::PANEL_SWITCH,
                         rune::Curve::tween(0.18, rune::Easing::EASE_OUT),
-                    ),
-            );
+                    )
+            });
         }
     }
     let header = header(

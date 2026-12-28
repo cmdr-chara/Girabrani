@@ -277,9 +277,10 @@ impl State {
                     .iter()
                     .all(|&id| id < girabrani_library::track_count() && seen.insert(id))
         };
-        let queued: std::collections::HashSet<_> = order.iter().copied().collect();
+        let mut queued: std::collections::HashSet<_> = order.iter().copied().collect();
         if counts.len() != girabrani_library::track_count()
-            || !valid(&order)
+            || queued.len() != order.len()
+            || queued.iter().any(|&i| i >= counts.len())
             || !valid(&recent)
             || original.as_ref().is_some_and(|ids| {
                 !valid(ids) || ids.len() != order.len() || ids.iter().any(|id| !queued.contains(id))
@@ -311,7 +312,8 @@ impl State {
             output.set_repeat(self.repeat);
         }
         let (index, ms) = current.unwrap_or((self.selected, 0));
-        if index >= girabrani_library::track_count() || !order.is_empty() && !order.contains(&index)
+        if index >= girabrani_library::track_count()
+            || !order.is_empty() && !queued.contains(&index)
         {
             return;
         }
@@ -319,13 +321,18 @@ impl State {
         self.player.playing_addition = current.is_some()
             && (!live || self.selected == index)
             && data.get("playing-addition") == Some(&Value::Bool(true));
-        if !live || order.contains(&self.selected) {
+        if !live || queued.contains(&self.selected) {
             self.before_shuffle = original;
             self.player.queue_playlist = match data.get("queue-playlist") {
                 Some(Value::String(name)) if !order.is_empty() => Some(name.clone()),
                 _ => None,
             };
-            self.queue = order;
+            self.replace_queue(order);
+        } else {
+            // Playback started before restore. Validate additions against the
+            // queue that actually survived, not the saved order.
+            queued.clear();
+            queued.extend(self.queue.iter().copied());
         }
         if let Some((positions, additions)) = data
             .get("positions-v1")
@@ -345,7 +352,7 @@ impl State {
                 .collect();
             if valid(&additions)
                 && additions.iter().all(|id| {
-                    self.queue.contains(id) && *id != if live { self.selected } else { index }
+                    queued.contains(id) && *id != if live { self.selected } else { index }
                 })
             {
                 self.additions = additions;
@@ -364,6 +371,32 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_checks_additions_against_the_surviving_queue() {
+        for live in [false, true] {
+            for additions in [vec![1], vec![3], vec![1, 1], vec![99], vec![0, 2]] {
+                let mut saved = State::default();
+                saved.player.has_session = true;
+                saved.queue = vec![0, 1];
+                saved.additions = additions.clone();
+                let mut restored = State::default();
+                restored.selected = if live { 2 } else { 0 };
+                restored.player.has_session = live;
+                restored.queue = vec![2, 3];
+                restored.restore_session(&Save::new(&saved).into_snapshot());
+                let valid = if live { 3 } else { 1 };
+                assert_eq!(
+                    restored.additions,
+                    if additions == [valid] {
+                        additions
+                    } else {
+                        vec![]
+                    }
+                );
+            }
+        }
+    }
 
     #[test]
     fn playback_checkpoint_does_not_reset_another_windows_preferences() {

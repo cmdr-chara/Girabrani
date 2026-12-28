@@ -1021,16 +1021,6 @@ fn queue_actions(s: &State, l: Layout, t: &Strings) -> El {
     items
 }
 
-fn move_track(ids: &mut Vec<usize>, id: usize, to: usize) {
-    if let Some(from) = ids.iter().position(|&i| i == id)
-        && from != to
-        && to < ids.len()
-    {
-        ids.remove(from);
-        ids.insert(to, id);
-    }
-}
-
 fn remove_track(s: &mut State, id: usize) {
     s.pages.queue_gesture = QueueGesture::Idle;
     s.pages.queue_menu = QueueMenu::Closed;
@@ -1040,7 +1030,11 @@ fn remove_track(s: &mut State, id: usize) {
     if let Some(original) = &mut s.before_shuffle {
         original.retain(|&i| i != id);
     }
-    s.edit_queue(|ids| ids.retain(|&i| i != id));
+    s.additions.retain(|&i| i != id);
+    let mut order = s.queue_order();
+    order.retain(|&i| i != id);
+    s.set_queue(order);
+    s.save_settings();
 }
 
 fn track_actions(s: &State, l: Layout, t: &Strings, id: usize, filtered: bool) -> El {
@@ -1059,7 +1053,7 @@ fn track_actions(s: &State, l: Layout, t: &Strings, id: usize, filtered: bool) -
                 if let Some(to) = at.checked_add_signed(delta).filter(|&p| p < order.len()) {
                     items = items.child(entry(key, name, l).min_h(44.).on_press(
                         move |s: &mut State| {
-                            s.edit_queue(|ids| move_track(ids, id, to));
+                            s.reorder_queue(|ids| crate::controls::move_track(ids, id, to));
                             s.pages.queue_menu = QueueMenu::Closed;
                         },
                     ));
@@ -1196,7 +1190,7 @@ fn drag_track(s: &mut State, l: Layout, side: f32, id: usize, at: usize, drag: &
                 && !drag.cancelled()
                 && to != drag.data as usize
             {
-                s.edit_queue(|ids| move_track(ids, id, to));
+                s.reorder_queue(|ids| crate::controls::move_track(ids, id, to));
             }
             s.pages.queue_gesture = QueueGesture::Idle;
         }
@@ -1310,7 +1304,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let empty = ids.is_empty();
     // Preview the order during the drag. Only publish it to playback on release.
     if let QueueGesture::Moving { id, to } = s.pages.queue_gesture {
-        move_track(&mut ids, id, to);
+        crate::controls::move_track(&mut ids, id, to);
     }
     let now = ids.iter().position(|&i| i == s.selected);
     let side = playing_side(width);
