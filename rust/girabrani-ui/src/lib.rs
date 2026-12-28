@@ -2456,6 +2456,18 @@ mod tests {
                 };
                 let gap = rim_top - (score[1] + score[3]);
                 assert!(gap >= 7.5, "record gap at {width}×{height}: {gap}");
+                if height == 640. {
+                    tap(&mut rt, "rating");
+                    let body = rt.presented("player-body").unwrap().0;
+                    let vinyl = rt.presented("vinyl").unwrap().0;
+                    let tools = rt.presented("utilities").unwrap().0;
+                    assert!(vinyl[1] - 8.5 >= body[1], "{vinyl:?} in {body:?}");
+                    assert!(
+                        tools[1] + tools[3] <= body[1] + body[3],
+                        "{tools:?} in {body:?}"
+                    );
+                    tap(&mut rt, "rating");
+                }
                 tap(&mut rt, "collapse");
             }
         }

@@ -1595,13 +1595,14 @@ pub(super) fn sheet(
         && stage.is_none()
         && matches!(lyric_view, LyricView::Card | LyricView::Backdrop);
     let wide = width >= WIDE && !centered && !compact_art;
-    // The regular vinyl (also used on short phones) has a progress arc
-    // 7 dp outside the disc with a 3 dp stroke. Keep it clear even on scroll.
-    let record_inset = if stage.is_none() && !wide && s.centered_record_rating() {
-        RECORD_GAP + 9.
+    // Keep the header gap outside the scroll viewport, and the progress
+    // arc (7 dp beyond the record plus half a 3 dp stroke) inside it.
+    let (record_gap, rim) = if stage.is_none() && !wide && s.centered_record_rating() {
+        (RECORD_GAP, 9.)
     } else {
-        0.
+        (0., 0.)
     };
+    let record_inset = record_gap + rim;
     let height = height - record_inset;
     let arrangement = if railed && listening && lyric_view.custom_art() {
         lyric_view
@@ -1738,13 +1739,18 @@ pub(super) fn sheet(
         } else {
             width * 1.19
         };
-        room.max(164. - record_inset).min(limit)
+        // On short phones the picker can borrow space from the disc.
+        let minimum = if record_inset > 0. {
+            164. - record_inset - picker
+        } else {
+            164.
+        };
+        room.max(minimum).min(limit.max(142.))
     } else if wide && !showing_panel {
-        height
+        height.max(142.)
     } else {
-        height - controls - picker
-    }
-    .max(142.0);
+        (height - controls - picker).max(142.)
+    };
     let side = if alternate && !wide {
         side
     } else {
@@ -2385,13 +2391,13 @@ pub(super) fn sheet(
             {
                 let area = col()
                     .key("player-body")
-                    .mt(record_inset)
+                    .mt(record_gap)
                     .offset(0., body_y)
                     .offset_motion(rune::Spring::NONE)
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .child(body);
+                    .child(if rim > 0. { body.mt(rim) } else { body });
                 // The sideways layout always fits, and its record lies underneath.
                 if stage.is_some() {
                     area
