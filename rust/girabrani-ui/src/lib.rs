@@ -233,7 +233,9 @@ struct Layout {
     style: Style,
     background: Color,
     player_glass: bool,
-    /// Keep controls in the main pass except for the Liquid tab strip at normal blur.
+    /// Keep small Liquid controls in the main pass at every Android blur level.
+    inline_controls: bool,
+    /// High blur still allows multipass backgrounds behind the controls.
     inline_glass: bool,
     /// Buttons over artwork are glass.
     glass: bool,
@@ -453,7 +455,7 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
-        // High blur explicitly opts back into the multi-pass renderer on Android.
+        inline_controls: cfg!(target_os = "android"),
         inline_glass: cfg!(target_os = "android") && s.settings.blur_scale() <= 1.,
         glass: s.style == Style::Liquid
             && !s.settings.metal
@@ -2477,7 +2479,8 @@ mod tests {
     fn inline_phone(style: Style) -> rune::Runtime<State> {
         fn phone(s: &State, cx: &mut Cx<State>) -> El {
             let (mut layout, strings) = appearance(s, cx);
-            layout.inline_glass = true;
+            layout.inline_controls = true;
+            layout.inline_glass = s.settings.blur_scale() <= 1.;
             page(s, cx, layout, strings, &mut None)
         }
         let mut state = State {
@@ -2594,6 +2597,45 @@ mod tests {
         }
         assert!(rt.find("dock-tabs").is_some());
         assert_eq!(rt.effect_slots().count(), 0);
+    }
+
+    #[test]
+    fn liquid_tabs_keep_the_same_glass_when_dragged_at_default_and_high_blur() {
+        use rune::TouchPhase;
+        for (level, scale) in [(2, 1.), (3, 1.5)] {
+            let mut rt = inline_phone(Style::Liquid);
+            rt.state
+                .restore(&[("blur".into(), rune::rune_json::Value::Int(level))].into());
+            rt.state.settings.detached_search = false;
+            rt.set_system_reduced_motion(false);
+            rt.poll = Some(poll);
+            rt.frame(0.);
+            let marks = |rt: &rune::Runtime<State>| {
+                rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
+            };
+            assert_eq!(marks(&rt), [lens::TABS]);
+            let slot = rt.effect_slots().next().unwrap();
+            assert_eq!(slot.data[2..], [0.4, scale]);
+            assert_eq!(slot.rect[3], 64.);
+            let (x, y) = rt.find("tab-home").unwrap();
+            let target = rt.find("tab-library").unwrap().0;
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            rt.touch(1, TouchPhase::Moved, target, y, 0.1);
+            rt.frame(0.016);
+            assert_eq!(marks(&rt), [lens::TAB_LENS]);
+            rt.touch(1, TouchPhase::Ended, target, y, 0.2);
+            rt.frame(0.016);
+            assert!(rt.state.tab == Tab::Library);
+            rt.update(|s, tx| {
+                let mut pos = rune::ScrollPos::default();
+                pos.source = rune::ScrollSource::Momentum;
+                navigation::DockScroll::follow(s, pos, tx);
+            });
+            rt.frame(0.016);
+            assert!(marks(&rt).is_empty());
+            rt.frame(0.2);
+            assert_eq!(marks(&rt), [lens::TABS]);
+        }
     }
 
     #[test]

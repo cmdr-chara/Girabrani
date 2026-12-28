@@ -32,7 +32,7 @@ pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {
 // neutral tint directly, without a separate backdrop texture per control.
 pub(super) fn button(base: El, radius: f32, dark: bool) -> El {
     let (top, bottom, glint, shade) = if dark {
-        (0x373737, 0x101010, 0.48, 0.08)
+        (0x464646, 0x242424, 0.48, 0.08)
     } else {
         (0xffffff, 0xf9f9f9, 0.96, 0.12)
     };
@@ -41,8 +41,11 @@ pub(super) fn button(base: El, radius: f32, dark: bool) -> El {
         .linear_gradient(
             angle,
             [
-                (0., Color::srgb(top).alpha(0.86)),
-                (1., Color::srgb(bottom).alpha(0.54)),
+                (0., Color::srgb(top).alpha(if dark { 0.55 } else { 0.76 })),
+                (
+                    1.,
+                    Color::srgb(bottom).alpha(if dark { 0.36 } else { 0.54 }),
+                ),
             ],
         )
         // Keep the diagonal in the fill. Rune tessellates angled borders
@@ -61,12 +64,25 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::TRANSPARENT)
 }
 
-pub(super) fn tabs(element: El, dark: bool, density: f32) -> El {
-    let fallback = if dark { 0x242424 } else { 0xffffff };
+pub(super) fn tabs(element: El, dark: bool, density: f32, blur_scale: f32, moving: bool) -> El {
+    // Match tab_frost's sRGB ground and transmission even when we skip the
+    // backdrop copy. Switching to an opaque substitute flashes on tinted pages.
+    let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff }).alpha(density);
+    if moving {
+        return element
+            .transition(rune::Transition::none())
+            .fill(ground)
+            .border_gradient(
+                1.,
+                Color::WHITE.alpha(if dark { 0.31 } else { 0.88 }),
+                Color::WHITE.alpha(if dark { 0.14 } else { 0.45 }),
+            )
+            .shadow(1., 8., Color::BLACK.alpha(0.055));
+    }
     overlay(element)
         .effect(TABS)
-        .effect_data([if dark { -1. } else { 1. }, 0., density, 0.])
-        .effect_fallback(Color::srgb(fallback).alpha(0.94))
+        .effect_data([if dark { -1. } else { 1. }, 0., density, blur_scale])
+        .effect_fallback(ground)
 }
 
 pub(super) fn tab_lens(element: El, dark: bool) -> El {
@@ -77,7 +93,7 @@ pub(super) fn tab_lens(element: El, dark: bool) -> El {
 
 impl crate::Layout {
     pub(crate) fn inline_buttons(self) -> bool {
-        self.glass && self.inline_glass
+        self.glass && self.inline_controls
     }
 
     // Adjacent targets share one rim. The buttons keep their own hit boxes.
@@ -418,7 +434,10 @@ impl Renderer {
         // A single downsample is enough for the tab strip. Its shader
         // gathers neighbouring texels while bending the rim.
         let factors = if site.mark == TABS {
-            [(3. * site.scale).max(1.), extent[0].max(extent[1])]
+            [
+                (3. * site.scale * site.data[3]).max(1.),
+                extent[0].max(extent[1]),
+            ]
         } else {
             [close, rest].map(shrunk)
         };

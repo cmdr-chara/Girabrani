@@ -881,6 +881,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             style: s.style,
             background: Color::BLACK,
             player_glass: false,
+            inline_controls: false,
             inline_glass: false,
             glass: false,
             pressed_knob: None,

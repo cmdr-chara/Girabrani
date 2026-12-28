@@ -989,10 +989,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
     if transport != Transport::Small {
         let next = button("next", strings.next, &NEXT, Some(Step::Next));
         actions = actions.child(
-            if transport == Transport::Compact
-                && layout.inline_glass
-                && layout.style == girabrani_themes::Style::Liquid
-            {
+            if transport == Transport::Compact && layout.inline_buttons() {
                 // Next fits only once the right end of the player has expanded.
                 crate::navigation::DockScroll::reveal(
                     el().key("next-slot").size(side, side).child(next),

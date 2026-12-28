@@ -165,7 +165,7 @@ impl Layout {
             .radius(24.)
             .fill(Color::TRANSPARENT)
             .press_fill(self.primary.alpha(0.10))
-            .press_scale(if self.inline_glass { 1.08 } else { 0.92 })
+            .press_scale(if self.inline_buttons() { 1.08 } else { 0.92 })
             .press_scale_snap_reduced_motion(true)
             .child(icon(symbol, 24.).color(self.primary))
     }

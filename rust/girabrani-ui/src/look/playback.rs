@@ -774,7 +774,7 @@ impl Layout {
         if !self.glass {
             return face.fill(self.background.mix(Color::BLACK, 0.4));
         }
-        if self.inline_glass {
+        if self.inline_buttons() {
             return crate::lens::button(face, 20., true);
         }
         self.glass_face(face, true, 20., false, 1.)

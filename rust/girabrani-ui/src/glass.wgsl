@@ -178,7 +178,7 @@ fn tab_frost(at: vec2f) -> vec3f {
         + textureSampleLevel(close, smp, uv - step, 0.0).rgb
         + textureSampleLevel(close, smp, uv + cross, 0.0).rgb
         + textureSampleLevel(close, smp, uv - cross, 0.0).rgb);
-    let vivid = clamp(mix(vec3f(luma(page)), page, 1.5), vec3f(0.0), vec3f(1.0));
+    let vivid = clamp(mix(vec3f(luma(page)), page, 1.22), vec3f(0.0), vec3f(1.0));
     let ground = select(0.14, 1.0, u.finish.z > 0.0);
     return mix(vivid, vec3f(ground), u.extra.z);
 }
@@ -203,12 +203,13 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     if (held) {
         // Only the moving lens reads the full-resolution symbols. Pull
         // their edges outward, with a narrow coloured fringe at grazing angles.
-        let bend = 1.0 - smoothstep(0.0, 7.0, depth);
-        let ray = normal * bend * scale;
-        let center = at - p * (0.045 * smoothstep(0.0, 12.0, depth)) - ray * 1.6;
-        rgb = vec3f(sharp_at(center - ray * 0.22).r, sharp_at(center).g,
-            sharp_at(center + ray * 0.22).b);
-        rgb = mix(rgb, vec3f(1.0), 0.08);
+        let bend = 1.0 - smoothstep(0.0, 9.0, depth);
+        let ray = normal * scale * bend;
+        let center = at - p * 0.105 - ray * 4.2;
+        let fringe = ray * bend * 0.52;
+        rgb = vec3f(sharp_at(center - fringe).r, sharp_at(center).g,
+            sharp_at(center + fringe).b);
+        rgb = mix(rgb, vec3f(1.0), select(0.09, 0.16, light));
     } else {
         let bend = 1.0 - smoothstep(0.0, 7.0, depth);
         rgb = tab_frost(at - normal * (5.0 * scale * bend));

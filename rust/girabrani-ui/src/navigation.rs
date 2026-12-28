@@ -1517,7 +1517,7 @@ impl DockScroll {
     pub fn motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
         if cfg!(any(target_os = "android", test))
             && s.style == Style::Liquid
-            && s.settings.blur_scale() == 1.
+            && s.settings.blur_scale() >= 1.
             && matches!(
                 pos.source,
                 rune::ScrollSource::Direct
@@ -1700,9 +1700,13 @@ impl DockLayout {
         let opacity = self
             .density(if self.layout.dark { 0.64 } else { 0.42 })
             .max(0.32);
-        if self.layout.inline_glass {
-            // Replace the diffused light below the tint with a contrast floor.
-            let density = 0.78 + 0.22 * opacity;
+        if self.layout.inline_controls {
+            // The Home edge fade already suppresses labels under the player.
+            let density = if self.stacked || !self.refracting_tabs() {
+                0.78 + 0.22 * opacity
+            } else {
+                opacity.max(0.55)
+            };
             return super::lens::tinted(base, radius, tint.alpha(density)).continuous_corners();
         }
         let panel =
@@ -1841,7 +1845,7 @@ impl DockLayout {
 
     pub fn refracting_tabs(self) -> bool {
         self.liquid_glass()
-            && self.layout.inline_glass
+            && self.layout.inline_controls
             && self.glass < 1.
             && self.blur >= self.layout.tokens().blur
     }
@@ -1850,19 +1854,13 @@ impl DockLayout {
         if !self.refracting_tabs() {
             return self.surface(base, radius);
         }
-        let dark = self.layout.dark;
-        let density = self.density(0.4);
-        if !self.moving {
-            return super::lens::tabs(base.radius(radius), dark, density);
-        }
-        // Keep the same neutral ground and rim without reading the framebuffer.
-        let ground = if dark { 0x101010 } else { 0xf9f9f9 };
-        let light = Color::WHITE.alpha(if dark { 0.27 } else { 0.83 });
-        base.radius(radius)
-            .transition(rune::Transition::none())
-            .fill(Color::srgb(ground).alpha(0.76 + 0.24 * density))
-            .border_gradient(1., light, Color::WHITE.alpha(0.10))
-            .shadow(1., 8., Color::BLACK.alpha(0.07))
+        super::lens::tabs(
+            base.radius(radius),
+            self.layout.dark,
+            self.density(0.4),
+            self.blur / self.layout.tokens().blur,
+            self.moving,
+        )
     }
 
     fn tab_highlight(self, lens: El) -> El {
@@ -1903,6 +1901,7 @@ impl DockLayout {
         let magnify = drag.is_some() && self.motion != Spring::NONE;
         let tab_lens = magnify && self.refracting_tabs();
         let refract = magnify
+            && !tab_lens
             && !self.layout.inline_glass
             && self.blur > 0.
             && (layout.style == Style::Liquid || self.floats());
