@@ -2178,9 +2178,11 @@ impl DockLayout {
         progress: f32,
         resume: bool,
     ) -> El {
-        // Moving the lens alone leaves the page still. Keep the same frost
-        // beneath it until the page or player itself starts to move.
-        if self.refracting_tabs() && (s.dock_scroll.moving || progress > 0.) {
+        // Draw the strip inline during motion. Only the moving lens needs
+        // a live backdrop, including when Search sits outside the strip.
+        if self.refracting_tabs()
+            && (s.dock_scroll.moving || progress > 0. || s.dock_preview.is_some())
+        {
             let bg = self.layout.media_background();
             self.motion_wash = Some(if s.tab == Tab::Home && self.layout.theme.is_none() {
                 self.layout.aura_colors(s.cover_id(s.selected), bg)(0.5)

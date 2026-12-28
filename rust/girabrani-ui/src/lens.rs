@@ -72,13 +72,16 @@ pub(super) fn tabs(
     density: f32,
     blur_scale: f32,
     motion_wash: Option<Color>,
-    held: bool,
+    dragging_lens: bool,
 ) -> El {
     let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff });
     if let Some(wash) = motion_wash {
         // Simulate low-frequency colour with the page wash. Only a small
         // fraction of the sharp artwork and lettering should pass through.
-        let tint = wash.mix(ground, density).alpha(0.82 + 0.18 * density);
+        let opacity = if dragging_lens { 0.58 } else { 0.82 };
+        let tint = wash
+            .mix(ground, density)
+            .alpha(opacity + (1. - opacity) * density);
         return element
             .transition(rune::Transition::none())
             .fill(tint)
@@ -89,16 +92,8 @@ pub(super) fn tabs(
             )
             .shadow(1., 8., Color::BLACK.alpha(0.055));
     }
-    // A drag can begin before the first resting frame (or after a cache
-    // trim). Keep an inline ground in case the strip has no frost yet.
-    let element = if held {
-        element.fill(ground.alpha(0.78))
-    } else {
-        element
-    };
     overlay(element)
         .effect(TABS)
-        .effect_backdrop(!held)
         .effect_data([if dark { -1. } else { 1. }, 0., density, blur_scale])
         .effect_fallback(ground.alpha(density))
 }
@@ -195,8 +190,6 @@ const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 /// Small blurred copies of the page behind one surface: a close frost, then the light from afar.
 /// Each keeps a second texture for the first half of its blur.
 struct Scattered {
-    /// Centre of the last stationary navigation strip in this slot.
-    strip_center: Option<[f32; 2]>,
     sizes: [[u32; 2]; 2],
     views: [[gpu::TextureView; 2]; 2],
     uniforms: [gpu::Buffer; 5],
@@ -311,11 +304,6 @@ fn region(site: &EffectSite<'_>) -> [f32; 4] {
             .floor()
             .clamp(0., height),
     ]
-}
-
-fn center(site: &EffectSite<'_>) -> [f32; 2] {
-    let [x, y, w, h] = site.instance.rect;
-    [x + w * 0.5, y + h * 0.5]
 }
 
 fn write<const N: usize>(queue: &gpu::Queue, buffer: &gpu::Buffer, data: &[[f32; 4]; N]) {
@@ -474,9 +462,7 @@ impl Renderer {
         if target.as_ref().is_some_and(|target| target.sizes != sizes) {
             *target = None;
         }
-        let target = target.get_or_insert_with(|| Scattered::new(device, sizes));
-        target.strip_center = (site.mark == TABS && site.instance.rect[2] > site.instance.rect[3])
-            .then(|| center(site));
+        let target = &*target.get_or_insert_with(|| Scattered::new(device, sizes));
         // Shrinking and reading back between texels each soften the copy a little already.
         let sigma = |sigma: f32, factor: f32| ((sigma / factor).powi(2) - 0.25).max(0.01).sqrt();
         let [frost, light] = [sigma(close, factors[0]), sigma(rest, factors[1])];
@@ -564,23 +550,8 @@ impl Renderer {
         site: &EffectSite<'_>,
         index: usize,
     ) {
-        let scattered = self.scattered.get(index).and_then(Option::as_ref);
-        // During a horizontal drag only the lens needs a new copy. The
-        // underlying strip expands around the same centre and samples the
-        // small texture already populated on the last stationary frame.
-        let backdrop = match site.backdrop {
-            Some(view) => view,
-            None => {
-                let Some(strip) = scattered else { return };
-                let Some([cx, cy]) = strip.strip_center else {
-                    return;
-                };
-                let [x, y] = center(site);
-                if (x - cx).abs() > 1. || (y - cy).abs() > 1. {
-                    return;
-                }
-                &strip.views[0][0]
-            }
+        let (Some(backdrop), Some(scattered)) = (site.backdrop, self.scattered.get(index)) else {
+            return;
         };
         let bubble = site.mark == BUBBLE;
         let [close, far] = match scattered {
@@ -725,7 +696,6 @@ impl Scattered {
                 .create_view(&Default::default())
         };
         Self {
-            strip_center: None,
             sizes,
             views: sizes.map(|size| [view(size), view(size)]),
             uniforms: [0; 5].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),
@@ -743,17 +713,6 @@ pub(super) struct Glass {
 impl EffectCompositor for Glass {
     fn render(&mut self, frame: &mut PaintFrame<'_>) {
         self.active = false;
-        // A gesture starting during momentum has no stationary backdrop.
-        // Don't bring back a previous page when scrolling settles mid-drag.
-        if let Some(renderer) = &mut self.renderer
-            && !frame
-                .effect_slots()
-                .any(|s| s.mark == TABS && s.rect[2] > s.rect[3])
-        {
-            for target in renderer.scattered.iter_mut().flatten() {
-                target.strip_center = None;
-            }
-        }
         if !frame
             .effect_slots()
             .any(|slot| matches!(slot.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS))
@@ -792,7 +751,7 @@ impl EffectCompositor for Glass {
             .ui
             .draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site| {
                 if !matches!(site.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS)
-                    || (site.backdrop.is_none() && site.mark != TABS)
+                    || site.backdrop.is_none()
                 {
                     return;
                 }

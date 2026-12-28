@@ -224,8 +224,12 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
             let spread = 0.043 * sign(p.x * p.y) * smoothstep(0.0, 0.10, cap_x);
             let bands = 1.0 - smoothstep(vec3f(0.07), vec3f(0.145),
                 vec3f(distance) + vec3f(spread, 0.0, -spread));
-            let mirror = vec2f(p.x * 0.72, sign(p.y) * radius * (0.95 - cap_y * 0.22));
-            let page = sharp_at(at - p + mirror);
+            // Compress and diffuse a swath of the artwork into a single
+            // highlight so that a hard cover edge can't bisect the reflection.
+            let mirror = at - p + vec2f(p.x * 0.12, sign(p.y) * radius * (0.95 - cap_y * 0.16));
+            let offset = vec2f(radius * 0.18, 0.0);
+            let page = sharp_at(mirror) * 0.5
+                + (sharp_at(mirror - offset) + sharp_at(mirror + offset)) * 0.25;
             let level = luma(page);
             // Separate pale artwork from light frost and lift dark reflections.
             let tone = select(level * 1.32, level * 0.76, light);

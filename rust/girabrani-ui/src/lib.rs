@@ -2622,13 +2622,8 @@ mod tests {
             rt.touch(1, TouchPhase::Started, x, y, 0.);
             rt.touch(1, TouchPhase::Moved, target, y, 0.1);
             rt.frame(0.016);
-            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS]);
-            assert_eq!(
-                rt.effect_slots()
-                    .map(|slot| slot.backdrop)
-                    .collect::<Vec<_>>(),
-                [false, true]
-            );
+            assert_eq!(marks(&rt), [lens::TAB_LENS]);
+            assert!(rt.effect_slots().next().unwrap().backdrop);
             rt.update(|s, tx| {
                 let mut pos = rune::ScrollPos::default();
                 pos.source = rune::ScrollSource::Momentum;
