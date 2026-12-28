@@ -89,6 +89,8 @@ impl State {
                     Outcome::Saved(name, cover) if unchanged => {
                         batch.saved += 1;
                         s.install_artwork(i, &name, &cover);
+                        #[cfg(target_os = "android")]
+                        s.publish_artwork();
                         s.save_settings();
                     }
                     Outcome::Failed => batch.failed += 1,

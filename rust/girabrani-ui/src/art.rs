@@ -96,6 +96,26 @@ mod overrides {
 }
 pub(crate) use overrides::install_cover;
 
+/// Media3 requests artwork on its own worker, even when the activity is
+/// suspended. Never send the temporary landscape returned by pending_preview:
+/// there may be no UI frame to publish a replacement after a background skip.
+#[cfg(target_os = "android")]
+fn session_thumbnail(id: usize) -> Option<Pixels> {
+    if let Some(thumb) = original(id).thumb.get() {
+        return Some(thumb.clone());
+    }
+    let track = girabrani_library::local_track(id)?;
+    if let Some(image) = player_covers::image(id) {
+        return home_thumbnail(&image);
+    }
+    if let Some(cached) = read_disk_cache(id, track) {
+        return Some(cached.image.thumb);
+    }
+    // A long queue can advance beyond both the visible rows and the
+    // player's prefetch window. Decode just the thumbnail in that case.
+    player_covers::load(id, 128)
+}
+
 #[cfg(target_os = "android")]
 impl super::State {
     pub(crate) fn publish_artwork(&self) {
@@ -106,11 +126,11 @@ impl super::State {
         girabrani_platform::session_artwork(Arc::new(move |index, chosen| {
             let id = *sleeves.get(index)?;
             let image = if chosen {
-                &overrides::slot(id.checked_sub(count)?).full
+                overrides::slot(id.checked_sub(count)?).full.clone()
             } else if id >= count {
-                &overrides::slot(id - count).thumb
+                overrides::slot(id - count).thumb.clone()
             } else {
-                sleeve(id)
+                session_thumbnail(id)?
             };
             image.with_rgba(|w, h, rgba| rune::image::encode_png_rgba8(w, h, rgba).ok())?
         }));

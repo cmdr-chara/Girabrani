@@ -88,7 +88,11 @@ pub(super) fn request(ids: Queue, handle: Option<rune::AppHandle<crate::State>>)
             if image(i).is_some() {
                 continue;
             }
-            let Some(pixels) = load(i) else { continue };
+            // At most 28 MiB for seven cached 1024 px covers. Never upscale
+            // a disk thumbnail into this slot, even for the first tracks.
+            let Some(pixels) = load(i, 1024) else {
+                continue;
+            };
             if cache().publish(i, pixels) {
                 refresh_home();
                 if let Some(handle) = &handle {
@@ -99,10 +103,7 @@ pub(super) fn request(ids: Queue, handle: Option<rune::AppHandle<crate::State>>)
     });
 }
 
-fn load(index: usize) -> Option<Pixels> {
-    // At most 28 MiB for seven cached 1024 px covers. Never upscale
-    // a disk thumbnail into this slot, even for the first tracks in the catalog.
-    const SIDE: u32 = 1024;
+pub(super) fn load(index: usize, side: u32) -> Option<Pixels> {
     let track = local_track(index)?;
     let (track, file) = match track.open() {
         Ok(file) => (track, file),
@@ -113,10 +114,16 @@ fn load(index: usize) -> Option<Pixels> {
     };
     let mut image = None;
     girabrani_audio::read_metadata(&track.path, file, |bytes| {
-        image = raster(bytes, SIDE).map(|rgba| Pixels::from_rgba(SIDE, SIDE, rgba));
+        image = raster(bytes, side).map(|rgba| Pixels::from_rgba(side, side, rgba));
     })
     .ok()?;
-    Some(image.unwrap_or_else(|| landscape::fallback(track, false).full))
+    Some(image.unwrap_or_else(|| {
+        if side <= 128 {
+            landscape::fallback(track, true).thumb
+        } else {
+            landscape::fallback(track, false).full
+        }
+    }))
 }
 
 #[cfg(test)]
