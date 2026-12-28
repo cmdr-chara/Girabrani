@@ -1105,6 +1105,19 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .swipe_offset
         .get_or_init(|| rune::Live::new([0.; 2]))
         .clone();
+    // Keep the hit target and the clip stationary while the track slides.
+    let sliding = row()
+        .w_full()
+        .center_y()
+        .gap(10.)
+        .live_offset(swipe.smooth(dock.motion))
+        .child(
+            el().size(theme.art_size + dock.peek(), theme.art_size)
+                .child(record)
+                .child(cover),
+        )
+        .child(mini_info(s, dock, strings));
+    let [top, _, _, bottom] = theme.art_corners;
     let mut info = row()
         .key("expand")
         .role("button")
@@ -1120,18 +1133,12 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
             s.player.expand();
         })
         .center_y()
-        .gap(10.0)
-        .live_offset(swipe.smooth(dock.motion))
+        .clip_corners([top, 0., 0., bottom])
         .press_scale(0.98)
         .press_scale_snap_reduced_motion(true)
         .opacity(if lifted { 0. } else { 1. })
         .opacity_motion(rune::Spring::NONE)
-        .child(
-            el().size(theme.art_size + dock.peek(), theme.art_size)
-                .child(record)
-                .child(cover),
-        )
-        .child(mini_info(s, dock, strings));
+        .child(sliding);
     let panel = if dock.stacked {
         info = info.w_full().px(8.0);
         col().center().gap(4.0)

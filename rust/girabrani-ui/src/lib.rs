@@ -2060,6 +2060,30 @@ mod tests {
     }
 
     #[test]
+    fn upcoming_keeps_the_pulled_cover_visible_after_a_track_change() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(390., 844., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.tab = Tab::Home;
+                s.sync_playback(0, Status::Playing, 0);
+                s.pages.pulled = Some(7);
+            });
+            rt.frame(0.016);
+            rt.update(|s, _| s.sync_playback(1, Status::Playing, 0));
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            let [left, _, width, _] = rt.presented("home-next").unwrap().0;
+            let [x, _, w, _] = rt.presented("next-7").unwrap().0;
+            assert!(
+                x >= left - 1. && x + w <= left + width + 1.,
+                "{style:?} cover {x} + {w}, shelf {left} + {width}"
+            );
+        }
+    }
+
+    #[test]
     fn a_record_leaves_the_shelf_before_it_plays_or_opens() {
         let width = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap().0[2];
         for style in [Style::Liquid, Style::Material, Style::Miuix] {

@@ -743,15 +743,21 @@ fn upcoming_records(
         })
         .collect();
     let order = next.to_vec();
-    let crate_of = l.records(
-        "home-next",
-        records,
-        front,
-        &sleeve(next[front]),
-        move |s, at| {
-            s.pages.pulled = order.get(at).copied();
-        },
-    );
+    // Playback can remount the shelf (for example when Recent appears).
+    // Restore the pulled record before drawing, without interrupting a drag.
+    let offset = size.offset(front, count);
+    let crate_of = l
+        .records(
+            "home-next",
+            records,
+            front,
+            &sleeve(next[front]),
+            move |s, at| {
+                s.pages.pulled = order.get(at).copied();
+            },
+        )
+        .key(format!("upcoming-{}-{count}", next[0]))
+        .on_mount_any(move |tx| tx.scroll_to_instant("home-next", offset, 0.));
     let shelf = col()
         .w_full()
         .child(l.home_title(t.upcoming))
