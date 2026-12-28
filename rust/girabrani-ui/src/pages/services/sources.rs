@@ -3,7 +3,6 @@ use super::*;
 use crate::{Style, Tab, navigation::SEARCH, search::Filter};
 use girabrani_platform::services::{AccountError, CatalogHit, VideoFeed, VideoPage};
 use girabrani_platform::services::{public_apple_search, public_youtube_search};
-use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 pub(crate) mod youtube_home;
@@ -190,10 +189,26 @@ pub(crate) fn source_button(s: &State, l: Layout, t: &Strings, width: f32, headi
             .child(rune::icon(&library::NOTE, 16.).color(l.accent))
             .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
     };
+    const CHEVRON_DOWN: rune::Icon = rune::Icon {
+        name: "source-chevron-down",
+        view: 24.0,
+        body: r#"<path d="M5 9l7 7 7-7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none"/>"#,
+    };
+    const CHEVRON_UP: rune::Icon = rune::Icon {
+        name: "source-chevron-up",
+        view: 24.0,
+        body: r#"<path d="M5 15l7-7 7 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none"/>"#,
+    };
     toggle.child(
-        rune::icon(&library::CHEVRON, 12.)
-            .color(l.secondary)
-            .rotate(if src.picker { -FRAC_PI_2 } else { FRAC_PI_2 }),
+        rune::icon(
+            if src.picker {
+                &CHEVRON_UP
+            } else {
+                &CHEVRON_DOWN
+            },
+            12.,
+        )
+        .color(l.secondary),
     )
 }
 

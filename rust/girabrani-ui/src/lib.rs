@@ -659,15 +659,22 @@ fn page(
         .pb(bottom + 12.0)
         .pl(left + margin)
         .pr(right + trailing);
-    // On Android the root already paints this exact color under Home. Keep
-    // the cover gradient and the entrance animation, skip a full-screen fill.
-    if !cfg!(target_os = "android") || !local_home || desktop {
+    let root_home_wash = !s.settings.open
+        && !empty
+        && landing
+        && !youtube_home
+        && !(desktop && s.pages.current().is_some())
+        && home_layout.style == Style::Liquid
+        && home_layout.theme.is_none();
+    // Keep the page's opaque background on root when switching tabs so the
+    // foreground entrance fade never flashes the bare window underneath.
+    if !root_home_wash && (!cfg!(target_os = "android") || !local_home || desktop) {
         page = page.fill(background);
     }
     if !s.settings.open && !empty {
         if desktop && album && !mobile_album {
             page = page_layout.album_wash(page, s.album_cover());
-        } else if landing && !youtube_home {
+        } else if landing && !youtube_home && !root_home_wash {
             page = home_layout.home_wash(page, s.cover_id(s.selected));
         }
     }
@@ -769,19 +776,50 @@ fn page(
         let extra = navigation::DockLayout::extra_row(width, cx.window_height(), scale);
         let height = cx.window_height() - top - bottom - extra;
         let feed = || navigation::home(s, home_layout, strings, [width, height]);
-        // Keep the shelves still behind the player or Settings. Build from live
-        // state again as soon as Home is interactive, including on cancellation.
-        Some(if !desktop && (progress > 0. || s.settings.open) {
+        // Memoize the mobile Home feed so dock folding and 1-second playback
+        // clock ticks never rebuild the Home tree mid-scroll.
+        Some(if !desktop {
             let pose = (
-                s.settings.open,
-                progress == 1.,
-                s.selected,
-                s.catalog.revision(),
-                count,
-                tokens.name,
-                layout.dark,
-                width.to_bits(),
-                height.to_bits(),
+                (
+                    s.settings.open,
+                    progress > 0.,
+                    progress == 1.,
+                    s.selected,
+                    s.status as u8,
+                    s.catalog.revision(),
+                    count,
+                    s.ratings.revision(),
+                    s.favorites.revision(),
+                    s.play_counts.revision(),
+                ),
+                (
+                    s.recently_played.len(),
+                    s.recently_played.first().copied(),
+                    s.pages.pulled,
+                    s.pages.pinned_collections.len(),
+                    s.pages.covers.revision(),
+                    s.pages.artwork.saved.revision(),
+                    (
+                        s.settings.filter.minimum_rating,
+                        s.settings.filter.minimum_seconds,
+                    ),
+                    s.settings.language,
+                    s.settings.artwork as u8,
+                    s.settings.hide_recent,
+                ),
+                (
+                    s.settings.hide_saved,
+                    s.settings.hide_discover,
+                    s.settings.hide_frequent,
+                    s.settings.hide_lists,
+                    s.settings.home.sections().map(|sec| sec as u8),
+                    s.settings.home.sections().map(|sec| s.hides_home(sec)),
+                    tokens.name,
+                    layout.dark,
+                    layout.scale.to_bits(),
+                    width.to_bits(),
+                    height.to_bits(),
+                ),
             );
             rune::memo("home-feed", pose, feed)
         } else {
@@ -1270,11 +1308,15 @@ fn page(
         .h_full()
         .children((!covered_search).then_some(page));
     // The page fades in over its own color, never over a bare window.
-    root = root.fill(if desktop_collection {
-        dock_layout.background
+    root = if root_home_wash {
+        home_layout.home_wash(root, s.cover_id(s.selected))
     } else {
-        background
-    });
+        root.fill(if desktop_collection {
+            dock_layout.background
+        } else {
+            background
+        })
+    };
     if let Some(driver) = s.player.frame_driver(progress) {
         root = root.child(driver);
     }
