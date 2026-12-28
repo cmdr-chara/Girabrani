@@ -1470,6 +1470,11 @@ pub(super) struct DockScroll {
 
 impl DockScroll {
     const TRIP: f32 = 24.;
+    const FOLD_SECONDS: f32 = 0.18;
+
+    fn fold_curve() -> rune::Curve {
+        rune::Curve::tween(Self::FOLD_SECONDS, rune::Easing::EASE_IN_OUT)
+    }
 
     // Rune delivers scroll offsets after layout. Commit the row change from
     // poll, where animated() applies to the frame that lays out the new dock.
@@ -1486,7 +1491,7 @@ impl DockScroll {
         self.small = self.target;
         if !reduced {
             tx.animated();
-            tx.motion_curve(rune::Curve::tween(0.18, rune::Easing::EASE_IN_OUT));
+            tx.motion_curve(Self::fold_curve());
         }
         true
     }
@@ -1511,7 +1516,7 @@ impl DockScroll {
                     | rune::ScrollSource::EdgeReturn
             )
         {
-            s.dock_scroll.settle_at = tx.clock() + 0.18;
+            s.dock_scroll.settle_at = tx.clock() + f64::from(Self::FOLD_SECONDS);
             if !s.dock_scroll.moving {
                 tx.wake_at(0.);
             }
@@ -2046,7 +2051,7 @@ impl DockLayout {
             .press_scale(self.button_press(size))
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.target = false)
-            .child(icon(symbol, 26.).color(tint));
+            .child(icon(symbol, 26.).color(tint).mount_whole());
         self.tab_surface(button, size / 2.)
     }
 
@@ -2088,7 +2093,7 @@ impl DockLayout {
             .press_scale(self.button_press(size))
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
-            .child(lens.child(icon(&SEARCH, 27.).color(tint)));
+            .child(lens.child(icon(&SEARCH, 27.).color(tint)).mount_whole());
         self.tab_surface(button, size / 2.)
     }
 
@@ -2190,21 +2195,43 @@ impl DockLayout {
             .center()
             .child(transport);
         if self.small {
+            // Let the mini player clear the two ends before the buttons
+            // reach them. Each glyph arrives with its glass.
+            let compact = |button: El| {
+                let button = fade(button);
+                if self.refracting_tabs() && self.motion != Spring::NONE {
+                    button
+                        .transition(rune::Transition::offset(0., self.tab_height + 8.))
+                        .transition_motion(DockScroll::fold_curve(), rune::Anim::INSTANT)
+                } else {
+                    button
+                }
+            };
             return dock
-                .child(fade(self.current_tab(s, strings)).pin(
+                .child(compact(self.current_tab(s, strings)).pin(
                     Some(Self::INSET),
                     Some(0.),
                     None,
                     None,
                 ))
                 .child(
-                    fade(self.search_button(strings, s.tab == Tab::Search, s.tab == Tab::Search))
-                        .pin(None, Some(0.), Some(Self::INSET), None),
+                    compact(self.search_button(
+                        strings,
+                        s.tab == Tab::Search,
+                        s.tab == Tab::Search,
+                    ))
+                    .pin(None, Some(0.), Some(Self::INSET), None),
                 );
         }
         if self.tab_height == 0. {
             return dock;
         }
-        dock.child(fade(self.tabs(s, strings)))
+        let tabs = self.tabs(s, strings);
+        let tabs = if self.refracting_tabs() {
+            tabs.mount_whole().transition(rune::Transition::none())
+        } else {
+            tabs
+        };
+        dock.child(fade(tabs))
     }
 }

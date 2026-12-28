@@ -2474,25 +2474,52 @@ mod tests {
         }
     }
 
-    #[test]
-    fn inline_glass_limits_backdrop_sampling_to_liquid_tabs_at_normal_blur() {
+    fn inline_phone(style: Style) -> rune::Runtime<State> {
         fn phone(s: &State, cx: &mut Cx<State>) -> El {
             let (mut layout, strings) = appearance(s, cx);
             layout.inline_glass = true;
             page(s, cx, layout, strings, &mut None)
         }
+        let mut state = State {
+            style,
+            tab: Tab::Home,
+            catalog: Catalog::album(),
+            selected: 1,
+            ..State::default()
+        };
+        state.settings.player_view = settings::PlayerView::Classic;
+        state.sync_playback(1, Status::Paused, 8500);
+        rune::Runtime::new(state, phone, (390., 866.), rune::Env::default())
+    }
 
+    #[test]
+    fn folded_buttons_follow_the_lower_row() {
+        let mut rt = inline_phone(Style::Liquid);
+        rt.state.settings.detached_search = true;
+        rt.poll = Some(poll);
+        rt.core_mut().enable_motion_needs_cause();
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.);
+        let row = rt.find("tab-home").unwrap().1;
+        rt.touch(1, rune::TouchPhase::Started, 196., 400., 0.);
+        for step in 1..=40 {
+            let y = 400. - 4. * step as f32;
+            rt.touch(1, rune::TouchPhase::Moved, 196., y, step as f64 / 100.);
+            rt.frame(0.01);
+            if let Some((_, left)) = rt.find("dock-tabs") {
+                let right = rt.find("tab-search").unwrap().1;
+                assert!((left - right).abs() < 1.);
+                assert!((left - row).abs() <= 4., "button {left}, tab row {row}");
+            }
+        }
+        assert!(rt.find("dock-tabs").is_some());
+        assert_eq!(rt.effect_slots().count(), 0);
+    }
+
+    #[test]
+    fn inline_glass_limits_backdrop_sampling_to_liquid_tabs_at_normal_blur() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
-            let mut state = State {
-                style,
-                tab: Tab::Home,
-                catalog: Catalog::album(),
-                selected: 1,
-                ..State::default()
-            };
-            state.settings.player_view = settings::PlayerView::Classic;
-            state.sync_playback(1, Status::Paused, 8500);
-            let mut rt = rune::Runtime::new(state, phone, (390., 866.), rune::Env::default());
+            let mut rt = inline_phone(style);
             rt.set_system_reduced_motion(true);
             rt.frame(0.);
             assert!(rt.find("tab-library").is_some());
