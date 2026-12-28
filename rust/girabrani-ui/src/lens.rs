@@ -45,15 +45,9 @@ pub(super) fn button(base: El, radius: f32, dark: bool) -> El {
                 (1., Color::srgb(bottom).alpha(0.54)),
             ],
         )
-        .border_linear_gradient(
-            1.,
-            angle,
-            [
-                (0., Color::WHITE.alpha(glint)),
-                (0.5, Color::WHITE.alpha(0.08)),
-                (1., Color::WHITE.alpha(glint * 0.55)),
-            ],
-        )
+        // Keep the diagonal in the fill. Rune tessellates angled borders
+        // into triangles and can't reuse them as the capsule moves.
+        .border_gradient(1., Color::WHITE.alpha(glint), Color::WHITE.alpha(0.12))
         .shadow(1., 5., Color::BLACK.alpha(shade))
 }
 
