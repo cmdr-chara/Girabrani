@@ -54,7 +54,8 @@ struct Word {
 /// A folded query whose words may each hold a typo or two, in any order.
 pub struct Forgiving<'a> {
     words: Vec<Word>,
-    /// Which query words each distinct word matches, as bits.
+    /// Cache the first 32 terms as bits. Check the remaining terms only
+    /// for candidates that already match all 32.
     seen: HashMap<&'a str, u32>,
 }
 
@@ -73,7 +74,6 @@ impl<'a> Forgiving<'a> {
 
     pub fn new(query: &str) -> Self {
         let words = words(query)
-            .take(u32::BITS as usize)
             .map(|word| {
                 let letters: Vec<_> = word.chars().collect();
                 let typos = match letters.len() {
@@ -99,20 +99,22 @@ impl<'a> Forgiving<'a> {
 
     /// Whether folded `text` holds every word of the query.
     pub fn matches(&mut self, text: &'a str) -> bool {
-        let all = (1u64 << self.words.len()) - 1;
+        let cached = self.words.len().min(u32::BITS as usize);
+        let (first, rest) = self.words.split_at_mut(cached);
+        let all = (1u64 << cached) - 1;
         let mut found = 0;
         for word in words(text) {
             let hits = *self.seen.entry(word).or_insert_with(|| {
-                self.words
-                    .iter_mut()
-                    .enumerate()
-                    .fold(0, |bits, (i, wanted)| {
-                        bits | (u32::from(wanted.matches(word)) << i)
-                    })
+                first.iter_mut().enumerate().fold(0, |bits, (i, wanted)| {
+                    bits | (u32::from(wanted.matches(word)) << i)
+                })
             });
             found |= u64::from(hits);
             if found == all {
-                return all != 0;
+                return all != 0
+                    && rest
+                        .iter_mut()
+                        .all(|wanted| words(text).any(|w| wanted.matches(w)));
             }
         }
         false
@@ -177,6 +179,46 @@ mod tests {
         );
         assert_eq!(fold("İstanbul Don’t"), "istanbul don't");
         assert_ne!(fold("ガ"), fold("カ"));
+    }
+
+    #[test]
+    fn every_query_term_is_required_across_bitset_boundaries() {
+        for count in [1, 2, 31, 32, 33, 64, 65] {
+            let terms: Vec<_> = (0..count).map(|i| format!("{i:04}")).collect();
+            let query = terms.join(" ");
+            for missing in 0..count {
+                let mut subset = terms.clone();
+                subset.remove(missing);
+                assert!(
+                    !Forgiving::new(&query).matches(&subset.join(" ")),
+                    "missing term {missing} of {count}"
+                );
+            }
+            let reversed = terms.into_iter().rev().collect::<Vec<_>>().join(" ");
+            assert!(Forgiving::new(&query).matches(&reversed));
+        }
+    }
+
+    #[test]
+    fn single_edits_match_at_each_character_including_folded_accents() {
+        for title in ["Caffè", "Beyoncé", "Ångström", "παράθυρο", "東京の夜"] {
+            let query = fold(title);
+            let letters: Vec<_> = query.chars().collect();
+            let check = |candidate: &[char]| {
+                let text: String = candidate.iter().collect();
+                assert!(Forgiving::new(&query).matches(&text), "{query} vs {text}");
+            };
+            for at in 0..letters.len() {
+                let mut candidate = letters.clone();
+                candidate[at] = 'x';
+                check(&candidate);
+                candidate.remove(at);
+                check(&candidate);
+                let mut candidate = letters.clone();
+                candidate.swap(at, (at + 1).min(letters.len() - 1));
+                check(&candidate);
+            }
+        }
     }
 
     #[test]
