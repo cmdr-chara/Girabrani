@@ -47,7 +47,7 @@ impl Layout {
         )
     }
 
-    pub(super) fn aura_colors(self, cover: usize, bg: Color) -> impl Fn(f32) -> Color {
+    pub(crate) fn aura_colors(self, cover: usize, bg: Color) -> impl Fn(f32) -> Color {
         let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
         move |share: f32| bg.mix(tint, share * if self.dark { 0.11 } else { 0.12 })
     }

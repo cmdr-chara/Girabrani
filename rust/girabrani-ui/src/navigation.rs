@@ -1424,8 +1424,8 @@ pub(super) struct DockLayout {
     pub stacked: bool,
     /// The tabs are folded beside the mini player.
     pub small: bool,
-    /// Use a single-pass tint while the page or the player moves.
-    pub moving: bool,
+    /// Approximate the diffused backdrop with the page wash during motion.
+    pub motion_wash: Option<Color>,
     pub mini_height: f32,
     pub tab_height: f32,
     pub width: f32,
@@ -1701,11 +1701,13 @@ impl DockLayout {
             .density(if self.layout.dark { 0.64 } else { 0.42 })
             .max(0.32);
         if self.layout.inline_controls {
-            // The Home edge fade already suppresses labels under the player.
-            let density = if self.stacked || !self.refracting_tabs() {
-                0.78 + 0.22 * opacity
+            // The waveform needs an uninterrupted field even when folded
+            // beside the tabs, where the page fade is weakest.
+            let density = 0.78 + 0.22 * opacity;
+            let tint = if self.refracting_tabs() && !self.stacked {
+                self.layout.media_background().mix(tint, opacity)
             } else {
-                opacity.max(0.55)
+                tint
             };
             return super::lens::tinted(base, radius, tint.alpha(density)).continuous_corners();
         }
@@ -1755,7 +1757,7 @@ impl DockLayout {
             layout,
             stacked,
             small: false,
-            moving: false,
+            motion_wash: None,
             mini_height,
             width,
             blur,
@@ -1859,7 +1861,7 @@ impl DockLayout {
             self.layout.dark,
             self.density(0.4),
             self.blur / self.layout.tokens().blur,
-            self.moving,
+            self.motion_wash,
         )
     }
 
@@ -1968,7 +1970,7 @@ impl DockLayout {
             .truncate()
             .max_w(width - 4.0);
             // Keep the lettering above the lens when its rim crosses a word.
-            let caption = if refract {
+            let caption = if refract || tab_lens {
                 let foreground = el()
                     .transition(rune::Transition::none())
                     .size(width, height)
@@ -2167,7 +2169,16 @@ impl DockLayout {
         progress: f32,
         resume: bool,
     ) -> El {
-        self.moving = s.dock_scroll.moving || progress > 0. || s.dock_preview.is_some();
+        if self.refracting_tabs()
+            && (s.dock_scroll.moving || progress > 0. || s.dock_preview.is_some())
+        {
+            let bg = self.layout.media_background();
+            self.motion_wash = Some(if s.tab == Tab::Home && self.layout.theme.is_none() {
+                self.layout.aura_colors(s.cover_id(s.selected), bg)(0.5)
+            } else {
+                bg
+            });
+        }
         if self.mini_height == 0. {
             return el()
                 .w(self.width)

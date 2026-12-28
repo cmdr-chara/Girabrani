@@ -64,14 +64,21 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::TRANSPARENT)
 }
 
-pub(super) fn tabs(element: El, dark: bool, density: f32, blur_scale: f32, moving: bool) -> El {
-    // Match tab_frost's sRGB ground and transmission even when we skip the
-    // backdrop copy. Switching to an opaque substitute flashes on tinted pages.
-    let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff }).alpha(density);
-    if moving {
+pub(super) fn tabs(
+    element: El,
+    dark: bool,
+    density: f32,
+    blur_scale: f32,
+    motion_wash: Option<Color>,
+) -> El {
+    let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff });
+    if let Some(wash) = motion_wash {
+        // Simulate low-frequency colour with the page wash. Only a small
+        // fraction of the sharp artwork and lettering should pass through.
+        let tint = wash.mix(ground, density).alpha(0.82 + 0.18 * density);
         return element
             .transition(rune::Transition::none())
-            .fill(ground)
+            .fill(tint)
             .border_gradient(
                 1.,
                 Color::WHITE.alpha(if dark { 0.31 } else { 0.88 }),
@@ -82,7 +89,7 @@ pub(super) fn tabs(element: El, dark: bool, density: f32, blur_scale: f32, movin
     overlay(element)
         .effect(TABS)
         .effect_data([if dark { -1. } else { 1. }, 0., density, blur_scale])
-        .effect_fallback(ground)
+        .effect_fallback(ground.alpha(density))
 }
 
 pub(super) fn tab_lens(element: El, dark: bool) -> El {
