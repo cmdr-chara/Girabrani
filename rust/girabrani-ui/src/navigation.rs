@@ -1778,47 +1778,28 @@ impl DockLayout {
         }
     }
 
-    fn inline_tab_glass(self) -> bool {
-        self.liquid_glass() && self.layout.inline_glass && self.glass < 1.
+    fn refracting_tabs(self) -> bool {
+        self.liquid_glass()
+            && self.layout.inline_glass
+            && self.glass < 1.
+            && self.blur >= self.layout.tokens().blur
     }
 
     fn tab_surface(self, base: El, radius: f32) -> El {
-        if !self.inline_tab_glass() {
-            return self.surface(base, radius);
-        }
-        // The upper lip picks up the page colour. Keep the lettering over
-        // a denser lower edge, using just the existing gradient and border.
-        let (top, bottom, light, shade) = if self.layout.dark {
-            (0x43434e, 0x191920, 0.48, 0.42)
+        if self.refracting_tabs() {
+            super::lens::tabs(base.radius(radius), self.layout.dark, self.density(0.4))
         } else {
-            (0xffffff, 0xdde5f0, 0.98, 0.14)
-        };
-        let density = self.density(if self.layout.dark { 0.68 } else { 0.44 });
-        base.radius(radius)
-            .continuous_corners()
-            .gradient(
-                Color::srgb(top).alpha(0.68 + 0.32 * density),
-                Color::srgb(bottom).alpha(0.88 + 0.12 * density),
-            )
-            .border_gradient(1.25, Color::WHITE.alpha(light), Color::BLACK.alpha(shade))
+            self.surface(base, radius)
+        }
     }
 
     fn tab_highlight(self, lens: El) -> El {
-        let accent = self.layout.accent;
-        let (top, bottom, shine) = if self.layout.dark {
-            (
-                accent.mix(Color::WHITE, 0.42).alpha(0.26),
-                accent.alpha(0.14),
-                0.52,
-            )
+        let neutral = if self.layout.dark {
+            Color::WHITE
         } else {
-            (accent.alpha(0.06), accent.alpha(0.19), 0.95)
+            Color::BLACK
         };
-        lens.gradient(top, bottom).border_gradient(
-            1.,
-            Color::WHITE.alpha(shine),
-            accent.alpha(0.24),
-        )
+        lens.fill(neutral.alpha(0.10))
     }
 
     fn tabs(self, s: &State, strings: &Strings) -> El {
@@ -1848,6 +1829,7 @@ impl DockLayout {
         let drag = s.dock_preview.as_ref();
         let preview = drag.map_or(selected, |d| d.index);
         let magnify = drag.is_some() && self.motion != Spring::NONE;
+        let tab_lens = magnify && self.refracting_tabs();
         let refract = magnify
             && !self.layout.inline_glass
             && self.blur > 0.
@@ -1896,12 +1878,20 @@ impl DockLayout {
             let stack = col()
                 .center()
                 .gap(1.0)
-                .scale(if highlighted && magnify { 1.12 } else { 1.0 })
+                .scale(if highlighted && magnify && !tab_lens {
+                    1.12
+                } else {
+                    1.0
+                })
                 .scale_motion(self.motion);
             let caption = Layout::player_text(
                 name,
                 font_size,
-                if highlighted { 600.0 } else { 400.0 },
+                if highlighted && !self.refracting_tabs() {
+                    600.0
+                } else {
+                    400.0
+                },
                 tint,
             )
             .truncate()
@@ -1942,15 +1932,21 @@ impl DockLayout {
                 .child(content);
             bar = bar.child(tab);
         }
-        if refract && let Some(preview) = drag {
+        if (refract || tab_lens)
+            && let Some(preview) = drag
+        {
             let overlay = el()
                 .size(width, height)
                 .absolute(4., 4.)
-                .scale(1.22)
+                .scale(if tab_lens { 1.4 } else { 1.22 })
                 .paint_order(1)
                 .live_offset(&preview.offset)
                 .inert();
-            bar = bar.child(super::lens::overlay(overlay));
+            bar = bar.child(if tab_lens {
+                super::lens::tab_lens(overlay, layout.dark)
+            } else {
+                super::lens::overlay(overlay)
+            });
         }
         let panel = self.tab_surface(bar, self.tab_height / 2.);
         if detached {
@@ -2018,7 +2014,7 @@ impl DockLayout {
             self.layout.primary
         };
         let lens = el().size(size - 8., size - 8.).radius(size / 2.).center();
-        let lens = if highlighted && self.inline_tab_glass() {
+        let lens = if highlighted && self.refracting_tabs() {
             self.tab_highlight(lens)
         } else {
             lens.fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
@@ -2066,7 +2062,13 @@ impl DockLayout {
                 .offset(selected as f32 * width, 0.)
                 .offset_motion(self.motion),
         };
-        let indicator = if drag.is_some() && self.floats() && !self.layout.inline_glass {
+        let indicator = if self.refracting_tabs() {
+            if drag.is_some() && self.motion != Spring::NONE {
+                lens
+            } else {
+                self.tab_highlight(lens)
+            }
+        } else if drag.is_some() && self.floats() && !self.layout.inline_glass {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))
         } else if drag.is_some() && self.blur > 0.0 && layout.style != Style::Miuix {
@@ -2074,8 +2076,6 @@ impl DockLayout {
             lens.gradient(surface.alpha(0.9), surface.alpha(0.58))
                 .border_gradient(1.0, Color::WHITE.alpha(0.85), layout.primary.alpha(0.18))
                 .shadow(3.0, 8.0, Color::BLACK.alpha(0.15))
-        } else if self.inline_tab_glass() {
-            self.tab_highlight(lens)
         } else if self.liquid_glass() {
             lens.fill(layout.primary.alpha(if layout.dark { 0.10 } else { 0.07 }))
         } else {

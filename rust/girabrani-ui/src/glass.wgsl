@@ -10,7 +10,7 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, unused
+    extra: vec4f,    // target origin, density, tab mode (1 strip, -1 held lens)
     lens: vec4f,     // push and reach in points, how wide the corners turn, how much of a pill
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
@@ -168,6 +168,57 @@ fn finish(color: vec3f, alpha: f32) -> vec4f {
     return vec4f(decode(c) * alpha, alpha);
 }
 
+// The strip sees only a small copy of the page. Average four bilinear
+// footprints and bend the last few points of the image around the lip.
+fn tab_frost(at: vec2f) -> vec3f {
+    let step = 0.65 / vec2f(textureDimensions(close));
+    let uv = within(at);
+    let cross = vec2f(step.x, -step.y);
+    let page = 0.25 * (textureSampleLevel(close, smp, uv + step, 0.0).rgb
+        + textureSampleLevel(close, smp, uv - step, 0.0).rgb
+        + textureSampleLevel(close, smp, uv + cross, 0.0).rgb
+        + textureSampleLevel(close, smp, uv - cross, 0.0).rgb);
+    let vivid = clamp(mix(vec3f(luma(page)), page, 1.5), vec3f(0.0), vec3f(1.0));
+    let ground = select(0.14, 1.0, u.finish.z > 0.0);
+    return mix(vivid, vec3f(ground), u.extra.z);
+}
+
+fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
+    let scale = u.viewport.z;
+    let radius = min(half_size.x, half_size.y);
+    let spine = max(half_size.x - radius, 0.0);
+    let radial = p - vec2f(clamp(p.x, -spine, spine), 0.0);
+    let r = length(radial);
+    let depth = (radius - r) / scale;
+    let coverage = clamp(depth * scale + 0.5, 0.0, 1.0);
+    let held = u.extra.w < 0.0;
+    let light = u.finish.z > 0.0;
+    let shadow = select(0.055, 0.15, held) * smoothstep(-12.0, 0.0, depth);
+    if (coverage <= 0.0) { return vec4f(0.0, 0.0, 0.0, shadow * visible); }
+
+    let normal = radial / max(r, 0.001);
+    let glint = dot(normal, vec2f(0.55, 0.835));
+    let edge = 1.0 - smoothstep(0.0, 1.9, depth);
+    var rgb: vec3f;
+    if (held) {
+        // Only the moving lens reads the full-resolution symbols. Pull
+        // their edges outward, with a narrow coloured fringe at grazing angles.
+        let bend = 1.0 - smoothstep(0.0, 13.0, depth);
+        let ray = normal * bend * scale;
+        let center = at - p * 0.06 - ray * 8.0;
+        rgb = vec3f(sharp_at(center - ray * 1.25).r, sharp_at(center).g,
+            sharp_at(center + ray * 1.25).b);
+        rgb = mix(rgb, vec3f(1.0), 0.08);
+    } else {
+        let bend = 1.0 - smoothstep(0.0, 7.0, depth);
+        rgb = tab_frost(at - normal * (5.0 * scale * bend));
+    }
+    let strength = select(0.34, 0.92, light || held);
+    rgb = mix(rgb, vec3f(1.0), edge * strength * (0.32 + 0.68 * glint * glint));
+    let alpha = coverage + (1.0 - coverage) * shadow;
+    return finish(rgb * coverage * visible, alpha * visible);
+}
+
 @fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let half_size = u.rect.zw * 0.5;
@@ -176,6 +227,9 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let scale = u.viewport.z;
     let tone = u.finish.z;
     let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
+    if (u.extra.w != 0.0) {
+        return tab_glass(pos.xy, p, half_size, visible);
+    }
     let distance = outline_at(p, half_size);
 
     // A soft shadow, a little lower than the glass. Small glass hardly casts one.

@@ -233,7 +233,7 @@ struct Layout {
     style: Style,
     background: Color,
     player_glass: bool,
-    /// Paint tinted controls in the main pass, without sampling the backdrop.
+    /// Keep controls in the main pass except for the Liquid tab strip at normal blur.
     inline_glass: bool,
     /// Buttons over artwork are glass.
     glass: bool,
@@ -2474,7 +2474,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_glass_keeps_the_dock_and_player_in_the_main_pass() {
+    fn inline_glass_limits_backdrop_sampling_to_liquid_tabs_at_normal_blur() {
         fn phone(s: &State, cx: &mut Cx<State>) -> El {
             let (mut layout, strings) = appearance(s, cx);
             layout.inline_glass = true;
@@ -2495,7 +2495,26 @@ mod tests {
             rt.set_system_reduced_motion(true);
             rt.frame(0.);
             assert!(rt.find("tab-library").is_some());
-            assert_eq!(rt.effect_slots().count(), 0, "{style:?} dock");
+            let marks = |rt: &rune::Runtime<State>| {
+                rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
+            };
+            if style == Style::Liquid {
+                assert_eq!(marks(&rt), [lens::TABS]);
+                rt.update(|s, _| s.settings.detached_search = true);
+                rt.frame(0.016);
+                assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
+                rt.update(|s, _| {
+                    s.restore(&[("blur".into(), rune::rune_json::Value::Int(1))].into())
+                });
+                rt.frame(0.016);
+                assert!(marks(&rt).is_empty());
+                rt.update(|s, _| {
+                    s.restore(&[("blur".into(), rune::rune_json::Value::Int(2))].into())
+                });
+                rt.frame(0.016);
+            } else {
+                assert!(marks(&rt).is_empty(), "{style:?} dock");
+            }
             tap(&mut rt, "expand");
             assert!(rt.find("collapse").is_some());
             assert_eq!(rt.effect_slots().count(), 0, "{style:?} player");

@@ -8,13 +8,14 @@ pub(super) const DOCK: u32 = 1;
 pub(super) const SURFACE: u32 = 2;
 const SEEK: u32 = 3;
 pub(super) const BUBBLE: u32 = 4;
+pub(super) const TABS: u32 = 5;
+pub(super) const TAB_LENS: u32 = 6;
 
 /// Room around a surface for its shadow and for the light it picks up.
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
 
-// Each refracting control copies the backdrop and runs up to five blur
-// passes. For inline glass, draw the tint and rim with ordinary UI primitives.
+// Draw the tint and rim of inline controls without copying the backdrop.
 pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {
     let dark = tone.luminance() < 0.35;
     let shine = if dark { 0.025 } else { 0.12 };
@@ -35,6 +36,20 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect_backdrop_bounded(true)
         .effect_bleed(12.)
         .effect_fallback(rune::Color::TRANSPARENT)
+}
+
+pub(super) fn tabs(element: El, dark: bool, density: f32) -> El {
+    let fallback = if dark { 0x242424 } else { 0xffffff };
+    overlay(element)
+        .effect(TABS)
+        .effect_data([if dark { -1. } else { 1. }, 0., density, 0.])
+        .effect_fallback(Color::srgb(fallback).alpha(0.94))
+}
+
+pub(super) fn tab_lens(element: El, dark: bool) -> El {
+    overlay(element)
+        .effect(TAB_LENS)
+        .effect_data([if dark { -1. } else { 1. }, 0., 0., 0.])
 }
 
 impl crate::Layout {
@@ -247,7 +262,7 @@ fn shrunk(sigma: f32) -> f32 {
 fn bleed(site: &EffectSite<'_>) -> f32 {
     match site.mark {
         SURFACE => BLEED,
-        DOCK => 12.,
+        DOCK | TABS | TAB_LENS => 12.,
         BUBBLE => BUBBLE_BLEED,
         _ => 10.,
     }
@@ -344,7 +359,7 @@ impl Renderer {
         if self.scattered.len() <= index {
             self.scattered.resize_with(index + 1, || None);
         }
-        if site.mark == BUBBLE {
+        if matches!(site.mark, BUBBLE | TAB_LENS) {
             self.scattered[index] = None;
             return;
         }
@@ -361,7 +376,13 @@ impl Renderer {
         // The far light is blurred from the frost, which already carries part of its width.
         let rest = (far * far - close * close).max(0.).sqrt();
         // The blurs are wide, so smaller copies lose nothing and cost far less.
-        let factors = [close, rest].map(shrunk);
+        // A single downsample is enough for the tab strip. Its shader
+        // gathers neighbouring texels while bending the rim.
+        let factors = if site.mark == TABS {
+            [(3. * site.scale).max(1.), extent[0].max(extent[1])]
+        } else {
+            [close, rest].map(shrunk)
+        };
         let sizes = factors.map(|factor| extent.map(|v| (v / factor).ceil().max(1.) as u32));
         let target = &mut self.scattered[index];
         if target.as_ref().is_some_and(|target| target.sizes != sizes) {
@@ -397,7 +418,11 @@ impl Renderer {
             (&self.blur, &lit[1], &lit[0], [0., far_h, light, 0.]),
         ];
         // Clear glass never looks at the far light.
-        let count = if material == Material::Clear { 3 } else { 5 };
+        let count = match site.mark {
+            TABS => 1,
+            _ if material == Material::Clear => 3,
+            _ => 5,
+        };
         for ((pipeline, input, output, step), buffer) in
             passes.into_iter().zip(&target.uniforms).take(count)
         {
@@ -492,6 +517,11 @@ impl Renderer {
         };
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
+        let tab_mode = match site.mark {
+            TABS => 1.,
+            TAB_LENS => -1.,
+            _ => 0.,
+        };
         let data: Uniform = [
             site.instance.rect,
             site.instance.clip,
@@ -519,7 +549,7 @@ impl Renderer {
                 site.data[0],
                 site.opacity,
             ],
-            [site.origin[0], site.origin[1], site.data[2], 0.],
+            [site.origin[0], site.origin[1], site.data[2], tab_mode],
             [measures.push, measures.reach, room, pill],
             [measures.share, 0., measures.shade, measures.sharp],
             [softness, shadow, measures.outline, measures.deepen],
@@ -607,7 +637,7 @@ impl EffectCompositor for Glass {
         self.active = false;
         if !frame
             .effect_slots()
-            .any(|slot| matches!(slot.mark, DOCK | SURFACE | SEEK | BUBBLE))
+            .any(|slot| matches!(slot.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS))
         {
             frame.draw_ui();
             return;
@@ -642,7 +672,9 @@ impl EffectCompositor for Glass {
         frame
             .ui
             .draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site| {
-                if !matches!(site.mark, DOCK | SURFACE | SEEK | BUBBLE) || site.backdrop.is_none() {
+                if !matches!(site.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS)
+                    || site.backdrop.is_none()
+                {
                     return;
                 }
                 match phase {
