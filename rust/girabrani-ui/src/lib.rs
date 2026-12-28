@@ -2425,6 +2425,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    fn liquid_record_header_centers_rating_between_touch_targets() {
+        for width in [320., 374., 430.] {
+            let mut rt = album_runtime(width, 800., 1.);
+            for view in [settings::PlayerView::Turntable, settings::PlayerView::Vinyl] {
+                rt.update(|s, _| {
+                    s.style = Style::Liquid;
+                    s.settings.player_view = view;
+                });
+                rt.frame(0.);
+                tap(&mut rt, "expand");
+                let [left, score, right] = ["collapse", "rating", "player-output"]
+                    .map(|key| rt.presented(key).expect(key).0);
+                for [_, y, w, h] in [left, score, right] {
+                    assert!(w >= 48. && h >= 48. && y == score[1]);
+                }
+                assert!(
+                    (score[0] + score[2] * 0.5 - width * 0.5).abs() <= 0.5,
+                    "{score:?}"
+                );
+                assert!(left[0] + left[2] <= score[0] && score[0] + score[2] <= right[0]);
+                assert!((left[0] - (width - right[0] - right[2])).abs() <= 0.5);
+                tap(&mut rt, "collapse");
+            }
+        }
+    }
+
+    #[test]
     fn inline_glass_keeps_the_dock_and_player_in_the_main_pass() {
         fn phone(s: &State, cx: &mut Cx<State>) -> El {
             let (mut layout, strings) = appearance(s, cx);

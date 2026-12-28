@@ -24,13 +24,13 @@ pub(super) fn glass(content: El, width: f32, blur: bool, progress: f32) -> El {
     panel.child(content)
 }
 
-pub(super) fn route_button(_state: &State, l: Layout, t: &Strings) -> El {
+pub(super) fn route_button(state: &State, l: Layout, t: &Strings) -> El {
     #[cfg(target_os = "ios")]
-    if (_state.pages.current().is_none()
-        || (_state.plain_player()
-            && _state.pages.current() == Some(crate::pages::Route::Track(_state.selected))))
-        && _state.player.open
-        && let Some(view) = _state
+    if (state.pages.current().is_none()
+        || (state.plain_player()
+            && state.pages.current() == Some(crate::pages::Route::Track(state.selected))))
+        && state.player.open
+        && let Some(view) = state
             .player
             .route_picker
             .get_or_init(girabrani_platform::glass::route_picker)
@@ -42,7 +42,8 @@ pub(super) fn route_button(_state: &State, l: Layout, t: &Strings) -> El {
         view: 24.,
         body: r#"<path d="M5.7 19a10 10 0 1 1 12.6 0M8 16a6 6 0 1 1 8 0" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="M12 15l5 7H7z" fill="currentColor"/><circle cx="12" cy="11" r="2" fill="currentColor"/>"#,
     };
-    el().size(48., 48.)
+    let button = el()
+        .size(48., 48.)
         .radius(24.)
         .center()
         .key("player-output")
@@ -56,8 +57,15 @@ pub(super) fn route_button(_state: &State, l: Layout, t: &Strings) -> El {
                 return;
             }
             s.show(crate::pages::Route::Output, tx);
-        })
-        .child(icon(&ROUTE, 24.).color(l.primary))
+        });
+    if state.record_header() && l.style == crate::Style::Liquid {
+        button
+            .press_scale(0.94)
+            .press_scale_snap_reduced_motion(true)
+            .child(l.record_header_icon(&ROUTE))
+    } else {
+        button.child(icon(&ROUTE, 24.).color(l.primary))
+    }
 }
 
 pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {

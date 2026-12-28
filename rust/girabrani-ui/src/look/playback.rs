@@ -744,13 +744,37 @@ impl Layout {
         }
     }
 
+    pub fn record_header_face(self, face: El) -> El {
+        let face = face.h(40.).radius(20.).center();
+        if !self.glass {
+            return face.fill(self.background.mix(Color::BLACK, 0.4));
+        }
+        if self.inline_glass {
+            // The record's dark backdrop supplies the tint. Keep the highlight
+            // and rim in the main pass as the sheet moves.
+            return face
+                .gradient(Color::WHITE.alpha(0.18), Color::WHITE.alpha(0.07))
+                .border_gradient(1., Color::WHITE.alpha(0.44), Color::WHITE.alpha(0.12));
+        }
+        self.glass_face(face, true, 20., false, 1.)
+    }
+
+    pub fn record_header_icon(self, symbol: &'static Icon) -> El {
+        self.record_header_face(el().w(40.))
+            .child(icon(symbol, 24.).color(Color::WHITE))
+    }
+
     pub fn rating_stars(self, score: u8, over_art: bool) -> El {
         let (bg, ink) = if over_art {
             (Color::BLACK.alpha(0.54), Color::WHITE)
         } else {
             (self.primary.alpha(0.08), self.primary)
         };
-        let mut stars = row().h(36.).px(12.).gap(2.).center().radius(18.).fill(bg);
+        Self::stars(score, ink, 17., 2.).h(36.).radius(18.).fill(bg)
+    }
+
+    pub fn stars(score: u8, ink: Color, side: f32, gap: f32) -> El {
+        let mut stars = row().px(12.).gap(gap).center();
         for n in 1..=5 {
             let filled = n <= score;
             let star = if filled {
@@ -758,7 +782,7 @@ impl Layout {
             } else {
                 &crate::player::STAR
             };
-            stars = stars.child(icon(star, 17.).color(ink.alpha(if filled { 1. } else { 0.78 })));
+            stars = stars.child(icon(star, side).color(ink.alpha(if filled { 1. } else { 0.78 })));
         }
         stars
     }

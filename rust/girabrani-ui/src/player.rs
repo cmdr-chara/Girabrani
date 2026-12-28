@@ -155,6 +155,14 @@ impl State {
             && self.settings.hide_controls_panel
     }
 
+    fn record_header(&self) -> bool {
+        self.player.panel == Panel::Cover
+            && matches!(
+                self.settings.player_view,
+                PlayerView::Vinyl | PlayerView::Turntable
+            )
+    }
+
     fn queue_source(&self) -> &str {
         self.player
             .queue_playlist
@@ -560,11 +568,24 @@ fn header(
     let show_score = s.player.panel == Panel::Cover
         && s.settings.player_view != PlayerView::Fullscreen
         && !s.settings.hide_player_rating;
-    let collapse = layout.collapse_face(
-        collapse,
-        &DOWN,
-        hero || show_score || cx.window_width() >= 720.,
-    );
+    let liquid_record = s.record_header() && layout.style == crate::Style::Liquid;
+    // Equal flexible sides keep the score centered without narrowing the drag
+    // target. Desktop video actions share this row and need their own space.
+    let balanced = liquid_record && show_score && !video::AVAILABLE;
+    let collapse = if balanced {
+        collapse.w(0.).min_w(48.)
+    } else {
+        collapse
+    };
+    let collapse = if liquid_record {
+        collapse.child(layout.record_header_icon(&DOWN).ml(4.))
+    } else {
+        layout.collapse_face(
+            collapse,
+            &DOWN,
+            hero || show_score || cx.window_width() >= 720.,
+        )
+    };
     let mut header = video::header(
         row().w_full().px(16.).child(collapse),
         s,
@@ -579,13 +600,13 @@ fn header(
                 .transition(rune::Transition::none()),
         );
     }
-    if s.player.panel == Panel::Cover
-        && matches!(
-            s.settings.player_view,
-            PlayerView::Vinyl | PlayerView::Turntable
-        )
-    {
-        header = header.child(visuals::route_button(s, layout, strings));
+    if s.record_header() {
+        let output = visuals::route_button(s, layout, strings);
+        header = header.child(if balanced {
+            row().w(0.).min_w(48.).grow(1.).justify_end().child(output)
+        } else {
+            output
+        });
     }
     if s.player.panel == Panel::Lyrics {
         let expand = el()
@@ -1185,6 +1206,13 @@ fn rating(s: &State, layout: Layout, strings: &Strings, hero: bool) -> El {
                 550.,
                 layout.primary,
             ));
+    }
+    if s.record_header() && layout.style == crate::Style::Liquid {
+        return button
+            .radius(24.)
+            .press_scale(0.96)
+            .press_scale_snap_reduced_motion(true)
+            .child(layout.record_header_face(Layout::stars(score, Color::WHITE, 20., 4.)));
     }
     button.child(layout.rating_stars(score, hero))
 }
