@@ -1778,6 +1778,49 @@ impl DockLayout {
         }
     }
 
+    fn inline_tab_glass(self) -> bool {
+        self.liquid_glass() && self.layout.inline_glass && self.glass < 1.
+    }
+
+    fn tab_surface(self, base: El, radius: f32) -> El {
+        if !self.inline_tab_glass() {
+            return self.surface(base, radius);
+        }
+        // The upper lip picks up the page colour. Keep the lettering over
+        // a denser lower edge, using just the existing gradient and border.
+        let (top, bottom, light, shade) = if self.layout.dark {
+            (0x43434e, 0x191920, 0.48, 0.42)
+        } else {
+            (0xffffff, 0xdde5f0, 0.98, 0.14)
+        };
+        let density = self.density(if self.layout.dark { 0.68 } else { 0.44 });
+        base.radius(radius)
+            .continuous_corners()
+            .gradient(
+                Color::srgb(top).alpha(0.68 + 0.32 * density),
+                Color::srgb(bottom).alpha(0.88 + 0.12 * density),
+            )
+            .border_gradient(1.25, Color::WHITE.alpha(light), Color::BLACK.alpha(shade))
+    }
+
+    fn tab_highlight(self, lens: El) -> El {
+        let accent = self.layout.accent;
+        let (top, bottom, shine) = if self.layout.dark {
+            (
+                accent.mix(Color::WHITE, 0.42).alpha(0.26),
+                accent.alpha(0.14),
+                0.52,
+            )
+        } else {
+            (accent.alpha(0.06), accent.alpha(0.19), 0.95)
+        };
+        lens.gradient(top, bottom).border_gradient(
+            1.,
+            Color::WHITE.alpha(shine),
+            accent.alpha(0.24),
+        )
+    }
+
     fn tabs(self, s: &State, strings: &Strings) -> El {
         let layout = self.layout;
         let detached = layout.style.offers_detached_search() && s.settings.detached_search;
@@ -1909,7 +1952,7 @@ impl DockLayout {
                 .inert();
             bar = bar.child(super::lens::overlay(overlay));
         }
-        let panel = self.surface(bar, self.tab_height / 2.);
+        let panel = self.tab_surface(bar, self.tab_height / 2.);
         if detached {
             let search = self.search_button(strings, selected == slots, preview == slots);
             row()
@@ -1950,7 +1993,7 @@ impl DockLayout {
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.target = false)
             .child(icon(symbol, 26.).color(tint));
-        self.surface(button, size / 2.)
+        self.tab_surface(button, size / 2.)
     }
 
     fn button_press(self, size: f32) -> f32 {
@@ -1974,6 +2017,12 @@ impl DockLayout {
         } else {
             self.layout.primary
         };
+        let lens = el().size(size - 8., size - 8.).radius(size / 2.).center();
+        let lens = if highlighted && self.inline_tab_glass() {
+            self.tab_highlight(lens)
+        } else {
+            lens.fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
+        };
         let button = el()
             .key("tab-search")
             .size(size, size)
@@ -1985,14 +2034,8 @@ impl DockLayout {
             .press_scale(self.button_press(size))
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
-            .child(
-                el().size(size - 8., size - 8.)
-                    .radius(size / 2.)
-                    .fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
-                    .center()
-                    .child(icon(&SEARCH, 27.).color(tint)),
-            );
-        self.surface(button, size / 2.)
+            .child(lens.child(icon(&SEARCH, 27.).color(tint)));
+        self.tab_surface(button, size / 2.)
     }
 
     fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {
@@ -2031,6 +2074,8 @@ impl DockLayout {
             lens.gradient(surface.alpha(0.9), surface.alpha(0.58))
                 .border_gradient(1.0, Color::WHITE.alpha(0.85), layout.primary.alpha(0.18))
                 .shadow(3.0, 8.0, Color::BLACK.alpha(0.15))
+        } else if self.inline_tab_glass() {
+            self.tab_highlight(lens)
         } else if self.liquid_glass() {
             lens.fill(layout.primary.alpha(if layout.dark { 0.10 } else { 0.07 }))
         } else {
