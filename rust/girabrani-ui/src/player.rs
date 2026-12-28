@@ -20,6 +20,8 @@ pub(crate) mod youtube;
 pub(super) use visuals::{blank_record, preview_record, stage_record};
 
 const ART_GAP: f32 = 16.0;
+// The 40 dp rating capsule is inset another 4 dp inside the header.
+const RECORD_GAP: f32 = 8.;
 
 // Favorites are independent of the five-star rating.
 pub(super) const HEART: Icon = Icon {
@@ -161,6 +163,13 @@ impl State {
                 self.settings.player_view,
                 PlayerView::Vinyl | PlayerView::Turntable
             )
+    }
+
+    fn centered_record_rating(&self) -> bool {
+        self.record_header()
+            && self.style == crate::Style::Liquid
+            && !self.settings.hide_player_rating
+            && !video::AVAILABLE
     }
 
     fn queue_source(&self) -> &str {
@@ -571,7 +580,7 @@ fn header(
     let liquid_record = s.record_header() && layout.style == crate::Style::Liquid;
     // Equal flexible sides keep the score centered without narrowing the drag
     // target. Desktop video actions share this row and need their own space.
-    let balanced = liquid_record && show_score && !video::AVAILABLE;
+    let balanced = s.centered_record_rating();
     let collapse = if balanced {
         collapse.w(0.).min_w(48.)
     } else {
@@ -1586,6 +1595,14 @@ pub(super) fn sheet(
         && stage.is_none()
         && matches!(lyric_view, LyricView::Card | LyricView::Backdrop);
     let wide = width >= WIDE && !centered && !compact_art;
+    // The regular vinyl (also used on short phones) has a progress arc
+    // 7 dp outside the disc with a 3 dp stroke. Keep it clear even on scroll.
+    let record_inset = if stage.is_none() && !wide && s.centered_record_rating() {
+        RECORD_GAP + 9.
+    } else {
+        0.
+    };
+    let height = height - record_inset;
     let arrangement = if railed && listening && lyric_view.custom_art() {
         lyric_view
     } else {
@@ -1721,7 +1738,7 @@ pub(super) fn sheet(
         } else {
             width * 1.19
         };
-        room.max(164.).min(limit)
+        room.max(164. - record_inset).min(limit)
     } else if wide && !showing_panel {
         height
     } else {
@@ -1827,7 +1844,7 @@ pub(super) fn sheet(
         relaxed,
         railed,
     };
-    let body_y = (tokens.dock.art_inset - top - 48.) * compact;
+    let body_y = (tokens.dock.art_inset - top - 48. - record_inset) * compact;
     let mini_y = if dock.stacked {
         tokens.dock.art_inset
     } else {
@@ -2368,6 +2385,7 @@ pub(super) fn sheet(
             {
                 let area = col()
                     .key("player-body")
+                    .mt(record_inset)
                     .offset(0., body_y)
                     .offset_motion(rune::Spring::NONE)
                     .w_full()

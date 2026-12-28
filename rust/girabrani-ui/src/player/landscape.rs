@@ -225,10 +225,16 @@ impl Stage {
         if radius < 120. {
             return None;
         }
-        let center = [
-            left + width * 0.5 + radius * 0.16,
-            top + 52. + radius * 0.957,
-        ];
+        let center_y = top + 52. + radius * 0.957;
+        // Fit between the rating and the original bottom edge above the title.
+        let (radius, center_y) = if s.centered_record_rating() {
+            let start = top + 48. + RECORD_GAP;
+            let radius = (center_y + radius - start) * 0.5;
+            (radius, start + radius)
+        } else {
+            (radius, center_y)
+        };
+        let center = [left + width * 0.5 + radius * 0.16, center_y];
         Some(Self {
             art: Art::Record(Turntable::new(radius, center)),
             x: (width - room) / 2.,

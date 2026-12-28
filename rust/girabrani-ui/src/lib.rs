@@ -2427,8 +2427,9 @@ mod tests {
     #[test]
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     fn liquid_record_header_centers_rating_between_touch_targets() {
-        for width in [320., 374., 430.] {
-            let mut rt = album_runtime(width, 800., 1.);
+        for (width, height) in [(320., 640.), (374., 800.), (412., 915.), (430., 840.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.set_safe_area([48., 0., 24., 0.]);
             for view in [settings::PlayerView::Turntable, settings::PlayerView::Vinyl] {
                 rt.update(|s, _| {
                     s.style = Style::Liquid;
@@ -2447,6 +2448,14 @@ mod tests {
                 );
                 assert!(left[0] + left[2] <= score[0] && score[0] + score[2] <= right[0]);
                 assert!((left[0] - (width - right[0] - right[2])).abs() <= 0.5);
+                let rim_top = if let Some((art, _)) = rt.presented("stage-art") {
+                    art[1]
+                } else {
+                    // The progress arc extends beyond the vinyl itself.
+                    rt.presented("vinyl").unwrap().0[1] - 8.5
+                };
+                let gap = rim_top - (score[1] + score[3]);
+                assert!(gap >= 7.5, "record gap at {width}×{height}: {gap}");
                 tap(&mut rt, "collapse");
             }
         }
