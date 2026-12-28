@@ -698,13 +698,17 @@ fn page(
     let switch = if desktop && !nested {
         el().inert()
     } else if !s.benchmark && !nested {
-        toolbar.settings_button(
-            el().key("settings")
-                .role("button")
-                .focusable(true)
-                .label(strings.settings)
-                .on_press(settings::show_overview),
-        )
+        let settings = el()
+            .key("settings")
+            .role("button")
+            .focusable(true)
+            .label(strings.settings)
+            .on_press(settings::show_overview);
+        if landing {
+            home_layout.home_action(settings, &navigation::SETTINGS)
+        } else {
+            toolbar.action(settings, &navigation::SETTINGS)
+        }
     } else {
         let switch = row()
             .key("style")
@@ -963,7 +967,7 @@ fn page(
                 .focusable(true)
                 .label(strings.shuffle_all)
                 .on_press(State::shuffle_library);
-            actions = actions.child(home_layout.action(shuffle, &look::SHUFFLE));
+            actions = actions.child(home_layout.home_action(shuffle, &look::SHUFFLE));
         }
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if home && s.pages.sources.includes_local() && !empty {
@@ -973,7 +977,7 @@ fn page(
                 .focusable(true)
                 .label(strings.open_music)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(pages::Route::ImportMusic, tx));
-            actions = actions.child(home_layout.action(open, &pages::FOLDER));
+            actions = actions.child(home_layout.home_action(open, &pages::FOLDER));
         }
         (
             home_layout.home_heading(heading, actions.child(switch), width),

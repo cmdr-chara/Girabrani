@@ -1,6 +1,6 @@
 use super::*;
 use crate::knob::Press;
-use crate::{art, library::CHEVRON, navigation::SETTINGS, pages::STATS};
+use crate::{art, library::CHEVRON, pages::STATS};
 
 // A horizontal fade isolates every shelf into another render pass during
 // vertical scrolling. On Android clip the sides and fade the page edges once.
@@ -145,8 +145,20 @@ impl Layout {
         }
     }
 
-    pub fn settings_button(self, button: El) -> El {
-        self.action(button, &SETTINGS)
+    pub fn home_action(self, button: El, symbol: &'static Icon) -> El {
+        if !self.glass {
+            return self.action(button, symbol);
+        }
+        // Let the Home wash show through. Only the pressed control gets a tint.
+        button
+            .size(48., 48.)
+            .center()
+            .radius(24.)
+            .fill(Color::TRANSPARENT)
+            .press_fill(self.primary.alpha(0.10))
+            .press_scale(0.92)
+            .press_scale_snap_reduced_motion(true)
+            .child(icon(symbol, 24.).color(self.primary))
     }
 
     pub fn home_heading(self, title: El, actions: El, width: f32) -> El {
