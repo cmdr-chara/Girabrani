@@ -1142,7 +1142,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         )
         .size(disc, disc)
         .radius(disc * 0.5)
-        .pixels(&super::art::sleeve_record(cover_id))
+        .pixels(&s.player.mini_record(cover_id))
         .inert();
     let swipe = s
         .swipe_offset

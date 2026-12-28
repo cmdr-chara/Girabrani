@@ -88,7 +88,7 @@ pub(crate) fn setup_turntable(side: f32, progress: f32, spinning: bool, reduced:
     let deck = Turntable::new(radius, [radius, radius]);
     let needle = deck.groove(progress);
     let angle = deck.arm(progress) - FRAC_PI_2;
-    let mut line = visuals::groove(colors, side, OUTER)
+    let mut line = visuals::groove(colors, side, OUTER, 1.)
         .scale(needle / OUTER)
         .scale_motion(if reduced {
             rune::Spring::NONE
@@ -256,7 +256,7 @@ impl Stage {
         t: &Strings,
         [reduced, hidden]: [bool; 2],
         shown: f32,
-        groove_opacity: f32,
+        groove_reveal: f32,
     ) -> Vec<El> {
         let mut parts = Vec::with_capacity(4);
         let now = progress(s);
@@ -267,7 +267,7 @@ impl Stage {
                 t,
                 radius * 2.,
                 deck.groove(now.fraction),
-                groove_opacity,
+                groove_reveal,
                 reduced,
                 hidden,
             )

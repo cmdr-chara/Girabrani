@@ -247,7 +247,23 @@ impl Player {
             return false;
         };
         self.record = Some(record);
-        self.open && self.panel == Panel::Cover
+        if self.open {
+            self.panel == Panel::Cover
+        } else {
+            cfg!(target_os = "android")
+        }
+    }
+
+    pub(crate) fn mini_record(&self, cover_id: usize) -> rune::Pixels {
+        // Draw the prepared record in the dock so its first texture upload
+        // happens before the sheet starts moving. Ignore late pressings.
+        #[cfg(target_os = "android")]
+        if let Some((colors, pixels)) = &self.record
+            && *colors == art::palette(cover_id).vinyl_colors()
+        {
+            return pixels.clone();
+        }
+        art::sleeve_record(cover_id)
     }
 
     // Never wait for a full pressing in a frame. Use the mini player's disc
@@ -340,7 +356,7 @@ pub(super) fn lit_record(
     t: &Strings,
     side: f32,
     needle: f32,
-    groove_opacity: f32,
+    groove_reveal: f32,
     reduced: bool,
     hidden: bool,
 ) -> El {
@@ -360,13 +376,16 @@ pub(super) fn lit_record(
     let colors = art::palette(id).vinyl_colors();
     let label = side * PRINT;
     let picture = artwork(s, t, label);
-    let line = (groove_opacity > 0.).then(|| {
-        let groove = groove(colors, side, needle);
+    let line = (groove_reveal > 0.).then(|| {
+        // Grow an opaque stroke. A translucent path tessellates each join,
+        // and fading the group would require another disc-sized texture.
+        let groove = groove(colors, side, needle, groove_reveal);
         let rotating = match spin {
             Some(spin) => groove.live_rotation(&spin.turn),
             None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
         };
-        super::sheet_fade(rotating.key("platter-groove"), groove_opacity)
+        rotating
+            .key("platter-groove")
             .transition(rune::Transition::none())
     });
     // Screen blending needs a separate pipeline and a disc-sized target.
@@ -437,6 +456,22 @@ pub(super) fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
     let light = Color::srgb(colors[1]).mix(Color::WHITE, 0.25);
     let vivid = Color::srgb(colors[0]);
     let start = needle.min(RIM - 0.004);
+    if cfg!(target_os = "android") {
+        // The illuminated band runs from the needle to the rim. A circular
+        // border paints it once even as the needle moves through the song.
+        let diameter = side * RIM;
+        let inset = (side - diameter) * 0.5;
+        return el()
+            .size(diameter, diameter)
+            .absolute(inset, inset)
+            .radius(diameter * 0.5)
+            .border_gradient(
+                (RIM - start) * side * 0.5,
+                light.alpha(0.4),
+                vivid.alpha(0.22),
+            )
+            .inert();
+    }
     let near = (start + 0.07).min(RIM - 0.002);
     el().size(side, side)
         .absolute(0., 0.)
@@ -490,13 +525,13 @@ fn groove_points(center: f32, radius: f32) -> Vec<[f32; 2]> {
 const GROOVE_SAMPLES: f32 = if cfg!(target_os = "android") { 8. } else { 16. };
 
 /// The groove under the needle: the seek bar's wave, closed into a circle.
-pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
+pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32, reveal: f32) -> El {
     let ink = Color::srgb(colors[1]).mix(Color::WHITE, 0.72);
     let center = side * 0.5;
     let points = groove_points(center, center * needle);
     el().size(side, side)
         .absolute(0., 0.)
-        .shape(rune::Shape::new().stroke(points, 2., ink))
+        .shape(rune::Shape::new().stroke(points, 2. * reveal, ink))
         .inert()
 }
 

@@ -653,10 +653,11 @@ fn page(
     } else {
         queue_width
     };
+    let page_top = if mobile_album { 0. } else { top + 12. };
     let mut page = col()
         .w_full()
         .h_full()
-        .pt(if mobile_album { 0. } else { top + 12.0 })
+        .pt(page_top)
         .pb(bottom + 12.0)
         .pl(left + margin)
         .pr(right + trailing);
@@ -1300,13 +1301,21 @@ fn page(
         page
     } else {
         let height = cx.window_height();
-        let visible = if progress == 1. {
+        let sheet_edge = travel * (1. - progress) + dock.sheet_radius(progress);
+        // On Liquid Home the root paints the wash above the toolbar. Once
+        // even the rounded corners cover the toolbar we can skip all rows.
+        let home_covered = cfg!(target_os = "android")
+            && local_home
+            && root_home_wash
+            && player::motion::lift(progress) == 1.
+            && sheet_edge <= page_top;
+        let visible = if progress == 1. || home_covered {
             0.
         } else if !cfg!(target_os = "android")
             && player::motion::lift(progress) == 1.
             && available < player::WIDE
         {
-            travel * (1. - progress) + dock.sheet_radius(progress)
+            sheet_edge
         } else {
             // On Android a moving clip resizes offscreen targets for the
             // tilted sleeves every frame. Keep them stable until covered.
