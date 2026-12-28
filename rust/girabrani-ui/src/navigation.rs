@@ -1703,7 +1703,11 @@ impl DockLayout {
         if self.layout.inline_controls {
             // The waveform needs an uninterrupted field even when folded
             // beside the tabs, where the page fade is weakest.
-            let density = 0.78 + 0.22 * opacity;
+            let density = if self.small && self.refracting_tabs() {
+                1.
+            } else {
+                0.78 + 0.22 * opacity
+            };
             let tint = if self.refracting_tabs() && !self.stacked {
                 self.layout.media_background().mix(tint, opacity)
             } else {
@@ -2169,9 +2173,9 @@ impl DockLayout {
         progress: f32,
         resume: bool,
     ) -> El {
-        if self.refracting_tabs()
-            && (s.dock_scroll.moving || progress > 0. || s.dock_preview.is_some())
-        {
+        // Moving the lens alone leaves the page still. Keep the same frost
+        // beneath it until the page or player itself starts to move.
+        if self.refracting_tabs() && (s.dock_scroll.moving || progress > 0.) {
             let bg = self.layout.media_background();
             self.motion_wash = Some(if s.tab == Tab::Home && self.layout.theme.is_none() {
                 self.layout.aura_colors(s.cover_id(s.selected), bg)(0.5)

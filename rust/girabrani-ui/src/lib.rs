@@ -2622,6 +2622,13 @@ mod tests {
             rt.touch(1, TouchPhase::Started, x, y, 0.);
             rt.touch(1, TouchPhase::Moved, target, y, 0.1);
             rt.frame(0.016);
+            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS]);
+            rt.update(|s, tx| {
+                let mut pos = rune::ScrollPos::default();
+                pos.source = rune::ScrollSource::Momentum;
+                navigation::DockScroll::follow(s, pos, tx);
+            });
+            rt.frame(0.016);
             assert_eq!(marks(&rt), [lens::TAB_LENS]);
             rt.touch(1, TouchPhase::Ended, target, y, 0.2);
             rt.frame(0.016);

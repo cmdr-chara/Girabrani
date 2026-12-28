@@ -201,15 +201,14 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     let edge = 1.0 - smoothstep(0.0, 1.9, depth);
     var rgb: vec3f;
     if (held) {
-        // Only the moving lens reads the full-resolution symbols. Pull
-        // their edges outward, with a narrow coloured fringe at grazing angles.
-        let bend = 1.0 - smoothstep(0.0, 9.0, depth);
-        let ray = normal * scale * bend;
-        let center = at - p * 0.105 - ray * 4.2;
-        let fringe = ray * bend * 0.52;
+        // Match the unwarped page at the lip. A jump in sample position
+        // there can skip a whole stroke as the rim crosses a small icon.
+        let interior = smoothstep(0.0, 12.0, depth);
+        let center = at - p * (0.105 * interior);
+        let fringe = normal * scale * (0.52 * (1.0 - interior));
         rgb = vec3f(sharp_at(center - fringe).r, sharp_at(center).g,
             sharp_at(center + fringe).b);
-        rgb = mix(rgb, vec3f(1.0), select(0.09, 0.16, light));
+        rgb = mix(rgb, vec3f(1.0), select(0.09, 0.07, light));
     } else {
         let bend = 1.0 - smoothstep(0.0, 7.0, depth);
         rgb = tab_frost(at - normal * (5.0 * scale * bend));
