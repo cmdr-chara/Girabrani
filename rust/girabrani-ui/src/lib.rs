@@ -2492,14 +2492,49 @@ mod tests {
         rune::Runtime::new(state, phone, (390., 866.), rune::Env::default())
     }
 
-    #[test]
-    fn folded_buttons_follow_the_lower_row() {
+    fn folding_phone() -> rune::Runtime<State> {
         let mut rt = inline_phone(Style::Liquid);
         rt.state.settings.detached_search = true;
         rt.poll = Some(poll);
         rt.core_mut().enable_motion_needs_cause();
         rt.set_system_reduced_motion(false);
         rt.frame(0.);
+        rt
+    }
+
+    #[test]
+    fn reversing_a_fold_keeps_tabs_above_the_gesture_area() {
+        let mut rt = folding_phone();
+        let row = rt.find("tab-home").unwrap().1;
+        rt.touch(1, rune::TouchPhase::Started, 196., 400., 0.);
+        for step in 1..=52 {
+            let phase = if step < 32 {
+                rune::TouchPhase::Moved
+            } else {
+                rune::TouchPhase::Ended
+            };
+            if step <= 32 {
+                let distance = step.min(32 - step) as f32 * 6.;
+                rt.touch(1, phase, 196., 400. - distance, step as f64 / 100.);
+            }
+            rt.frame(0.01);
+            if step == 16 {
+                assert!(rt.find("dock-tabs").is_some());
+            }
+            if let Some((_, home)) = rt.find("tab-home") {
+                assert!((home - row).abs() < 1.);
+                let ([x, _, width, _], _) = rt.presented("dock").unwrap();
+                let ([next, _, side, _], opacity) = rt.presented("next").unwrap();
+                assert!(opacity == 0. || next + side - 12. <= x + width);
+            }
+        }
+        assert_eq!(rt.presented("tab-home").unwrap().1, 1.);
+        assert_eq!(rt.presented("next").unwrap().1, 1.);
+    }
+
+    #[test]
+    fn folded_buttons_follow_the_lower_row() {
+        let mut rt = folding_phone();
         let row = rt.find("tab-home").unwrap().1;
         rt.touch(1, rune::TouchPhase::Started, 196., 400., 0.);
         for step in 1..=40 {

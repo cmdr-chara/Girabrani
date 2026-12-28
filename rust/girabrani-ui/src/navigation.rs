@@ -1476,6 +1476,15 @@ impl DockScroll {
         rune::Curve::tween(Self::FOLD_SECONDS, rune::Easing::EASE_IN_OUT)
     }
 
+    // The expanded controls need the space vacated by the compact player.
+    pub fn reveal(element: El, start: f32) -> El {
+        let mut transition = rune::Transition::opacity();
+        transition.insertion.opacity_window = (start, 1.);
+        element
+            .transition(transition)
+            .transition_motion(Self::fold_curve(), rune::Anim::INSTANT)
+    }
+
     // Rune delivers scroll offsets after layout. Commit the row change from
     // poll, where animated() applies to the frame that lays out the new dock.
     pub fn poll(&mut self, tx: &mut Tx, reduced: bool) -> bool {
@@ -2187,51 +2196,51 @@ impl DockLayout {
                         .offset_motion(Spring::NONE),
                 ))
         };
+        // A newly mounted row inherits any unfinished parent translation on
+        // reversal. Keep the bottom row fixed and move just the player.
+        let fixed = self.refracting_tabs() && self.shrinks();
+        let space = if fixed { self.folded_space() } else { 0. };
         let dock = col()
             .w(self.width)
-            .h(self.height())
+            .h(self.height() + space)
+            .pt(space)
             .px(self.inset())
             .gap(8.0)
             .center()
-            .child(transport);
+            .child(if fixed {
+                transport.paint_order(1)
+            } else {
+                transport
+            });
         if self.small {
-            // Let the mini player clear the two ends before the buttons
-            // reach them. Each glyph arrives with its glass.
-            let compact = |button: El| {
-                let button = fade(button);
-                if self.refracting_tabs() && self.motion != Spring::NONE {
-                    button
-                        .transition(rune::Transition::offset(0., self.tab_height + 8.))
-                        .transition_motion(DockScroll::fold_curve(), rune::Anim::INSTANT)
-                } else {
-                    button
-                }
-            };
+            let search = s.tab == Tab::Search;
             return dock
-                .child(compact(self.current_tab(s, strings)).pin(
+                .child(fade(self.current_tab(s, strings)).pin(
+                    Some(Self::INSET),
+                    None,
+                    None,
+                    Some(0.),
+                ))
+                .child(fade(self.search_button(strings, search, search)).pin(
+                    None,
+                    None,
                     Some(Self::INSET),
                     Some(0.),
-                    None,
-                    None,
-                ))
-                .child(
-                    compact(self.search_button(
-                        strings,
-                        s.tab == Tab::Search,
-                        s.tab == Tab::Search,
-                    ))
-                    .pin(None, Some(0.), Some(Self::INSET), None),
-                );
+                ));
         }
         if self.tab_height == 0. {
             return dock;
         }
         let tabs = self.tabs(s, strings);
-        let tabs = if self.refracting_tabs() {
-            tabs.mount_whole().transition(rune::Transition::none())
-        } else {
-            tabs
-        };
+        if fixed {
+            let row = el()
+                .key("dock-row")
+                .w_full()
+                .h(self.tab_height)
+                .center()
+                .child(fade(tabs.mount_whole()));
+            return dock.child(DockScroll::reveal(row, 0.45));
+        }
         dock.child(fade(tabs))
     }
 }

@@ -964,7 +964,21 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         None,
     ));
     if transport != Transport::Small {
-        actions = actions.child(button("next", strings.next, &NEXT, Some(Step::Next)));
+        let next = button("next", strings.next, &NEXT, Some(Step::Next));
+        actions = actions.child(
+            if transport == Transport::Compact
+                && layout.inline_glass
+                && layout.style == girabrani_themes::Style::Liquid
+            {
+                // Next fits only once the right end of the player has expanded.
+                crate::navigation::DockScroll::reveal(
+                    el().key("next-slot").size(side, side).child(next),
+                    0.90,
+                )
+            } else {
+                next
+            },
+        );
     }
     if transport != Transport::Desktop || s.youtube_active() {
         return actions;
