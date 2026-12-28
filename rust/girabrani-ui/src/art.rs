@@ -25,17 +25,14 @@ type Releases = std::collections::BTreeMap<crate::library::AlbumKey, Arc<[usize]
 static RELEASE_TRACKS: RwLock<Releases> = RwLock::new(Releases::new());
 
 // A loaded preview can replace a placeholder with a different Pixels handle.
-// Refresh Android's Home shelves after publishing the image or its album index.
-#[cfg(any(target_os = "android", test))]
+// Refresh the memoized Home feed after publishing the image or its album index.
 static HOME_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(any(target_os = "android", test))]
 pub(super) fn home_revision() -> u64 {
     HOME_REVISION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 fn refresh_home() {
-    #[cfg(any(target_os = "android", test))]
     HOME_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
