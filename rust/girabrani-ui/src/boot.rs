@@ -161,10 +161,7 @@ impl Boot {
         } = self;
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if local && needs_catalog {
-            *s = State {
-                handle: s.handle.take(),
-                ..crate::initial_state()
-            };
+            *s = s.fresh_library_state();
         } else if self.restored.is_none() {
             s.pages.import = pages::imports::Progress::Failed;
         }
@@ -172,10 +169,7 @@ impl Boot {
         let _ = needs_catalog;
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if self.remembered {
-            *s = State {
-                handle: s.handle.take(),
-                ..crate::initial_state()
-            };
+            *s = s.fresh_library_state();
         }
         if let Some(catalog) = catalog {
             s.catalog = catalog;

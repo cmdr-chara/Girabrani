@@ -1607,10 +1607,7 @@ pub fn start() {
     #[cfg(feature = "capture")]
     let started = std::time::Instant::now();
     let spec = AppSpec::<State> {
-        setup: Some(|s, waker| {
-            s.player.pressing =
-                rune::Latest::new(waker).debounce(std::time::Duration::from_millis(60));
-        }),
+        setup: Some(|s, waker| s.player.pressing.set_waker(waker)),
         poll: Some(poll),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         on_key: Some(shortcuts::fallback),
@@ -1729,6 +1726,8 @@ pub fn start() {
         boot::start(handle.clone(), true, false);
     }
     app.on_ready(move |_| {
+        #[cfg(target_os = "android")]
+        art::warm_player_parts();
         let worker = handle.clone();
         handle.update(move |state, tx| {
             state.handle = Some(worker.clone());
@@ -1794,6 +1793,8 @@ fn initial_state() -> State {
         baseline: std::env::var_os("GIRABRANI_BASELINE").is_some(),
         ..State::default()
     };
+    // Early restoration may already request a pressing before AppSpec::setup.
+    state.player.pressing = rune::Latest::default().debounce(std::time::Duration::from_millis(60));
     state.populate_tags(0);
     if let Some(boot) = boot::early() {
         boot.apply(&mut state);
@@ -1803,6 +1804,16 @@ fn initial_state() -> State {
 }
 
 impl State {
+    fn fresh_library_state(&mut self) -> State {
+        // Keep the window's wake callback across a late restore or import.
+        // A pressing for the previous library must not land in the new one.
+        self.player.pressing.cancel();
+        let mut state = initial_state();
+        state.handle = self.handle.take();
+        state.player.pressing = std::mem::take(&mut self.player.pressing);
+        state
+    }
+
     fn populate_tags(&mut self, start: usize) {
         // A library read at launch can arrive after these slots were sized.
         let slots = self.pages.years.len().min(self.pages.composers.len());
@@ -3677,6 +3688,7 @@ mod tests {
         let mut rt = app.headless_runtime(size, rune::Env::default());
         rt.state.handle = Some(handle);
         rt.state.catalog = Catalog::album();
+        rt.state.sync_playback(0, Status::Paused, 0);
         rt.set_system_reduced_motion(true);
         rt.frame(0.0);
         tap(&mut rt, "expand");

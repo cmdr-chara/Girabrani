@@ -805,12 +805,11 @@ impl State {
             *self = State {
                 settings: std::mem::take(&mut self.settings),
                 style: self.style,
-                handle: self.handle.take(),
                 output: self.output.take(),
                 catalog,
                 library_ready: true,
                 tab: crate::Tab::Home,
-                ..crate::initial_state()
+                ..self.fresh_library_state()
             };
             self.pages.artwork.directory = directory;
             self.replace_queue((0..local_count()).collect());

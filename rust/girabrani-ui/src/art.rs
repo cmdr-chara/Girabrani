@@ -1284,29 +1284,48 @@ fn press_from([width, height]: [u32; 2], light: &[u8], colors: [Color; 2]) -> Pi
     Pixels::from_rgba(width, height, rgba)
 }
 
-fn player_part(bytes: &'static [u8]) -> Pixels {
-    #[cfg(target_os = "android")]
-    {
-        // These images first appear while the sheet is moving. Let Rune
-        // prepare their mipmaps and upload them on its background workers.
+const ARM: &[u8] = include_bytes!("../assets/tonearm.png");
+const PIVOT: &[u8] = include_bytes!("../assets/pivot.png");
+
+#[cfg(target_os = "android")]
+fn player_parts() -> &'static [rune::Image; 2] {
+    static PARTS: OnceLock<[rune::Image; 2]> = OnceLock::new();
+    PARTS.get_or_init(|| {
         static CACHE: OnceLock<rune::ImageCache> = OnceLock::new();
         let cache = CACHE.get_or_init(|| rune::ImageCache::new(Arc::new(|| {})));
-        let image = cache.load(bytes);
-        image.warm();
-        image.pixels().clone()
+        [cache.load(ARM), cache.load(PIVOT)]
+    })
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn warm_player_parts() {
+    // Decoding can finish before Rune registers the GPU upload worker.
+    // Retry with the same image handles once the window is ready.
+    for image in player_parts() {
+        if !image.is_resident() {
+            image.warm();
+        }
     }
-    #[cfg(not(target_os = "android"))]
-    decode(bytes)
 }
 
 pub fn tonearm() -> &'static Pixels {
-    static ARM: OnceLock<Pixels> = OnceLock::new();
-    ARM.get_or_init(|| player_part(include_bytes!("../assets/tonearm.png")))
+    #[cfg(target_os = "android")]
+    return player_parts()[0].pixels();
+    #[cfg(not(target_os = "android"))]
+    {
+        static IMAGE: OnceLock<Pixels> = OnceLock::new();
+        IMAGE.get_or_init(|| decode(ARM))
+    }
 }
 
 pub fn pivot() -> &'static Pixels {
-    static PIVOT: OnceLock<Pixels> = OnceLock::new();
-    PIVOT.get_or_init(|| player_part(include_bytes!("../assets/pivot.png")))
+    #[cfg(target_os = "android")]
+    return player_parts()[1].pixels();
+    #[cfg(not(target_os = "android"))]
+    {
+        static IMAGE: OnceLock<Pixels> = OnceLock::new();
+        IMAGE.get_or_init(|| decode(PIVOT))
+    }
 }
 
 pub fn portrait(credit: usize) -> &'static Pixels {

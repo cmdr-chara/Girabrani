@@ -232,12 +232,8 @@ fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) ->
 impl Player {
     pub(crate) fn request_record(&self, colors: [u32; 3]) {
         self.pressing.request_if_changed(&colors, |colors| {
-            // Decode the arm with the record, before the first opening frame.
             #[cfg(target_os = "android")]
-            {
-                art::tonearm();
-                art::pivot();
-            }
+            art::warm_player_parts();
             (colors, art::pressed(colors))
         });
     }
