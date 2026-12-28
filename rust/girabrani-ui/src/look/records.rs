@@ -50,7 +50,9 @@ impl Crate {
             } else {
                 (height * 0.23).min(height * 0.70 - 364.)
             };
-            size.side = size.side.min(available.max(112.));
+            // Leave the bottom of the Miuix card clear of the viewport fade.
+            let card = if l.style == Style::Miuix { 10. } else { 0. };
+            size.side = size.side.min((available - card).max(104.));
         }
         size
     }
@@ -184,7 +186,7 @@ impl Layout {
             std::cmp::Ordering::Equal => side * 0.5,
             std::cmp::Ordering::Greater => step - edge,
         };
-        let mut place = el()
+        let place = el()
             // Commit the new hit area once. Animate its presentation without
             // reflowing every sibling on each frame of the turn.
             .w(slot)
@@ -210,9 +212,27 @@ impl Layout {
         let disc = side * 0.94;
         // Keep the vinyl on the same side throughout the turn. Crossing
         // behind its own jacket used to leave a hole between the two covers.
-        let record = self
-            .small_disc(sleeve.cover, disc)
-            .absolute(2. * peek + side - disc, (side - disc) * 0.5);
+        // On Android a perspective transform renders an extra texture for
+        // every sleeve on every frame. Project the two horizontal edges once
+        // and let the compositor interpolate the rectangles in the main pass.
+        let project = |x: f32| {
+            if cfg!(target_os = "android") && turn != 0. {
+                turn * size.near(turn * x)
+            } else {
+                x
+            }
+        };
+        let half = side * 0.5;
+        let left = project(-half);
+        let width = project(half) - left;
+        let disc_left = project(half + peek - disc);
+        let disc_width = project(half + peek) - disc_left;
+        // The label is behind the jacket at this depth.
+        let record = el()
+            .absolute(half + peek + disc_left, (side - disc) * 0.5)
+            .size(disc_width, disc)
+            .frame_motion(FLIP)
+            .pixels(&art::sleeve_record(sleeve.cover));
         let image = if at == front || !cfg!(target_os = "android") {
             art::tile(sleeve.cover)
         } else {
@@ -220,9 +240,14 @@ impl Layout {
         };
         // Round the two paints directly. Clipping the whole subtree adds a
         // second mask inside the perspective layer on every moving sleeve.
-        let jacket = || el().size(side, side).radius(radius).continuous_corners();
+        let jacket = || {
+            el().size(width, side)
+                .frame_motion(FLIP)
+                .radius(radius)
+                .continuous_corners()
+        };
         let mut cover = jacket()
-            .absolute(peek, 0.)
+            .absolute(half + peek + left, 0.)
             .shadow(4., 14., Color::BLACK.alpha(0.28))
             .pixels(image);
         if self.style == Style::Liquid {
@@ -241,7 +266,7 @@ impl Layout {
             cover = cover.child(
                 el().key("action")
                     .transition(rune::Transition::opacity())
-                    .absolute(side - 58., side - 58.)
+                    .pin(None, None, Some(12.), Some(12.))
                     .size(46., 46.)
                     .radius(if self.style == Style::Material {
                         16.
@@ -253,20 +278,19 @@ impl Layout {
                     .child(icon(sleeve.action, 22.).color(ink)),
             );
         }
-        place = place.child(
-            el().key("sleeve")
-                .absolute(0., 0.)
-                .size(side + peek * 2., side)
-                .inert()
-                .offset(middle - side * 0.5 - peek, 0.)
-                .offset_motion(FLIP)
-                .perspective(DEPTH)
-                .rotate_y(-turn * LEAN)
-                .rotate_y_motion(FLIP)
-                .child(record)
-                .child(cover),
-        );
-        place
+        let sleeve = el()
+            .key("sleeve")
+            .absolute(0., 0.)
+            .size(side + peek * 2., side)
+            .inert()
+            .offset(middle - side * 0.5 - peek, 0.)
+            .offset_motion(FLIP);
+        #[cfg(not(target_os = "android"))]
+        let sleeve = sleeve
+            .perspective(DEPTH)
+            .rotate_y(-turn * LEAN)
+            .rotate_y_motion(FLIP);
+        place.child(sleeve.child(record).child(cover))
     }
 
     /// A crate you flip through: scrolling brings each record to the front in turn.
@@ -302,10 +326,6 @@ impl Layout {
                 tx.live_only();
             })
             .children(records);
-        // Keep one native-resolution raster of the 3D strip while the page scrolls
-        // vertically. Rune tracks horizontal scrolling, cover changes and live flips.
-        #[cfg(target_os = "android")]
-        let shelf = shelf.cache();
         col()
             .w_full()
             .child(shelf)

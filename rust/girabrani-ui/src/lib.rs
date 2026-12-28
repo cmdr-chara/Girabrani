@@ -1104,19 +1104,10 @@ fn page(
     let idle_home = home && !desktop && !s.player.has_session && !s.player.open && !resume;
     if resume {
         dock.mini_height = (40. * scale + 20.).max(64.);
-    } else if empty || hide_local {
+    } else if empty || hide_local || idle_home {
         dock.mini_height = 0.;
-    } else if idle_home {
-        dock.mini_height = 0.;
-        // Fade into the glass, but let the last action scroll clear of the dock.
-        viewport = viewport.scroll_edge_fade(52.);
-        list = list.pb(40.);
-    } else if desktop || overview || spotlight.is_some() || searching {
-        viewport = viewport.scroll_edge_fade(16.);
-    } else if home {
-        let fade = if local_home { 8. } else { 28. };
-        viewport = viewport.scroll_edge_fade(fade);
     }
+    viewport = viewport.scroll_edge_fade(if desktop { 16. } else { 8. });
     let clearance =
         if short_youtube || bottom > 0.0 || ((mobile_album || browser.is_some()) && dock.stacked) {
             8.0
@@ -1125,13 +1116,13 @@ fn page(
         } else {
             28.0
         };
-    // Pages keep the room of the full dock, so shrinking it never moves what is being read.
-    let reserved = dock.height() + clearance;
-    // A playlist ends above the dock instead of running under it.
     let under = !matches!(browser, Some(pages::Route::List(_)));
     if under && !resume && dock.shrinks() && s.dock_scroll.small {
         dock.shrink();
     }
+    // Reserve only the visible rows. A folded dock gives the tab row back
+    // to the page without letting controls scroll beneath the mini player.
+    let reserved = dock.height() + clearance;
     s.schedule_progress(
         cx,
         show_queue && s.desktop_lyrics && !s.player.open,
@@ -1161,38 +1152,28 @@ fn page(
     // Rune from mounting a second dock and crossfading the two full layers.
     #[cfg(target_os = "android")]
     let bar = bar.key("player-dock");
-    // Let the lens sample the scrolling page. Keep the same end position so
-    // the final row can still scroll fully above the floating controls.
-    // With two rows of transport controls, keep enlarged track labels
-    // entirely inside the scroll viewport above the player.
     let keyboard = if searching && !s.settings.open && s.pages.current().is_none() {
         cx.keyboard_inset()
     } else {
         0.
     };
-    // On narrow phones the fixed dock spans almost the entire page. Keep
-    // partial rows and section headings out of the gap between its controls.
-    let narrow_dock = width < 340. && (local_home || mobile_library) && !desktop;
     let inset = if keyboard > bottom + reserved {
         // The native host draws edge to edge, including behind the IME.
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
-    } else if narrow_dock {
-        viewport = viewport.scroll_edge_fade(8.);
-        reserved + 4.
-    } else if youtube_browse
-        || (local_home && !nested && !dock.floats() && !dock.frosted())
-        || ((mobile_album || mobile_library) && dock.stacked)
+    } else if desktop
+        && !youtube_browse
+        && !(mobile_album && dock.stacked)
+        && (dock.floats() || dock.frosted())
     {
-        reserved + 8.
-    } else if dock.floats() || dock.frosted() {
         list = list.pb(reserved + 16.);
         // Start the blur just above the mini-player so the next row's
         // timestamps do not compete with the transport buttons.
         viewport = dock.fade_under_dock(viewport, reserved);
         0.
     } else {
-        reserved + if idle_home { -24. } else { 8. }
+        list = list.pb(8. + dock.folded_space());
+        reserved + 8.
     };
     if mobile_album && !mobile_artist {
         let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
@@ -1232,19 +1213,10 @@ fn page(
     let content = viewport.child(list);
     #[cfg(target_os = "android")]
     let content = if local_home && !empty {
-        let widths = if narrow_dock {
-            [8.; 2]
-        } else if dock.floats() || dock.frosted() {
-            [16., reserved * 0.5]
-        } else if idle_home {
-            [52.; 2]
-        } else {
-            [8.; 2]
-        };
         let edges = s
             .home_edges
             .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
-        home_layout.fade_home_edges(content, s.cover_id(s.selected), widths, edges.clone())
+        home_layout.fade_home_edges(content, s.cover_id(s.selected), [8.; 2], edges.clone())
     } else {
         content
     };

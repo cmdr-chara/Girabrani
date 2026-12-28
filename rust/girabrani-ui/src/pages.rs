@@ -1288,14 +1288,11 @@ pub(super) fn page(
     let playlist = matches!(r, List(_));
     let tags = matches!(r, Tags(_) | ReviewTags);
     if let Some((dock, reserved)) = dock {
-        // Keep destructive actions, editable fields and track checkmarks above the transport.
-        if !playlist && !tags && dock.liquid_glass() && !dock.stacked {
-            scroll = dock.fade_under_dock(scroll, reserved).pb(reserved + 16.);
-            if cover.is_none() && dock.shrinks() {
-                scroll = scroll.on_scroll_offset_state(crate::navigation::DockScroll::follow);
-            }
-        } else {
-            inset = reserved + 8.;
+        inset = reserved + 8.;
+        if !playlist && !tags && cover.is_none() && dock.shrinks() {
+            scroll = scroll
+                .pb(32. + dock.folded_space())
+                .on_scroll_offset_state(crate::navigation::DockScroll::follow);
         }
     }
     if tags {

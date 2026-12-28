@@ -2745,10 +2745,9 @@ pub(super) fn page(
     let title = pane.map_or(t.settings, |p| p.title(t));
     let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
     let mut body = sections(s, layout, t, width, pane, Part::Whole, cx.window_width());
-    let floats = dock.shrinks();
-    if floats {
-        body = dock
-            .fade_under_dock(body.pb(reserved + 16.), reserved)
+    if dock.shrinks() {
+        body = body
+            .pb(12. + dock.folded_space())
             .on_scroll_offset_state(crate::navigation::DockScroll::follow);
     }
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
@@ -2774,7 +2773,7 @@ pub(super) fn page(
         .w_full()
         .h_full()
         .pt(top + 6.0)
-        .pb(if floats { 0. } else { bottom + reserved + 8. })
+        .pb(bottom + reserved + 8.)
         .pl(left + margin)
         .pr(cx.window_width() - left - margin - width)
         .modal_tx(false, back)
@@ -3573,7 +3572,12 @@ mod tests {
         };
         assert!(rt.find("tab-home").is_some());
         assert!(rt.find("next").is_some());
+        let range = rt.scroll_max_f64("preferences-list").unwrap().1;
+        let [_, top, _, height] = rt.presented("preferences-list").unwrap().0;
+        let [_, dock, _, _] = rt.presented("dock").unwrap().0;
+        assert!(top + height <= dock);
         scroll(&mut rt, 200.);
+        assert_eq!(rt.scroll_max_f64("preferences-list").unwrap().1, range);
         assert!(rt.find("tab-home").is_none());
         assert!(rt.find("next").is_none(), "The title needs the room");
         tap(&mut rt, "dock-tabs");

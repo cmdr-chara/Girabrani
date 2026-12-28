@@ -317,12 +317,25 @@ fn short_home_keeps_the_upcoming_credit_above_the_dock() {
             s.sync_playback(0, girabrani_platform::Status::Paused, 0);
         });
         rt.set_safe_area([40., 0., 16., 0.]);
-        for size in [(320., 640.), (320., 800.), (360., 800.), (412., 812.)] {
+        for size in [
+            (320., 640.),
+            (320., 800.),
+            (360., 800.),
+            (374., 832.),
+            (412., 812.),
+        ] {
             rt.set_viewport(size, 1.);
             rt.frame(0.016);
             let [_, top, _, height] = rt.presented("next-shelf").unwrap().0;
             let [_, dock, _, _] = rt.presented("dock").unwrap().0;
-            assert!(top + height <= dock, "{style:?} at {size:?}");
+            let [_, y, _, visible] = rt.presented("viewport").unwrap().0;
+            assert!(y + visible <= dock, "{style:?} at {size:?}");
+            assert!(
+                top + height <= y + visible,
+                "{style:?} at {size:?}, shelf ends at {}, viewport at {}",
+                top + height,
+                y + visible
+            );
         }
     }
 }
@@ -1573,8 +1586,7 @@ impl DockLayout {
     }
 
     pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
-        // The glass needs something to bend, so the page runs under it at full strength and
-        // fades only below the tabs.
+        // The desktop glass samples the page until the tabs.
         let edge = rune::ScrollFade::strength(reserved * 0.5);
         viewport
             .scroll_fade(rune::ScrollFade::strength(16.).with_end(edge))
@@ -1682,6 +1694,12 @@ impl DockLayout {
                 Spring::new(duration, dock.bounce)
             },
         }
+    }
+
+    /// Keep the scroll range stable as the viewport grows into the folded
+    /// tab row. Otherwise Rune clamps the offset and can reopen the dock.
+    pub fn folded_space(self) -> f32 {
+        if self.small { self.tab_height + 8. } else { 0. }
     }
 
     pub fn height(self) -> f32 {

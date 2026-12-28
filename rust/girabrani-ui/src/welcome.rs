@@ -407,8 +407,9 @@ pub(super) fn skip_music(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> O
 fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> El {
     let intro = step == Step::Intro;
     let replay = s.pages.current() == Some(Route::About);
-    // On phones the header sits over artwork that can be any color.
-    let over = !f.wide && step != Step::Intro;
+    // Only the style preview puts the header over full-bleed artwork.
+    // The turntable and the import progress screen use the page background.
+    let over = !f.wide && step == Step::Style;
     let ink = if intro || over {
         Color::WHITE
     } else {
