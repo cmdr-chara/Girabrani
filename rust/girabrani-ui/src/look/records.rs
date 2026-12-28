@@ -246,20 +246,31 @@ impl Layout {
                 .radius(radius)
                 .continuous_corners()
         };
+        let (dy, blur) = if cfg!(target_os = "android") {
+            (2., 6.)
+        } else {
+            (4., 14.)
+        };
         let mut cover = jacket()
             .absolute(half + peek + left, 0.)
-            .shadow(4., 14., Color::BLACK.alpha(0.28))
+            .shadow(dy, blur, Color::BLACK.alpha(0.28))
             .pixels(image);
-        if self.style == Style::Liquid {
-            cover = cover.child(jacket().absolute(0., 0.).linear_gradient(
-                std::f32::consts::FRAC_PI_4 * 3.,
-                [
-                    (0., Color::WHITE.alpha(0.26)),
-                    (0.34, Color::WHITE.alpha(0.05)),
-                    (0.35, Color::WHITE.alpha(0.)),
-                    (1., Color::WHITE.alpha(0.)),
-                ],
-            ));
+        if self.style == Style::Liquid && (!cfg!(target_os = "android") || at == front) {
+            cover = cover.child(if cfg!(target_os = "android") {
+                jacket()
+                    .absolute(0., 0.)
+                    .gradient(Color::WHITE.alpha(0.18), Color::WHITE.alpha(0.))
+            } else {
+                jacket().absolute(0., 0.).linear_gradient(
+                    std::f32::consts::FRAC_PI_4 * 3.,
+                    [
+                        (0., Color::WHITE.alpha(0.26)),
+                        (0.34, Color::WHITE.alpha(0.05)),
+                        (0.35, Color::WHITE.alpha(0.)),
+                        (1., Color::WHITE.alpha(0.)),
+                    ],
+                )
+            });
         }
         if at == front {
             let (paper, ink) = self.card(sleeve.cover);

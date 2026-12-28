@@ -323,22 +323,38 @@ impl Layout {
         let (card, primary, secondary) = if let Some((pixels, palette)) = cover {
             let colors = palette.collection_colors(self.dark);
             let base = Color::srgb(colors.base);
-            let melt = el()
-                .absolute(0., 0.)
-                .w_full()
-                .h_full()
-                .linear_gradient(
-                    std::f32::consts::PI,
-                    [
-                        (0., base.alpha(0.)),
-                        (0.42, base.alpha(0.)),
-                        (0.60, base.alpha(0.52)),
-                        (0.72, base.alpha(0.92)),
-                        (0.8, base),
-                        (1., base),
-                    ],
-                )
-                .inert();
+            let melt = if cfg!(target_os = "android") {
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .inert()
+                    .child(
+                        el().absolute(0., height * 0.44)
+                            .size(side, height * 0.30)
+                            .gradient(base.alpha(0.), base),
+                    )
+                    .child(
+                        el().absolute(0., height * 0.74)
+                            .size(side, height * 0.26)
+                            .fill(base),
+                    )
+            } else {
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .linear_gradient(
+                        std::f32::consts::PI,
+                        [
+                            (0., base.alpha(0.)),
+                            (0.42, base.alpha(0.)),
+                            (0.60, base.alpha(0.52)),
+                            (0.72, base.alpha(0.92)),
+                            (0.8, base),
+                            (1., base),
+                        ],
+                    )
+                    .inert()
+            };
             let image = el()
                 .absolute(0., 0.)
                 .size(side, height * 0.8)
@@ -702,7 +718,11 @@ impl Layout {
             .absolute(side * 0.78, (side - disc) * 0.5)
             .size(disc, disc)
             .radius(disc * 0.5)
-            .shadow(6., 16., Color::BLACK.alpha(0.35))
+            .shadow(
+                if cfg!(target_os = "android") { 3. } else { 6. },
+                if cfg!(target_os = "android") { 8. } else { 16. },
+                Color::BLACK.alpha(0.35),
+            )
             .center()
             .child(
                 el().absolute(0., 0.)
@@ -724,7 +744,11 @@ impl Layout {
             .size(side, side)
             .clip_rounded(8.)
             .continuous_corners()
-            .shadow(6., 16., Color::BLACK.alpha(0.35))
+            .shadow(
+                if cfg!(target_os = "android") { 3. } else { 6. },
+                if cfg!(target_os = "android") { 8. } else { 16. },
+                Color::BLACK.alpha(0.35),
+            )
             .pixels_fit(
                 art::featured(cover, side * self.pixel_scale),
                 rune::SurfaceFit::Fill,
@@ -801,11 +825,15 @@ impl Layout {
         } else {
             card.clip_rounded(24.)
         };
-        card.continuous_corners()
+        let card = card
+            .continuous_corners()
             .hover_group()
             .pressed(self, 0.985)
-            .press_scale_snap_reduced_motion(true)
-            .linear_gradient(
+            .press_scale_snap_reduced_motion(true);
+        if cfg!(target_os = "android") && stacked {
+            card.gradient(vivid.mix(ink, 0.45), shade)
+        } else {
+            card.linear_gradient(
                 if stacked {
                     std::f32::consts::PI
                 } else {
@@ -825,6 +853,7 @@ impl Layout {
                     ]
                 },
             )
+        }
     }
 
     /// HyperOS places shelves inside cards on a gray page. The others sit on the page.

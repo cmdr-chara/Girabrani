@@ -30,6 +30,9 @@ impl Layout {
             return page;
         }
         let at = self.aura_colors(cover, bg);
+        if cfg!(target_os = "android") {
+            return page.gradient(at(1.), at(0.5));
+        }
         // Eased stops: a straight ramp shows where it ends.
         page.linear_gradient(
             std::f32::consts::PI,
