@@ -8,6 +8,8 @@ const TRACKS: usize = girabrani_library::ALBUM.len();
 #[derive(Default)]
 struct Original {
     requested: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "android")]
+    needs_record: std::sync::atomic::AtomicBool,
     thumb: OnceLock<Pixels>,
     full: OnceLock<Pixels>,
     local: OnceLock<()>,
@@ -460,7 +462,16 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
         }
         slot.full.get_or_init(|| cover.image.full);
     }
-    slot.thumb.get_or_init(|| cover.image.thumb);
+    slot.thumb.get_or_init(|| {
+        // Prepare the requested vinyl and its palette together. Until the
+        // thumbnail is published the UI can keep drawing the placeholder.
+        #[cfg(target_os = "android")]
+        if slot.needs_record.load(std::sync::atomic::Ordering::Acquire) {
+            let colors = slot.palette.get_or_init(|| extract(&cover.image.thumb));
+            small_record(colors.vinyl_colors());
+        }
+        cover.image.thumb
+    });
     refresh_home();
 }
 
@@ -637,17 +648,29 @@ fn pending_preview(index: usize) -> Option<&'static Pixels> {
 
 pub(super) fn home_tile(index: usize) -> &'static Pixels {
     #[cfg(target_os = "android")]
-    if index < girabrani_library::local_count()
-        && let Some(image) = HOME_TILES.get(index).and_then(OnceLock::get)
     {
-        return image;
+        HOME_TILES
+            .get(index)
+            .and_then(OnceLock::get)
+            .unwrap_or_else(|| tile(index))
     }
+    #[cfg(not(target_os = "android"))]
     large(index)
 }
 
 /// Album tiles are much larger than song rows. Upgrade only the visible grid
 /// and its overscan, keeping the pixel handle stable while the image arrives.
 pub(super) fn tile(index: usize) -> &'static Pixels {
+    // On Android only the player promotes later originals to full size.
+    // Reuse the thumbnail on the grid and while a sleeve turns to the front
+    // instead of copying and uploading the same 128px image a second time.
+    #[cfg(target_os = "android")]
+    if index >= TRACKS
+        && index < girabrani_library::local_count()
+        && ORIGINALS[index].full.get().is_none()
+    {
+        return sleeve(index);
+    }
     let image = large(index);
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_tile(index);
@@ -990,26 +1013,35 @@ pub fn record() -> &'static Pixels {
     RECORD.get_or_init(|| press([0x1a1b20, 0xb9c0d0].map(Color::srgb)))
 }
 
-/// The record pressed in the colors of its cover.
-pub fn pressed(colors: [u32; 3]) -> Pixels {
-    const KEPT: usize = 3;
-    type Record = Arc<OnceLock<Pixels>>;
-    static MADE: Mutex<Vec<([u32; 3], Record)>> = Mutex::new(Vec::new());
+type RecordCache = Mutex<Vec<([u32; 3], Arc<OnceLock<Pixels>>)>>;
+
+fn cached_record(
+    cache: &RecordCache,
+    capacity: usize,
+    colors: [u32; 3],
+    make: impl FnOnce() -> Pixels,
+) -> Pixels {
     // Tinting the next disc must not lock out a frame using a cached one.
     let record = {
-        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut made = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
             record.clone()
         } else {
-            if made.len() == KEPT {
+            if made.len() == capacity {
                 made.remove(0);
             }
-            let record = Record::default();
+            let record = Arc::new(OnceLock::new());
             made.push((colors, record.clone()));
             record
         }
     };
-    record.get_or_init(|| press(pressing(colors))).clone()
+    record.get_or_init(make).clone()
+}
+
+/// The record pressed in the colors of its cover.
+pub fn pressed(colors: [u32; 3]) -> Pixels {
+    static MADE: RecordCache = Mutex::new(Vec::new());
+    cached_record(&MADE, 3, colors, || press(pressing(colors)))
 }
 
 fn small_light() -> &'static (u32, u32, Vec<u8>) {
@@ -1017,21 +1049,23 @@ fn small_light() -> &'static (u32, u32, Vec<u8>) {
     LIGHT.get_or_init(|| quarter(record_light()))
 }
 
+pub(super) fn sleeve_record(index: usize) -> Pixels {
+    #[cfg(target_os = "android")]
+    if index < girabrani_library::local_count() && ORIGINALS[index].thumb.get().is_none() {
+        ORIGINALS[index]
+            .needs_record
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    small_record(palette(index).vinyl_colors())
+}
+
 /// A smaller pressing for the crates and lists, where many records stand together.
 pub fn small_record(colors: [u32; 3]) -> Pixels {
-    const KEPT: usize = 48;
-    static MADE: Mutex<Vec<([u32; 3], Pixels)>> = Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
-        return record.clone();
-    }
-    let (width, height, light) = small_light();
-    let record = press_from([*width, *height], light, pressing(colors));
-    if made.len() == KEPT {
-        made.remove(0);
-    }
-    made.push((colors, record.clone()));
-    record
+    static MADE: RecordCache = Mutex::new(Vec::new());
+    cached_record(&MADE, 48, colors, || {
+        let (width, height, light) = small_light();
+        press_from([*width, *height], light, pressing(colors))
+    })
 }
 
 /// Averages each block of 4 by 4 pixels, so fine grooves don't shimmer.

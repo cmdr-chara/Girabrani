@@ -307,6 +307,27 @@ fn smart_shortcuts_follow_history_order_rule_changes_and_library_filters() {
 }
 
 #[test]
+fn short_home_keeps_the_upcoming_credit_above_the_dock() {
+    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+        let mut rt = crate::tests::album_runtime(320., 640., 1.);
+        rt.update(move |s, _| {
+            s.style = style;
+            s.tab = Tab::Home;
+            s.query = Default::default();
+            s.sync_playback(0, girabrani_platform::Status::Paused, 0);
+        });
+        rt.set_safe_area([40., 0., 16., 0.]);
+        for size in [(320., 640.), (320., 800.), (360., 800.), (412., 812.)] {
+            rt.set_viewport(size, 1.);
+            rt.frame(0.016);
+            let [_, top, _, height] = rt.presented("next-shelf").unwrap().0;
+            let [_, dock, _, _] = rt.presented("dock").unwrap().0;
+            assert!(top + height <= dock, "{style:?} at {size:?}");
+        }
+    }
+}
+
+#[test]
 fn upcoming_shelf_refreshes_after_a_same_length_queue_edit() {
     let mut rt = crate::tests::album_runtime(390., 866., 1.);
     rt.update(|s, _| {
@@ -336,7 +357,7 @@ fn memo_shelf(
     l: Layout,
     t: &Strings,
     width: f32,
-    key: &'static str,
+    key: &str,
     content: impl std::hash::Hash,
     build: impl FnOnce() -> El,
 ) -> El {
@@ -347,6 +368,7 @@ fn memo_shelf(
             l.dark,
             l.theme,
             l.scale.to_bits(),
+            l.pixel_scale.to_bits(),
             width.to_bits(),
             &s.pages.fonts.app,
             std::ptr::from_ref(t),
@@ -643,7 +665,7 @@ fn arrows(l: Layout, t: &Strings, shelf: &'static str, stride: f32) -> El {
 
 /// What opens Home, then the new albums and the songs to explore.
 /// What plays next, standing on a shelf. A touch pulls a record out, another plays it.
-fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
+fn upcoming_shelf(s: &State, l: Layout, t: &Strings, [width, height]: [f32; 2]) -> Option<El> {
     let visible = |&i: &usize| s.visible_in_library(i);
     let next: Vec<_> = if s.queue.is_empty() {
         (s.selected + 1..s.catalog.tracks().len())
@@ -668,8 +690,8 @@ fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
         t,
         width,
         "next-shelf",
-        (&next, front),
-        || upcoming_records(s, l, t, width, &next, front),
+        (&next, front, height.to_bits()),
+        || upcoming_records(s, l, t, [width, height], &next, front),
     ))
 }
 
@@ -677,12 +699,12 @@ fn upcoming_records(
     s: &State,
     l: Layout,
     t: &Strings,
-    width: f32,
+    [width, height]: [f32; 2],
     next: &[usize],
     front: usize,
 ) -> El {
     let count = next.len();
-    let size = super::look::Crate::new(l, width - 40., l.wide_home(width));
+    let size = super::look::Crate::upcoming(l, width, height);
     let sleeve = |i: usize| super::look::Sleeve {
         cover: s.cover_id(i),
         title: &s.catalog.tracks()[i].title,
@@ -781,14 +803,29 @@ fn listening_shelves(
     };
     let prefix = if history { "recent" } else { "tile" };
     let next = (!recent.is_empty())
-        .then(|| upcoming_shelf(s, l, t, width))
+        .then(|| upcoming_shelf(s, l, t, [width, height]))
         .flatten();
     if let Some((&first, rest)) = recent.split_first() {
         // Before anything was played, the shelf below already holds these songs.
         let rest = if history || next.is_none() { rest } else { &[] };
         let room = width - 32.;
-        let opener =
-            |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
+        // Turning a record or folding the dock doesn't change the featured
+        // track. Include the action as well as the artwork in its identity.
+        let opener = |size: [f32; 2]| {
+            let key = format!("{prefix}-{first}");
+            let state = (
+                title,
+                size.map(f32::to_bits),
+                s.selected == first,
+                s.player.has_session,
+                s.status.active(),
+                s.settings.track_action,
+                s.settings.pause_on_select,
+            );
+            memo_shelf(s, l, t, width, &key, state, || {
+                featured(s, l, t, size, first, title, l.style == Style::Liquid).key(&key)
+            })
+        };
         let quick = |&i: &usize| {
             let title = &s.catalog.tracks()[i].title;
             let current = (history
@@ -817,8 +854,7 @@ fn listening_shelves(
         };
         let heading = if history { t.recent } else { t.tracks };
         if l.style == Style::Liquid {
-            let first = featured(s, l, t, [room, height], first, title, true)
-                .key(format!("{prefix}-{first}"));
+            let first = opener([room, height]);
             let mut group = col().key("listening-shelf").w_full().gap(16.).child(first);
             if !columns && !rest.is_empty() {
                 let columns = (room / (162. * l.scale))
@@ -840,6 +876,8 @@ fn listening_shelves(
                 ));
             }
             opening.push(group);
+        } else if l.short_home(width, height) {
+            opening.push(opener([room, Layout::SHORT_FEATURE_HEIGHT]));
         } else if l.wide_home(width) {
             let height = (room * 0.36).clamp(344., 460.);
             let side = (room * 0.38).clamp(220., 340.);
@@ -861,15 +899,26 @@ fn listening_shelves(
             opening.push(match l.style {
                 Style::Miuix if room >= 300. * l.scale && !s.hides_home(Section::ForYou) => {
                     let half = (room - 12.) * 0.5;
-                    let height = half + 70. * l.scale;
+                    let height = (half + 70. * l.scale).min(height * 0.30);
                     row()
                         .w_full()
                         .gap(12.)
                         .child(opener([half, height]))
-                        .child(widgets(s, l, t, current_song(s, ids)).w(half).h(height))
+                        .child({
+                            let current = current_song(s, ids);
+                            memo_shelf(
+                                s,
+                                l,
+                                t,
+                                width,
+                                "home-widgets",
+                                (current, height.to_bits()),
+                                || widgets(s, l, t, current).w(half).h(height),
+                            )
+                        })
                 }
-                Style::Miuix => opener([room, room]),
-                _ => opener([room, 248.]),
+                Style::Miuix => opener([room, room.min(height * 0.30)]),
+                _ => opener([room, (height * 0.30).clamp(196., 248.)]),
             });
         }
         if columns && !rest.is_empty() {
@@ -1011,19 +1060,31 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
     // HyperOS already shows them as widgets beside the featured song.
     let shown = layout.style == Style::Miuix
         && !layout.wide_home(width)
+        && !layout.short_home(width, height)
         && width - 32. >= 300. * layout.scale
         && top_has_feature(s, &rows);
     let highlights = (!shown && !s.hides_home(Section::ForYou)).then(|| {
-        let [album, artist] = for_you(s, strings, current).map(|item| {
-            let link = layout.recommendation(item.kind, item.name, item.image, item.round, width);
-            item.open(s, link)
-        });
-        col()
-            .key("home-highlights")
-            .w_full()
-            .gap(10.)
-            .child(layout.home_title(strings.for_you))
-            .child(layout.highlights(album, artist, width))
+        memo_shelf(
+            s,
+            layout,
+            strings,
+            width,
+            "home-highlights",
+            current,
+            || {
+                let [album, artist] = for_you(s, strings, current).map(|item| {
+                    let link =
+                        layout.recommendation(item.kind, item.name, item.image, item.round, width);
+                    item.open(s, link)
+                });
+                col()
+                    .key("home-highlights")
+                    .w_full()
+                    .gap(10.)
+                    .child(layout.home_title(strings.for_you))
+                    .child(layout.highlights(album, artist, width))
+            },
+        )
     });
     let listening = layout
         .listening(strings, width)
@@ -1574,6 +1635,16 @@ impl DockLayout {
         )
     }
 
+    pub(super) fn extra_row(width: f32, height: f32, scale: f32) -> f32 {
+        // On short phones allow a narrower credit without the timestamp.
+        let credit = if height < 760. { 88. } else { 135. };
+        if width < 206. + credit * scale {
+            52.
+        } else {
+            0.
+        }
+    }
+
     pub fn new(
         cx: &rune::Cx<State>,
         layout: Layout,
@@ -1582,10 +1653,10 @@ impl DockLayout {
     ) -> Self {
         let tokens = layout.tokens();
         let dock = tokens.dock;
-        let stacked = width < 206.0 + 135.0 * layout.scale;
+        let extra = Self::extra_row(width, cx.window_height(), layout.scale);
+        let stacked = extra > 0.;
         let caption = 40.0 * layout.scale;
-        let mini_height =
-            dock.art_size.max(caption) + 2.0 * dock.art_inset + if stacked { 52.0 } else { 0.0 };
+        let mini_height = dock.art_size.max(caption) + 2.0 * dock.art_inset + extra;
         let blur = if translucent(cx, settings) {
             tokens.blur * settings.blur_scale()
         } else {

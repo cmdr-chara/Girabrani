@@ -295,10 +295,10 @@ impl State {
     }
 
     pub(super) fn cover_id(&self, i: usize) -> usize {
-        if self.pages.artwork.saved[i].is_some() {
+        if self.pages.artwork.saved.get(i).is_some_and(Option::is_some) {
             return girabrani_library::track_count() + i;
         }
-        self.pages.covers[i].unwrap_or(i)
+        self.pages.covers.get(i).copied().flatten().unwrap_or(i)
     }
 
     pub(super) fn show(&mut self, route: Route, tx: &mut Tx) {
@@ -830,13 +830,13 @@ fn field(
         .label(name)
         .single_line()
         .color(l.primary)
-        .placeholder(name, l.secondary)
         .on_edit(edit);
     col()
         .key(format!("{key}-field"))
         .w_full()
-        .child(l.preference_section(name))
-        .child(l.input_field(input, false).w_full())
+        .gap(6.)
+        .child(l.preference_section(name).pt(4.).px(16.))
+        .child(l.input_field(input, false).px(16.).w_full())
 }
 
 pub(super) fn routes(l: Layout, t: &Strings, items: &[Route]) -> El {
@@ -1286,9 +1286,10 @@ pub(super) fn page(
         .gap(12.);
     let mut inset = 0.;
     let playlist = matches!(r, List(_));
+    let tags = matches!(r, Tags(_) | ReviewTags);
     if let Some((dock, reserved)) = dock {
-        // Keep playlist actions and their hit targets above the transport.
-        if !playlist && dock.liquid_glass() && !dock.stacked {
+        // Keep destructive actions, editable fields and track checkmarks above the transport.
+        if !playlist && !tags && dock.liquid_glass() && !dock.stacked {
             scroll = dock.fade_under_dock(scroll, reserved).pb(reserved + 16.);
             if cover.is_none() && dock.shrinks() {
                 scroll = scroll.on_scroll_offset_state(crate::navigation::DockScroll::follow);
@@ -1296,6 +1297,10 @@ pub(super) fn page(
         } else {
             inset = reserved + 8.;
         }
+    }
+    if tags {
+        inset = inset.max(cx.keyboard_inset() - bottom);
+        scroll = scroll.scroll_edge_fade(16.);
     }
     let scroll_title = !video_banner && cx.window_height() - top - bottom - inset < 300. * l.scale;
     let scroll = if let Some(id) = cover {
@@ -1912,6 +1917,43 @@ mod tests {
         assert!(rt.state.pages.pinned_collections.is_empty());
         tap(&mut rt, "shuffle-album");
         assert_eq!(rt.state.before_shuffle, Some(vec![1, 6]));
+    }
+
+    #[test]
+    fn bulk_tags_mount_only_visible_tracks_and_clear_the_keyboard() {
+        let mut rt = album_runtime(374., 832., 1.);
+        rt.update(|s, tx| {
+            s.catalog = crate::Catalog::fixture(1000);
+            s.ratings.items.resize(1000, 0);
+            s.pages.years.items.resize(1000, String::new());
+            s.pages.composers.items.resize(1000, String::new());
+            s.show(Route::Tags(None), tx);
+            s.pages.year = TextEdit::new("2025");
+        });
+        rt.frame(0.016);
+        assert!(rt.find("tag-0").is_some());
+        assert!(rt.find("tag-999").is_none());
+        tap(&mut rt, "tag-0");
+        assert_eq!(rt.state.pages.selection.len(), 999);
+        rt.set_keyboard_inset(340.);
+        rt.frame(0.016);
+        let elements = rt.elements();
+        let body = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("page-body"))
+            .unwrap();
+        assert!(body.rect[1] + body.rect[3] <= 832. - 340.);
+        rt.set_keyboard_inset(0.);
+        rt.frame(0.016);
+        tap(&mut rt, "apply-tags");
+        assert!(rt.find("change-0-year").is_none());
+        assert!(rt.find("change-1-year").is_some());
+        assert!(rt.find("change-999-year").is_none());
+        rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 200_000.));
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("change-999-year").is_some());
     }
 
     #[test]

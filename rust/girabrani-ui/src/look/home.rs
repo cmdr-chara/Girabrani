@@ -2,6 +2,10 @@ use super::*;
 use crate::knob::Press;
 use crate::{art, library::CHEVRON, navigation::SETTINGS, pages::STATS};
 
+// A horizontal fade isolates every shelf into another render pass during
+// vertical scrolling. On Android clip the sides and fade the page edges once.
+pub(super) const SHELF_FADE: f32 = if cfg!(target_os = "android") { 0. } else { 20. };
+
 pub(crate) const SHUFFLE: Icon = Icon {
     name: "home-shuffle",
     view: 24.,
@@ -287,7 +291,7 @@ impl Layout {
             .w_full()
             .gap(12.)
             .scroll_x()
-            .scroll_edge_fade(20.)
+            .scroll_edge_fade(SHELF_FADE)
             .scroll_mouse_drag(true)
     }
 
@@ -469,7 +473,8 @@ impl Layout {
             )
             .inert()
         };
-        let base = col()
+        let horizontal = height == Self::SHORT_FEATURE_HEIGHT;
+        let base = if horizontal { row() } else { col() }
             .w(width)
             .min_h(height)
             .pressed(self, 0.98)
@@ -485,6 +490,40 @@ impl Layout {
             self.home_label(name, if compact { 20. } else { size }, weight, tint)
                 .max_lines(2)
         };
+        if horizontal {
+            let material = self.style == Style::Material;
+            let (bg, title, detail) = if material {
+                (surface, ink, quiet)
+            } else {
+                (self.home_surface(), self.primary, self.secondary)
+            };
+            let side = height - 24.;
+            let image = if material {
+                self.cookie(art(side), side, surface)
+            } else {
+                art(side).size(side, side).radius(14.)
+            };
+            let words = col()
+                .w(0.)
+                .grow(1.)
+                .gap(4.)
+                .child(self.home_label(context, 13., 530., detail).truncate())
+                .child(label(20., 660., title))
+                .child(self.home_label(artist, 14., 460., detail).truncate());
+            let cover =
+                el().size(side, side).center().child(image).child(
+                    play(44., 22., title, bg).absolute((side - 44.) / 2., (side - 44.) / 2.),
+                );
+            let card = base.center_y().padding(12.).gap(16.).fill(bg);
+            return if material {
+                card.radius(32.).pl(20.).child(words).child(cover)
+            } else {
+                card.radius(20.)
+                    .continuous_corners()
+                    .child(cover)
+                    .child(words)
+            };
+        }
         match self.style {
             Style::Liquid => {
                 let shade = Color::srgb(0x08080d).mix(Color::srgb(tone.base), 0.24);
@@ -542,13 +581,13 @@ impl Layout {
             }
             Style::Material => {
                 // Narrow phones drop the glyph, so the label never reaches the artwork.
-                let narrow = width < 320. * self.scale;
+                let narrow = width < 340. * self.scale;
                 let share = if narrow { 0.38 } else { 0.44 };
                 let side = (height - 40.).min(width * share).max(96.);
                 let words = col()
                     .gap(4.)
                     .child(self.home_label(context, 14., 600., quiet))
-                    .child(label(30., 640., ink))
+                    .child(label(if narrow { 24. } else { 30. }, 640., ink))
                     .child(self.home_label(artist, 16., 460., quiet).max_lines(1));
                 let button = row()
                     .min_h(56.)
@@ -631,7 +670,7 @@ impl Layout {
         action: &'static Icon,
         duration: &str,
     ) -> El {
-        let compact = height < 570. && width < 490. && self.scale <= 1.1;
+        let compact = self.short_home(width + 32., height);
         let stacked = !compact && width < 490. * self.scale.max(1.);
         let inset = if compact {
             12.
@@ -641,7 +680,8 @@ impl Layout {
             20.
         };
         let side = if compact {
-            (width * 0.42).min(148.)
+            // The sleeve includes the exposed record. Leave room for the title beside it.
+            ((width - inset * 2. - 10.) * 0.34).min(128.)
         } else if stacked {
             ((width - inset * 2.) / 1.76).min((height * 0.2).clamp(132., 176.))
         } else {
@@ -661,7 +701,7 @@ impl Layout {
             .child(
                 el().absolute(0., 0.)
                     .size(disc, disc)
-                    .pixels(&art::small_record(art::palette(cover).vinyl_colors())),
+                    .pixels(&art::sleeve_record(cover)),
             )
             .child(
                 el().size(label, label)
@@ -701,7 +741,11 @@ impl Layout {
         // Reuse the two shadowed images while scrolling the phone layout.
         // Keep the text outside the texture so glyphs stay pixel-aligned.
         #[cfg(target_os = "android")]
-        let sleeve = if stacked { sleeve.cache() } else { sleeve };
+        let sleeve = if stacked || compact {
+            sleeve.cache()
+        } else {
+            sleeve
+        };
         let title_size = if compact {
             21.
         } else if stacked {
@@ -711,9 +755,7 @@ impl Layout {
         } else {
             42.
         };
-        let meta = if compact && !duration.is_empty() {
-            duration.to_owned()
-        } else if duration.is_empty() {
+        let meta = if compact || duration.is_empty() {
             context.to_owned()
         } else {
             format!("{context}  ·  {duration}")
@@ -723,8 +765,13 @@ impl Layout {
             .min_w(0.)
             .gap(5.)
             .child(
-                self.home_label(&meta, 14., 590., Color::WHITE.alpha(0.94))
-                    .max_lines(2),
+                self.home_label(
+                    &meta,
+                    if compact { 13. } else { 14. },
+                    560.,
+                    Color::WHITE.alpha(0.94),
+                )
+                .max_lines(2),
             )
             .child(
                 self.home_label(name, title_size, 760., Color::WHITE)
@@ -981,6 +1028,12 @@ impl Layout {
 
     pub fn wide_home(self, width: f32) -> bool {
         width >= 600. * self.scale.max(1.)
+    }
+
+    pub const SHORT_FEATURE_HEIGHT: f32 = 112.;
+
+    pub fn short_home(self, width: f32, height: f32) -> bool {
+        width < 522. && height < 720. && self.scale <= 1.1
     }
 
     pub fn section_link(self, title: &str) -> El {

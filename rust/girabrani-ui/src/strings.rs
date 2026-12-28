@@ -672,7 +672,7 @@ pub const IT: Strings = Strings {
     ))]
     source_hints: [
         if cfg!(target_os = "android") {
-            "Copia solo i file che non puoi collegare."
+            "Copia solo i file non collegabili."
         } else {
             "Copia anche i brani delle sottocartelle."
         },
@@ -1052,11 +1052,11 @@ pub const IT: Strings = Strings {
     #[cfg(target_os = "android")]
     copy_folder: "Copia cartella",
     #[cfg(target_os = "android")]
-    device_music: "Musica sul dispositivo",
+    device_music: "Sul dispositivo",
     #[cfg(target_os = "android")]
     device_current: "La musica sul dispositivo è già aggiornata.",
     #[cfg(target_os = "android")]
-    device_hint: "Aggiungi i brani trovati da Android senza copiarli.",
+    device_hint: "Importa senza copiare.",
     #[cfg(target_os = "android")]
     device_denied: "Per trovare la musica serve l’accesso ai file audio. Puoi anche scegliere una cartella.",
     #[cfg(any(
@@ -1436,7 +1436,7 @@ pub const EN: Strings = Strings {
         } else {
             "Copy songs from this folder and its subfolders."
         },
-        "Save a copy of your music in Girabrani.",
+        "Save songs in Girabrani.",
         "Select one or more songs.",
         "Match an M3U or M3U8 file to your songs.",
     ],
@@ -1799,7 +1799,7 @@ pub const EN: Strings = Strings {
     #[cfg(target_os = "android")]
     device_current: "Music on this device is already up to date.",
     #[cfg(target_os = "android")]
-    device_hint: "Add the songs found by Android without copying them.",
+    device_hint: "Add without copying.",
     #[cfg(target_os = "android")]
     device_denied: "Allow audio access to scan this device, or choose a folder instead.",
     #[cfg(any(

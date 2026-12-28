@@ -1375,24 +1375,40 @@ impl Picker {
             Self::Start => ("queue-start", t.added_when.len()),
             _ => return None,
         };
-        let names: Vec<_> = (0..count).map(|i| self.value(i, t)).collect();
-        let letters: usize = names.iter().map(|name| name.chars().count()).sum();
-        let room = letters as f32 * 7.6 * l.scale + count as f32 * 28.;
-        // A phone puts the choices under their name.
-        let name = self.title(t).chars().count() as f32 * 9.6 * l.scale;
-        // The page's margins and the row's own.
+        // Use the same control and row height when switching language in place.
+        // Budget for the widest translation, including the row label.
         let free = width - 68.;
-        let stacked = room + name + 16. > free;
-        if room > free || stacked && width >= 600. {
-            return None;
+        let mut stacked = false;
+        for strings in [&crate::strings::IT, &crate::strings::EN] {
+            let letters: usize = (0..count)
+                .map(|i| self.value(i, strings).chars().count())
+                .sum();
+            let room = letters as f32 * 7.6 * l.scale + count as f32 * 28.;
+            let name = self.title(strings).chars().count() as f32 * 9.6 * l.scale;
+            stacked |= room + name + 16. > free;
+            if room > free || stacked && width >= 600. {
+                return None;
+            }
         }
         let current = self.current(s);
-        let choices = names.into_iter().enumerate().map(|(i, name)| {
-            let choice = l.segment(prefix, name, [i, count], i == current);
+        let choices = (0..count).map(|i| {
+            let choice = l.segment(prefix, self.value(i, t), [i, count], i == current);
             let choice = if matches!(self, Self::ReplayGain) {
                 choice.h(44.).min_w(44.)
             } else {
-                choice
+                // Extend to a 44-point touch target within the row's vertical
+                // padding. Horizontal hit areas stay inside their own segment.
+                let extra = match l.style {
+                    Style::Liquid => 8.,
+                    Style::Material => 2.,
+                    Style::Miuix => 5.,
+                };
+                choice.hit_slop_xy(0., extra)
+            };
+            let choice = match (stacked, count) {
+                (true, 2) => choice.w(0.).grow(1.).px(4.),
+                (true, _) => choice.grow(1.),
+                _ => choice,
             };
             choice
                 .key(format!("{prefix}-{i}"))
@@ -1404,7 +1420,7 @@ impl Picker {
                 .gap(8.)
                 .py(12.)
                 .child(name)
-                .child(row().child(l.segments(choices.collect())))
+                .child(l.segments(choices.collect()).w_full())
         } else {
             row()
                 .min_h(58.)
@@ -1895,7 +1911,7 @@ fn sections(
             stick_bottom: false,
         })
         .px(if part == Part::Detail { 0. } else { 18. })
-        .scroll_edge_fade(if part == Part::Detail { 12. } else { 0. })
+        .scroll_edge_fade(12.)
         .gap(if pane.is_none() { 16. } else { 10. })
         .pb(12.);
     if pane.is_none() && part != Part::Detail {
@@ -3037,6 +3053,21 @@ mod tests {
         assert!(!rt.state.settings.open);
         assert_eq!(rt.state.query.text, "echo park");
         assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+    }
+
+    #[test]
+    fn stacked_artwork_buttons_split_the_row_evenly() {
+        for style in STYLES {
+            let mut rt = album_runtime(320., 640., 1.);
+            rt.update(move |s, _| Settings::appearance_scene(s, style));
+            rt.frame(0.016);
+            let [left, _, width, _] = rt.presented("choose-artwork").unwrap().0;
+            let [first, _, a, _] = rt.presented("artwork-style-0").unwrap().0;
+            let [second, _, b, _] = rt.presented("artwork-style-1").unwrap().0;
+            assert!((a - b).abs() < 1.);
+            assert!(((first - left) - (left + width - second - b)).abs() < 1.);
+            assert!(first + a <= second);
+        }
     }
 
     #[test]

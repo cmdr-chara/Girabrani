@@ -146,13 +146,17 @@ struct State {
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
     metal_motion: look::metal::Motion,
-    swipe_offset: f32,
+    swipe_offset: std::sync::OnceLock<rune::Live<[f32; 2]>>,
     benchmark: bool,
     style: Style,
     settings: settings::Settings,
     #[cfg(not(target_os = "ios"))]
     bar_scheme: rune::ColorScheme,
     welcome: Option<welcome::Step>,
+    /// Measured source sheet, including the gesture inset.
+    welcome_sources_height: Option<f32>,
+    /// Shared by the phone's three player previews during a swipe.
+    welcome_gallery: std::sync::OnceLock<rune::Live<[f32; 2]>>,
     /// When the wheel of sleeves turns on its own next.
     welcome_turn: Option<f64>,
     /// The view reports Reduce Motion here, so the wheel waits for a tap instead.
@@ -762,7 +766,8 @@ fn page(
             cx.window_height() - top - bottom,
         ))
     } else if s.tab == Tab::Home {
-        let height = cx.window_height() - top - bottom;
+        let extra = navigation::DockLayout::extra_row(width, cx.window_height(), scale);
+        let height = cx.window_height() - top - bottom - extra;
         let feed = || navigation::home(s, home_layout, strings, [width, height]);
         // Keep the shelves still behind the player or Settings. Build from live
         // state again as soon as Home is interactive, including on cancellation.
@@ -1165,10 +1170,16 @@ fn page(
     } else {
         0.
     };
+    // On narrow phones the fixed dock spans almost the entire page. Keep
+    // partial rows and section headings out of the gap between its controls.
+    let narrow_dock = width < 340. && (local_home || mobile_library) && !desktop;
     let inset = if keyboard > bottom + reserved {
         // The native host draws edge to edge, including behind the IME.
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
+    } else if narrow_dock {
+        viewport = viewport.scroll_edge_fade(8.);
+        reserved + 4.
     } else if youtube_browse
         || (local_home && !nested && !dock.floats() && !dock.frosted())
         || ((mobile_album || mobile_library) && dock.stacked)
@@ -1221,7 +1232,9 @@ fn page(
     let content = viewport.child(list);
     #[cfg(target_os = "android")]
     let content = if local_home && !empty {
-        let widths = if dock.floats() || dock.frosted() {
+        let widths = if narrow_dock {
+            [8.; 2]
+        } else if dock.floats() || dock.frosted() {
             [16., reserved * 0.5]
         } else if idle_home {
             [52.; 2]
@@ -2637,23 +2650,28 @@ mod tests {
     fn swiping_the_mini_player_skips_without_opening_it() {
         use rune::TouchPhase;
         // No output is attached. Only a committed skip should attempt playback.
-        for (dx, expected) in [
-            (-110.0, Status::Failed),
-            (110.0, Status::Failed),
-            (28.0, Status::Paused),
+        for (dx, phase, expected) in [
+            (-110.0, TouchPhase::Ended, Status::Failed),
+            (110.0, TouchPhase::Ended, Status::Failed),
+            (28.0, TouchPhase::Ended, Status::Paused),
+            (-110.0, TouchPhase::Cancelled, Status::Paused),
         ] {
             let mut rt = album_runtime(360.0, 684.0, 1.0);
             rt.set_system_reduced_motion(false);
             rt.frame(0.016);
             let (x, y) = rt.find("expand").unwrap();
             rt.touch(1, TouchPhase::Started, x, y, 0.0);
+            rt.touch(1, TouchPhase::Moved, x + dx * 0.5, y, 0.05);
+            rt.frame(0.016);
+            let commits = rt.stats.commits;
             rt.touch(1, TouchPhase::Moved, x + dx, y, 0.1);
             rt.frame(0.016);
-            assert_eq!(rt.state.swipe_offset.signum(), dx.signum());
-            rt.touch(1, TouchPhase::Ended, x + dx, y, 0.2);
+            assert_eq!(rt.stats.commits, commits);
+            assert_eq!(rt.state.swipe_offset.get().unwrap().get(), [dx * 0.32, 0.]);
+            rt.touch(1, phase, x + dx, y, 0.2);
             rt.frame(0.016);
             assert!(!rt.state.player.open);
-            assert_eq!(rt.state.swipe_offset, 0.0);
+            assert_eq!(rt.state.swipe_offset.get().unwrap().get(), [0.; 2]);
             assert_eq!(rt.state.status, expected);
         }
     }
@@ -2677,6 +2695,39 @@ mod tests {
         rt.frame(0.016);
         assert_eq!(rt.state.pages.current(), Some(pages::Route::OpenMusic));
         assert!(!rt.state.player.open);
+    }
+
+    #[test]
+    fn swiping_the_style_preview_only_commits_on_release() {
+        let mut rt = album_runtime(374., 832., 1.);
+        rt.update(|s, _| {
+            s.catalog = Catalog::default();
+            s.library_ready = true;
+            s.welcome = Some(welcome::Step::Style);
+        });
+        rt.frame(0.016);
+        let (x, y) = rt.find("welcome-gallery").unwrap();
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.);
+        rt.touch(1, rune::TouchPhase::Moved, x - 30., y, 0.05);
+        rt.frame(0.016);
+        let commits = rt.stats.commits;
+        for i in 1..=6 {
+            let dx = 30. + 10. * i as f32;
+            rt.touch(
+                1,
+                rune::TouchPhase::Moved,
+                x - dx,
+                y,
+                0.05 + 0.01 * i as f64,
+            );
+            rt.frame(0.01);
+        }
+        assert_eq!(rt.stats.commits, commits);
+        assert_eq!(rt.state.welcome_gallery.get().unwrap().get(), [-90., 0.]);
+        rt.touch(1, rune::TouchPhase::Ended, x - 90., y, 0.12);
+        rt.frame(0.016);
+        assert_eq!(rt.state.welcome_track, Some(2));
+        assert_eq!(rt.state.welcome_gallery.get().unwrap().get(), [0.; 2]);
     }
 
     #[test]

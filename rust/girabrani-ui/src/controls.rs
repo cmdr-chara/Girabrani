@@ -1085,13 +1085,13 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
     let caption = caption(s, strings);
     // Use the same cached image for the dock and sheet so first lift doesn't
     // need to decode and upload a new texture.
+    let cover_id = s.cover_id(s.selected);
     let cover = el()
-        .pixels(super::art::large(s.cover_id(s.selected)))
+        .pixels(super::art::large(cover_id))
         .key("mini-art")
         .size(theme.art_size, theme.art_size)
         .corners(theme.art_corners);
     let disc = theme.art_size * 0.92;
-    let colors = super::art::palette(s.cover_id(s.selected)).vinyl_colors();
     let record = el()
         .absolute(
             theme.art_size + dock.peek() - disc,
@@ -1099,8 +1099,12 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         )
         .size(disc, disc)
         .radius(disc * 0.5)
-        .pixels(&super::art::small_record(colors))
+        .pixels(&super::art::sleeve_record(cover_id))
         .inert();
+    let swipe = s
+        .swipe_offset
+        .get_or_init(|| rune::Live::new([0.; 2]))
+        .clone();
     let mut info = row()
         .key("expand")
         .role("button")
@@ -1117,12 +1121,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         })
         .center_y()
         .gap(10.0)
-        .offset(s.swipe_offset, 0.0)
-        .offset_motion(if s.swipe_offset == 0.0 {
-            dock.motion
-        } else {
-            rune::Spring::NONE
-        })
+        .live_offset(swipe.smooth(dock.motion))
         .press_scale(0.98)
         .press_scale_snap_reduced_motion(true)
         .opacity(if lifted { 0. } else { 1. })
@@ -1148,14 +1147,15 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .claims_drag_axis(true)
         .touch_drag_axis(true)
         .drag_threshold(10.0)
-        .on_drag(move |s: &mut State, drag, _| {
+        .on_drag(move |s: &mut State, drag, tx| {
             if drag.phase != rune::Phase::Up {
                 if dock.motion != rune::Spring::NONE {
-                    s.swipe_offset = (drag.dx * 0.32).clamp(-40.0, 40.0);
+                    swipe.snap([(drag.dx * 0.32).clamp(-40., 40.), 0.]);
                 }
+                tx.live_only();
                 return;
             }
-            s.swipe_offset = 0.0;
+            swipe.set([0.; 2]);
             let fling = drag.velocity()[0] * drag.dx.signum() > 500.0;
             if !drag.cancelled() && (drag.dx.abs() > drag.w * 0.25 || fling) {
                 let step = if drag.dx < 0.0 {
@@ -1164,6 +1164,8 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
                     Step::Previous
                 };
                 s.skip(step);
+            } else {
+                tx.live_only();
             }
         })
         .child(info)
@@ -1175,7 +1177,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         );
     let radius = theme.mini_radius.min(dock.mini_height / 2.);
     let panel = if dock.liquid_glass() {
-        let hue = super::art::palette(s.cover_id(s.selected)).vinyl_colors()[0];
+        let hue = super::art::palette(cover_id).vinyl_colors()[0];
         let tint = Color::srgb(hue);
         panel.child(
             el().absolute(0., 0.)

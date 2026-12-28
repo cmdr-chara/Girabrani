@@ -389,7 +389,8 @@ pub(super) fn upcoming(s: &State, l: Layout, t: &Strings) -> Option<El> {
 }
 
 pub(super) fn stacked_transport(layout: Layout, width: f32) -> bool {
-    width < 312. || layout.scale > 1.3
+    // Two 48pt mode buttons and the 172pt Liquid transport fit at 272pt.
+    width < 272. || layout.scale > 1.3
 }
 
 pub(crate) fn playback_modes(s: &State, l: Layout, t: &Strings, prefix: &str) -> (El, El) {
@@ -448,13 +449,14 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             );
     }
     let width = width.min(416.);
-    // Reserve 48 points per mode button plus the two 8-point gaps.
+    // Keep the full transport on narrow phones by reducing the outer gaps.
+    let span = (width - 112.).max(172.);
     row()
         .w(width)
         .self_center()
         .justify_between()
         .center_y()
         .child(shuffle)
-        .child(controls(width - 112.))
+        .child(controls(span))
         .child(repeat)
 }

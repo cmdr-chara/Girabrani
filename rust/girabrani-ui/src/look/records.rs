@@ -3,7 +3,7 @@ use crate::{State, art};
 use rune::Tx;
 
 /// A sleeve turns to face you and stops where it is stopped.
-const FLIP: rune::Spring = rune::Spring::new(0.42, 0.);
+const FLIP: rune::Spring = rune::Spring::new(0.30, 0.);
 /// How far the sleeves beside the front one turn away, in radians.
 const LEAN: f32 = 0.92;
 const DEPTH: f32 = 1100.;
@@ -38,6 +38,23 @@ impl Crate {
         }
     }
 
+    pub(crate) fn upcoming(l: Layout, width: f32, height: f32) -> Self {
+        let mut size = Self::new(l, width - 32., l.wide_home(width));
+        if !l.wide_home(width) {
+            // Reserve the header, credits, dock and gaps around the 30% feature.
+            // Liquid stacks the title below its record and needs another line.
+            let available = if l.short_home(width, height) {
+                height * 0.20
+            } else if l.style == Style::Liquid {
+                (height * 0.20).min(height * 0.70 - 380.)
+            } else {
+                (height * 0.23).min(height * 0.70 - 364.)
+            };
+            size.side = size.side.min(available.max(112.));
+        }
+        size
+    }
+
     /// How far a record stands out of its sleeve.
     fn peek(self) -> f32 {
         self.side * 0.3
@@ -54,7 +71,7 @@ impl Crate {
     }
 
     fn front(self) -> f32 {
-        self.side + self.peek() + 10.
+        self.side + self.peek()
     }
 
     /// Where the crate scrolls to bring a record to the front.
@@ -87,7 +104,7 @@ impl Layout {
         el().size(side, side)
             .radius(side * 0.5)
             .center()
-            .pixels(&art::small_record(art::palette(cover).vinyl_colors()))
+            .pixels(&art::sleeve_record(cover))
             .child(
                 el().size(label, label)
                     .radius(label * 0.5)
@@ -154,7 +171,7 @@ impl Layout {
     }
 
     /// One record of a crate. The front one faces you, the others lean away from it with
-    /// their records standing out on the far side.
+    /// their records pointing toward the next sleeve.
     pub(crate) fn record(self, size: Crate, sleeve: &Sleeve, at: usize, front: usize) -> El {
         let Crate { side, room } = size;
         let (peek, step) = (size.peek(), size.step());
@@ -163,12 +180,15 @@ impl Layout {
         let slot = if at == front { size.front() } else { step };
         let edge = size.near(side * 0.5 + peek);
         let middle = match at.cmp(&front) {
-            std::cmp::Ordering::Less => edge,
+            std::cmp::Ordering::Less => -size.near(-side * 0.5),
             std::cmp::Ordering::Equal => side * 0.5,
             std::cmp::Ordering::Greater => step - edge,
         };
         let mut place = el()
-            .animated_width(slot, FLIP)
+            // Commit the new hit area once. Animate its presentation without
+            // reflowing every sibling on each frame of the turn.
+            .w(slot)
+            .frame_motion(FLIP)
             .shrink_by(0.)
             .h(side)
             .paint_order(-(at.abs_diff(front) as i16))
@@ -188,21 +208,25 @@ impl Layout {
             Style::Miuix => 16.,
         };
         let disc = side * 0.94;
-        let far = side * 0.5 + peek - disc * 0.5;
+        // Keep the vinyl on the same side throughout the turn. Crossing
+        // behind its own jacket used to leave a hole between the two covers.
         let record = self
             .small_disc(sleeve.cover, disc)
-            .absolute(peek + (side - disc) * 0.5, (side - disc) * 0.5)
-            .offset(if at < front { -far } else { far }, 0.)
-            .offset_motion(FLIP);
-        let mut cover = el()
+            .absolute(2. * peek + side - disc, (side - disc) * 0.5);
+        let image = if at == front || !cfg!(target_os = "android") {
+            art::tile(sleeve.cover)
+        } else {
+            art::home_tile(sleeve.cover)
+        };
+        // Round the two paints directly. Clipping the whole subtree adds a
+        // second mask inside the perspective layer on every moving sleeve.
+        let jacket = || el().size(side, side).radius(radius).continuous_corners();
+        let mut cover = jacket()
             .absolute(peek, 0.)
-            .size(side, side)
-            .clip_rounded(radius)
-            .continuous_corners()
             .shadow(4., 14., Color::BLACK.alpha(0.28))
-            .pixels(art::tile(sleeve.cover));
+            .pixels(image);
         if self.style == Style::Liquid {
-            cover = cover.child(el().absolute(0., 0.).size(side, side).linear_gradient(
+            cover = cover.child(jacket().absolute(0., 0.).linear_gradient(
                 std::f32::consts::FRAC_PI_4 * 3.,
                 [
                     (0., Color::WHITE.alpha(0.26)),
@@ -258,9 +282,10 @@ impl Layout {
         let shelf = row()
             .key(key)
             .w_full()
-            .py(14.)
+            .pt(12.)
+            .pb(8.)
             .scroll_x()
-            .scroll_edge_fade(20.)
+            .scroll_edge_fade(super::home::SHELF_FADE)
             .scroll_mouse_drag(true)
             .on_scroll_offset_state(move |s: &mut State, pos, tx: &mut Tx| {
                 use rune::ScrollSource::{Direct, Momentum};
@@ -269,6 +294,7 @@ impl Layout {
                     let part = (pos.offset[0] / pos.max[0]).clamp(0., 1.);
                     let at = (part * (count - 1) as f32).round() as usize;
                     if at != front {
+                        tx.animated();
                         choose(s, at);
                         return;
                     }

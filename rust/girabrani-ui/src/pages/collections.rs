@@ -795,7 +795,7 @@ pub(super) fn loop_step(s: &State, t: &Strings) -> (&'static str, String) {
 }
 
 pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> El {
-    let mut body = col().w_full().gap(10.).child(note(t.local_tags, l));
+    let mut body = col().w_full().gap(8.).child(note(t.local_tags, l).py(4.));
     if index.is_some() {
         body = body.child(field("tag-title", t.title, &s.pages.name, l, |s| {
             &mut s.pages.name
@@ -830,27 +830,36 @@ pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> E
     } else {
         t.review_tags
     };
-    body = body.child(action("apply-tags", label, l).disabled(!valid).on_press(
-        move |s: &mut State, tx: &mut Tx| {
-            if let Some(i) = index {
-                s.catalog.rename(i, s.pages.name.text.trim().to_owned());
-                s.pages.composers[i] = s.pages.composer.text.trim().into();
-                s.pages.years[i] = s.pages.year.text.trim().into();
-                s.save_settings();
-                s.leave(tx);
-            } else {
-                s.show(Route::ReviewTags, tx);
-            }
-        },
-    ));
+    body = body.child(
+        action("apply-tags", label, l)
+            .w_full()
+            .min_h(48.)
+            .disabled(!valid)
+            .opacity(if valid { 1. } else { 0.55 })
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(i) = index {
+                    s.catalog.rename(i, s.pages.name.text.trim().to_owned());
+                    s.pages.composers[i] = s.pages.composer.text.trim().into();
+                    s.pages.years[i] = s.pages.year.text.trim().into();
+                    s.save_settings();
+                    s.leave(tx);
+                } else {
+                    s.show(Route::ReviewTags, tx);
+                }
+            }),
+    );
     if index.is_none() {
-        let all = s.pages.selection.len() == s.pages.tag_scope.len();
+        let count = s.pages.selection.len();
+        let total = s.pages.tag_scope.len();
+        let all = count == total;
         body = body.child(
             entry(
                 "select-all",
                 if all { t.select_none } else { t.select_all },
                 l,
             )
+            .min_h(48.)
+            .child(l.preference_label(&format!("{count}/{total}"), 15., 550., l.secondary))
             .on_press(move |s: &mut State| {
                 s.pages.selection = if all {
                     vec![]
@@ -859,37 +868,71 @@ pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> E
                 };
             }),
         );
-        for &i in &s.pages.tag_scope {
-            let track = &s.catalog.tracks()[i];
-            body = body.child(
-                choice(
-                    &format!("tag-{i}"),
-                    &track.title,
-                    l,
-                    s.pages.selection.contains(&i),
-                )
-                .on_press(move |s: &mut State| toggle_id(&mut s.pages.selection, i)),
-            );
-        }
+        let selected: std::collections::HashSet<_> = s.pages.selection.iter().copied().collect();
+        let songs = library::track_rows(
+            s,
+            l.song_group(),
+            s.pages.tag_scope.as_slice().into(),
+            l.height,
+            move |rows, s, at, ids| {
+                let i = ids[at];
+                let track = track_choice(s, l, i, selected.contains(&i))
+                    .key(format!("tag-{i}"))
+                    .on_press(move |s: &mut State| toggle_id(&mut s.pages.selection, i));
+                l.append_song(rows, at, track)
+            },
+        );
+        body = body.child(songs);
     }
     body
 }
 
-pub(super) fn review_tags(s: &State, l: Layout, t: &Strings) -> El {
-    let mut rows = col().w_full().gap(12.);
-    let mut changed = 0;
-    for &i in &s.pages.selection {
-        let mut items = vec![section(&s.catalog.tracks()[i].title, l).px(12.).py(10.)];
-        for (key, label, original, edited) in [
-            (
-                "composer",
-                t.composer,
-                &s.pages.composers[i],
-                s.pages.composer.text.trim(),
-            ),
-            ("year", t.year, &s.pages.years[i], s.pages.year.text.trim()),
-        ] {
-            if !edited.is_empty() && edited != original {
+fn tag_changes<'a>(
+    s: &'a State,
+    i: usize,
+    t: &'static Strings,
+) -> impl Iterator<Item = (&'static str, &'static str, &'a str, &'a str)> {
+    [
+        (
+            "composer",
+            t.composer,
+            s.pages.composers[i].as_str(),
+            s.pages.composer.text.trim(),
+        ),
+        (
+            "year",
+            t.year,
+            s.pages.years[i].as_str(),
+            s.pages.year.text.trim(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, _, original, edited)| !edited.is_empty() && original != edited)
+}
+
+pub(super) fn review_tags(s: &State, l: Layout, t: &'static Strings) -> El {
+    let changed = s
+        .pages
+        .selection
+        .iter()
+        .filter(|&&i| tag_changes(s, i, t).next().is_some())
+        .count();
+    let rows = library::track_rows(
+        s,
+        col().w_full().gap(12.),
+        s.pages.selection.as_slice().into(),
+        l.row_height() * 2.,
+        move |rows, s, at, ids| {
+            let i = ids[at];
+            let heading = col()
+                .w_full()
+                .px(16.)
+                .py(10.)
+                .gap(2.)
+                .child(l.preference_label(&s.catalog.tracks()[i].title, 17., 620., l.primary))
+                .child(l.preference_label(&s.track_credit(i), 15., 400., l.secondary));
+            let mut items = vec![heading];
+            for (key, label, original, edited) in tag_changes(s, i, t) {
                 let before = if original.is_empty() {
                     t.unknown
                 } else {
@@ -900,14 +943,12 @@ pub(super) fn review_tags(s: &State, l: Layout, t: &Strings) -> El {
                         .key(format!("change-{i}-{key}")),
                 );
             }
-        }
-        if items.len() == 1 {
-            items.push(note(t.unchanged, l).key(format!("unchanged-{i}")));
-        } else {
-            changed += 1;
-        }
-        rows = rows.child(l.settings_group(items, 12.));
-    }
+            if items.len() == 1 {
+                items.push(note(t.unchanged, l).key(format!("unchanged-{i}")));
+            }
+            rows.child(l.settings_group(items, 12.))
+        },
+    );
     let label = format!("{} · {changed}/{}", t.save, s.pages.selection.len());
     col()
         .w_full()
@@ -915,7 +956,9 @@ pub(super) fn review_tags(s: &State, l: Layout, t: &Strings) -> El {
         .child(note(t.local_tags, l))
         .child(
             action("confirm-tags", &label, l)
+                .w_full()
                 .disabled(changed == 0)
+                .opacity(if changed == 0 { 0.55 } else { 1. })
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     let composer = s.pages.composer.text.trim();
                     let year = s.pages.year.text.trim();

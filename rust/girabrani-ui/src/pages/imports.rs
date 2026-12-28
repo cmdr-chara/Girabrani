@@ -1279,7 +1279,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
         .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
         button(
             "pick-playlist",
-            if tiled { t.playlist_file } else { playlist },
+            if tiled { t.playlist } else { playlist },
             &crate::player::LIST,
             3,
         )
