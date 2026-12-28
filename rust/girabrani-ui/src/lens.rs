@@ -14,6 +14,8 @@ pub(super) const TAB_LENS: u32 = 6;
 /// Room around a surface for its shadow and for the light it picks up.
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
+// The tab lens reflects pixels inside its bounds. Only its shadow spills out.
+const TAB_LENS_BLEED: f32 = 5.;
 
 // Draw the tint and rim of inline controls without copying the backdrop.
 pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {
@@ -105,6 +107,7 @@ pub(super) fn tab_lens(element: El, dark: bool, accent: Color) -> El {
     let [r, g, b, _] = accent.premul_srgb(1.);
     overlay(element)
         .effect(TAB_LENS)
+        .effect_bleed(TAB_LENS_BLEED)
         .effect_data([if dark { -1. } else { 1. }, r, g, b])
 }
 
@@ -341,7 +344,8 @@ fn shrunk(sigma: f32) -> f32 {
 fn bleed(site: &EffectSite<'_>) -> f32 {
     match site.mark {
         SURFACE => BLEED,
-        DOCK | TABS | TAB_LENS => 12.,
+        DOCK | TABS => 12.,
+        TAB_LENS => TAB_LENS_BLEED,
         BUBBLE => BUBBLE_BLEED,
         _ => 10.,
     }

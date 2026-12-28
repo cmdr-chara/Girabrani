@@ -193,7 +193,7 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     let coverage = clamp(depth * scale + 0.5, 0.0, 1.0);
     let held = u.extra.w < 0.0;
     let light = u.finish.z > 0.0;
-    let shadow = select(0.055, 0.15, held) * smoothstep(-12.0, 0.0, depth);
+    let shadow = select(0.055, 0.15, held) * smoothstep(-u.shape.z, 0.0, depth * scale);
     if (coverage <= 0.0) { return vec4f(0.0, 0.0, 0.0, shadow * visible); }
 
     let normal = radial / max(r, 0.001);
@@ -206,7 +206,7 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
         let lip = 1.0 - smoothstep(0.0, 11.0, depth);
         let inside = smoothstep(0.0, 7.0, depth);
         let ray = normal * scale;
-        let center = at - inside * (p * 0.04 + ray * (lip * 1.65));
+        let center = at - inside * (p * 0.075 + ray * (lip * 1.65));
         let sample = sharp_at(center);
         // Only ink inside the moving lens takes on the accent. The rest of
         // each symbol retains the page's foreground as the rim passes it.
@@ -215,24 +215,30 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
         let glass = mix(sample, vec3f(1.0), select(0.055, 0.07, light));
         rgb = mix(glass, u.lens.rgb, ink);
 
-        // The lens overhangs the strip. Reflect the exposed page in two
-        // narrow bands, separating the colours only at their curved ends.
-        let cap = vec2f(max(abs(p.x) - spine, 0.0) * 0.34, abs(p.y) - radius * 0.84);
-        let distance = length(cap) / radius;
-        if (distance < 0.19) {
-            let spread = 0.026 * sign(p.x * p.y) * smoothstep(0.0, 0.10, cap.x / radius);
-            let bands = 1.0 - smoothstep(vec3f(0.065), vec3f(0.15),
+        // Mirror the page visible between the strip and the lens outline.
+        // Beyond the outline the artwork often ends at a plain page margin.
+        let cap_y = abs(p.y) / radius - 0.84;
+        if (abs(cap_y) < 0.16) {
+            let cap_x = max(abs(p.x) - spine, 0.0) * 0.34 / radius;
+            let distance = length(vec2f(cap_x, cap_y));
+            let spread = 0.043 * sign(p.x * p.y) * smoothstep(0.0, 0.10, cap_x);
+            let bands = 1.0 - smoothstep(vec3f(0.07), vec3f(0.145),
                 vec3f(distance) + vec3f(spread, 0.0, -spread));
-            let outside = at + vec2f(0.0, sign(p.y) * (radius - abs(p.y) + scale));
-            let reflected = sharp_at(outside);
-            rgb = mix(rgb, reflected * 0.92, bands * 0.94);
+            let mirror = vec2f(p.x * 0.72, sign(p.y) * radius * (0.95 - cap_y * 0.22));
+            let page = sharp_at(at - p + mirror);
+            let level = luma(page);
+            // Separate pale artwork from light frost and lift dark reflections.
+            let tone = select(level * 1.32, level * 0.76, light);
+            let reflected = clamp(tone + (page - level) * 1.75, vec3f(0.0), vec3f(1.0));
+            rgb = mix(rgb, reflected, bands);
         }
     } else {
         let bend = 1.0 - smoothstep(0.0, 7.0, depth);
         rgb = tab_frost(at - normal * (5.0 * scale * bend));
     }
     let strength = select(0.34, 0.92, light);
-    rgb = mix(rgb, vec3f(1.0), edge * strength * (0.32 + 0.68 * glint * glint));
+    let rim = mix(select(0.32, 0.57, held), 1.0, glint * glint);
+    rgb = mix(rgb, vec3f(1.0), edge * strength * rim);
     let alpha = coverage + (1.0 - coverage) * shadow;
     return finish(rgb * coverage * visible, alpha * visible);
 }
