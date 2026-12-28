@@ -122,13 +122,15 @@ internal object PlaybackOptions : Player.Listener {
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         trackIndex = mediaItem?.trackIndex() ?: 0
         updatePause()
-        // Coalesce skips before encoding images or editing the Media3 timeline.
+        // Coalesce a burst without holding the new title on a blank card
+        // for 150 ms. The covers executor also drops superseded requests.
         artworkRevision++
         main.removeCallbacks(updateArtwork)
-        main.postDelayed(updateArtwork, 150)
+        main.postDelayed(updateArtwork, 32)
     }
 
     fun refreshArtwork() {
+        main.removeCallbacks(updateArtwork)
         val active = player ?: return
         val revision = ++artworkRevision
         val slot = active.currentMediaItemIndex
