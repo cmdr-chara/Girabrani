@@ -2653,9 +2653,13 @@ mod tests {
                 .unwrap();
             lens::tab_lift(slot.scale, 1.)
         };
+        let rising = lift(&rt);
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
         let peak = lift(&rt);
-        assert!(peak > 0.8);
-        for _ in 0..15 {
+        assert!(peak > 0.9 && rising < peak, "rising {rising}, peak {peak}");
+        for _ in 0..8 {
             rt.frame(0.016);
         }
         let [x, _, width, settling] = lens_rect(&rt).unwrap();
@@ -2665,7 +2669,7 @@ mod tests {
         );
         assert!((x + width / 2. - library).abs() < 2.);
         assert!(settling > 56. && settling < height);
-        assert!((0.1..peak).contains(&lift(&rt)));
+        assert!((0.1..peak).contains(&lift(&rt)), "settling {}", lift(&rt));
         rt.frame(0.3);
         assert!(lens_rect(&rt).is_none());
 
@@ -2689,6 +2693,22 @@ mod tests {
         assert!(height > 70.);
         rt.frame(0.4);
         assert!(lens_rect(&rt).is_none());
+
+        // Releasing off-centre should finish the slide before shrinking.
+        let between = home + 0.6 * (library - home);
+        rt.touch(3, TouchPhase::Started, home, y, 1.4);
+        rt.touch(3, TouchPhase::Moved, between, y, 1.5);
+        for _ in 0..16 {
+            rt.frame(0.016);
+        }
+        rt.touch(3, TouchPhase::Ended, between, y, 1.8);
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        assert!(rt.state.tab == Tab::Library);
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        assert!(height > 75. && height < 80., "height {height}");
+        assert!((x + width / 2. - library).abs() < (library - home) * 0.25);
     }
 
     #[test]

@@ -1424,6 +1424,11 @@ impl DockLens {
         Spring::from_stiffness_damping(1000., 2. * 1000_f32.sqrt(), 1.)
     }
 
+    fn lift() -> Spring {
+        // Rune scales uniformly, so use one damping ratio for the capsule.
+        Spring::from_stiffness_damping(250., 2. * 0.68 * 250_f32.sqrt(), 1.)
+    }
+
     fn capture_page(&mut self, tx: &mut Tx) {
         // Poll can run before the first paint. Keep sampling through that
         // frame so a slow page switch cannot reuse the previous page.
@@ -1437,7 +1442,6 @@ impl DockLens {
         let duration = Self::slide().settling_duration_from(distance, 0., 0., span * 0.025);
         let end = tx.clock() + f64::from(duration.max(0.09));
         self.phase = LensPhase::Travelling(end);
-        self.capture_page(tx);
         tx.wake_at(end);
     }
 
@@ -2015,7 +2019,11 @@ impl DockLayout {
             } else {
                 1.
             })
-            .scale_motion(self.motion)
+            .scale_motion(if glass {
+                DockLens::slide()
+            } else {
+                self.motion
+            })
             .padding(4.0)
             .h(self.tab_height)
             .claims_drag_axis(true)
@@ -2027,9 +2035,22 @@ impl DockLayout {
                 let target = x.clamp(0., width * (count - 1.));
                 let index = (target / width).round() as usize;
                 if drag.phase == rune::Phase::Up {
-                    s.dock_preview = None;
+                    let last = s.dock_preview.take();
                     if glass {
-                        s.dock_lens.release(tx);
+                        // Lift from the last displayed position, including when
+                        // the finger leaves the strip between two tabs.
+                        let stop = if drag.cancelled() {
+                            selected.min(slots - 1)
+                        } else {
+                            index
+                        };
+                        let from = last.map_or(target, |preview| preview.offset.get()[0]);
+                        let distance = (from / width - stop as f32).abs();
+                        if distance > (count - 1.) * 0.025 {
+                            s.dock_lens.travel(tx, distance, count - 1.);
+                        } else {
+                            s.dock_lens.release(tx);
+                        }
                     }
                     if !drag.cancelled() && (index != selected || s.settings.open) {
                         if glass {
@@ -2049,7 +2070,7 @@ impl DockLayout {
                 DockDrag::update(s, tx, index, offset, glass);
             });
         if selected < slots || drag.is_some() {
-            bar = bar.child(self.indicator(width, height, selected, drag));
+            bar = bar.child(self.indicator(width, height, selected, drag, tab_lens && lifted));
         }
         for (index, (destination, key, name, symbol)) in
             destinations.into_iter().take(slots).enumerate()
@@ -2118,6 +2139,7 @@ impl DockLayout {
                         // A quick tap can start and end within one frame.
                         s.dock_lens
                             .travel(tx, selected.abs_diff(index) as f32, count - 1.);
+                        s.dock_lens.capture_page(tx);
                     }
                     destination.select(s, tx);
                 })
@@ -2147,11 +2169,7 @@ impl DockLayout {
                 } else {
                     1.
                 })
-                .scale_motion(if lifted {
-                    rune::Curve::Spring(Spring::new(0.19, 0.))
-                } else {
-                    rune::Curve::tween(DockLens::SETTLE, rune::Easing::EASE_IN_OUT)
-                })
+                .scale_motion(DockLens::lift())
                 .paint_order(1)
                 .inert();
             let overlay = match drag {
@@ -2262,7 +2280,14 @@ impl DockLayout {
         self.tab_surface(button, size / 2., 1., false)
     }
 
-    fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {
+    fn indicator(
+        self,
+        width: f32,
+        height: f32,
+        selected: usize,
+        drag: Option<&DockDrag>,
+        lifted: bool,
+    ) -> El {
         let layout = self.layout;
         let fill = if self.floats() && layout.tonal && layout.dark {
             layout.accent.alpha(0.10)
@@ -2277,7 +2302,7 @@ impl DockLayout {
             .radius(height / 2.0)
             .absolute(4.0, 4.0)
             .scale(match drag {
-                Some(_) if self.motion == Spring::NONE => 1.,
+                Some(_) if self.motion == Spring::NONE || self.refracting_tabs() => 1.,
                 Some(_) if layout.style == Style::Miuix => 1.06,
                 Some(_) => 1.22,
                 None => 1.,
@@ -2296,11 +2321,11 @@ impl DockLayout {
                 .offset_motion(slide),
         };
         let indicator = if self.refracting_tabs() {
-            if drag.is_some() && self.motion != Spring::NONE {
-                lens
-            } else {
-                self.tab_highlight(lens)
-            }
+            // Crossfade the selection with the lift so it never cuts a
+            // second outline into the moving lens's backdrop.
+            self.tab_highlight(lens)
+                .opacity(if lifted { 0. } else { 1. })
+                .opacity_motion(DockLens::slide())
         } else if drag.is_some() && self.floats() && !self.layout.inline_glass {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))

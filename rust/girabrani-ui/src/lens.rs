@@ -103,7 +103,8 @@ pub(super) fn tabs(
 }
 
 pub(super) const TAB_SHELL_SCALE: f32 = 1.06;
-pub(super) const TAB_LENS_SCALE: f32 = 1.32;
+// The lens inherits the shell transform. Its final height is 78 dp.
+pub(super) const TAB_LENS_SCALE: f32 = 78. / (56. * TAB_SHELL_SCALE);
 
 // Rune includes both transforms in the effect's pixels per point.
 // Dividing its rectangle by that scale would cancel the animation.
