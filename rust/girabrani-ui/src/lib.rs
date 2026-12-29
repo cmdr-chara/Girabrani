@@ -2635,34 +2635,51 @@ mod tests {
 
     #[test]
     fn folded_cover_keeps_the_three_tabs_and_opens_the_player() {
-        for detached in [false, true] {
+        for (width, height, detached) in
+            [(390., 866., false), (390., 866., true), (340., 720., true)]
+        {
             let mut rt = folding_phone();
+            rt.set_viewport((width, height), 1.);
             rt.update(|s, _| {
                 s.settings.fold_to_cover = true;
                 s.settings.detached_search = detached;
             });
             rt.frame(0.016);
-            let scroll = |rt: &mut rune::Runtime<State>, dy| {
+            let scroll = |rt: &mut rune::Runtime<State>, dy, frames| {
                 rt.wheel(196., 370., dy);
-                for _ in 0..32 {
+                for _ in 0..frames {
                     rt.frame(0.016);
+                    let ([x, y, w, h], _) = rt.presented("dock").unwrap();
+                    let ([left, top, width, _], _) = rt.presented("tab-search").unwrap();
+                    assert!(
+                        left + width <= x + 1. || y + h <= top + 1.,
+                        "Search overlaps dock: {x} {y} {w} {h} vs {left} {top} {width}"
+                    );
+                    if let Some(([left, _, width, _], opacity)) = rt.presented("mini-actions") {
+                        assert!(
+                            opacity == 0. || left + width <= x + w + 1.,
+                            "actions {left} + {width} at {opacity}, dock {x} + {w}"
+                        );
+                    }
                 }
             };
             let start = rt.presented("mini-art").unwrap().0;
-            scroll(&mut rt, -160.);
+            scroll(&mut rt, -160., 22);
             assert!(rt.find("mini-actions").is_none());
             assert!(rt.find("mini-vinyl").is_none());
             let [x, y, w, h] = rt.presented("dock").unwrap().0;
-            assert!((w - h).abs() < 1. && x > 300. && y > start[1]);
+            assert!((w - h).abs() < 1. && x > width - 90. && y > start[1]);
             for key in ["tab-home", "tab-library", "tab-search"] {
                 let [left, top, width, height] = rt.presented(key).unwrap().0;
                 assert!(left >= 0. && left + width <= x && top >= y && top + height <= y + h + 1.);
             }
             assert_shared_frost(&rt);
-            scroll(&mut rt, 160.);
+            scroll(&mut rt, 160., 22);
             assert_eq!(rt.presented("mini-art").unwrap().0, start);
-            assert!(rt.find("mini-actions").is_some());
-            scroll(&mut rt, -160.);
+            assert_eq!(rt.presented("mini-actions").unwrap().1, 1.);
+            scroll(&mut rt, -160., 8);
+            scroll(&mut rt, 160., 6);
+            scroll(&mut rt, -160., 22);
             tap(&mut rt, "mini-art");
             assert!(rt.state.player.open);
         }

@@ -1710,6 +1710,16 @@ impl DockScroll {
         rune::Curve::tween(Self::FOLD_SECONDS, rune::Easing::EASE_IN_OUT)
     }
 
+    pub fn after_cover_unfold(element: El) -> El {
+        element
+            .transition(rune::Transition::opacity())
+            .enter_delay(Self::FOLD_SECONDS)
+            .transition_motion(
+                rune::Curve::tween(0.08, rune::Easing::EASE_OUT),
+                rune::Anim::INSTANT,
+            )
+    }
+
     // The expanded controls need the space vacated by the compact player.
     pub fn reveal(element: El, start: f32) -> El {
         let mut transition = rune::Transition::opacity();
@@ -2593,12 +2603,32 @@ impl DockLayout {
         };
         // A newly mounted row inherits any unfinished parent translation on
         // reversal. Keep the bottom row fixed and move just the player.
-        let fixed = self.refracting_tabs() && self.shrinks();
+        let artwork_fold = !resume && s.settings.fold_to_cover && self.shrinks();
+        let fixed = artwork_fold || self.refracting_tabs() && self.shrinks();
         let space = if fixed { self.folded_space() } else { 0. };
+        // The artwork must climb above Search before growing across the
+        // screen. Reverse that path on the way down, keeping the tabs fixed.
+        let transport = if artwork_fold {
+            let ease = if self.cover_only {
+                rune::Easing::cubic(0.90, 0., 1., 0.04)
+            } else {
+                rune::Easing::cubic(0., 0.96, 0.10, 1.)
+            };
+            transport
+                .offset(0., space)
+                .offset_motion(rune::Curve::tween(DockScroll::FOLD_SECONDS, ease))
+        } else {
+            transport
+        };
         let dock = col()
             .w(self.width)
             .h(self.height() + space)
-            .pt(space)
+            .pt(if artwork_fold { 0. } else { space })
+            .pb(if artwork_fold {
+                self.tab_height + 8.
+            } else {
+                0.
+            })
             .pl(self.inset())
             .pr(if self.cover_only {
                 Self::INSET
@@ -2612,19 +2642,26 @@ impl DockLayout {
         } else {
             transport
         });
-        if self.cover_only {
-            let width = self.inset() - Self::INSET - 10.;
-            let compact = Self {
-                width,
-                tab_height: self.mini_height,
-                ..self
+        if artwork_fold {
+            let (width, layout) = if self.cover_only {
+                let width = self.inset() - Self::INSET - 10.;
+                (
+                    width,
+                    Self {
+                        width,
+                        tab_height: self.mini_height,
+                        ..self
+                    },
+                )
+            } else {
+                (self.width - 2. * Self::INSET, self)
             };
             let tabs = el()
                 .key("dock-row")
-                .size(width, self.mini_height)
+                .size(width, layout.tab_height)
                 .pin(Some(Self::INSET), None, None, Some(0.))
                 .center()
-                .child(fade(compact.tabs(s, strings).mount_whole()));
+                .child(fade(layout.tabs(s, strings).mount_whole()));
             return dock.child(tabs);
         }
         if self.small {

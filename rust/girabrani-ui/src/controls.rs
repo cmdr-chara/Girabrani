@@ -1254,6 +1254,14 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
     // Use the same cached image for the dock and sheet so first lift doesn't
     // need to decode and upload a new texture.
     let cover_id = s.cover_id(s.selected);
+    // While the sleeve travels left the rest of the strip has no room yet.
+    let reveal = |element| {
+        if s.settings.fold_to_cover && dock.shrinks() && dock.motion != rune::Spring::NONE {
+            crate::navigation::DockScroll::after_cover_unfold(element)
+        } else {
+            element
+        }
+    };
     let cover = el()
         .pixels(&super::art::player_image(cover_id))
         .key("mini-art")
@@ -1282,7 +1290,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
                 .children(record)
                 .child(cover),
         )
-        .children((!dock.cover_only).then(|| mini_info(s, dock, strings)));
+        .children((!dock.cover_only).then(|| reveal(mini_info(s, dock, strings))));
     if let Some(swipe) = &s.mini_swipe {
         if swipe.song == s.selected {
             sliding = swipe.bind(sliding, s, dock);
@@ -1388,7 +1396,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         })
         .child(info)
         .children((!dock.cover_only).then(|| {
-            dock_buttons(s, dock, strings)
+            reveal(dock_buttons(s, dock, strings))
                 .key("mini-actions")
                 .opacity(if lifted { 0. } else { 1. })
                 .opacity_motion(rune::Spring::NONE)
