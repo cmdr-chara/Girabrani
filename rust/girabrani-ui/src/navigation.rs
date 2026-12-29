@@ -2609,14 +2609,18 @@ impl DockLayout {
         // The artwork must climb above Search before growing across the
         // screen. Reverse that path on the way down, keeping the tabs fixed.
         let transport = if artwork_fold {
+            use rune::AnimExt;
             let ease = if self.cover_only {
                 rune::Easing::cubic(0.90, 0., 1., 0.04)
             } else {
                 rune::Easing::cubic(0., 0.96, 0.10, 1.)
             };
-            transport
-                .offset(0., space)
-                .offset_motion(rune::Curve::tween(DockScroll::FOLD_SECONDS, ease))
+            // Replace the unfinished lift on reversal. Adding the two
+            // asymmetric curves would carry the cover above the open row.
+            let lift = rune::Curve::tween(DockScroll::FOLD_SECONDS, ease)
+                .merge()
+                .velocity(rune::Velocity::Zero);
+            transport.offset(0., space).offset_motion(lift)
         } else {
             transport
         };

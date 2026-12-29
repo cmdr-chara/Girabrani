@@ -2645,11 +2645,13 @@ mod tests {
                 s.settings.detached_search = detached;
             });
             rt.frame(0.016);
+            let expanded_y = rt.presented("dock").unwrap().0[1];
             let scroll = |rt: &mut rune::Runtime<State>, dy, frames| {
                 rt.wheel(196., 370., dy);
                 for _ in 0..frames {
                     rt.frame(0.016);
                     let ([x, y, w, h], _) = rt.presented("dock").unwrap();
+                    assert!(y >= expanded_y - 1., "dock overshot {expanded_y} at {y}");
                     let ([left, top, width, _], _) = rt.presented("tab-search").unwrap();
                     assert!(
                         left + width <= x + 1. || y + h <= top + 1.,
@@ -2677,8 +2679,10 @@ mod tests {
             scroll(&mut rt, 160., 22);
             assert_eq!(rt.presented("mini-art").unwrap().0, start);
             assert_eq!(rt.presented("mini-actions").unwrap().1, 1.);
-            scroll(&mut rt, -160., 8);
-            scroll(&mut rt, 160., 6);
+            for _ in 0..3 {
+                scroll(&mut rt, -160., 5);
+                scroll(&mut rt, 160., 4);
+            }
             scroll(&mut rt, -160., 22);
             tap(&mut rt, "mini-art");
             assert!(rt.state.player.open);
