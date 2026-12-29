@@ -269,15 +269,25 @@ fn choose(s: &mut State, tx: &mut Tx, title: &'static str) {
     });
 }
 
+fn cover(s: &State) -> usize {
+    subject(s)
+        .and_then(|route| route.cover(s))
+        .unwrap_or_else(|| s.collection.cover(s))
+}
+
+pub(super) fn palette(s: &State, l: Layout) -> Layout {
+    let tint = match subject(s) {
+        Some(route) => design::tint(s, route),
+        None => design::page_tint(s),
+    };
+    tint.map_or_else(|| l.song_sheet(cover(s)), |color| l.tinted(color))
+}
+
 pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) -> El {
     let covers = &s.pages.motion;
     let key = collection(s);
     let pick = t.pick_clip;
-    let parent = subject(s);
-    let cover = parent
-        .and_then(|route| route.cover(s))
-        .unwrap_or_else(|| s.collection.cover(s));
-    let title = match parent {
+    let title = match subject(s) {
         Some(Route::List(i)) => s.pages.lists[i].name.as_str(),
         Some(Route::Release(i)) => library::album_key(i).title,
         _ => s.collection.title(t),
@@ -289,7 +299,7 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
             el().w_full()
                 .h(192.)
                 .clip_rounded(22.)
-                .pixels_fit(art::large(cover), rune::SurfaceFit::Fill)
+                .pixels_fit(art::large(cover(s)), rune::SurfaceFit::Fill)
                 .child(layer(s, cx))
                 .child(
                     el().absolute(0., 0.)
@@ -314,7 +324,14 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
             .disabled(covers.loading)
             .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, pick)),
         )
-        .child(note(t.clip_hint, l));
+        .child(note(t.clip_hint, l).py(0.).align(rune::Align::Center));
+    if s.settings.reduce_motion || cx.is_reduced_motion() {
+        body = body.child(
+            note(t.still_video_hint, l)
+                .py(0.)
+                .align(rune::Align::Center),
+        );
+    }
     if covers.failed
         || covers
             .active

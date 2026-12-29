@@ -88,7 +88,7 @@ impl Layout {
         }
         Color::srgb(match (self.style, self.dark) {
             (Style::Liquid, false) if self.theme.is_none() => 0xffffff,
-            (Style::Liquid, true) if self.theme.is_none() => 0x000000,
+            (Style::Liquid, true) if self.theme.is_none() => 0x141415,
             _ => self.tokens().background,
         })
     }

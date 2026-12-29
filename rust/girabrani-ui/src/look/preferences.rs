@@ -1416,14 +1416,23 @@ impl Layout {
                     .transition_motion(super::PANEL_SWITCH, dismiss)
             }
         };
+        let base = self.tint.unwrap_or_else(|| self.surface());
         let dialog = animate(movement.fade_last(0.01))
             .key("choice-panel")
             .w((width - 32.).min(560.))
             .max_h(max_height)
             .radius(self.tokens().group_radius)
-            .fill(self.tint.unwrap_or_else(|| self.surface()))
             .padding(10.)
             .child(options);
+        let dialog = if self.style == Style::Liquid {
+            dialog
+                .continuous_corners()
+                .gradient(base.mix(self.accent, 0.08), base)
+                .border_gradient(1., self.primary.alpha(0.18), self.primary.alpha(0.06))
+                .shadow(8., 24., Color::BLACK.alpha(0.16))
+        } else {
+            dialog.fill(base)
+        };
         let overlay = animate(rune::Transition::opacity())
             .w_full()
             .h_full()

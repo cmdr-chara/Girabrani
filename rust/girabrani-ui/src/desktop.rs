@@ -1359,6 +1359,44 @@ mod tests {
     }
 
     #[test]
+    fn metal_mini_player_samples_the_page_only_when_transparency_is_allowed() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, _| {
+            s.settings.metal = true;
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+        });
+        let samples = |rt: &mut rune::Runtime<State>| {
+            rt.frame(0.016);
+            rt.effect_slots()
+                .any(|slot| slot.mark == crate::lens::TABS && slot.data[1] == 0.)
+        };
+        assert!(samples(&mut rt));
+        let saved = rt.state.favorites[1];
+        tap(&mut rt, "mini-favorite");
+        assert_ne!(saved, rt.state.favorites[1]);
+        rt.set_system_reduced_transparency(true);
+        assert!(!samples(&mut rt));
+        rt.set_system_reduced_transparency(false);
+        rt.set_system_increased_contrast(true);
+        assert!(!samples(&mut rt));
+        rt.set_system_increased_contrast(false);
+        rt.update(|s, _| s.settings.opaque = true);
+        assert!(!samples(&mut rt));
+        rt.update(|s, _| {
+            s.settings.opaque = false;
+            s.settings.glass = Some(100);
+        });
+        assert!(!samples(&mut rt));
+        rt.update(|s, _| s.settings.glass = None);
+        assert!(samples(&mut rt));
+        use rune::gpu::{AdapterInfo, Backend, DeviceType};
+        let mut gpu = AdapterInfo::new(DeviceType::VirtualGpu, Backend::Vulkan);
+        gpu.name = "SwiftShader Device".into();
+        rt.core_mut().set_gpu_adapter_info(Some(gpu.into()));
+        assert!(!samples(&mut rt));
+    }
+
+    #[test]
     fn desktop_dock_seeks_without_expanding_or_changing_song() {
         let mut rt = album_runtime(1080., 720., 1.);
         rt.update(|s, _| {

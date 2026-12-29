@@ -619,7 +619,9 @@ impl Route {
     }
 
     pub(super) fn palette(self, s: &State, l: Layout) -> Layout {
-        if let Some(color) = design::tint(s, self) {
+        if self == Self::Motion && l.style == crate::Style::Liquid {
+            motion::palette(s, l)
+        } else if let Some(color) = design::tint(s, self) {
             l.tinted(color)
         } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
@@ -1432,11 +1434,13 @@ pub(super) fn page(
         .pb(bottom + inset)
         .pl(left + margin)
         .pr(right + margin)
-        .fill(if r.shows_dock() || r.wears_song(s, l).is_some() {
-            l.background
-        } else {
-            rune::Color::srgb(l.tokens().background)
-        });
+        .fill(
+            if r.shows_dock() || r.wears_song(s, l).is_some() || r == Motion {
+                l.background
+            } else {
+                rune::Color::srgb(l.tokens().background)
+            },
+        );
     if !reveal {
         page = modal(page);
     }

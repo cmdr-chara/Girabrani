@@ -2013,7 +2013,11 @@ impl DockLayout {
     }
 
     pub fn liquid_glass(self) -> bool {
-        self.layout.style == Style::Liquid && self.blur > 0. && !self.layout.metal
+        // On desktop Metal finishes the rim of the mini player. Its centre
+        // still needs the scrolling page underneath for the glass to sample.
+        self.layout.style == Style::Liquid
+            && self.blur > 0.
+            && (!self.layout.metal || (self.tab_height == 0. && self.glass < 1.))
     }
 
     /// The page runs on under the dock, so its glass has something to bend.
@@ -2228,7 +2232,7 @@ impl DockLayout {
         self.liquid_glass()
             && self.layout.inline_controls
             && self.glass < 1.
-            && self.blur >= self.layout.tokens().blur
+            && (self.tab_height == 0. || self.blur >= self.layout.tokens().blur)
     }
 
     pub(super) fn mini_surface(self, base: El, radius: f32) -> El {
@@ -2236,7 +2240,7 @@ impl DockLayout {
             return self.surface(base, radius);
         }
         // Diffuse small lettering behind the waveform more than behind the tabs.
-        super::lens::strip(
+        let glass = super::lens::strip(
             base.radius(radius),
             self.layout.dark,
             self.density(if self.layout.dark { 0.53 } else { 0.58 })
@@ -2244,7 +2248,12 @@ impl DockLayout {
             1.45 * self.blur / self.layout.tokens().blur,
             0.,
             self.shared_frost,
-        )
+        );
+        if self.layout.metal {
+            super::look::metal::rim(glass, radius)
+        } else {
+            glass
+        }
     }
 
     fn tab_surface(self, base: El, radius: f32, count: f32) -> El {
