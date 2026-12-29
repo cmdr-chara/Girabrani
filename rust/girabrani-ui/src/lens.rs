@@ -10,6 +10,7 @@ const SEEK: u32 = 3;
 pub(super) const BUBBLE: u32 = 4;
 pub(super) const TABS: u32 = 5;
 pub(super) const TAB_LENS: u32 = 6;
+pub(super) const FROST: u32 = 7;
 
 /// Room around a surface for its shadow and for the light it picks up.
 const BLEED: f32 = 48.;
@@ -66,6 +67,16 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::TRANSPARENT)
 }
 
+/// A fixed capture area keeps the texture stable as the two rows fold into one.
+pub(super) fn dock_frost(dock: El, dark: bool, blur_scale: f32, reuse: bool) -> El {
+    dock.effect(FROST)
+        .effect_backdrop(!reuse)
+        .effect_backdrop_bounded(true)
+        .effect_bleed(12.)
+        .effect_data([if dark { -1. } else { 1. }, 0., 0., 1.25 * blur_scale])
+        .effect_fallback(Color::TRANSPARENT)
+}
+
 /// The mini player has zero tab stops, detached buttons have one.
 pub(super) fn strip(
     element: El,
@@ -73,14 +84,14 @@ pub(super) fn strip(
     density: f32,
     blur_scale: f32,
     count: f32,
-    reuse_frost: bool,
+    shared_frost: bool,
 ) -> El {
     let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff });
     // Keep a single surface. An animated backing fill would still cover
     // the page when the first live frame is captured after a long drag.
     overlay(element)
         .effect(TABS)
-        .effect_backdrop(!reuse_frost)
+        .effect_backdrop(!shared_frost)
         .effect_data([if dark { -1. } else { 1. }, count, density, blur_scale])
         .effect_fallback(ground.alpha(density))
 }
@@ -180,8 +191,9 @@ const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 /// Small blurred copies of the page behind one surface: a close frost, then the light from afar.
 /// Each keeps a second texture for the first half of its blur.
 struct Scattered {
-    strip_center: Option<[f32; 2]>,
-    strip_draw: Option<(Uniform, gpu::BindGroup)>,
+    // Window pixels, so child slots can sample the same copy from their own targets.
+    dock_region: Option<[f32; 4]>,
+    strip_draws: [Option<(Uniform, gpu::BindGroup)>; 3],
     sizes: [[u32; 2]; 2],
     views: [[gpu::TextureView; 2]; 2],
     uniforms: [gpu::Buffer; 5],
@@ -326,11 +338,6 @@ fn side(site: &EffectSite<'_>) -> f32 {
     w.min(h) / site.scale
 }
 
-fn strip_center(site: &EffectSite<'_>) -> Option<[f32; 2]> {
-    let [x, y, w, h] = site.instance.rect;
-    (site.mark == TABS && w > h).then_some([x + w * 0.5, y + h * 0.5])
-}
-
 /// How many pixels share a texel of a copy blurred this wide.
 fn shrunk(sigma: f32) -> f32 {
     (sigma / 2.2).max(1.).log2().floor().exp2()
@@ -339,7 +346,7 @@ fn shrunk(sigma: f32) -> f32 {
 fn bleed(site: &EffectSite<'_>) -> f32 {
     match site.mark {
         SURFACE => BLEED,
-        DOCK | TABS => 12.,
+        DOCK | TABS | FROST => 12.,
         TAB_LENS => TAB_LENS_BLEED,
         BUBBLE => BUBBLE_BLEED,
         _ => 10.,
@@ -464,7 +471,8 @@ impl Renderer {
         // The blurs are wide, so smaller copies lose nothing and cost far less.
         // Spread the downsample taps over a larger area for the strip.
         // The cached frost then needs just one bilinear read per pixel.
-        let factors = if site.mark == TABS {
+        let strip = matches!(site.mark, TABS | FROST);
+        let factors = if strip {
             [
                 (3. * site.scale * site.data[3]).max(1.),
                 extent[0].max(extent[1]),
@@ -478,8 +486,10 @@ impl Renderer {
             *target = None;
         }
         let target = target.get_or_insert_with(|| Scattered::new(device, sizes));
-        target.strip_draw = None;
-        target.strip_center = strip_center(site);
+        if site.mark == FROST {
+            let [x, y] = site.origin;
+            target.dock_region = Some([left + x, top + y, right + x, bottom + y]);
+        }
         // Shrinking and reading back between texels each soften the copy a little already.
         let sigma = |sigma: f32, factor: f32| ((sigma / factor).powi(2) - 0.25).max(0.01).sqrt();
         let [frost, light] = [sigma(close, factors[0]), sigma(rest, factors[1])];
@@ -489,7 +499,7 @@ impl Renderer {
         let ground = f32::from(u8::from(site.data[0] > 0.));
         let mode = [f32::from(site.srgb_blend), 0., 0., 0.];
         let [frosted, lit] = &target.views;
-        let step = factors[0] * if site.mark == TABS { 0.78 } else { 0.25 };
+        let step = factors[0] * if strip { 0.78 } else { 0.25 };
         type Pass<'a> = (
             &'a gpu::RenderPipeline,
             &'a gpu::TextureView,
@@ -510,7 +520,7 @@ impl Renderer {
         ];
         // Clear glass never looks at the far light.
         let count = match site.mark {
-            TABS => 1,
+            TABS | FROST => 1,
             _ if material == Material::Clear => 3,
             _ => 5,
         };
@@ -568,25 +578,23 @@ impl Renderer {
         index: usize,
         display_scale: f32,
     ) {
-        let scattered = self.scattered.get_mut(index).and_then(Option::as_mut);
+        let shared = site.mark == TABS && site.backdrop.is_none();
+        let source = if shared { 0 } else { index };
+        let scattered = self.scattered.get_mut(source).and_then(Option::as_mut);
+        let mut bounds = region(site);
         let mut cache = None;
         let mut detail = site.data[3];
         let [backdrop, close, far] = match (site.backdrop, scattered) {
             (Some(view), Some(s)) => [view, &s.views[0][0], &s.views[1][0]],
             (Some(view), None) => [view; 3],
-            (None, Some(strip))
-                if strip.strip_center.zip(strip_center(site)).is_some_and(
-                    |([cx, cy], [x, y])| (x - cx).abs() <= 1. && (y - cy).abs() <= 1.,
-                ) =>
-            {
-                cache = Some(&mut strip.strip_draw);
-                [&strip.views[0][0]; 3]
+            (None, Some(dock)) if let Some([l, t, r, b]) = dock.dock_region => {
+                let [x, y] = site.origin;
+                bounds = [l - x, t - y, r - x, b - y];
+                cache = dock.strip_draws.get_mut(index - 1);
+                [&dock.views[0][0]; 3]
             }
-            (None, stale) => {
-                // The strip can move or lose its texture under memory pressure.
-                if let Some(strip) = stale {
-                    strip.strip_draw = None;
-                }
+            (None, _) => {
+                // The dock can lose its texture under memory pressure.
                 detail = -1.;
                 let empty = self
                     .empty
@@ -653,7 +661,7 @@ impl Renderer {
                 site.scale,
                 f32::from(site.srgb_blend),
             ],
-            region(site),
+            bounds,
             [
                 points(if radius < half - 0.01 {
                     -radius
@@ -777,8 +785,8 @@ impl Scattered {
 
     fn new(device: &gpu::Device, sizes: [[u32; 2]; 2]) -> Self {
         Self {
-            strip_center: None,
-            strip_draw: None,
+            dock_region: None,
+            strip_draws: [None, None, None],
             sizes,
             views: sizes.map(|size| [Self::view(device, size), Self::view(device, size)]),
             uniforms: [0; 5].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),
@@ -799,12 +807,11 @@ impl EffectCompositor for Glass {
         let strip = frame
             .effect_slots()
             .find(|s| s.mark == TABS && s.data[1] > 1.);
-        if strip.is_none()
+        if !frame.effect_slots().any(|slot| slot.mark == FROST)
             && let Some(renderer) = &mut self.renderer
+            && let Some(Some(dock)) = renderer.scattered.first_mut()
         {
-            for image in renderer.scattered.iter_mut().flatten() {
-                image.strip_center = None;
-            }
+            dock.dock_region = None;
         }
         if !frame
             .effect_slots()
@@ -844,26 +851,32 @@ impl EffectCompositor for Glass {
         let clear = frame.clear_color();
         let display_scale = frame.scale();
         frame.prepare_ui();
-        // The tab lens is inserted between the tabs and the mini player.
-        // Reserve their cache slots so a new lens never evicts either copy.
-        let mut next = 2;
-        let mut reserved = [Some(0), Some(1)];
+        // Slot zero holds the shared image. Keep the three strip uniform
+        // buffers independent of any intervening press or tab lens.
+        let mut next = 4;
+        let mut strips = 1..=3;
         let mut pending = None;
         let queue = frame.queue;
         frame
             .ui
             .draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site| {
+                if site.mark == FROST {
+                    if let EffectPhase::Backdrop(encoder) = phase {
+                        renderer.scatter(device, queue, encoder, site, 0);
+                    }
+                    return;
+                }
                 if !matches!(site.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS)
                     || (site.backdrop.is_none() && site.mark != TABS)
                 {
                     return;
                 }
                 let index = *pending.get_or_insert_with(|| {
-                    if site.mark == TABS && site.data[1] != 1. {
-                        let mini = site.data[1] == 0.;
-                        if let Some(index) = reserved[usize::from(mini)].take() {
-                            return index;
-                        }
+                    if site.mark == TABS
+                        && site.backdrop.is_none()
+                        && let Some(index) = strips.next()
+                    {
+                        return index;
                     }
                     let index = next;
                     next += 1;

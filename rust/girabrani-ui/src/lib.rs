@@ -2654,9 +2654,10 @@ mod tests {
             }
         }
         assert!(rt.find("dock-tabs").is_some());
+        assert_shared_frost(&rt);
         assert_eq!(
             rt.effect_slots()
-                .filter(|slot| slot.mark == lens::TABS && slot.backdrop)
+                .filter(|slot| slot.mark == lens::TABS && !slot.backdrop)
                 .count(),
             3
         );
@@ -2688,7 +2689,7 @@ mod tests {
         // The arriving page must be frosted even on the first tap frame.
         assert!(
             rt.effect_slots()
-                .any(|s| s.mark == lens::TABS && s.backdrop)
+                .any(|s| s.mark == lens::FROST && s.backdrop)
         );
         for _ in 0..5 {
             rt.frame(0.016);
@@ -2698,7 +2699,7 @@ mod tests {
         assert!(home < center && center < library);
         assert!(
             rt.effect_slots()
-                .any(|s| s.mark == lens::TABS && !s.backdrop)
+                .any(|s| s.mark == lens::FROST && !s.backdrop)
         );
         // The travelling lens stretches horizontally as it accelerates.
         assert!(
@@ -2724,7 +2725,7 @@ mod tests {
         let [x, _, width, settling] = lens_rect(&rt).unwrap();
         assert!(
             rt.effect_slots()
-                .any(|s| s.mark == lens::TABS && !s.backdrop)
+                .any(|s| s.mark == lens::FROST && !s.backdrop)
         );
         assert!((x + width / 2. - library).abs() < 2.);
         assert!(settling > 56. && settling < height);
@@ -2749,7 +2750,7 @@ mod tests {
         rt.frame(0.016);
         assert!(
             rt.effect_slots()
-                .any(|s| s.mark == lens::TABS && s.backdrop)
+                .any(|s| s.mark == lens::FROST && s.backdrop)
         );
         let [x, _, width, height] = lens_rect(&rt).unwrap();
         assert!(
@@ -2763,12 +2764,12 @@ mod tests {
         assert!(lens_rect(&rt).is_none());
         assert!(
             rt.effect_slots()
-                .any(|s| s.mark == lens::TABS && !s.backdrop)
+                .any(|s| s.mark == lens::FROST && !s.backdrop)
         );
         rt.frame(0.32);
         assert!(
             rt.effect_slots()
-                .any(|s| s.mark == lens::TABS && s.backdrop)
+                .any(|s| s.mark == lens::FROST && s.backdrop)
         );
 
         // Releasing off-centre should finish the slide before shrinking.
@@ -2805,8 +2806,10 @@ mod tests {
             let marks = |rt: &rune::Runtime<State>| {
                 rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
             };
-            assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
-            let slot = rt.effect_slots().next().unwrap();
+            let dock = [lens::FROST, lens::TABS, lens::TABS];
+            let dragging = [lens::FROST, lens::TABS, lens::TAB_LENS, lens::TABS];
+            assert_eq!(marks(&rt), dock);
+            let slot = rt.effect_slots().nth(1).unwrap();
             assert_eq!(slot.data[2..], [0.4, scale]);
             assert_eq!(slot.rect[3], 64.);
             let [left, top, w, h] = slot.rect;
@@ -2815,8 +2818,8 @@ mod tests {
             rt.touch(1, TouchPhase::Started, x, y, 0.);
             rt.touch(1, TouchPhase::Moved, target, y, 0.1);
             rt.frame(0.016);
-            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS, lens::TABS]);
-            let held = rt.effect_slots().next().unwrap();
+            assert_eq!(marks(&rt), dragging);
+            let held = rt.effect_slots().nth(1).unwrap();
             let [x0, y0, width, height] = held.rect;
             assert!((x0 + width / 2. - (left + w / 2.)).abs() <= 1.);
             assert!((y0 + height / 2. - (top + h / 2.)).abs() <= 1.);
@@ -2824,7 +2827,7 @@ mod tests {
             assert!((height / held.scale - h).abs() <= 1.);
             assert_eq!(
                 rt.effect_slots().map(|s| s.backdrop).collect::<Vec<_>>(),
-                [false, true, false]
+                [false, false, true, false]
             );
             rt.update(|s, tx| {
                 let mut pos = rune::ScrollPos::default();
@@ -2832,8 +2835,11 @@ mod tests {
                 navigation::DockScroll::follow(s, pos, tx);
             });
             rt.frame(0.016);
-            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS, lens::TABS]);
-            assert!(rt.effect_slots().all(|slot| slot.backdrop));
+            assert_eq!(marks(&rt), dragging);
+            assert_eq!(
+                rt.effect_slots().map(|s| s.backdrop).collect::<Vec<_>>(),
+                [true, false, true, false]
+            );
             rt.touch(1, TouchPhase::Ended, target, y, 0.2);
             rt.frame(0.016);
             assert!(rt.state.tab == Tab::Library);
@@ -2843,10 +2849,25 @@ mod tests {
                 navigation::DockScroll::follow(s, pos, tx);
             });
             rt.frame(0.016);
-            assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
-            assert!(rt.effect_slots().all(|slot| slot.backdrop));
+            assert_eq!(marks(&rt), dock);
+            assert_shared_frost(&rt);
             rt.frame(0.2);
-            assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
+            assert_eq!(marks(&rt), dock);
+        }
+    }
+
+    fn assert_shared_frost(rt: &rune::Runtime<State>) {
+        let mut slots = rt.effect_slots();
+        let capture = slots.next().unwrap();
+        assert_eq!(capture.mark, lens::FROST);
+        assert!(capture.backdrop);
+        let [left, top, width, height] = capture.rect;
+        for slot in slots {
+            assert_eq!(slot.mark, lens::TABS);
+            assert!(!slot.backdrop);
+            let [x, y, w, h] = slot.rect;
+            assert!(x >= left - 1. && x + w <= left + width + 1.);
+            assert!(y >= top - 1. && y + h <= top + height + 1.);
         }
     }
 
@@ -2861,10 +2882,10 @@ mod tests {
                 rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
             };
             if style == Style::Liquid {
-                assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
+                assert_eq!(marks(&rt), [lens::FROST, lens::TABS, lens::TABS]);
                 rt.update(|s, _| s.settings.detached_search = true);
                 rt.frame(0.016);
-                let surfaces = [lens::TABS; 3];
+                let surfaces = [lens::FROST, lens::TABS, lens::TABS, lens::TABS];
                 assert_eq!(marks(&rt), surfaces);
                 rt.poll = Some(poll);
                 let scroll = |rt: &mut rune::Runtime<State>, source| {
@@ -2877,12 +2898,12 @@ mod tests {
                 };
                 scroll(&mut rt, rune::ScrollSource::Direct);
                 assert_eq!(marks(&rt), surfaces);
-                assert!(rt.effect_slots().all(|slot| slot.backdrop));
+                assert_shared_frost(&rt);
                 rt.frame(0.12);
                 scroll(&mut rt, rune::ScrollSource::Momentum);
                 rt.frame(0.1);
                 assert_eq!(marks(&rt), surfaces);
-                assert!(rt.effect_slots().all(|slot| slot.backdrop));
+                assert_shared_frost(&rt);
                 rt.frame(0.1);
                 assert_eq!(marks(&rt), surfaces);
                 rt.update(|s, _| {

@@ -1612,8 +1612,8 @@ pub(super) struct DockLayout {
     pub stacked: bool,
     /// The tabs are folded beside the mini player.
     pub small: bool,
-    /// Only the tab lens is moving, so the dock can keep its last backdrop.
-    pub(super) reuse_frost: bool,
+    /// Sample the whole dock once, before drawing any of its controls.
+    pub(super) shared_frost: bool,
     pub mini_height: f32,
     pub tab_height: f32,
     pub width: f32,
@@ -1938,7 +1938,7 @@ impl DockLayout {
             layout,
             stacked,
             small: false,
-            reuse_frost: false,
+            shared_frost: false,
             mini_height,
             width,
             blur,
@@ -2045,7 +2045,7 @@ impl DockLayout {
                 .max(0.38),
             1.45 * self.blur / self.layout.tokens().blur,
             0.,
-            self.reuse_frost,
+            self.shared_frost,
         )
     }
 
@@ -2059,7 +2059,7 @@ impl DockLayout {
             self.density(0.4),
             self.blur / self.layout.tokens().blur,
             count,
-            self.reuse_frost && count > 1.,
+            self.shared_frost,
         )
     }
 
@@ -2492,18 +2492,10 @@ impl DockLayout {
     ) -> El {
         // A scroll, a page switch and the player sheet all move pixels under
         // the dock. Keep sampling them even during a simultaneous lens drag.
-        self.reuse_frost = self.motion != Spring::NONE
-            && !self.small
-            && !s.dock_scroll.moving
-            && progress == 0.
-            && s.dock_lens.capture_frames == 0
-            && !matches!(s.dock_lens.phase, LensPhase::Rest);
+        self.shared_frost = self.refracting_tabs() && !self.stacked && progress == 0.;
         if self.mini_height == 0. {
-            return el()
-                .w(self.width)
-                .h(self.tab_height)
-                .center()
-                .child(self.tabs(s, strings));
+            let dock = el().w(self.width).h(self.tab_height).center();
+            return self.backdrop(dock, s).child(self.tabs(s, strings));
         }
         // Move the mini-player with the sheet, keeping its original drag target
         // in place so reversing the gesture never transfers pointer capture.
@@ -2535,12 +2527,12 @@ impl DockLayout {
             .pt(space)
             .px(self.inset())
             .gap(8.0)
-            .center()
-            .child(if fixed {
-                transport.paint_order(1)
-            } else {
-                transport
-            });
+            .center();
+        let dock = self.backdrop(dock, s).child(if fixed {
+            transport.paint_order(1)
+        } else {
+            transport
+        });
         if self.small {
             let search = s.tab == Tab::Search;
             return dock
@@ -2571,5 +2563,22 @@ impl DockLayout {
             return dock.child(DockScroll::reveal(row, 0.45));
         }
         dock.child(fade(tabs))
+    }
+
+    fn backdrop(self, dock: El, s: &State) -> El {
+        if !self.shared_frost {
+            return dock;
+        }
+        let reuse = self.motion != Spring::NONE
+            && !self.small
+            && !s.dock_scroll.moving
+            && s.dock_lens.capture_frames == 0
+            && !matches!(s.dock_lens.phase, LensPhase::Rest);
+        super::lens::dock_frost(
+            dock,
+            self.layout.dark,
+            self.blur / self.layout.tokens().blur,
+            reuse,
+        )
     }
 }
