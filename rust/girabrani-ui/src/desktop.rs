@@ -365,11 +365,11 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             None | Some(Route::Group(..) | Route::Facets(_) | Route::Folders)
         );
     let searching = active_tab && s.tab == Tab::Search;
-    let shortcut = l
-        .desktop_shortcut("tab-search", t.search_short, &navigation::SEARCH, searching)
-        .radius(20.)
-        .fill(l.primary.alpha(0.065))
-        .border(
+    let shortcut = l.desktop_shortcut("tab-search", t.search_short, &navigation::SEARCH, searching);
+    let shortcut = if l.style == crate::Style::Liquid {
+        shortcut
+    } else {
+        shortcut.radius(20.).fill(l.primary.alpha(0.065)).border(
             1.,
             if searching {
                 l.accent
@@ -377,7 +377,8 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                 l.primary.alpha(0.09)
             },
         )
-        .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx));
+    }
+    .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx));
     let mut links = scroll_area().key("desktop-navigation").gap(3.);
     for (tab, key, title, symbol) in [
         (Tab::Home, "tab-home", t.home, &navigation::HOME),
@@ -477,13 +478,13 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             let playing =
                 s.status.active() && s.player.queue_playlist.as_deref() == Some(list.name.as_str());
             let art = l.playlist_art(&covers, 34., 7.);
-            let mut item = row()
+            let item = row()
                 .w_full()
                 .min_h(48.)
                 .px(10.)
                 .gap(10.)
                 .center_y()
-                .radius(if l.glass { 24. } else { 12. })
+                .radius(12.)
                 .key(format!("desktop-list-{i}"))
                 .role("button")
                 .focusable(true)
@@ -494,11 +495,8 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                 .hover_fill(l.primary.alpha(0.07))
                 .press_fill(l.accent.alpha(0.14))
                 .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx));
-            if selected && l.glass {
-                item = l.tab_highlight(item);
-            }
             links = links.child(
-                l.press_menu_tab(item, Target::List(i))
+                crate::held::holds(item, Target::List(i))
                     .child(
                         art.min_w(34.)
                             .offset(if playing { 7. } else { 0. }, 0.)
@@ -593,7 +591,7 @@ pub(super) fn panel(
                 .key("desktop-tab-name"),
             )
     };
-    let tabs = if dock.refracting_tabs() {
+    let tabs = if l.style == crate::Style::Liquid {
         dock.listening_tabs(s, width - 24., t)
     } else {
         row()
@@ -945,7 +943,6 @@ mod tests {
             ("play", 48.),
             ("mini-favorite", 48.),
             ("desktop-queue-toggle", 48.),
-            ("tab-home", 42.),
         ] {
             let (x, y) = rt.find(key).unwrap();
             let bounds = rt.presented(key).unwrap().0;
@@ -955,13 +952,18 @@ mod tests {
                 rt.frame(0.016);
             }
             let bubble = rt.effect_slots().find(|s| s.mark == BUBBLE).unwrap();
-            assert_eq!(bubble.data[1] < 0., key == "tab-home");
             assert!(bubble.data[2] > 0. && bubble.data[3] > 0.);
             assert_eq!(rt.presented(key).unwrap().0, bounds);
             rt.pointer_up(x, y);
             rt.frame(0.5);
             assert!(!rt.effect_slots().any(|s| s.mark == BUBBLE));
         }
+        let (x, y) = rt.find("tab-home").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.05);
+        assert!(!rt.effect_slots().any(|s| s.mark == BUBBLE));
+        rt.pointer_up(x, y);
+        rt.frame(0.5);
         assert!(rt.state.tab == Tab::Home);
         simulate_titlebar(&mut rt);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
@@ -1003,29 +1005,20 @@ mod tests {
         let (queue, y) = rt.find("desktop-show-queue").unwrap();
         let (lyrics, _) = rt.find("desktop-show-lyrics").unwrap();
         rt.pointer_down(queue, y);
-        rt.pointer_move(lyrics, y);
+        let middle = (queue + lyrics) / 2.;
+        rt.pointer_move(middle, y);
         for _ in 0..4 {
             rt.frame(0.016);
         }
-        let slot = rt
-            .effect_slots()
-            .find(|s| s.mark == crate::lens::TAB_LENS)
-            .unwrap();
-        let center = slot.rect[0] + slot.rect[2] / 2.;
-        assert!(queue < center && center < lyrics);
+        let center = rt.find("listening-selection").unwrap().0;
+        assert!((center - middle).abs() < 1.);
         assert!(!rt.state.desktop_lyrics);
-        for _ in 0..18 {
-            rt.frame(0.016);
-            let [left, top, w, _] = rt
-                .effect_slots()
-                .find(|s| s.mark == crate::lens::TAB_LENS)
-                .unwrap()
-                .rect;
-            assert!(
-                left + w <= 1360. && top >= 0.,
-                "lens at {left}, {top}, width {w}"
-            );
-        }
+        rt.pointer_move(lyrics, y);
+        rt.frame(0.016);
+        assert!((rt.find("listening-selection").unwrap().0 - lyrics).abs() < 1.);
+        assert_eq!(rt.find("desktop-show-queue"), Some((queue, y)));
+        assert_eq!(rt.find("desktop-show-lyrics"), Some((lyrics, y)));
+        assert!(!rt.effect_slots().any(|s| s.mark == crate::lens::TAB_LENS));
         rt.pointer_up(lyrics, y);
         rt.frame(0.016);
         assert!(rt.state.desktop_lyrics);
@@ -1285,10 +1278,7 @@ mod tests {
         for _ in 0..3 {
             rt.frame(0.016);
         }
-        assert!(
-            rt.effect_slots()
-                .any(|s| s.mark == crate::lens::BUBBLE && s.data[1] < 0.)
-        );
+        assert!(!rt.effect_slots().any(|s| s.mark == crate::lens::BUBBLE));
         rt.pointer_up(x, y);
         rt.frame(0.5);
         assert_eq!(rt.state.pages.current(), Some(Route::List(0)));

@@ -98,7 +98,7 @@ impl Held {
 const WAKE: WakeKey = WakeKey::new(3);
 const HOLD: Duration = Duration::from_millis(500);
 
-pub(super) fn pressing(s: &mut State, pressing: bool, tx: &mut Tx) {
+fn pressing(s: &mut State, pressing: bool, tx: &mut Tx) {
     s.held.pressed = pressing.then(|| tx.clock() + HOLD.as_secs_f64());
     if let Some(due) = s.held.pressed {
         tx.wake_at_key(WAKE, due);

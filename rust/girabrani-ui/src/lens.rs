@@ -168,8 +168,7 @@ pub(super) fn thumb(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::WHITE)
 }
 
-/// The second component selects the switch/slider table pair. A negative
-/// value extends the round button lens along a labelled row.
+/// The second component selects the switch/slider table pair.
 pub(super) fn bubble(element: El, dark: bool, profile: f32, lift: f32, flex: f32) -> El {
     overlay(element)
         .effect(BUBBLE)
@@ -656,12 +655,9 @@ impl Renderer {
         let mut rect = site.instance.rect;
         let mut opacity = site.opacity;
         if site.mark == BUBBLE && site.data[2] > 0. {
-            let [_, shape, lift, flex] = site.data;
+            let [_, _, lift, flex] = site.data;
             let size = w.min(h) * (0.68 + 0.34 * lift);
-            // Keep the straight part of a labelled desktop tab. Only its
-            // rounded ends should expand with the button spring.
-            let spine = if shape < 0. { (w - h).max(0.) } else { 0. };
-            let width = spine + size * (1. + 0.18 * flex);
+            let width = size * (1. + 0.18 * flex);
             let height = size * (1. - 0.16 * flex);
             rect = [
                 rect[0] + (w - width) * 0.5,

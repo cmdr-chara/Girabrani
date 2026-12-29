@@ -2231,9 +2231,9 @@ impl DockLayout {
         let layout = self.layout;
         let detached = layout.style.offers_detached_search() && s.settings.detached_search;
         let destinations = [
-            ("tab-home", strings.home, Some(&HOME)),
-            ("tab-library", strings.library, Some(&LIBRARY_NOTE)),
-            ("tab-search", strings.search_short, Some(&SEARCH)),
+            ("tab-home", strings.home, &HOME),
+            ("tab-library", strings.library, &LIBRARY_NOTE),
+            ("tab-search", strings.search_short, &SEARCH),
         ];
         // Only the contiguous slots in the capsule participate in its drag.
         let slots = destinations.len() - usize::from(detached);
@@ -2279,76 +2279,82 @@ impl DockLayout {
         }
     }
 
-    pub(super) fn listening_tabs(mut self, s: &State, width: f32, t: &Strings) -> El {
-        self.tab_height = 52.;
-        // Leave room at either end for the shell, raised lens and overshoot.
-        let strip = self.tab_strip(
-            s,
-            (width * 0.78 - 8.) / 2.,
-            usize::from(s.desktop_lyrics),
-            &[
-                ("desktop-show-queue", t.queue, None),
-                ("desktop-show-lyrics", t.lyrics, None),
-            ],
-            |s, _, index| s.desktop_lyrics = index == 1,
-        );
-        el().w_full()
-            .h(self.tab_height)
-            .center()
-            .child(strip.role("tablist"))
+    pub(super) fn listening_tabs(self, s: &State, width: f32, t: &Strings) -> El {
+        let pitch = (width - 8.) / 2.;
+        let selected = usize::from(s.desktop_lyrics);
+        let preview = s.dock_preview.as_ref();
+        let active = preview.map_or(selected, |drag| drag.index);
+        let select = |s: &mut State, _: &mut Tx, index| s.desktop_lyrics = index == 1;
+        // Move only the underline. Labels stay on the panel at their native size.
+        let line = el()
+            .key("listening-selection")
+            .size(44., 3.)
+            .radius(1.5)
+            .fill(self.layout.accent)
+            .absolute(4. + (pitch - 44.) / 2., 46.)
+            .inert();
+        let line = match preview {
+            Some(drag) => line.live_offset(&drag.offset),
+            None => line
+                .offset(selected as f32 * pitch, 0.)
+                .offset_motion(self.motion),
+        };
+        let mut bar = self
+            .draggable_strip([pitch, 44.], 2, selected, false, select)
+            .key("listening-tabs")
+            .role("tablist")
+            .child(line);
+        for (index, (key, title)) in [
+            ("desktop-show-queue", t.queue),
+            ("desktop-show-lyrics", t.lyrics),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ink = if index == active {
+                self.layout.accent
+            } else {
+                self.layout.secondary
+            };
+            bar = bar.child(
+                el().key(key)
+                    .size(pitch, 44.)
+                    .center()
+                    .radius(10.)
+                    .role("tab")
+                    .a11y_selected(index == selected)
+                    .label(title)
+                    .focusable(true)
+                    .press_on_return()
+                    .hover_fill(self.layout.primary.alpha(0.05))
+                    .press_fill(self.layout.primary.alpha(0.09))
+                    .on_press(move |s: &mut State, tx: &mut Tx| select(s, tx, index))
+                    .child(
+                        self.layout
+                            .home_label(title, 15., 630., ink)
+                            .max_w(pitch - 8.)
+                            .truncate(),
+                    ),
+            );
+        }
+        bar
     }
 
-    // Wide windows replace the bottom tabs with a listening panel. Only
-    // one strip is mounted, so both can drive the same live lens.
-    fn tab_strip(
+    // The listening panel and bottom navigation share drag stops, cancellation
+    // and live offsets. Only the bottom navigation raises a lens over the strip.
+    fn draggable_strip(
         self,
-        s: &State,
-        width: f32,
+        [width, height]: [f32; 2],
+        slots: usize,
         selected: usize,
-        destinations: &[(&str, &str, Option<&'static Icon>)],
-        select: impl Fn(&mut State, &mut Tx, usize) + Copy + 'static,
+        glass: bool,
+        select: impl Fn(&mut State, &mut Tx, usize) + 'static,
     ) -> El {
-        let layout = self.layout;
-        let slots = destinations.len();
         let count = slots as f32;
-        let label_size = if self.refracting_tabs() { 11. } else { 11.5 };
-        let font_size = (label_size * layout.scale).min((width - 6.0) / 4.4);
-        let height = self.tab_height - 8.0;
-        let drag = s.dock_preview.as_ref();
-        let preview = drag.map_or(selected, |d| d.index);
-        let magnify = drag.is_some() && self.motion != Spring::NONE;
         let elastic = self.motion != Spring::NONE;
-        let glass = elastic && self.refracting_tabs();
-        let lifted = drag.is_some()
-            || matches!(
-                s.dock_lens.phase,
-                LensPhase::Pressed | LensPhase::Travelling(_)
-            );
-        let active = glass
-            && (drag.is_some()
-                || (selected < slots && !matches!(s.dock_lens.phase, LensPhase::Rest)));
-        let tab_lens = active && (lifted || matches!(s.dock_lens.phase, LensPhase::Settling(_)));
-        let refract = magnify
-            && !tab_lens
-            && !self.layout.inline_glass
-            && self.blur > 0.
-            && (layout.style == Style::Liquid || self.floats());
-        // Grow the shell around its centre while the finger holds the lens.
-        // The layout and the distance between drag stops stay fixed.
-        let mut bar = row()
-            .key("nav-bar")
-            .scale(if tab_lens && lifted {
-                super::lens::TAB_SHELL_SCALE
-            } else {
-                1.
-            })
-            .scale_motion(if glass {
-                DockLens::slide()
-            } else {
-                self.motion
-            })
-            .padding(4.0)
-            .h(self.tab_height)
+        row()
+            .padding(4.)
+            .h(height + 8.)
             .claims_drag_axis(true)
             .touch_drag_axis(true)
             .drag_threshold(6.0)
@@ -2401,6 +2407,56 @@ impl DockLayout {
                     );
                 }
                 DockDrag::update(s, tx, index, offset, glass);
+            })
+    }
+
+    fn tab_strip(
+        self,
+        s: &State,
+        width: f32,
+        selected: usize,
+        destinations: &[(&str, &str, &'static Icon)],
+        select: impl Fn(&mut State, &mut Tx, usize) + Copy + 'static,
+    ) -> El {
+        let layout = self.layout;
+        let slots = destinations.len();
+        let count = slots as f32;
+        let label_size = if self.refracting_tabs() { 11. } else { 11.5 };
+        let font_size = (label_size * layout.scale).min((width - 6.0) / 4.4);
+        let height = self.tab_height - 8.0;
+        let drag = s.dock_preview.as_ref();
+        let preview = drag.map_or(selected, |d| d.index);
+        let magnify = drag.is_some() && self.motion != Spring::NONE;
+        let elastic = self.motion != Spring::NONE;
+        let glass = elastic && self.refracting_tabs();
+        let lifted = drag.is_some()
+            || matches!(
+                s.dock_lens.phase,
+                LensPhase::Pressed | LensPhase::Travelling(_)
+            );
+        let active = glass
+            && (drag.is_some()
+                || (selected < slots && !matches!(s.dock_lens.phase, LensPhase::Rest)));
+        let tab_lens = active && (lifted || matches!(s.dock_lens.phase, LensPhase::Settling(_)));
+        let refract = magnify
+            && !tab_lens
+            && !self.layout.inline_glass
+            && self.blur > 0.
+            && (layout.style == Style::Liquid || self.floats());
+        // Grow the shell around its centre while the finger holds the lens.
+        // The layout and the distance between drag stops stay fixed.
+        let mut bar = self
+            .draggable_strip([width, height], slots, selected, glass, select)
+            .key("nav-bar")
+            .scale(if tab_lens && lifted {
+                super::lens::TAB_SHELL_SCALE
+            } else {
+                1.
+            })
+            .scale_motion(if glass {
+                DockLens::slide()
+            } else {
+                self.motion
             });
         // Both faces of the glass need the same animated bounds. Otherwise
         // the smaller resting highlight shows through as a second ring.
@@ -2488,16 +2544,9 @@ impl DockLayout {
             } else {
                 caption
             };
-            let content = if let Some(symbol) = symbol {
-                stack
-                    .child(icon(symbol, 24.0).color(tint))
-                    .children((!self.cover_only).then_some(caption))
-            } else {
-                layout
-                    .home_label(name, 15., 630., tint)
-                    .max_w(width - 8.)
-                    .truncate()
-            };
+            let content = stack
+                .child(icon(symbol, 24.0).color(tint))
+                .children((!self.cover_only).then_some(caption));
             let tab = el()
                 .key(key)
                 .size(width, height)

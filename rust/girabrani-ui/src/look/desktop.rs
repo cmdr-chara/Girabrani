@@ -271,7 +271,7 @@ impl Layout {
     }
 
     pub fn desktop_link(self, key: &str, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.press_tab(self.sidebar_button(title, symbol, active, true).key(key))
+        self.sidebar_button(title, symbol, active, true).key(key)
     }
 
     // Search and Settings sit outside the scrolling list. The highlight
@@ -283,13 +283,12 @@ impl Layout {
         symbol: &'static Icon,
         active: bool,
     ) -> El {
-        self.press_tab(self.sidebar_button(title, symbol, active, false).key(key))
+        self.sidebar_button(title, symbol, active, false).key(key)
     }
 
     fn sidebar_button(self, title: &str, symbol: &'static Icon, active: bool, slides: bool) -> El {
         let tint = if active { self.accent } else { self.primary };
         let (radius, weight) = match self.style {
-            Style::Liquid if self.glass => (21., 510.),
             Style::Liquid => (10., 510.),
             Style::Material => (24., 530.),
             Style::Miuix => (12., 430.),
@@ -318,28 +317,21 @@ impl Layout {
             });
         let button = if !active {
             button
-        } else if slides || self.glass {
-            let mut face = el()
+        } else if slides {
+            let face = el()
                 .absolute(0., 0.)
                 .w_full()
                 .h_full()
                 .radius(radius)
+                .fill(self.accent.alpha(if self.glass { 0.12 } else { 0.15 }))
+                .key("sidebar-selection")
+                .matched("sidebar-selection")
+                .matched_in_place()
                 .inert();
-            if slides {
-                face = face
-                    .key("sidebar-selection")
-                    .matched("sidebar-selection")
-                    .matched_in_place();
-                face = if self.glass {
-                    face.matched_motion(crate::navigation::DockLens::slide())
-                } else {
-                    face.matched_motion(super::PANEL_SWITCH)
-                };
-            }
             button.child(if self.glass {
-                self.tab_highlight(face.fill(self.accent.alpha(0.08)))
+                face.matched_motion(crate::navigation::DockLens::slide())
             } else {
-                face.fill(self.accent.alpha(0.15))
+                face.matched_motion(super::PANEL_SWITCH)
             })
         } else {
             button.fill(self.accent.alpha(0.15))
