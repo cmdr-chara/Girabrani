@@ -219,9 +219,9 @@ struct Pipelines {
 }
 
 struct Renderer {
-    // Left edge and pitch of the row so the moving lens magnifies each
-    // symbol around its own centre, even when it spans two destinations.
-    tab_grid: [f32; 2],
+    // Row origin and pitch in pixels, plus the unscaled tab width in
+    // points to distinguish a changing aspect ratio from a uniform lift.
+    tab_grid: [f32; 3],
     empty: Option<gpu::TextureView>,
     layout: gpu::BindGroupLayout,
     modules: [gpu::ShaderModule; 2],
@@ -427,7 +427,7 @@ impl Renderer {
             }),
             uniforms: Vec::new(),
             scattered: Vec::new(),
-            tab_grid: [0.; 2],
+            tab_grid: [0.; 3],
             empty: None,
         };
         renderer.prepare_format(device, format);
@@ -690,7 +690,13 @@ impl Renderer {
                 [measures.push, measures.reach, room, pill]
             },
             if site.mark == TAB_LENS {
-                [self.tab_grid[0], self.tab_grid[1], 0., 0.]
+                let [origin, pitch, width] = self.tab_grid;
+                let flex = if width > 0. {
+                    (1. - points(width) / w.max(1.)).clamp(-0.2, 0.2)
+                } else {
+                    0.
+                };
+                [origin, pitch, flex, 0.]
             } else {
                 [measures.share, 0., measures.shade, measures.sharp]
             },
@@ -838,12 +844,10 @@ impl EffectCompositor for Glass {
             return;
         };
         self.active = true;
-        renderer.tab_grid = strip.map_or([0.; 2], |s| {
+        renderer.tab_grid = strip.map_or([0.; 3], |s| {
             let inset = 4. * s.scale;
-            [
-                s.rect[0] + inset,
-                (s.rect[2] - 2. * inset) / s.data[1].max(1.),
-            ]
+            let pitch = (s.rect[2] - 2. * inset) / s.data[1];
+            [s.rect[0] + inset, pitch, pitch / s.scale]
         });
         let clear = frame.clear_color();
         let display_scale = frame.scale();

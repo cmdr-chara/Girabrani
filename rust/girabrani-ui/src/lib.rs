@@ -2645,7 +2645,11 @@ mod tests {
             rt.effect_slots()
                 .any(|s| s.mark == lens::TABS && !s.backdrop)
         );
-        assert!(height > 70.);
+        // The travelling lens stretches horizontally as it accelerates.
+        assert!(
+            height > 62. && width / height > 1.4,
+            "rect {width} x {height} at {center} ({home} -> {library})"
+        );
         let lift = |rt: &rune::Runtime<State>| {
             let slot = rt
                 .effect_slots()
@@ -2676,7 +2680,14 @@ mod tests {
         // The hand-off from a live drag must not restart at the old tab.
         rt.touch(2, TouchPhase::Started, library, y, 0.6);
         rt.touch(2, TouchPhase::Moved, home, y, 0.7);
-        for _ in 0..12 {
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        let center = x + width / 2.;
+        assert!(home < center && center < library, "center {center}");
+        assert!(width / height < 1.25, "returning {width} x {height}");
+        for _ in 0..13 {
             rt.frame(0.016);
         }
         rt.touch(2, TouchPhase::Ended, home, y, 0.82);
@@ -2718,7 +2729,10 @@ mod tests {
         }
         assert!(rt.state.tab == Tab::Library);
         let [x, _, width, height] = lens_rect(&rt).unwrap();
-        assert!(height > 75. && height < 80., "height {height}");
+        assert!(
+            height > 73. && height < 80. && lift(&rt) > 0.95,
+            "height {height}"
+        );
         assert!((x + width / 2. - library).abs() < (library - home) * 0.25);
     }
 

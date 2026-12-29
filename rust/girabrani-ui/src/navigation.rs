@@ -1393,12 +1393,66 @@ pub(super) const SETTINGS: Icon = Icon {
     body: r#"<path fill="currentColor" fill-rule="evenodd" d="M10 1h4l.6 2.5 1.5.6 2.2-1.3 2.9 2.9-1.3 2.2.6 1.5L23 10v4l-2.5.6-.6 1.5 1.3 2.2-2.9 2.9-2.2-1.3-1.5.6L14 23h-4l-.6-2.5-1.5-.6-2.2 1.3-2.9-2.9 1.3-2.2-.6-1.5L1 14v-4l2.5-.6.6-1.5-1.3-2.2 2.9-2.9 2.2 1.3 1.5-.6ZM16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0Z"/>"#,
 };
 
-// Rune owns the continuous transforms. The strip only needs new pixels
-// when the destination changes, not while the lens moves over that page.
+// One spring drives both faces, including while the finger is still down.
+// Retargeting preserves momentum through reversals and the handoff to a tab.
+struct LensMotion {
+    rect: rune::Live<[f32; 4]>,
+    size: [f32; 2],
+    x: f32,
+    target: f32,
+    velocity: f32,
+    time: f64,
+}
+
+impl LensMotion {
+    fn new([width, height]: [f32; 2], x: f32, time: f64) -> Self {
+        Self {
+            rect: rune::Live::new([4. + x, 4., width, height]),
+            size: [width, height],
+            x,
+            target: x,
+            velocity: 0.,
+            time,
+        }
+    }
+
+    fn advance(&mut self, now: f64) -> bool {
+        let dt = (now - self.time).max(0.) as f32;
+        self.time = now;
+        if self.x == self.target && self.velocity == 0. {
+            return false;
+        }
+        if dt == 0. {
+            return true;
+        }
+        (self.x, self.velocity) = DockLens::slide().sample(self.x, self.velocity, self.target, dt);
+        let moving = (self.x - self.target).abs() > 0.02 || self.velocity.abs() > 0.2;
+        if !moving {
+            self.x = self.target;
+            self.velocity = 0.;
+        }
+        // Measure speed in tabs per second so the response is independent
+        // of display density. Keep the centre fixed as the two axes flex.
+        let [width, height] = self.size;
+        let speed = self.velocity / width;
+        let stretch = speed / (25. + speed * speed).sqrt();
+        let w = width / (1. - 0.2 * stretch);
+        let h = height * (1. - 0.08 * stretch);
+        self.rect.set([
+            4. + self.x + (width - w) * 0.5,
+            4. + (height - h) * 0.5,
+            w,
+            h,
+        ]);
+        moving
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DockLens {
     phase: LensPhase,
     capture_frames: u8,
+    motion: Option<LensMotion>,
 }
 
 #[derive(Default)]
@@ -1429,8 +1483,21 @@ impl DockLens {
     }
 
     fn lift() -> Spring {
-        // Rune scales uniformly, so use one damping ratio for the capsule.
         Spring::from_stiffness_damping(250., 2. * 0.68 * 250_f32.sqrt(), 1.)
+    }
+
+    fn follow(&mut self, tx: &mut Tx, size: [f32; 2], start: f32, target: f32) -> &LensMotion {
+        let now = tx.clock();
+        if self.motion.as_ref().is_some_and(|m| m.size != size) {
+            self.motion = None;
+        }
+        let motion = self
+            .motion
+            .get_or_insert_with(|| LensMotion::new(size, start, now));
+        motion.advance(now);
+        motion.target = target;
+        tx.wake_at(now);
+        motion
     }
 
     fn capture_page(&mut self, tx: &mut Tx) {
@@ -1440,10 +1507,26 @@ impl DockLens {
         tx.wake_at(tx.clock());
     }
 
-    fn travel(&mut self, tx: &mut Tx, distance: f32, span: f32) {
+    fn travel(
+        &mut self,
+        tx: &mut Tx,
+        size: [f32; 2],
+        start: f32,
+        target: f32,
+        span: f32,
+        tap: bool,
+    ) {
         // Keep the glass raised until the slide is within 2.5% of the
         // strip's travel. Even a tap on the current tab needs a press frame.
-        let duration = Self::slide().settling_duration_from(distance, 0., 0., span * 0.025);
+        let motion = self.follow(tx, size, start, target);
+        let threshold = span * 0.025;
+        if !tap && (motion.x - target).abs() <= threshold && motion.velocity.abs() < threshold * 10.
+        {
+            self.release(tx);
+            return;
+        }
+        let duration =
+            Self::slide().settling_duration_from(motion.x, motion.velocity, target, threshold);
         let end = tx.clock() + f64::from(duration.max(0.09));
         self.phase = LensPhase::Travelling(end);
         tx.wake_at(end);
@@ -1456,6 +1539,11 @@ impl DockLens {
     }
 
     pub fn poll(&mut self, tx: &mut Tx, scroll: &DockScroll) -> bool {
+        if let Some(motion) = &mut self.motion
+            && motion.advance(tx.clock())
+        {
+            tx.wake_at(tx.clock());
+        }
         let captured = self.capture_frames == 1;
         self.capture_frames = self.capture_frames.saturating_sub(1);
         if self.capture_frames > 0 {
@@ -1463,7 +1551,9 @@ impl DockLens {
         }
         match self.phase {
             LensPhase::Rest | LensPhase::Pressed => return captured,
-            LensPhase::Settling(_) | LensPhase::Rebounding(_) if scroll.moving => {
+            LensPhase::Travelling(_) | LensPhase::Settling(_) | LensPhase::Rebounding(_)
+                if scroll.moving && self.capture_frames == 0 =>
+            {
                 self.phase = LensPhase::Rest;
             }
             LensPhase::Travelling(end) | LensPhase::Settling(end) | LensPhase::Rebounding(end)
@@ -1482,6 +1572,9 @@ impl DockLens {
                 tx.wake_at(rest);
             }
             LensPhase::Settling(_) | LensPhase::Rebounding(_) => self.phase = LensPhase::Rest,
+        }
+        if matches!(self.phase, LensPhase::Rest) {
+            self.motion = None;
         }
         true
     }
@@ -2049,7 +2142,7 @@ impl DockLayout {
                 let target = x.clamp(0., width * (count - 1.));
                 let index = (target / width).round() as usize;
                 if drag.phase == rune::Phase::Up {
-                    let last = s.dock_preview.take();
+                    s.dock_preview = None;
                     if glass {
                         // Lift from the last displayed position, including when
                         // the finger leaves the strip between two tabs.
@@ -2058,13 +2151,14 @@ impl DockLayout {
                         } else {
                             index
                         };
-                        let from = last.map_or(target, |preview| preview.offset.get()[0]);
-                        let distance = (from / width - stop as f32).abs();
-                        if distance > (count - 1.) * 0.025 {
-                            s.dock_lens.travel(tx, distance, count - 1.);
-                        } else {
-                            s.dock_lens.release(tx);
-                        }
+                        s.dock_lens.travel(
+                            tx,
+                            [width, height],
+                            target,
+                            stop as f32 * width,
+                            width * (count - 1.),
+                            false,
+                        );
                     }
                     if !drag.cancelled() && (index != selected || s.settings.open) {
                         if glass {
@@ -2081,6 +2175,15 @@ impl DockLayout {
                 } else {
                     target
                 };
+                if glass {
+                    s.dock_lens.phase = LensPhase::Pressed;
+                    s.dock_lens.follow(
+                        tx,
+                        [width, height],
+                        selected.min(slots - 1) as f32 * width,
+                        offset,
+                    );
+                }
                 DockDrag::update(s, tx, index, offset, glass);
             });
         // Both faces of the glass need the same animated bounds. Otherwise
@@ -2096,6 +2199,12 @@ impl DockLayout {
                 })
                 .scale_motion(DockLens::lift())
                 .inert();
+            if active
+                && let Some(motion) = &s.dock_lens.motion
+                && motion.size == [width, height]
+            {
+                return shape.live_rect(&motion.rect);
+            }
             match drag {
                 Some(preview) => shape.live_offset(&preview.offset),
                 None => shape
@@ -2179,8 +2288,14 @@ impl DockLayout {
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     if glass {
                         // A quick tap can start and end within one frame.
-                        s.dock_lens
-                            .travel(tx, selected.abs_diff(index) as f32, count - 1.);
+                        s.dock_lens.travel(
+                            tx,
+                            [width, height],
+                            selected.min(slots - 1) as f32 * width,
+                            index as f32 * width,
+                            width * (count - 1.),
+                            true,
+                        );
                         s.dock_lens.capture_page(tx);
                     }
                     destination.select(s, tx);
