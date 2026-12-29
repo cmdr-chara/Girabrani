@@ -1407,6 +1407,19 @@ pub(super) enum DockLens {
 impl DockLens {
     const SETTLE: f32 = 0.38;
 
+    fn slide() -> Spring {
+        Spring::from_stiffness_damping(1000., 2. * 1000_f32.sqrt(), 1.)
+    }
+
+    fn travel(&mut self, tx: &mut Tx, distance: f32, span: f32) {
+        // Keep the glass raised until the slide is within 2.5% of the
+        // strip's travel. Even a tap on the current tab needs a press frame.
+        let duration = Self::slide().settling_duration_from(distance, 0., 0., span * 0.025);
+        let end = tx.clock() + f64::from(duration.max(0.09));
+        *self = Self::Travelling(end);
+        tx.wake_at(end);
+    }
+
     fn release(&mut self, tx: &mut Tx) {
         let end = tx.clock() + f64::from(Self::SETTLE);
         *self = Self::Settling(end);
@@ -1894,7 +1907,7 @@ impl DockLayout {
             && self.blur >= self.layout.tokens().blur
     }
 
-    fn tab_surface(self, base: El, radius: f32, held: bool) -> El {
+    fn tab_surface(self, base: El, radius: f32, count: f32, held: bool) -> El {
         if !self.refracting_tabs() {
             return self.surface(base, radius);
         }
@@ -1904,6 +1917,7 @@ impl DockLayout {
             self.density(0.4),
             self.blur / self.layout.tokens().blur,
             self.motion_wash,
+            count,
             held,
         )
     }
@@ -1942,7 +1956,8 @@ impl DockLayout {
         let accessory = if detached { self.tab_height + gap } else { 0. };
         let width = ((self.width - margin.max(Self::INSET) * 2.0 - 8.0 - accessory) / count)
             .clamp(48.0, 76.0 * layout.scale.max(1.));
-        let font_size = (11.5 * layout.scale).min((width - 6.0) / 4.4);
+        let label_size = if self.refracting_tabs() { 11. } else { 11.5 };
+        let font_size = (label_size * layout.scale).min((width - 6.0) / 4.4);
         let height = self.tab_height - 8.0;
         // Settings overlays the current page so Back restores its scroll position.
         let selected = s.tab as usize;
@@ -2067,9 +2082,8 @@ impl DockLayout {
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     if glass {
                         // A quick tap can start and end within one frame.
-                        let end = tx.clock() + 0.12;
-                        s.dock_lens = DockLens::Travelling(end);
-                        tx.wake_at(end);
+                        s.dock_lens
+                            .travel(tx, selected.abs_diff(index) as f32, count - 1.);
                     }
                     destination.select(s, tx);
                 })
@@ -2110,7 +2124,7 @@ impl DockLayout {
                 Some(preview) => overlay.live_offset(&preview.offset),
                 None => overlay
                     .offset(selected.min(slots - 1) as f32 * width, 0.)
-                    .offset_motion(self.motion),
+                    .offset_motion(DockLens::slide()),
             };
             bar = bar.child(if tab_lens {
                 super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent))
@@ -2127,7 +2141,7 @@ impl DockLayout {
                 .inert();
             bar = bar.child(super::lens::overlay(overlay));
         }
-        let panel = self.tab_surface(bar, self.tab_height / 2., tab_lens);
+        let panel = self.tab_surface(bar, self.tab_height / 2., count, tab_lens && drag.is_some());
         if detached {
             let search = self.search_button(strings, selected == slots, preview == slots);
             row()
@@ -2168,7 +2182,7 @@ impl DockLayout {
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.target = false)
             .child(icon(symbol, 26.).color(tint).mount_whole());
-        self.tab_surface(button, size / 2., false)
+        self.tab_surface(button, size / 2., 1., false)
     }
 
     fn button_press(self, size: f32) -> f32 {
@@ -2210,7 +2224,7 @@ impl DockLayout {
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
             .child(lens.child(icon(&SEARCH, 27.).color(tint)).mount_whole());
-        self.tab_surface(button, size / 2., false)
+        self.tab_surface(button, size / 2., 1., false)
     }
 
     fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {
@@ -2235,11 +2249,16 @@ impl DockLayout {
             })
             .scale_motion(self.motion)
             .inert();
+        let slide = if self.refracting_tabs() && self.motion != Spring::NONE {
+            DockLens::slide()
+        } else {
+            self.motion
+        };
         let lens = match drag {
             Some(preview) => lens.live_offset(&preview.offset),
             None => lens
                 .offset(selected as f32 * width, 0.)
-                .offset_motion(self.motion),
+                .offset_motion(slide),
         };
         let indicator = if self.refracting_tabs() {
             if drag.is_some() && self.motion != Spring::NONE {
@@ -2275,14 +2294,9 @@ impl DockLayout {
         progress: f32,
         resume: bool,
     ) -> El {
-        // Draw the strip inline during motion. Only the moving lens needs
-        // a live backdrop, including when Search sits outside the strip.
-        if self.refracting_tabs()
-            && (s.dock_scroll.moving
-                || progress > 0.
-                || s.dock_preview.is_some()
-                || matches!(s.dock_lens, DockLens::Pressed | DockLens::Travelling(_)))
-        {
+        // A page switch must sample the incoming page immediately. Reserve
+        // the cheaper inline wash for scrolling and player motion.
+        if self.refracting_tabs() && (s.dock_scroll.moving || progress > 0.) {
             let bg = self.layout.media_background();
             self.motion_wash = Some(if s.tab == Tab::Home && self.layout.theme.is_none() {
                 self.layout.aura_colors(s.cover_id(s.selected), bg)(0.5)

@@ -2624,6 +2624,11 @@ mod tests {
         rt.touch(1, TouchPhase::Ended, library, y, 0.02);
         rt.frame(0.016);
         assert!(rt.state.tab == Tab::Library);
+        // The arriving page must be frosted even on the first tap frame.
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::TABS && s.backdrop)
+        );
         for _ in 0..5 {
             rt.frame(0.016);
         }
@@ -2647,7 +2652,7 @@ mod tests {
         assert!((x + width / 2. - library).abs() < 2.);
         assert!(settling > 56. && settling < height);
         assert!((0.1..peak).contains(&lift(&rt)));
-        rt.frame(0.22);
+        rt.frame(0.3);
         assert!(lens_rect(&rt).is_none());
 
         // The hand-off from a live drag must not restart at the old tab.
@@ -2686,13 +2691,23 @@ mod tests {
             let slot = rt.effect_slots().next().unwrap();
             assert_eq!(slot.data[2..], [0.4, scale]);
             assert_eq!(slot.rect[3], 64.);
+            let [left, top, w, h] = slot.rect;
             let (x, y) = rt.find("tab-home").unwrap();
             let target = rt.find("tab-library").unwrap().0;
             rt.touch(1, TouchPhase::Started, x, y, 0.);
             rt.touch(1, TouchPhase::Moved, target, y, 0.1);
             rt.frame(0.016);
-            assert_eq!(marks(&rt), [lens::TAB_LENS]);
-            assert!(rt.effect_slots().next().unwrap().backdrop);
+            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS]);
+            let held = rt.effect_slots().next().unwrap();
+            let [x0, y0, width, height] = held.rect;
+            assert!((x0 + width / 2. - (left + w / 2.)).abs() <= 1.);
+            assert!((y0 + height / 2. - (top + h / 2.)).abs() <= 1.);
+            assert!((width / held.scale - w).abs() <= 1.);
+            assert!((height / held.scale - h).abs() <= 1.);
+            assert_eq!(
+                rt.effect_slots().map(|s| s.backdrop).collect::<Vec<_>>(),
+                [false, true]
+            );
             rt.update(|s, tx| {
                 let mut pos = rune::ScrollPos::default();
                 pos.source = rune::ScrollSource::Momentum;

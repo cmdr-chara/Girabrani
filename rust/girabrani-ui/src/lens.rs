@@ -72,6 +72,7 @@ pub(super) fn tabs(
     density: f32,
     blur_scale: f32,
     motion_wash: Option<Color>,
+    count: f32,
     dragging_lens: bool,
 ) -> El {
     let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff });
@@ -92,10 +93,28 @@ pub(super) fn tabs(
             )
             .shadow(1., 8., Color::BLACK.alpha(0.055));
     }
-    overlay(element)
-        .effect(TABS)
-        .effect_data([if dark { -1. } else { 1. }, 0., density, blur_scale])
-        .effect_fallback(ground.alpha(density))
+    let frost = |surface| {
+        overlay(surface)
+            .effect(TABS)
+            .effect_backdrop(!dragging_lens)
+            .effect_data([if dark { -1. } else { 1. }, count, density, blur_scale])
+            .effect_fallback(ground.alpha(density))
+    };
+    if dragging_lens {
+        // A drag can start before a press frame or after a GPU cache trim.
+        // Put a neutral backing below the cached surface for that case.
+        let layer = rune::el()
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .paint_order(-1)
+            .inert();
+        return element
+            .transition(rune::Transition::none())
+            .fill(ground.alpha(0.9))
+            .child(frost(layer));
+    }
+    frost(element)
 }
 
 pub(super) const TAB_SHELL_SCALE: f32 = 1.06;
@@ -199,12 +218,16 @@ const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 /// Small blurred copies of the page behind one surface: a close frost, then the light from afar.
 /// Each keeps a second texture for the first half of its blur.
 struct Scattered {
+    strip_center: Option<[f32; 2]>,
     sizes: [[u32; 2]; 2],
     views: [[gpu::TextureView; 2]; 2],
     uniforms: [gpu::Buffer; 5],
 }
 
 struct Renderer {
+    // Left edge and pitch of the row so the moving lens magnifies each
+    // symbol around its own centre, even when it spans two destinations.
+    tab_grid: [f32; 2],
     layout: gpu::BindGroupLayout,
     modules: [gpu::ShaderModule; 2],
     /// Glass and bubble, for each format in use.
@@ -333,6 +356,11 @@ fn side(site: &EffectSite<'_>) -> f32 {
     w.min(h) / site.scale
 }
 
+fn strip_center(site: &EffectSite<'_>) -> Option<[f32; 2]> {
+    let [x, y, w, h] = site.instance.rect;
+    (site.mark == TABS && w > h).then_some([x + w * 0.5, y + h * 0.5])
+}
+
 /// How many pixels share a texel of a copy blurred this wide.
 fn shrunk(sigma: f32) -> f32 {
     (sigma / 2.2).max(1.).log2().floor().exp2()
@@ -405,6 +433,7 @@ impl Renderer {
             }),
             uniforms: Vec::new(),
             scattered: Vec::new(),
+            tab_grid: [0.; 2],
         };
         renderer.prepare_format(device, format);
         renderer
@@ -456,8 +485,8 @@ impl Renderer {
         // The far light is blurred from the frost, which already carries part of its width.
         let rest = (far * far - close * close).max(0.).sqrt();
         // The blurs are wide, so smaller copies lose nothing and cost far less.
-        // A single downsample is enough for the tab strip. Its shader
-        // gathers neighbouring texels while bending the rim.
+        // Spread the downsample taps over a larger area for the strip.
+        // The cached frost then needs just one bilinear read per pixel.
         let factors = if site.mark == TABS {
             [
                 (3. * site.scale * site.data[3]).max(1.),
@@ -471,7 +500,8 @@ impl Renderer {
         if target.as_ref().is_some_and(|target| target.sizes != sizes) {
             *target = None;
         }
-        let target = &*target.get_or_insert_with(|| Scattered::new(device, sizes));
+        let target = target.get_or_insert_with(|| Scattered::new(device, sizes));
+        target.strip_center = strip_center(site);
         // Shrinking and reading back between texels each soften the copy a little already.
         let sigma = |sigma: f32, factor: f32| ((sigma / factor).powi(2) - 0.25).max(0.01).sqrt();
         let [frost, light] = [sigma(close, factors[0]), sigma(rest, factors[1])];
@@ -481,7 +511,7 @@ impl Renderer {
         let ground = f32::from(u8::from(site.data[0] > 0.));
         let mode = [f32::from(site.srgb_blend), 0., 0., 0.];
         let [frosted, lit] = &target.views;
-        let step = factors[0] * 0.25;
+        let step = factors[0] * if site.mark == TABS { 0.78 } else { 0.25 };
         type Pass<'a> = (
             &'a gpu::RenderPipeline,
             &'a gpu::TextureView,
@@ -560,8 +590,23 @@ impl Renderer {
         index: usize,
         display_scale: f32,
     ) {
-        let (Some(backdrop), Some(scattered)) = (site.backdrop, self.scattered.get(index)) else {
-            return;
+        let scattered = self.scattered.get(index).and_then(Option::as_ref);
+        let backdrop = if let Some(backdrop) = site.backdrop {
+            backdrop
+        } else {
+            // A drag leaves the page in place. Reuse the frost from the
+            // press frame, never a detached button or a previous layout.
+            let Some(strip) = scattered else { return };
+            let Some([x, y]) = strip_center(site) else {
+                return;
+            };
+            let Some([cx, cy]) = strip.strip_center else {
+                return;
+            };
+            if (x - cx).abs() > 1. || (y - cy).abs() > 1. {
+                return;
+            }
+            &strip.views[0][0]
         };
         let bubble = site.mark == BUBBLE;
         let [close, far] = match scattered {
@@ -644,7 +689,11 @@ impl Renderer {
             } else {
                 [measures.push, measures.reach, room, pill]
             },
-            [measures.share, 0., measures.shade, measures.sharp],
+            if site.mark == TAB_LENS {
+                [self.tab_grid[0], self.tab_grid[1], 0., 0.]
+            } else {
+                [measures.share, 0., measures.shade, measures.sharp]
+            },
             [softness, shadow, measures.outline, measures.deepen],
         ];
         write(queue, buffer, &data);
@@ -711,6 +760,7 @@ impl Scattered {
                 .create_view(&Default::default())
         };
         Self {
+            strip_center: None,
             sizes,
             views: sizes.map(|size| [view(size), view(size)]),
             uniforms: [0; 5].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),
@@ -728,6 +778,16 @@ pub(super) struct Glass {
 impl EffectCompositor for Glass {
     fn render(&mut self, frame: &mut PaintFrame<'_>) {
         self.active = false;
+        let strip = frame
+            .effect_slots()
+            .find(|s| s.mark == TABS && s.data[1] > 1.);
+        if strip.is_none()
+            && let Some(renderer) = &mut self.renderer
+        {
+            for image in renderer.scattered.iter_mut().flatten() {
+                image.strip_center = None;
+            }
+        }
         if !frame
             .effect_slots()
             .any(|slot| matches!(slot.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS))
@@ -758,6 +818,13 @@ impl EffectCompositor for Glass {
             return;
         };
         self.active = true;
+        renderer.tab_grid = strip.map_or([0.; 2], |s| {
+            let inset = 4. * s.scale;
+            [
+                s.rect[0] + inset,
+                (s.rect[2] - 2. * inset) / s.data[1].max(1.),
+            ]
+        });
         let clear = frame.clear_color();
         let display_scale = frame.scale();
         frame.prepare_ui();
@@ -767,7 +834,7 @@ impl EffectCompositor for Glass {
             .ui
             .draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site| {
                 if !matches!(site.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS)
-                    || site.backdrop.is_none()
+                    || (site.backdrop.is_none() && site.mark != TABS)
                 {
                     return;
                 }

@@ -12,7 +12,7 @@ struct Glass {
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
     extra: vec4f,    // target origin, density, tab mode (1 strip, -1 held lens)
     lens: vec4f,     // push, reach, corner room, pill (held tabs carry accent RGB and lift)
-    body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
+    body: vec4f,     // share of big glass, unused, extra shade, sharp view radius (tab lens: row origin and pitch)
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
 };
 @group(0) @binding(0) var<uniform> u: Glass;
@@ -168,16 +168,9 @@ fn finish(color: vec3f, alpha: f32) -> vec4f {
     return vec4f(decode(c) * alpha, alpha);
 }
 
-// The strip sees only a small copy of the page. Average four bilinear
-// footprints and bend the last few points of the image around the lip.
+// The small copy is already diffused by the downsample pass.
 fn tab_frost(at: vec2f) -> vec3f {
-    let step = 0.65 / vec2f(textureDimensions(close));
-    let uv = within(at);
-    let cross = vec2f(step.x, -step.y);
-    let page = 0.25 * (textureSampleLevel(close, smp, uv + step, 0.0).rgb
-        + textureSampleLevel(close, smp, uv - step, 0.0).rgb
-        + textureSampleLevel(close, smp, uv + cross, 0.0).rgb
-        + textureSampleLevel(close, smp, uv - cross, 0.0).rgb);
+    let page = textureSampleLevel(close, smp, within(at), 0.0).rgb;
     let vivid = clamp(mix(vec3f(luma(page)), page, 1.22), vec3f(0.0), vec3f(1.0));
     let ground = select(0.14, 1.0, u.finish.z > 0.0);
     return mix(vivid, vec3f(ground), u.extra.z);
@@ -201,22 +194,29 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     if (coverage <= 0.0) { return vec4f(0.0, 0.0, 0.0, shadow * opacity); }
 
     let normal = radial / max(r, 0.001);
-    let glint = dot(normal, vec2f(0.55, 0.835));
-    let edge = 1.0 - smoothstep(0.0, 1.55, depth);
+    let light_dir = select(vec2f(0.63, 0.777), vec2f(-0.78, 0.626), held);
+    let glint = dot(normal, light_dir);
+    let edge = 1.0 - smoothstep(0.25, 1.25, depth);
     var rgb: vec3f;
     if (held) {
         // Return to the original sample at the outline so the moving rim
         // cannot skip a letter stroke or the stem of the music note.
-        let lip = 1.0 - smoothstep(0.0, 11.0, depth);
-        let inside = smoothstep(0.0, 7.0, depth);
-        let ray = normal * scale;
-        let center = at - inside * lift * (p * 0.105 + ray * (lip * 1.65));
+        let lip = 1.0 - smoothstep(0.0, 10.0 * lift + 0.01, depth);
+        let inside = smoothstep(0.0, 3.0, depth);
+        // Magnify around each destination instead of pulling the adjacent
+        // icons apart when the lens straddles a tab boundary.
+        let pitch = max(u.body.y, 1.0);
+        let column = fract((at.x + u.extra.x - u.body.x) / pitch);
+        let local_x = select(p.x, (column - 0.5) * pitch, u.body.y > 0.0);
+        let zoom = vec2f(local_x, p.y) * (lift / (5.0 + lift));
+        let bevel = normal * (scale * lip * lip * 4.0 * lift);
+        let center = at - inside * (zoom + bevel);
         let sample = sharp_at(center);
         // Only ink inside the moving lens takes on the accent. The rest of
         // each symbol retains the page's foreground as the rim passes it.
         let contrast = select(luma(sample), 1.0 - luma(sample), light);
         let ink = smoothstep(0.40, 0.81, contrast);
-        let glass = mix(sample, vec3f(1.0), select(0.055, 0.07, light) * lift);
+        let glass = mix(sample, vec3f(1.0), select(0.075, 0.13, light) * lift);
         rgb = mix(glass, u.lens.rgb, ink * smoothstep(0.0, 0.55, lift));
 
         // Mirror the page visible between the strip and the lens outline.
@@ -236,17 +236,21 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
                 + (sharp_at(mirror - offset) + sharp_at(mirror + offset)) * 0.25;
             let level = luma(page);
             // Separate pale artwork from light frost and lift dark reflections.
-            let tone = select(level * 1.55, level * 0.63, light);
+            let tone = select(level * 1.18, mix(level * 0.65, level, smoothstep(0.85, 1.0, level)), light);
             let reflected = clamp(tone + (page - level) * 2.15, vec3f(0.0), vec3f(1.0));
             rgb = mix(rgb, reflected, bands);
         }
     } else {
-        let bend = 1.0 - smoothstep(0.0, 7.0, depth);
-        rgb = tab_frost(at - normal * (5.0 * scale * bend));
+        // A broad, curved shoulder bends the page into the resting strip.
+        let shoulder = clamp(1.0 - depth / 24.0, 0.0, 1.0);
+        let bend = 24.0 * shoulder * shoulder * shoulder;
+        rgb = tab_frost(at - normal * (scale * bend));
     }
-    let strength = select(0.43, 1.0, light);
-    let rim = mix(select(0.43, 0.72, held), 1.0, glint * glint);
-    rgb = mix(rgb, vec3f(1.0), edge * strength * rim);
+    let peak = glint * glint;
+    let rim = 0.12 + 0.88 * peak * peak;
+    let bloom = (1.0 - smoothstep(0.0, 2.8, depth)) * peak * 0.24;
+    let strength = select(select(0.42, 0.8, light), lift, held);
+    rgb = mix(rgb, vec3f(1.0), min(1.0, (edge * rim + bloom) * strength));
     let alpha = coverage + (1.0 - coverage) * shadow;
     return finish(rgb * coverage * opacity, alpha * opacity);
 }
