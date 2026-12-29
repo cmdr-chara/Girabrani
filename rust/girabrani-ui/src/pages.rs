@@ -1271,8 +1271,9 @@ pub(super) fn in_settings(
     l: Layout,
     t: &'static Strings,
     width: f32,
-    nested: bool,
+    viewport: impl FnOnce(El) -> El,
 ) -> El {
+    let nested = s.pages.in_settings > 1 || !is_destination(r);
     let back = nested.then(|| {
         l.back_button(t)
             .key("page-back")
@@ -1294,7 +1295,7 @@ pub(super) fn in_settings(
         .h_full()
         .gap(14.)
         .child(header)
-        .child(
+        .child(viewport(
             col()
                 .key("page-body")
                 .w_full()
@@ -1306,7 +1307,7 @@ pub(super) fn in_settings(
                 .scroll_edge_fade(12.)
                 .pb(24.)
                 .child(body),
-        )
+        ))
 }
 
 pub(super) fn page(

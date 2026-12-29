@@ -1418,8 +1418,23 @@ fn export(s: &mut State, tx: &mut Tx, width: f32, export: Export) {
 
 pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let side = width.min(CARD[0]);
+    let replay = s.pages.listener.period.map(|p| replay::Summary::new(s, p));
+    let songs = replay.as_ref().map_or_else(|| songs(s), |r| r.order());
+    let l = match songs.first() {
+        Some(&id) if l.style == Style::Liquid => l.song_sheet(s.cover_id(id)),
+        _ => l,
+    };
     let button = |key, symbol, name, kind| {
-        chip(key, symbol, name, l)
+        let action = if l.style == Style::Liquid && kind == Export::Save {
+            let ink = l.on_accent();
+            chip(key, symbol, name, Layout { accent: ink, ..l })
+                .fill(l.accent)
+                .hover_fill(ink.alpha(0.08))
+                .press_fill(ink.alpha(0.14))
+        } else {
+            chip(key, symbol, name, l)
+        };
+        action
             .disabled(s.pages.listener.busy)
             .on_press(move |s: &mut State, tx: &mut Tx| export(s, tx, side, kind))
     };
@@ -1438,176 +1453,202 @@ pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .w_full()
         .center()
         .gap(18.)
-        .child(card(s, l, t, side))
+        .child(card(s, l, t, side, &songs, replay.as_ref()))
         .child(editor_buttons(l, side, buttons))
         .children(result.map(|text| note(text, l).align(rune::Align::Center)))
 }
 
-/// Always light and at its own type size, so the picture is the same from any window.
-fn card(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+/// Lay out the entire 4:5 print at one scale, including its type.
+fn card(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    songs: &[usize],
+    replay: Option<&replay::Summary>,
+) -> El {
     let k = width / CARD[0];
     let l = Layout { scale: 1., ..l };
-    let replay = s.pages.listener.period.map(|p| replay::Summary::new(s, p));
-    let songs = replay.as_ref().map_or_else(|| songs(s), |r| r.order());
-    let counts = replay
-        .as_ref()
-        .map_or(s.play_counts.items.as_slice(), |r| r.counts.as_slice());
-    let artists = artists(s, &songs, counts);
-    let (ink, quiet) = (Color::srgb(0x16161a), Color::srgb(0x74747c));
+    let counts = replay.map_or(s.play_counts.items.as_slice(), |r| r.counts.as_slice());
+    let artists = artists(s, songs, counts);
+    let cover = songs.first().map(|&i| s.cover_id(i));
+    // Use the same print colors in light and dark mode.
+    let [hue, saturation] = s
+        .settings
+        .theme
+        .or_else(|| cover.map(|id| art::palette(id).dominant_seed()))
+        .unwrap_or([0, 0]);
+    let tone = |lightness| Color::srgb(girabrani_themes::hsl(hue, saturation.min(82), lightness));
+    let ink = Color::WHITE;
+    let quiet = ink.alpha(0.78);
+    let tint = tone(82);
     let label = |value: &str, size: f32, weight: f32, tint: Color| {
         l.home_label(value, size * k, weight, tint).truncate()
     };
-    let cover = songs.first().map(|&i| s.cover_id(i));
-    let palette = cover.map(art::palette);
-    let mut tint = palette.map_or(l.accent, |palette| {
-        Color::srgb(Style::Miuix.player_colors(palette, false).accent)
-    });
-    // The card is white whatever the cover, so a pale color would not show on it.
-    while tint.luminance() > 0.24 {
-        tint = tint.mix(Color::BLACK, 0.1);
-    }
     let line = |picture: El, title: &str, detail: &str| {
         let mut names = col()
             .w(0.)
             .grow(1.)
             .min_w(0.)
-            .child(label(title, 13., 600., ink));
+            .gap(1. * k)
+            .child(label(title, 16., 660., ink));
         if !detail.is_empty() {
-            names = names.child(label(detail, 11., 440., quiet));
+            names = names.child(label(detail, 13., 460., quiet));
         }
         row()
             .w_full()
-            .h(38. * k)
-            .gap(9. * k)
+            .h(40. * k)
+            .gap(10. * k)
             .center_y()
             .child(picture)
             .child(names)
     };
     let picture = |round: bool| {
-        el().size(32. * k, 32. * k)
-            .clip_rounded(if round { 16. * k } else { 6. * k })
+        el().size(38. * k, 38. * k)
+            .clip_rounded(if round { 19. * k } else { 7. * k })
     };
     let column = |title: &str, lines: Vec<El>| {
         col()
             .w(0.)
             .grow(1.)
             .min_w(0.)
-            .gap(5. * k)
-            .child(label(title, 12., 560., quiet))
+            .gap(6. * k)
+            .child(label(title, 16., 700., tint))
             .children(lines)
     };
     let top = row()
         .w_full()
         .gap(20. * k)
-        .child(column(
-            t.top_songs_card,
-            songs
-                .iter()
-                .take(TOP)
-                .map(|&i| {
-                    line(
-                        picture(false).pixels(art::sleeve(s.cover_id(i))),
-                        &s.catalog.tracks()[i].title,
-                        s.playback_credit(i),
-                    )
-                })
-                .collect(),
-        ))
-        .child(column(
-            t.top_artists_card,
-            artists
-                .iter()
-                .take(TOP)
-                .map(|&(credit, name, plays)| {
-                    line(
-                        picture(true).pixels(art::portrait(credit)),
-                        name,
-                        &format!("{plays} {}", t.plays_count[usize::from(plays != 1)]),
-                    )
-                })
-                .collect(),
-        ));
+        .children((!songs.is_empty()).then(|| {
+            column(
+                t.top_songs_card,
+                songs
+                    .iter()
+                    .take(TOP)
+                    .map(|&i| {
+                        line(
+                            picture(false).pixels(art::sleeve(s.cover_id(i))),
+                            &s.catalog.tracks()[i].title,
+                            s.playback_credit(i),
+                        )
+                    })
+                    .collect(),
+            )
+        }))
+        .children((!artists.is_empty()).then(|| {
+            column(
+                t.top_artists_card,
+                artists
+                    .iter()
+                    .take(TOP)
+                    .map(|&(credit, name, plays)| {
+                        line(
+                            picture(true).pixels(art::portrait(credit)),
+                            name,
+                            &format!("{plays} {}", t.plays_count[usize::from(plays != 1)]),
+                        )
+                    })
+                    .collect(),
+            )
+        }));
     let heard = s.listening.days();
-    let grid = if let Some(ref summary) = replay {
+    let activity = if let Some(summary) = replay {
         Some(summary.banner(l, t, k, tint, quiet))
+    } else if heard.is_empty() {
+        // Imported play counts can have rankings without any dated plays.
+        let rows = songs.len().min(TOP);
+        let side = (320. - 46. * rows.saturating_sub(1) as f32) * k;
+        cover.map(|id| l.waiting_record(id, side))
     } else {
-        (!heard.is_empty()).then(|| {
-            let (columns, gap) = (26, 3. * k);
-            let side = (376. * k + gap) / columns as f32 - gap;
-            let quiet = Color::srgb(0xe9e9ee);
-            squares(heard, today(), columns, [side, gap], [quiet, tint], None)
-        })
+        let (columns, gap) = (26, 3. * k);
+        let side = (432. * k + gap) / columns as f32 - gap;
+        Some(squares(
+            heard,
+            today(),
+            columns,
+            [side, gap],
+            [ink.alpha(0.10), tint],
+            None,
+        ))
     };
-    let mut footer = row().w_full().center_y();
-    let values = replay
-        .as_ref()
-        .map_or_else(|| figures(s, t).to_vec(), |r| r.figures(t));
-    for (at, (value, name)) in values.iter().enumerate() {
-        // Without days yet, only the plays say something.
-        if replay.is_none() && (at > 0 && heard.is_empty() || at == 1) {
-            continue;
+    let values = if let Some(summary) = replay {
+        summary.figures(t)
+    } else {
+        let [plays, _, time, current, longest] = figures(s, t);
+        if heard.is_empty() {
+            vec![plays]
+        } else {
+            vec![plays, time, current, longest]
         }
-        if at > 0 {
-            footer = footer.child(el().size(1., 24. * k).fill(ink.alpha(0.10)));
-        }
-        footer = footer.child(
-            col()
-                .w(0.)
-                .grow(1.)
-                .min_w(0.)
-                .center()
-                .child(label(value, 14., 640., ink))
-                .child(label(name, 10., 440., quiet)),
+    };
+    let metric = |(value, name): &(String, &str), size: f32| {
+        col()
+            .min_w(0.)
+            .child(label(value, size, 740., ink))
+            .child(label(name, 13., 500., quiet))
+    };
+    let totals = row()
+        .w(286. * k)
+        .gap(18. * k)
+        .child(
+            metric(&values[0], if values[0].0.len() > 5 { 22. } else { 32. })
+                .shrink()
+                .self_end(),
+        )
+        .children(values.get(1).map(|time| {
+            let size = if time.0.len() > 11 { 20. } else { 25. };
+            metric(time, size).shrink().self_end()
+        }));
+    let identity = row()
+        .w(280. * k)
+        .gap(12. * k)
+        .center_y()
+        .child(s.pages.listener.avatar(42. * k, tint))
+        .child(
+            label(s.pages.listener.name(t), 22., 700., ink)
+                .shrink()
+                .min_w(0.),
         );
-    }
     let brand = row()
         .gap(6. * k)
         .center_y()
-        .child(rune::icon(&crate::look::welcome::MARK, 20. * k).color(quiet))
-        .child(label("Girabrani", 14., 680., quiet));
-    let sheet = col()
-        .w(424. * k)
-        .padding(24. * k)
-        .gap(20. * k)
-        .radius(30. * k)
-        .continuous_corners()
-        .fill(Color::WHITE)
-        .shadow(14. * k, 44. * k, Color::BLACK.alpha(0.24))
-        .child(
-            row()
-                .w_full()
-                .gap(12. * k)
-                .center_y()
-                .child(s.pages.listener.avatar(40. * k, tint))
-                .child(
-                    label(s.pages.listener.name(t), 18., 640., ink)
-                        .grow(1.)
-                        .w(0.)
-                        .min_w(0.),
-                )
-                .child(brand),
+        .child(rune::icon(&crate::look::welcome::MARK, 22. * k).color(tint))
+        .child(label("Girabrani", 16., 720., ink));
+    let footer = row()
+        .w_full()
+        .center_y()
+        .gap(16. * k)
+        .children(
+            values
+                .iter()
+                .skip(2)
+                .map(|value| metric(value, 17.).grow(1.)),
         )
-        .children(grid)
-        .child(top)
-        .child(footer);
-    let mut backdrop = el()
+        .child(brand);
+    let header = col().w_full().gap(12. * k).child(identity).child(totals);
+    col()
         .key("share-card")
         .role("img")
         .label(t.card)
         .size(width, CARD[1] * k)
-        .center()
         .clip_rounded(24. * k)
-        .fill(tint);
-    if let Some(cover) = cover {
-        backdrop = backdrop.child(
-            el().absolute(-40. * k, -40. * k)
-                .size(width + 80. * k, (CARD[1] + 80.) * k)
-                .pixels_fit(art::sleeve(cover), rune::SurfaceFit::Fill)
-                .blur(48. * k)
-                .inert(),
-        );
-    }
-    backdrop.child(sheet)
+        .gradient(tone(22), tone(7))
+        .px(24. * k)
+        .py(20. * k)
+        .children(
+            cover
+                .filter(|_| l.show_vinyl && (replay.is_some() || !heard.is_empty()))
+                .map(|id| {
+                    l.small_disc(id, 172. * k)
+                        .absolute(328. * k, -45. * k)
+                        .inert()
+                }),
+        )
+        .child(header)
+        .child(col().grow(1.).w_full().center().children(activity))
+        .child(top)
+        .child(el().w_full().h(k).my(12. * k).fill(ink.alpha(0.16)))
+        .child(footer)
 }
 
 #[cfg(feature = "capture")]

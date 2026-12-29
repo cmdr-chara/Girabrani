@@ -1495,7 +1495,7 @@ fn page(
                 available - margin
             },
         ];
-        let prefs = settings::desktop(s, cx, layout, strings, area, reserved);
+        let prefs = settings::desktop(s, cx, layout, strings, area, dock, reserved);
         root = root.child(prefs).child(bar);
     } else if s.settings.open {
         let prefs = settings::page(s, cx, layout, strings, width, full_reserved, dock);

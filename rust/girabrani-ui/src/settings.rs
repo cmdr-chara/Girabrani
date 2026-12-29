@@ -1853,6 +1853,7 @@ fn index(s: &State, l: Layout, t: &Strings) -> El {
                     s.settings.confirming_reset = false;
                     s.settings.query = TextEdit::default();
                     s.show(route, tx);
+                    tx.scroll_into_view(format!("settings-{route:?}"));
                 });
             list = list.child(link);
         }
@@ -2843,6 +2844,7 @@ pub(super) fn desktop(
     layout: Layout,
     t: &'static Strings,
     [x, width]: [f32; 2],
+    dock: navigation::DockLayout,
     reserved: f32,
 ) -> El {
     let [top, _, bottom, _] = crate::safe_area(cx);
@@ -2868,6 +2870,19 @@ pub(super) fn desktop(
     let side = (width * 0.25).clamp(216., 268.) * layout.scale.clamp(1., 1.3);
     let detail = width - side;
     let column = (detail - 56.).min(780.);
+    // Both lists scroll independently under the glass. Reserve space after
+    // their last rows so keyboard focus and the reset actions clear the player.
+    let floats = dock.liquid_glass() && dock.glass < 1. && dock.mini_height > 0.;
+    let viewport = |list: El| {
+        if floats {
+            let edge = rune::ScrollFade::strength(reserved);
+            list.pb(reserved + 24.)
+                .scroll_margin(reserved)
+                .scroll_fade(rune::ScrollFade::strength(12.).with_end(edge))
+        } else {
+            list
+        }
+    };
     let page = super::desktop::settings_page(s, cx).filter(|_| !searching);
     let index = col()
         .w(side)
@@ -2882,10 +2897,9 @@ pub(super) fn desktop(
                 .align_y(rune::Align::Center)
         }))
         .child(search(s, layout, t))
-        .child(index(s, layout, t));
+        .child(viewport(index(s, layout, t)));
     let content = if let Some(route) = page {
-        let nested = s.pages.in_settings > 1 || !super::pages::is_destination(route);
-        super::pages::in_settings(s, route, cx, layout, t, column, nested)
+        super::pages::in_settings(s, route, cx, layout, t, column, viewport)
     } else {
         let title = shown.map_or(t.search_short, |pane| pane.title(t));
         col()
@@ -2901,7 +2915,7 @@ pub(super) fn desktop(
             } else {
                 layout.home_page_title(title)
             }))
-            .child(sections(
+            .child(viewport(sections(
                 s,
                 layout,
                 t,
@@ -2909,7 +2923,7 @@ pub(super) fn desktop(
                 shown,
                 Part::Detail,
                 cx.window_width(),
-            ))
+            )))
     };
     row()
         .key("preferences")
@@ -2917,7 +2931,11 @@ pub(super) fn desktop(
         .absolute(x, 0.)
         .size(width, cx.window_height())
         .pt(top + 12.)
-        .pb(bottom + reserved + 8.)
+        .pb(if floats {
+            bottom
+        } else {
+            bottom + reserved + 8.
+        })
         .on_escape(back)
         .on_back_gesture(move |s: &mut State, event, tx| {
             if event == rune::BackGestureEvent::Committed {
@@ -3281,6 +3299,38 @@ mod tests {
             assert!(!rt.state.settings.open);
             assert!(rt.find("desktop-queue").is_some());
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn desktop_settings_scroll_behind_glass_and_end_above_the_player() {
+        for opaque in [false, true] {
+            let mut rt = album_runtime(1360., 680., 1.);
+            rt.update(move |s, _| {
+                s.style = Style::Liquid;
+                s.settings.opaque = opaque;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+                s.settings.open = true;
+            });
+            rt.frame(0.016);
+            let [_, dock, _, height] = rt.presented("dock").unwrap().0;
+            let check = |rt: &rune::Runtime<State>, key| {
+                let [_, y, _, h] = rt.presented(key).unwrap().0;
+                if opaque {
+                    assert!(y + h <= dock, "{key}");
+                } else {
+                    assert!(y + h >= dock + height, "{key}");
+                }
+            };
+            check(&rt, "preferences-index");
+            check(&rt, "preferences-list");
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-index", 0., 10000.));
+            rt.frame(0.016);
+            let [_, y, _, h] = rt.presented("reset").unwrap().0;
+            assert!(y + h <= dock);
+            rt.update(|s, tx| s.show(crate::pages::Route::About, tx));
+            rt.frame(0.016);
+            check(&rt, "page-body");
         }
     }
 

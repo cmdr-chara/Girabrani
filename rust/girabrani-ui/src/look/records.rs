@@ -127,7 +127,7 @@ impl Layout {
         (paper, ink)
     }
 
-    fn small_disc(self, cover: usize, side: f32) -> El {
+    pub(crate) fn small_disc(self, cover: usize, side: f32) -> El {
         let label = side * 0.36;
         el().size(side, side)
             .radius(side * 0.5)
