@@ -2072,8 +2072,8 @@ impl DockLayout {
         lens.gradient(neutral.alpha(0.085), neutral.alpha(0.115))
             .border_gradient(
                 1.,
-                Color::WHITE.alpha(if self.layout.dark { 0.21 } else { 0.63 }),
-                Color::WHITE.alpha(0.035),
+                Color::WHITE.alpha(if self.layout.dark { 0.42 } else { 1. }),
+                Color::WHITE.alpha(0.07),
             )
     }
 

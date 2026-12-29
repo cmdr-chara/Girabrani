@@ -176,6 +176,8 @@ fn tab_frost(at: vec2f) -> vec3f {
     return mix(vivid, vec3f(ground), u.extra.z);
 }
 
+const REFLECTION_GAIN: f32 = 2.0;
+
 fn tab_glass(pos: vec4f, held: bool) -> vec4f {
     let at = pos.xy;
     let half_size = u.rect.zw * 0.5;
@@ -254,8 +256,12 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
                 + (sharp_at(mirror - offset) + sharp_at(mirror + offset)) * 0.25;
             let level = luma(page);
             let tone = level * mix(select(1.13, 0.68, light), 1.0, smoothstep(0.84, 1.0, level));
-            let reflected = clamp(tone + (page - level) * 1.55, vec3f(0.0), vec3f(1.0));
-            rgb = mix(rgb, reflected, bands);
+            // Increase contrast against the glass before feathering the bands.
+            // Scaling the mask itself would flatten the colored ends.
+            let reflected = tone + (page - level) * 1.55;
+            let highlight = clamp(rgb + (reflected - rgb) * REFLECTION_GAIN,
+                vec3f(0.0), vec3f(1.0));
+            rgb = mix(rgb, highlight, bands);
         }
     } else {
         // A broad, curved shoulder bends the page into the resting strip.
@@ -271,7 +277,7 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
     let peak = glint * glint;
     let rim = 0.28 + 0.84 * peak * peak;
     let bloom = (1.0 - smoothstep(0.0, 3.2, depth)) * peak * 0.40;
-    let strength = select(0.75, lift, held) * select(0.67, 1.0, light);
+    let strength = REFLECTION_GAIN * select(0.75, lift, held) * select(0.67, 1.0, light);
     rgb = mix(rgb, vec3f(1.0), min(1.0, (edge * rim + bloom) * strength));
     let alpha = coverage + (1.0 - coverage) * shadow;
     return finish(rgb * coverage * opacity, alpha * opacity);
