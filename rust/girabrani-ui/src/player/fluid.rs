@@ -29,6 +29,13 @@ pub(super) fn toggle(s: &State, layout: Layout, strings: &Strings) -> El {
 
 pub(super) fn compact(s: &State, layout: Layout, t: &Strings, width: f32, height: f32) -> El {
     use rune::{col, icon, row};
+    const ART_SIZE: f32 = 48.;
+    const INSET: f32 = 8.;
+    let corners = layout
+        .tokens()
+        .dock
+        .art_corners
+        .map(|r| r.min(ART_SIZE / 2.));
     let (title, credit) = super::song_credit(
         &s.catalog.tracks()[s.selected].title,
         s.playback_credit(s.selected),
@@ -53,15 +60,18 @@ pub(super) fn compact(s: &State, layout: Layout, t: &Strings, width: f32, height
         .center_y()
         .self_center()
         .w((width - 32.).min(520.))
-        .px(8.)
-        .py(8.)
+        .padding(INSET)
         .fill(
             layout
                 .background
                 .alpha(if layout.glass { 0.84 } else { 1. }),
         )
-        .radius(layout.tokens().dock.art_corners[0] + 8.)
-        .child(super::artwork(s, t, 48.).key("fluid-thumbnail").radius(10.))
+        .radius(corners[0] + INSET)
+        .child(
+            super::artwork(s, t, ART_SIZE)
+                .key("fluid-thumbnail")
+                .corners(corners),
+        )
         .child(
             col()
                 .ml(12.)
