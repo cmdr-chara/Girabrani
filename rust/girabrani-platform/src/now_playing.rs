@@ -96,6 +96,14 @@ fn artwork(png: &[u8]) -> Option<(tempfile::NamedTempFile, String)> {
 }
 
 impl Playback {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn drifted(self, elapsed: Duration, consumed_ms: u32) -> bool {
+        self.position(elapsed)
+            .as_millis()
+            .abs_diff(consumed_ms.into())
+            > 250
+    }
+
     fn position(self, elapsed: Duration) -> Duration {
         let start = Duration::from_millis(self.position_ms.into());
         if self.active {
@@ -119,6 +127,11 @@ mod tests {
         };
         let elapsed = Duration::from_secs(10);
         assert_eq!(playback.position(elapsed), Duration::from_secs(16));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(!playback.drifted(elapsed, 15_950));
+            assert!(playback.drifted(elapsed, 13_736));
+        }
         playback.active = false;
         assert_eq!(playback.position(elapsed), Duration::from_secs(1));
     }

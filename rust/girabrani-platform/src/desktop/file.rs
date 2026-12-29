@@ -399,6 +399,8 @@ fn build<T: SizedSample + FromSample<f32>>(
     )?;
     feed.fill()?;
     Ok(TrackStream {
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        anchor: (std::time::Instant::now(), start_ms),
         route: Some(format!(
             "{} · {rate} Hz · {} · {channels} ch",
             device.name().unwrap_or_else(|_| "CPAL".into()),

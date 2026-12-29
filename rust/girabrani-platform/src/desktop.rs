@@ -272,6 +272,10 @@ impl Output {
                                 let (next, play) = playback_order.after(active.index);
                                 (next, play, Some(0))
                             } else {
+                                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+                                if let Some(position) = active.clock_correction() {
+                                    notify(active.index, Status::Playing, position);
+                                }
                                 continue;
                             }
                         }
@@ -437,6 +441,8 @@ impl Output {
 }
 
 struct TrackStream {
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    anchor: (Instant, u32),
     route: Option<String>,
     tempo_delta: i8,
     updates: dsp::Updates,
@@ -450,6 +456,36 @@ struct TrackStream {
 }
 
 impl TrackStream {
+    fn reported_position(&mut self, seek: Option<u32>) -> u32 {
+        let position = seek.unwrap_or_else(|| self.position.load(Ordering::Acquire));
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        {
+            self.anchor = (Instant::now(), position);
+        }
+        position
+    }
+
+    // The UI and MPRIS extrapolate between notifications. A stalled device
+    // consumes fewer samples than that clock predicts. Allow for normal
+    // callback jitter and correct larger gaps before the next pause.
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn clock_correction(&mut self) -> Option<u32> {
+        let position = self.position.load(Ordering::Acquire);
+        if self.transition.load(Ordering::Acquire) != usize::MAX {
+            return None;
+        }
+        let (at, start) = self.anchor;
+        let playback = crate::now_playing::Playback {
+            active: true,
+            position_ms: start,
+            speed: (100 + i16::from(self.tempo_delta)) as u32,
+        };
+        if !playback.drifted(at.elapsed(), position) {
+            return None;
+        }
+        Some(self.reported_position(Some(position)))
+    }
+
     fn accept_transition(&mut self) -> Option<u32> {
         let index = self.transition.swap(usize::MAX, Ordering::AcqRel);
         if index == usize::MAX {
@@ -457,7 +493,7 @@ impl TrackStream {
         }
         self.index = index;
         self.file.acknowledge();
-        Some(self.position.load(Ordering::Acquire))
+        Some(self.reported_position(None))
     }
 
     fn tune(&mut self, mut settings: Effects) {
@@ -490,7 +526,7 @@ fn apply(
         } else {
             active.output.pause()?;
         }
-        return Ok(seek.unwrap_or_else(|| active.position.load(Ordering::Acquire)));
+        return Ok(active.reported_position(seek));
     }
     Ok(seek.unwrap_or(0))
 }
