@@ -1114,7 +1114,7 @@ pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .on_press(|s: &mut State| s.pages.tools_open = !s.pages.tools_open);
     body = body.child(l.library_links(vec![toggle]));
     if !s.pages.tools_open {
-        return body.child(note(t.library_tools_hint, l));
+        return body.pb(0.);
     }
     let saved = l.library_links(vec![
         link(Route::Marks, &BOOKMARK, Some(s.pages.marked.len())),

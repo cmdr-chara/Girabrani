@@ -1197,8 +1197,7 @@ fn page(
         } else {
             28.0
         };
-    // Keep the full dock height for floating lists so folding the tab row
-    // mid-scroll never resizes the viewport or reflows the page.
+    // Keep the viewport stable as the tab row folds.
     let full_reserved = dock.height() + clearance;
     let under = !matches!(browser, Some(pages::Route::List(_)));
     if under && !resume && dock.shrinks() && s.dock_scroll.small {
@@ -1247,7 +1246,14 @@ fn page(
         && !((mobile_album || mobile_library) && dock.stacked)
         && (dock.floats() || dock.frosted())
     {
-        list = list.pb(full_reserved + 16.);
+        // Only the trailing spacer changes. At the end of the Library
+        // the last shortcut sits just above the visible row.
+        let padding = if overview && mobile_library {
+            reserved + 12.
+        } else {
+            full_reserved + 16.
+        };
+        list = list.pb(padding);
         // Let the page flow behind the floating dock so the glass has content
         // underneath and folding the dock never reflows the list.
         viewport = dock.fade_under_dock(viewport, full_reserved);
@@ -2748,6 +2754,78 @@ mod tests {
         }
         assert_eq!(rt.presented("tab-home").unwrap().1, 1.);
         assert_eq!(rt.presented("next").unwrap().1, 1.);
+    }
+
+    #[test]
+    fn detached_search_stays_round_and_clear_of_the_player() {
+        use rune::TouchPhase;
+        for folded in [false, true] {
+            let mut rt = folding_phone();
+            if folded {
+                rt.touch(1, TouchPhase::Started, 196., 400., 0.);
+                rt.touch(1, TouchPhase::Moved, 196., 250., 0.1);
+                rt.touch(1, TouchPhase::Ended, 196., 250., 0.2);
+                for _ in 0..40 {
+                    rt.frame(0.016);
+                }
+            }
+            assert_eq!(rt.find("dock-tabs").is_some(), folded);
+            let (x, y) = rt.find("tab-search").unwrap();
+            let [left, top, width, height] = rt.presented("dock").unwrap().0;
+            rt.touch(2, TouchPhase::Started, x, y, 1.);
+            for frame in 0..24 {
+                rt.frame(0.016);
+                assert!(rt.effect_slots().all(|slot| slot.mark != lens::BUBBLE));
+                let [sx, sy, w, h] = rt
+                    .effect_slots()
+                    .find(|slot| {
+                        slot.mark == lens::TABS && slot.data[1] == 1. && slot.rect[0] > x - 50.
+                    })
+                    .unwrap()
+                    .rect;
+                assert!((w - h).abs() <= 1. && w <= 69., "frame {frame}: {w} x {h}");
+                if folded {
+                    assert!(sx >= left + width + 4.);
+                } else {
+                    assert!(sy >= top + height + 4.);
+                }
+            }
+            rt.touch(2, TouchPhase::Ended, x, y, 1.4);
+            rt.frame(0.016);
+            assert!(rt.state.tab == Tab::Search);
+        }
+    }
+
+    #[test]
+    fn library_shortcuts_end_just_above_the_visible_dock() {
+        for folded in [true, false] {
+            let mut rt = folding_phone();
+            rt.update(move |s, tx| {
+                s.tab = Tab::Library;
+                s.collection = library::Page::Overview;
+                s.query = rune::TextEdit::default();
+                tx.scroll_to_instant("viewport", 0., 10000.);
+            });
+            rt.frame(0.016);
+            if folded {
+                rt.update(|s, tx| {
+                    let mut pos = rune::ScrollPos::default();
+                    pos.max[1] = 1000.;
+                    pos.offset[1] = 1000.;
+                    pos.source = rune::ScrollSource::Direct;
+                    navigation::DockScroll::follow(s, pos, tx);
+                });
+            }
+            for _ in 0..32 {
+                rt.frame(0.016);
+            }
+            assert_eq!(rt.find("dock-tabs").is_some(), folded);
+            let [_, y, _, h] = rt.presented("library-more").unwrap().0;
+            let gap = rt.presented("dock").unwrap().0[1] - y - h;
+            assert!((8.0..=16.0).contains(&gap), "folded {folded}, gap {gap}");
+            tap(&mut rt, "library-more");
+            assert!(rt.find("shortcut-Marks").is_some());
+        }
     }
 
     #[test]

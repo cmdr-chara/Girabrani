@@ -596,6 +596,16 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
             },
         }
     };
+    #[cfg(any(target_os = "android", test))]
+    art::request_shelf(
+        [
+            Some(front),
+            (front + 1 < count).then_some(front + 1),
+            front.checked_sub(1),
+        ]
+        .map(|at| at.map(|at| sleeve(at).cover)),
+        s.handle.clone(),
+    );
     let records = (0..count)
         .map(|at| {
             let i = entries[at].0;

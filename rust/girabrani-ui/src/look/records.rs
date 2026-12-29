@@ -272,11 +272,6 @@ impl Layout {
                 .frame_motion(FLIP)
                 .pixels(&art::sleeve_record(sleeve.cover))
         });
-        let image = if at == front || !cfg!(target_os = "android") {
-            art::tile(sleeve.cover)
-        } else {
-            art::home_tile(sleeve.cover)
-        };
         // Round the two paints directly. Clipping the whole subtree adds a
         // second mask inside the perspective layer on every moving sleeve.
         let jacket = || {
@@ -293,7 +288,7 @@ impl Layout {
         let mut cover = jacket()
             .absolute(half + peek + left, 0.)
             .shadow(dy, blur, Color::BLACK.alpha(0.28))
-            .pixels(image);
+            .pixels(&art::record_image(sleeve.cover, at.abs_diff(front)));
         if self.style == Style::Liquid && (!cfg!(target_os = "android") || at == front) {
             cover = cover.child(if cfg!(target_os = "android") {
                 jacket()

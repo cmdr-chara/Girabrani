@@ -2685,30 +2685,25 @@ impl DockLayout {
             .role("button")
             .label(name)
             .focusable(true)
-            .press_scale(self.button_press(size))
-            .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.target = false)
             .child(icon(symbol, 26.).color(tint).mount_whole());
         self.round_button(button, size)
     }
 
     fn round_button(self, button: El, size: f32) -> El {
-        let button = if self.motion != Spring::NONE && self.refracting_tabs() {
-            self.layout.press_lens(button)
-        } else {
-            button
-        };
-        self.tab_surface(button, size / 2., 1.)
-    }
-
-    fn button_press(self, size: f32) -> f32 {
-        if self.motion == Spring::NONE {
+        // The round surface is already a lens. Lift it as a single circle
+        // within the gap to the mini player, including in the folded row.
+        let scale = if self.motion == Spring::NONE {
             1.
-        } else if self.liquid_glass() && self.glass < 1. {
-            self.layout.glass_press(size)
+        } else if self.layout.style == Style::Liquid {
+            1.05
         } else {
             1.08
-        }
+        };
+        let button = button
+            .press_scale(scale)
+            .press_scale_snap_reduced_motion(true);
+        self.tab_surface(button, size / 2., 1.)
     }
 
     fn search_button(self, strings: &Strings, selected: bool, highlighted: bool) -> El {
@@ -2722,11 +2717,15 @@ impl DockLayout {
         } else {
             self.layout.primary
         };
-        let lens = el().size(size - 8., size - 8.).radius(size / 2.).center();
-        let lens = if highlighted && self.refracting_tabs() {
-            self.layout.tab_highlight(lens)
+        let symbol = icon(&SEARCH, 27.).color(tint);
+        let face = if self.refracting_tabs() {
+            symbol
         } else {
-            lens.fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
+            el().size(size - 8., size - 8.)
+                .radius(size / 2.)
+                .center()
+                .fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
+                .child(symbol)
         };
         let button = el()
             .key("tab-search")
@@ -2736,10 +2735,8 @@ impl DockLayout {
             .a11y_selected(selected)
             .label(strings.search_short)
             .focusable(true)
-            .press_scale(self.button_press(size))
-            .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
-            .child(lens.child(icon(&SEARCH, 27.).color(tint)).mount_whole());
+            .child(face.mount_whole());
         self.round_button(button, size)
     }
 

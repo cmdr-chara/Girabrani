@@ -159,6 +159,8 @@ mod desktop;
 mod player_covers;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) use desktop::{clear_featured, request_carousel};
+#[cfg(any(target_os = "android", test))]
+pub(super) use player_covers::request_shelf;
 mod landscape;
 
 /// Share one small sleeve across a synthetic library.
@@ -819,9 +821,8 @@ pub(super) fn home_tile(index: usize) -> &'static Pixels {
 /// Album tiles are much larger than song rows. Upgrade only the visible grid
 /// and its overscan, keeping the pixel handle stable while the image arrives.
 pub(super) fn tile(index: usize) -> &'static Pixels {
-    // On Android only the player promotes later originals to full size.
-    // Reuse the thumbnail on the grid and while a sleeve turns to the front
-    // instead of copying and uploading the same 128px image a second time.
+    // The player and record shelf have bounded caches on Android. Reuse the
+    // preview until their original arrives instead of uploading a copy.
     #[cfg(target_os = "android")]
     if index >= TRACKS
         && index < girabrani_library::local_count()
@@ -842,6 +843,20 @@ pub(super) fn featured(index: usize, _pixels: f32) -> Pixels {
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_featured(index, _pixels);
     image
+}
+
+pub(super) fn record_image(index: usize, distance: usize) -> Pixels {
+    #[cfg(any(target_os = "android", test))]
+    if distance <= 1
+        && let Some(image) = player_covers::shelf_image(index)
+    {
+        return image;
+    }
+    if cfg!(target_os = "android") && distance != 0 {
+        home_tile(index).clone()
+    } else {
+        tile(index).clone()
+    }
 }
 
 pub(super) fn player_image(index: usize) -> Pixels {

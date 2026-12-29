@@ -1,4 +1,4 @@
-//! Android playback prefetches sharp images independently of the thumbnail cache.
+//! Android playback and the Library shelf prefetch sharp images independently of thumbnails.
 //! Reusing a preview as the full image permanently capped some tracks at 320 px.
 use super::{Pixels, album_mate, landscape, raster, refresh_home};
 use girabrani_library::local_track;
@@ -48,13 +48,17 @@ impl Cache {
             .map(|(_, pixels)| pixels.clone())
     }
 
-    fn publish(&mut self, index: usize, pixels: Pixels) -> bool {
+    fn insert(&mut self, index: usize, pixels: Pixels) -> bool {
         // The queue can change while a ContentResolver read is in progress.
         if !self.wanted.contains(&Some(index)) || self.images.iter().any(|(i, _)| *i == index) {
             return false;
         }
         self.images.push((index, pixels));
-        self.wanted[0] == Some(index) || self.wanted[BANNER] == Some(index)
+        true
+    }
+
+    fn publish(&mut self, index: usize, pixels: Pixels) -> bool {
+        self.insert(index, pixels) && self.wanted[..=BANNER].contains(&Some(index))
     }
 }
 
@@ -68,6 +72,59 @@ fn cache() -> std::sync::MutexGuard<'static, Cache> {
 
 pub(super) fn image(index: usize) -> Option<Pixels> {
     cache().image(index)
+}
+
+// Keep a separate window for the three nearest sleeves. Flicking through the
+// Library must neither cancel a playback read nor evict the upcoming tracks.
+fn shelf() -> std::sync::MutexGuard<'static, Cache> {
+    static SHELF: OnceLock<Mutex<Cache>> = OnceLock::new();
+    SHELF
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn shelf_image(index: usize) -> Option<Pixels> {
+    shelf().image(index).or_else(|| image(index))
+}
+
+pub(crate) fn request_shelf(
+    ids: [Option<usize>; 3],
+    handle: Option<rune::AppHandle<crate::State>>,
+) {
+    static READER: OnceLock<rune::Latest<()>> = OnceLock::new();
+    let mut wanted = Queue::default();
+    wanted[..ids.len()].copy_from_slice(&ids.map(|id| id.filter(|&i| local_track(i).is_some())));
+    {
+        let mut cache = shelf();
+        if cache.wanted == wanted {
+            return;
+        }
+        cache.select(wanted);
+    }
+    let reader = READER.get_or_init(Default::default);
+    reader.request(wanted, move |wanted| {
+        for i in wanted.into_iter().flatten() {
+            if shelf().wanted != wanted {
+                return;
+            }
+            if shelf().image(i).is_some() {
+                continue;
+            }
+            // A 184 dp jacket is about 600 physical pixels on a dense phone.
+            let original = super::original(i).full.get().filter(|p| p.size().0 >= 640);
+            let Some(pixels) = image(i)
+                .or_else(|| original.cloned())
+                .or_else(|| load(i, 640))
+            else {
+                continue;
+            };
+            let added = shelf().insert(i, pixels);
+            if added && let Some(handle) = &handle {
+                handle.update(|_, tx| tx.instant());
+            }
+        }
+    });
 }
 
 pub(super) fn request(ids: Queue, handle: Option<rune::AppHandle<crate::State>>) {
@@ -144,6 +201,21 @@ mod tests {
         wanted[0] = ids[0];
         wanted[2..4].copy_from_slice(&ids[1..]);
         wanted
+    }
+
+    #[test]
+    fn shelf_keeps_the_next_original_and_discards_late_reads() {
+        let mut cache = Cache::default();
+        let mut window = Queue::default();
+        window[..3].copy_from_slice(&[Some(14), Some(15), Some(13)]);
+        cache.select(window);
+        let pixels = Pixels::from_rgba(640, 640, vec![255; 640 * 640 * 4]);
+        assert!(cache.insert(13, pixels.clone()));
+        window[..3].copy_from_slice(&[Some(13), Some(14), Some(12)]);
+        cache.select(window);
+        assert_eq!(cache.image(13).unwrap().id(), pixels.id());
+        assert!(!cache.insert(15, pixels));
+        assert!(cache.image(15).is_none());
     }
 
     #[test]
