@@ -180,8 +180,6 @@ fn tab_frost(at: vec2f, depth: f32) -> vec3f {
     return mix(vivid, vec3f(ground), density);
 }
 
-const REFLECTION_GAIN: f32 = 2.0;
-
 fn tab_glass(pos: vec4f, held: bool) -> vec4f {
     let at = pos.xy;
     let half_size = u.rect.zw * 0.5;
@@ -220,12 +218,11 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         // Both sides of a tab boundary must sample the same background.
         let taper = 1.0 - smoothstep(0.30, 0.50, abs(column));
         let local_x = select(p.x, column * pitch * taper, u.body.y > 0.0);
-        let zoom = vec2f(local_x, p.y) * (lift / (5.0 + lift));
+        let zoom = vec2f(local_x, p.y) * (0.08 * lift / (1.0 + 0.08 * lift));
         // Bow the ink towards the nearest curved edge. Ramp up from zero
         // on both sides of the bevel to keep strokes connected across it.
-        let bevel = normal * (scale * lift * lip * 1.9);
-        // Fold the frosted strip over the top and bottom of the raised
-        // lens. Only the two reflections should reveal the sharp artwork.
+        let bevel = normal * (scale * lift * lip * 1.2);
+        // Fold the frosted strip over the top and bottom of the raised lens.
         let fold = smoothstep(0.76, 1.0, abs(p.y) / half_size.y);
         let center = at - inside * (zoom + bevel) - vec2f(0.0, p.y * fold * lift * 0.20);
         let sample = sharp_at(center);
@@ -233,44 +230,16 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         // each symbol retains the page's foreground as the rim passes it.
         let contrast = select(luma(sample), 1.0 - luma(sample), light);
         let ink = smoothstep(0.40, 0.81, contrast);
-        // Shade the inner wall instead of covering the page with white.
-        let glass = sample * (1.0 - lift * (0.03 + 0.12 * lip * lip));
-        rgb = mix(glass, u.lens.rgb, ink * smoothstep(0.0, 0.55, lift));
-
-        // Mirror the page visible between the strip and the lens outline.
-        // Beyond the outline the artwork often ends at a plain page margin.
-        // The two reflections roll towards the trailing edge as the
-        // bubble stretches. Curve them around the shoulders of the lens.
-        let wall = (abs(p.y) - half_size.y) / radius;
-        let cap_y = wall / max(lift, 0.05) + 0.16 + 0.12 * flex * p.x / radius;
-        if (abs(cap_y) < 0.13) {
-            let cap_x = max(abs(p.x + flex * radius * 0.55) - spine.x, 0.0) * 0.32 / radius;
-            let distance = length(vec2f(cap_x, cap_y));
-            let spread = 0.035 * sign(p.x * p.y) * smoothstep(0.0, 0.10, cap_x);
-            let bands = 1.0 - smoothstep(vec3f(0.070), vec3f(0.117),
-                vec3f(distance) + vec3f(spread, 0.0, -spread));
-            // Compress and diffuse a swath of the artwork into a single
-            // highlight so that a hard cover edge can't bisect the reflection.
-            let mirror = at - p + vec2f(p.x * 0.14 - flex * radius,
-                sign(p.y) * half_size.y * (0.95 - cap_y * 0.16));
-            let offset = vec2f(radius * 0.18, 0.0);
-            let page = sharp_at(mirror) * 0.5
-                + (sharp_at(mirror - offset) + sharp_at(mirror + offset)) * 0.25;
-            let level = luma(page);
-            let tone = level * mix(select(1.13, 0.68, light), 1.0, smoothstep(0.84, 1.0, level));
-            // Increase contrast against the glass before feathering the bands.
-            // Scaling the mask itself would flatten the colored ends.
-            let reflected = tone + (page - level) * 1.55;
-            let highlight = clamp(rgb + (reflected - rgb) * REFLECTION_GAIN,
-                vec3f(0.0), vec3f(1.0));
-            rgb = mix(rgb, highlight, bands);
-        }
-        let glint = dot(normal, normalize(vec2f(-0.78 + flex, 0.626 + flex)));
-        let peak = glint * glint;
-        let edge = 1.0 - smoothstep(0.25, 1.25, depth);
-        let rim = 0.28 + 0.84 * peak * peak;
-        let bloom = (1.0 - smoothstep(0.0, 3.2, depth)) * peak * 0.40;
-        shine = REFLECTION_GAIN * lift * select(0.67, 1.0, light) * (edge * rim + bloom);
+        // The highlight follows the outline. Sampling a strip of sharp
+        // artwork here would turn bright covers into saturated bars.
+        let vertical = p.y / half_size.y;
+        let edge = 1.0 - smoothstep(0.25, 1.15, depth);
+        let rim = select(select(0.62, 0.85, light), select(0.42, 0.56, light), vertical > 0.0);
+        let shoulder = smoothstep(0.36, 1.0, abs(vertical + flex * normal.x));
+        let shade = (1.0 - shoulder) * edge * select(0.18, 0.06, light);
+        let glass = mix(sample, vec3f(1.0), select(0.05, 0.12, light) * lift);
+        rgb = mix(glass, u.lens.rgb, ink * smoothstep(0.0, 0.55, lift)) * (1.0 - shade * lift);
+        shine = lift * edge * shoulder * rim;
     } else {
         // A broad, curved shoulder bends the page into the resting strip.
         let shoulder = clamp(depth, 0.0, 24.0);

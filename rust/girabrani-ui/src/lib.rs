@@ -419,18 +419,23 @@ impl State {
         !self.library_ready && self.catalog.tracks().is_empty()
     }
 
-    /// Material takes the app's color from the song in the player.
-    fn song_theme(&self) -> Option<girabrani_themes::Seed> {
-        if self.style != Style::Material
-            || !self.player.has_session
-            || self.catalog.tracks().is_empty()
-        {
+    /// The theme editor can preview a different style from the active one.
+    fn song_theme(&self, style: Style) -> Option<girabrani_themes::Seed> {
+        if style == Style::Miuix || !self.player.has_session || self.catalog.tracks().is_empty() {
             return None;
         }
         let color = art::palette(self.cover_id(self.selected)).vinyl_colors()[0];
         let [hue, saturation] = girabrani_themes::seed(color);
         // Strong covers would turn every surface into the cover.
         Some([hue, saturation.min(58)])
+    }
+
+    fn app_theme(&self) -> Option<girabrani_themes::Seed> {
+        // Liquid uses each page's own artwork wash outside Settings.
+        if self.style == Style::Liquid && !self.settings.open {
+            return self.settings.theme;
+        }
+        self.settings.theme.or_else(|| self.song_theme(self.style))
     }
 }
 
@@ -444,8 +449,7 @@ impl Layout {
 fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) {
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
-    let song = s.song_theme();
-    let theme = s.settings.theme.or(song);
+    let theme = s.app_theme();
     let tokens = s.style.themed(dark, theme);
     let inline_controls = cfg!(target_os = "android")
         || (s.style == Style::Liquid && !cfg!(any(target_os = "ios", target_env = "ohos")));
@@ -463,7 +467,7 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         custom_font: s.pages.fonts.app.is_some(),
         tint: None,
         theme,
-        dynamic: s.settings.theme.is_none() && song.is_some(),
+        dynamic: s.settings.theme.is_none() && theme.is_some(),
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
@@ -2783,7 +2787,7 @@ mod tests {
                     })
                     .unwrap()
                     .rect;
-                assert!((w - h).abs() <= 1. && w <= 69., "frame {frame}: {w} x {h}");
+                assert!((w - h).abs() <= 1. && w <= 70., "frame {frame}: {w} x {h}");
                 if folded {
                     assert!(sx >= left + width + 4.);
                 } else {
@@ -2854,6 +2858,37 @@ mod tests {
     }
 
     #[test]
+    fn settings_dock_keeps_the_page_visible_when_returning_to_library() {
+        use rune::TouchPhase;
+        let mut rt = folding_phone();
+        for key in ["settings", "tab-library"] {
+            tap(&mut rt, key);
+            for _ in 0..40 {
+                for element in ["dock", "nav-bar", "tab-search"] {
+                    let (_, opacity) = rt.presented(element).unwrap();
+                    assert_eq!(opacity, 1., "{element} after {key}");
+                }
+                rt.frame(0.016);
+            }
+        }
+        assert!(rt.state.tab == Tab::Library && !rt.state.settings.open);
+        let (x, y) = rt.find("tab-library").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 2.);
+        let [_, top, _, height] = rt.presented("dock").unwrap().0;
+        for _ in 0..24 {
+            rt.frame(0.016);
+            let [_, edge, _, h] = rt.presented("tab-lens").unwrap().0;
+            assert!(
+                edge >= top + height + 3.,
+                "lens at {edge}, player ends at {}",
+                top + height
+            );
+            assert!(h <= 72.);
+        }
+        rt.touch(1, TouchPhase::Ended, x, y, 2.4);
+    }
+
+    #[test]
     fn liquid_lens_travels_on_tap_and_contracts_before_retiring() {
         use rune::TouchPhase;
         let mut rt = inline_phone(Style::Liquid);
@@ -2893,7 +2928,7 @@ mod tests {
         );
         // The travelling lens stretches horizontally as it accelerates.
         assert!(
-            height > 62. && width / height > 1.4,
+            (56.0..=65.0).contains(&height) && width / height > 1.5,
             "rect {width} x {height} at {center} ({home} -> {library})"
         );
         let lift = |rt: &rune::Runtime<State>| {
@@ -2918,7 +2953,7 @@ mod tests {
                 .any(|s| s.mark == lens::FROST && !s.backdrop)
         );
         assert!((x + width / 2. - library).abs() < 2.);
-        assert!(settling > 56. && settling < height);
+        assert!(settling > 56. && settling < 70., "settling {settling}");
         assert!((0.1..peak).contains(&lift(&rt)), "settling {}", lift(&rt));
         rt.frame(0.3);
         assert!(lens_rect(&rt).is_none());
@@ -2932,7 +2967,7 @@ mod tests {
         let [x, _, width, height] = lens_rect(&rt).unwrap();
         let center = x + width / 2.;
         assert!(home < center && center < library, "center {center}");
-        assert!(width / height < 1.25, "returning {width} x {height}");
+        assert!(width / height > 1.5, "returning {width} x {height}");
         for _ in 0..13 {
             rt.frame(0.016);
         }
@@ -2976,7 +3011,7 @@ mod tests {
         assert!(rt.state.tab == Tab::Library);
         let [x, _, width, height] = lens_rect(&rt).unwrap();
         assert!(
-            height > 73. && height < 80. && lift(&rt) > 0.95,
+            height > 64. && height < 72. && lift(&rt) > 0.95,
             "height {height}"
         );
         assert!((x + width / 2. - library).abs() < (library - home) * 0.25);
@@ -3967,17 +4002,52 @@ mod tests {
             s.sync_playback(1, Status::Paused, 0);
         });
         rt.frame(0.016);
-        let blue = rt.state.song_theme().unwrap();
+        let blue = rt.state.app_theme().unwrap();
         rt.update(|s, _| s.sync_playback(0, Status::Paused, 0));
-        assert_ne!(rt.state.song_theme().unwrap()[0], blue[0]);
+        assert_ne!(rt.state.app_theme().unwrap()[0], blue[0]);
         rt.update(|s, _| s.style = Style::Liquid);
-        assert!(rt.state.song_theme().is_none());
+        assert!(rt.state.app_theme().is_none());
         // An empty library has no cover to take a color from.
         rt.update(|s, _| {
             s.style = Style::Material;
             s.catalog = girabrani_library::Catalog::default();
         });
-        assert!(rt.state.song_theme().is_none());
+        assert!(rt.state.app_theme().is_none());
+    }
+
+    #[test]
+    fn liquid_settings_follow_playback_until_a_custom_color_is_chosen() {
+        for width in [390., 1360.] {
+            let mut rt = album_runtime(width, 860., 1.);
+            rt.update(|s, tx| {
+                s.style = Style::Liquid;
+                settings::show_overview(s, tx);
+            });
+            assert!(rt.state.app_theme().is_none());
+            rt.update(|s, _| s.sync_playback(1, Status::Paused, 0));
+            rt.frame(0.016);
+            let blue = rt.state.app_theme().unwrap();
+            rt.update(|s, _| s.sync_playback(0, Status::Playing, 0));
+            rt.frame(0.016);
+            assert_ne!(rt.state.app_theme().unwrap()[0], blue[0]);
+            assert!(rt.state.settings.theme.is_none());
+            rt.update(|s, _| {
+                s.settings.theme = Some([140, 64]);
+                s.sync_playback(1, Status::Paused, 0);
+            });
+            rt.frame(0.016);
+            assert_eq!(rt.state.app_theme(), Some([140, 64]));
+            rt.update(|s, _| s.settings.theme = None);
+            assert_eq!(rt.state.app_theme(), Some(blue));
+            rt.update(|s, _| s.style = Style::Miuix);
+            assert!(rt.state.app_theme().is_none());
+            rt.update(|s, _| {
+                s.style = Style::Liquid;
+                s.close_settings();
+            });
+            assert!(rt.state.app_theme().is_none());
+            assert_eq!(rt.state.song_theme(Style::Liquid), Some(blue));
+        }
     }
 
     #[test]

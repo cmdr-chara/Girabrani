@@ -69,7 +69,11 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
 
 /// A fixed capture area keeps the texture stable as the two rows fold into one.
 pub(super) fn dock_frost(dock: El, dark: bool, blur_scale: f32, reuse: bool) -> El {
-    dock.effect(FROST)
+    // Settings owns its dock so it remains reachable inside the modal.
+    // On reparenting, a group fade would sample an empty offscreen layer.
+    dock.mount_whole()
+        .transition(rune::Transition::none())
+        .effect(FROST)
         .effect_backdrop(!reuse)
         .effect_backdrop_bounded(true)
         .effect_bleed(12.)
@@ -96,9 +100,9 @@ pub(super) fn strip(
         .effect_fallback(ground.alpha(density))
 }
 
-pub(super) const TAB_SHELL_SCALE: f32 = 1.06;
-// The lens inherits the shell transform. Its final height is 78 dp.
-pub(super) const TAB_LENS_SCALE: f32 = 78. / (56. * TAB_SHELL_SCALE);
+pub(super) const TAB_SHELL_SCALE: f32 = 1.02;
+pub(super) const TAB_LENS_SCALE: f32 = 1.24;
+const TAB_LENS_WIDTH: f32 = 1.14;
 
 // Rune includes both transforms in the effect's pixels per point.
 // Dividing its rectangle by that scale would cancel the animation.
@@ -654,6 +658,14 @@ impl Renderer {
         // Keep the captured region stable while the pressed lens changes aspect.
         let mut rect = site.instance.rect;
         let mut opacity = site.opacity;
+        let lift = tab_lift(site.scale, display_scale);
+        if site.mark == TAB_LENS {
+            // Adjust the optical width around the centre. A nonuniform
+            // transform would isolate the lens from the icons it refracts.
+            let trim = w * (1. - TAB_LENS_WIDTH / TAB_LENS_SCALE) * lift;
+            rect[0] += trim * 0.5;
+            rect[2] -= trim;
+        }
         if site.mark == BUBBLE && site.data[2] > 0. {
             let [_, _, lift, flex] = site.data;
             let size = w.min(h) * (0.68 + 0.34 * lift);
@@ -696,12 +708,7 @@ impl Renderer {
             ],
             [site.origin[0], site.origin[1], site.data[2], detail],
             if site.mark == TAB_LENS {
-                [
-                    site.data[1],
-                    site.data[2],
-                    site.data[3],
-                    tab_lift(site.scale, display_scale),
-                ]
+                [site.data[1], site.data[2], site.data[3], lift]
             } else {
                 [measures.push, measures.reach, room, pill]
             },

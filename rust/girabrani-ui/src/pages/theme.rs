@@ -34,17 +34,8 @@ impl Draft {
         }
     }
 
-    fn song_color(self, s: &State) -> Option<Seed> {
-        if self.style != Style::Material || !s.player.has_session || s.catalog.tracks().is_empty() {
-            return None;
-        }
-        let [hue, saturation] =
-            girabrani_themes::seed(art::palette(s.cover_id(s.selected)).vinyl_colors()[0]);
-        Some([hue, saturation.min(58)])
-    }
-
     fn dock(self, s: &State, cx: &rune::Cx<State>, l: Layout, width: f32) -> DockLayout {
-        let theme = self.theme.or_else(|| self.song_color(s));
+        let theme = self.theme.or_else(|| s.song_theme(self.style));
         let tokens = self.style.themed(l.dark, theme);
         let metal = s.settings.metal && self.style.offers_finish();
         let translucent =
@@ -127,17 +118,36 @@ fn preview(s: &State, dock: DockLayout) -> El {
 
 fn swatches(s: &State, l: Layout, t: &Strings) -> El {
     let draft = s.settings.theme_draft;
-    let song = draft.song_color(s);
+    let song = s.song_theme(draft.style);
     let choice = |key: String, name: String, theme: Option<Seed>| {
         let tokens = draft.style.themed(l.dark, theme.or(song));
         let selected = draft.theme == theme;
+        let auto = theme.is_none() && matches!(draft.style, Style::Liquid | Style::Material);
+        let width = if auto { 62. * l.scale.max(1.) } else { 38. };
+        let mut swatch = el()
+            .size(width, 38.)
+            .radius(19.)
+            .fill(rune::Color::srgb(tokens.accent));
+        if auto {
+            let ink = girabrani_themes::PlayerColors::filled(tokens.accent).primary;
+            swatch = swatch.center().child(l.preference_label(
+                t.auto_color,
+                14.,
+                600.,
+                rune::Color::srgb(ink),
+            ));
+        }
         el().key(key)
-            .size(48., 48.)
+            .size(width + 10., 48.)
             .radius(24.)
             .center()
             .role("radio")
             .checked(selected)
-            .label(name)
+            .label(if auto {
+                format!("{}, {name}", t.auto_color)
+            } else {
+                name
+            })
             .focusable(true)
             .press_on_return()
             .pressed(l, 0.9)
@@ -146,11 +156,7 @@ fn swatches(s: &State, l: Layout, t: &Strings) -> El {
             .on_press(move |s: &mut State| {
                 s.settings.theme_draft.theme = theme;
             })
-            .child(
-                el().size(38., 38.)
-                    .radius(19.)
-                    .fill(rune::Color::srgb(tokens.accent)),
-            )
+            .child(swatch)
     };
     let mut colors = row().w_full().flex_wrap().gap(6.).child(choice(
         "theme-style".into(),
@@ -343,6 +349,11 @@ mod tests {
             tap(&mut rt, "theme-style");
             assert_eq!(rt.state.settings.theme_draft.theme, None);
             assert_eq!(rt.state.settings.theme, Some(super::SEEDS[3]));
+            rt.update(|_, tx| tx.scroll_center_in("page-body", "theme-save"));
+            rt.frame(0.016);
+            tap(&mut rt, "theme-save");
+            restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.settings.theme, None);
         }
     }
 

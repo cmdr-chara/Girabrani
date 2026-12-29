@@ -1568,6 +1568,7 @@ pub(super) const SETTINGS: Icon = Icon {
 struct LensMotion {
     rect: rune::Live<[f32; 4]>,
     size: [f32; 2],
+    span: f32,
     x: f32,
     target: f32,
     velocity: f32,
@@ -1575,10 +1576,11 @@ struct LensMotion {
 }
 
 impl LensMotion {
-    fn new([width, height]: [f32; 2], x: f32, time: f64) -> Self {
+    fn new([width, height]: [f32; 2], span: f32, x: f32, time: f64) -> Self {
         Self {
             rect: rune::Live::new([4. + x, 4., width, height]),
             size: [width, height],
+            span,
             x,
             target: x,
             velocity: 0.,
@@ -1601,13 +1603,11 @@ impl LensMotion {
             self.x = self.target;
             self.velocity = 0.;
         }
-        // Measure speed in tabs per second so the response is independent
-        // of display density. Keep the centre fixed as the two axes flex.
+        // A swipe in either direction stretches the lens along the strip.
         let [width, height] = self.size;
-        let speed = self.velocity / width;
-        let stretch = speed / (25. + speed * speed).sqrt();
-        let w = width / (1. - 0.2 * stretch);
-        let h = height * (1. - 0.08 * stretch);
+        let speed = self.velocity.abs() / (9. * self.span.max(width));
+        let w = width / (1. - (0.65 * speed).min(0.18));
+        let h = height * (1. - (0.24 * speed).min(0.18));
         self.rect.set([
             4. + self.x + (width - w) * 0.5,
             4. + (height - h) * 0.5,
@@ -1636,9 +1636,9 @@ enum LensPhase {
 }
 
 impl DockLens {
-    // The lift spring first returns to unit scale after 202 ms. The
+    // The lift spring first returns to unit scale after 186 ms. The
     // selection keeps bouncing, but the lens no longer refracts anything.
-    const SETTLE: f64 = 0.21;
+    const SETTLE: f64 = 0.19;
     const REBOUND: f64 = 0.30;
 
     pub(super) fn switching(&self) -> bool {
@@ -1649,21 +1649,32 @@ impl DockLens {
     }
 
     pub(super) fn slide() -> Spring {
-        Spring::from_stiffness_damping(1000., 2. * 1000_f32.sqrt(), 1.)
+        Spring::from_stiffness_damping(900., 2. * 0.94 * 900_f32.sqrt(), 1.)
     }
 
     fn lift() -> Spring {
-        Spring::from_stiffness_damping(250., 2. * 0.68 * 250_f32.sqrt(), 1.)
+        Spring::from_stiffness_damping(340., 2. * 0.72 * 340_f32.sqrt(), 1.)
     }
 
-    fn follow(&mut self, tx: &mut Tx, size: [f32; 2], start: f32, target: f32) -> &LensMotion {
+    fn follow(
+        &mut self,
+        tx: &mut Tx,
+        size: [f32; 2],
+        span: f32,
+        start: f32,
+        target: f32,
+    ) -> &LensMotion {
         let now = tx.clock();
-        if self.motion.as_ref().is_some_and(|m| m.size != size) {
+        if self
+            .motion
+            .as_ref()
+            .is_some_and(|m| m.size != size || m.span != span)
+        {
             self.motion = None;
         }
         let motion = self
             .motion
-            .get_or_insert_with(|| LensMotion::new(size, start, now));
+            .get_or_insert_with(|| LensMotion::new(size, span, start, now));
         motion.advance(now);
         motion.target = target;
         tx.wake_at(now);
@@ -1686,10 +1697,10 @@ impl DockLens {
         span: f32,
         tap: bool,
     ) {
-        // Keep the glass raised until the slide is within 2.5% of the
+        // Keep the glass raised until the slide is within 3% of the
         // strip's travel. Even a tap on the current tab needs a press frame.
-        let motion = self.follow(tx, size, start, target);
-        let threshold = span * 0.025;
+        let motion = self.follow(tx, size, span, start, target);
+        let threshold = span * 0.03;
         if !tap && (motion.x - target).abs() <= threshold && motion.velocity.abs() < threshold * 10.
         {
             self.release(tx);
@@ -2458,6 +2469,7 @@ impl DockLayout {
                     s.dock_lens.follow(
                         tx,
                         [width, height],
+                        width * (count - 1.),
                         selected.min(slots - 1) as f32 * width,
                         offset,
                     );
@@ -2695,8 +2707,6 @@ impl DockLayout {
         // within the gap to the mini player, including in the folded row.
         let scale = if self.motion == Spring::NONE {
             1.
-        } else if self.layout.style == Style::Liquid {
-            1.05
         } else {
             1.08
         };
@@ -2718,15 +2728,25 @@ impl DockLayout {
             self.layout.primary
         };
         let symbol = icon(&SEARCH, 27.).color(tint);
-        let face = if self.refracting_tabs() {
-            symbol
+        let wash = if self.refracting_tabs() {
+            if self.layout.dark {
+                Color::WHITE.alpha(0.12)
+            } else {
+                Color::BLACK.alpha(0.085)
+            }
         } else {
-            el().size(size - 8., size - 8.)
-                .radius(size / 2.)
-                .center()
-                .fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
-                .child(symbol)
+            tint.alpha(0.13)
         };
+        let face = el()
+            .size(size - 8., size - 8.)
+            .radius(size / 2.)
+            .center()
+            .fill(if highlighted {
+                wash
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(symbol);
         let button = el()
             .key("tab-search")
             .size(size, size)
