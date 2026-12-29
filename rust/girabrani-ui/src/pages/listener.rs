@@ -21,6 +21,9 @@ const TOP: usize = 5;
 const PHOTO: u32 = 256;
 /// The card is drawn on this width and exported at 1080 pixels.
 const CARD: [f32; 2] = [480., 600.];
+const EXPORT_WIDTH: f32 = 1080.;
+const ACTION_COLUMN: f32 = 260.;
+const COLUMN_GAP: f32 = 32.;
 
 const SHARE: rune::Icon = rune::Icon {
     name: "share-card",
@@ -1347,7 +1350,7 @@ fn export(s: &mut State, tx: &mut Tx, width: f32, export: Export) {
     s.pages.listener.cancel();
     s.pages.listener.busy = true;
     let revision = s.pages.listener.revision;
-    let options = rune::SubtreeCaptureOptions::new().scale(1080. / width);
+    let options = rune::SubtreeCaptureOptions::new().scale(EXPORT_WIDTH / width);
     tx.capture_subtree_with("share-card", options, move |s: &mut State, card, tx| {
         if s.pages.listener.revision != revision {
             return;
@@ -1416,23 +1419,112 @@ fn export(s: &mut State, tx: &mut Tx, width: f32, export: Export) {
     });
 }
 
-pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    let side = width.min(CARD[0]);
+pub(super) enum CardHost {
+    Inline,
+    Page { height: f32 },
+    Panel,
+}
+
+pub(super) fn card_panel_width(height: f32) -> f32 {
+    // Fit the 4:5 preview inside the panel's 28-point margins.
+    let side = ((height - 56.) * CARD[0] / CARD[1])
+        .clamp(320., CARD[0])
+        .floor();
+    side + COLUMN_GAP + ACTION_COLUMN + 56.
+}
+
+pub(super) fn card_background(page: El, l: Layout) -> El {
+    let top = l.background.mix(l.accent, if l.dark { 0.06 } else { 0.10 });
+    let bottom = l
+        .background
+        .mix(if l.dark { Color::BLACK } else { Color::WHITE }, 0.72);
+    page.linear_gradient(2.7, [(0., top), (0.55, l.background), (1., bottom)])
+}
+
+fn card_title(l: Layout, t: &Strings, size: f32) -> El {
+    let height = EXPORT_WIDTH * CARD[1] / CARD[0];
+    let format = format!("PNG · {EXPORT_WIDTH} × {height} px");
+    col()
+        .gap(4.)
+        .child(l.home_label(t.card, size, 680., l.primary))
+        .child(l.home_label(&format, 13., 500., l.secondary))
+}
+
+pub(super) fn card_header(l: Layout, t: &Strings) -> El {
+    row()
+        .w_full()
+        .min_h(64.)
+        .center_y()
+        .px(18.)
+        .gap(14.)
+        .child(
+            l.back_button(t)
+                .key("page-back")
+                .press_on_return()
+                .on_press(State::leave),
+        )
+        .child(card_title(l, t, 19.).grow(1.).min_w(0.))
+}
+
+/// Derive the preview and its surrounding palette from a single ranking pass.
+pub(super) fn card_page(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    host: CardHost,
+) -> (Layout, El) {
+    let liquid = l.style == Style::Liquid;
+    let panel = matches!(host, CardHost::Panel);
+    let height = match host {
+        CardHost::Page { height } => height,
+        _ => 0.,
+    };
+    let column = ACTION_COLUMN * l.scale.max(1.);
+    let landscape = height > 0. && height < width;
+    let min_side = if landscape { 192. } else { 320. };
+    let split = liquid && width >= min_side + COLUMN_GAP + column;
+    let side = if split {
+        let room = width - COLUMN_GAP - column;
+        if landscape {
+            room.min((height * CARD[0] / CARD[1]).floor().max(min_side))
+        } else {
+            room
+        }
+    } else {
+        width
+    }
+    .min(CARD[0]);
     let replay = s.pages.listener.period.map(|p| replay::Summary::new(s, p));
     let songs = replay.as_ref().map_or_else(|| songs(s), |r| r.order());
     let l = match songs.first() {
-        Some(&id) if l.style == Style::Liquid => l.song_sheet(s.cover_id(id)),
+        Some(&id) if liquid => l.song_sheet(s.cover_id(id)),
         _ => l,
     };
     let button = |key, symbol, name, kind| {
-        let action = if l.style == Style::Liquid && kind == Export::Save {
-            let ink = l.on_accent();
-            chip(key, symbol, name, Layout { accent: ink, ..l })
-                .fill(l.accent)
-                .hover_fill(ink.alpha(0.08))
-                .press_fill(ink.alpha(0.14))
-        } else {
+        let action = if !liquid {
             chip(key, symbol, name, l)
+        } else if kind == Export::Save {
+            l.primary_action(key, symbol, name).radius(26.)
+        } else {
+            let button = chip(
+                key,
+                symbol,
+                name,
+                Layout {
+                    accent: l.primary,
+                    ..l
+                },
+            )
+            .w_full()
+            .min_h(52.)
+            .radius(26.)
+            .fill(Color::TRANSPARENT);
+            if l.glass {
+                crate::lens::tinted(button, 26., l.accent.alpha(0.14))
+            } else {
+                button.fill(l.surface()).border(1., l.primary.alpha(0.14))
+            }
         };
         action
             .disabled(s.pages.listener.busy)
@@ -1444,18 +1536,81 @@ pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         button("card-save", &SAVE, t.save_image, Export::Save),
         button("card-copy", &COPY, t.copy_image, Export::Copy),
     ];
+    let compact = !split && buttons.len() == 3 && height < 600.;
     let result = s.pages.listener.outcome.map(|outcome| match outcome {
         Outcome::Saved => t.image_saved,
         Outcome::Copied => t.copied,
         Outcome::Failed => t.image_failed,
     });
-    col()
-        .w_full()
-        .center()
-        .gap(18.)
-        .child(card(s, l, t, side, &songs, replay.as_ref()))
-        .child(editor_buttons(l, side, buttons))
-        .children(result.map(|text| note(text, l).align(rune::Align::Center)))
+    let preview = card(s, l, t, side, &songs, replay.as_ref());
+    let feedback = result.map(|text| note(text, l).align(rune::Align::Center));
+    if !liquid {
+        return (
+            l,
+            col()
+                .w_full()
+                .center()
+                .gap(18.)
+                .child(preview)
+                .child(editor_buttons(l, side, buttons))
+                .children(feedback),
+        );
+    }
+    // Frame the preview outside the captured subtree.
+    let preview = el()
+        .w(side)
+        .radius(24. * side / CARD[0])
+        .shadow(
+            10.,
+            24.,
+            Color::BLACK.alpha(if l.dark { 0.38 } else { 0.16 }),
+        )
+        .child(preview);
+    let action_width = if split {
+        (width - side - COLUMN_GAP).min(1.25 * column)
+    } else {
+        side
+    };
+    let actions = col()
+        .w(action_width)
+        .gap(12.)
+        .children(panel.then(|| card_title(l, t, 22.).pb(16.)))
+        .children(buttons)
+        .children(feedback);
+    let actions = if panel {
+        col()
+            .w(action_width)
+            .min_h(side * CARD[1] / CARD[0])
+            .center()
+            .py(60.)
+            .child(
+                l.action(el().key("page-back"), &crate::settings::CLOSE)
+                    .role("button")
+                    .label(t.close)
+                    .focusable(true)
+                    .press_on_return()
+                    .on_press(State::leave)
+                    .pin(None, Some(0.), Some(0.), None),
+            )
+            .child(actions)
+    } else {
+        actions
+    };
+    let layout = if split {
+        row().gap(COLUMN_GAP)
+    } else {
+        let gap = if compact { 16. } else { 32. };
+        col().gap(gap).py(gap / 2.)
+    };
+    (
+        l,
+        layout
+            .w_full()
+            .min_h(height)
+            .center()
+            .child(preview)
+            .child(actions),
+    )
 }
 
 /// Lay out the entire 4:5 print at one scale, including its type.

@@ -1240,7 +1240,7 @@ fn content(
         | Duplicates => collections::browser(s, r, l, t, width),
         Stats => listener::page(s, l, t, width),
         Listener => listener::editor(s, l, t, width),
-        Card => listener::card_page(s, l, t, width),
+        Card => listener::card_page(s, l, t, width, listener::CardHost::Inline).1,
         Lists | List(_) | Editor(_) | ListRule | Delete(_) | Add(_) | AddSelection => {
             collections::playlists(s, r, l, t, width).key(format!("playlist-{r:?}"))
         }
@@ -1340,10 +1340,15 @@ pub(super) fn page(
     let video_banner = r == YouTube && s.pages.videos.collection();
     let full_bleed = cover.is_some() || video_banner;
     let inner = if full_bleed { width } else { width - 36. };
-    let body = if video_banner {
-        services::videos::page(s, l, t, width, Some(top))
+    let preview = r == Card && l.style == crate::Style::Liquid;
+    let (l, body) = if preview {
+        // Leave room for the toolbar, safe areas and scroll padding.
+        let height = (cx.window_height() - top - bottom - 6. - 64. - 32.).max(0.);
+        listener::card_page(s, l, t, inner, listener::CardHost::Page { height })
+    } else if video_banner {
+        (l, services::videos::page(s, l, t, width, Some(top)))
     } else {
-        content(s, r, cx, l, t, inner)
+        (l, content(s, r, cx, l, t, inner))
     };
     let part = col().key(format!("content-{r:?}")).w_full().child(body);
     let body = super::look::swapping(part, s.pages.swapped);
@@ -1379,7 +1384,8 @@ pub(super) fn page(
         inset = inset.max(cx.keyboard_inset() - bottom);
         scroll = scroll.scroll_edge_fade(16.);
     }
-    let scroll_title = !video_banner && cx.window_height() - top - bottom - inset < 300. * l.scale;
+    let scroll_title =
+        !video_banner && !preview && cx.window_height() - top - bottom - inset < 300. * l.scale;
     let scroll = if let Some(id) = cover {
         let release = match r {
             Release(i) => Some(i),
@@ -1459,6 +1465,9 @@ pub(super) fn page(
                 rune::Color::srgb(l.tokens().background)
             },
         );
+    if preview {
+        page = listener::card_background(page, l);
+    }
     if !reveal {
         page = modal(page);
     }
@@ -1542,14 +1551,18 @@ pub(super) fn page(
     if matches!(r, Editor(_)) && l.style != crate::Style::Liquid && width < 360. {
         toolbar.scale *= 20. / 26.;
     }
-    let header = toolbar.preferences_header(
-        title,
-        l.back_button(t)
-            .key("page-back")
-            .press_on_return()
-            .on_press(State::leave),
-        true,
-    );
+    let header = if preview {
+        listener::card_header(l, t)
+    } else {
+        toolbar.preferences_header(
+            title,
+            l.back_button(t)
+                .key("page-back")
+                .press_on_return()
+                .on_press(State::leave),
+            true,
+        )
+    };
     page = page.child(
         header.children(collections::confirmation(s, r, l, t).map(|button| {
             if l.style == crate::Style::Liquid {
@@ -1575,8 +1588,14 @@ mod tests {
 
     #[test]
     fn liquid_about_and_profile_actions_line_up_with_their_content() {
-        for width in [320., 390., 1360.] {
-            let mut rt = album_runtime(width, 844., 1.);
+        for (width, height) in [
+            (320., 640.),
+            (390., 844.),
+            (844., 390.),
+            (1100., 540.),
+            (1360., 820.),
+        ] {
+            let mut rt = album_runtime(width, height, 1.);
             rt.update(|s, tx| {
                 s.style = crate::Style::Liquid;
                 s.show(Route::About, tx);
@@ -1595,14 +1614,30 @@ mod tests {
 
             rt.update(|s, tx| s.show(Route::Card, tx));
             rt.frame(0.016);
-            let [left, _, side, _] = rt.presented("share-card").unwrap().0;
+            let [left, top, side, tall] = rt.presented("share-card").unwrap().0;
             let [x, y, w, h] = rt.presented("card-save").unwrap().0;
-            let [copy_x, copy_y, copy_w, _] = rt.presented("card-copy").unwrap().0;
-            assert_eq!(copy_x + copy_w, left + side);
-            assert!(x + w <= copy_x || y + h <= copy_y);
-            if width == 320. {
-                assert_eq!((w, copy_w), (side, side));
+            let [copy_x, copy_y, copy_w, copy_h] = rt.presented("card-copy").unwrap().0;
+            assert_eq!((x, w), (copy_x, copy_w));
+            assert!(y + h <= copy_y && copy_y + copy_h <= height);
+            assert!(top + tall <= height);
+            if width < 600. {
+                assert_eq!((x, w), (left, side));
+                assert!(top + tall <= y);
+            } else {
+                assert!(x >= left + side);
             }
+            if width >= 1080. {
+                let [_, close_y, _, close_h] = rt.presented("page-back").unwrap().0;
+                assert!((close_y - top).abs() < 1. && close_y + close_h <= y);
+            }
+            rt.update(|_, tx| tx.focus("page-back", true));
+            rt.frame(0.016);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.016);
+            assert_ne!(rt.state.pages.current(), Some(Route::Card));
         }
     }
 

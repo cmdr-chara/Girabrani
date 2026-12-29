@@ -21,10 +21,12 @@ pub(crate) fn desktop_tool(
 ) -> El {
     let [top, right, bottom, left] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 48.).max(180.);
+    let preview = route == Route::Card && l.style == crate::Style::Liquid;
     let track = route.song(s);
     let limit = match route {
         Route::Track(_) => 1040.,
         Route::Eq => 1120.,
+        Route::Card if preview => super::listener::card_panel_width(height),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         Route::OpenMusic => 920.,
         _ if track.is_some() => 920.,
@@ -48,48 +50,55 @@ pub(crate) fn desktop_tool(
             Layout { background, ..l }
         }
     };
-    let content = match route {
-        Route::Eq => tools::equalizer(s, l, t, width - 56., height),
-        _ => super::content(s, route, cx, l, t, width - 56.),
+    let (l, content) = match route {
+        Route::Card if preview => {
+            super::listener::card_page(s, l, t, width - 56., super::listener::CardHost::Panel)
+        }
+        Route::Eq => (l, tools::equalizer(s, l, t, width - 56., height)),
+        _ => (l, super::content(s, route, cx, l, t, width - 56.)),
     };
     // Going from one tool to another keeps the panel and replaces what it holds.
     let part = col().key(format!("tool-{route:?}")).w_full().child(content);
     let content = crate::look::swapping(part, s.pages.swapped);
-    let header = row()
-        .w_full()
-        .center_y()
-        .gap(8.)
-        .px(16.)
-        .pt(14.)
-        .pb(10.)
-        .child(
-            l.back_button(t)
-                .key("page-back")
-                .press_on_return()
-                .on_press(State::leave),
-        )
-        .child(
-            l.home_label(route.title(t), 20., 660., l.primary)
-                .grow(1.)
-                .min_w(0.),
-        )
-        .children(collections::confirmation(s, route, l, t));
+    let header = || {
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .px(16.)
+            .pt(14.)
+            .pb(10.)
+            .child(
+                l.back_button(t)
+                    .key("page-back")
+                    .press_on_return()
+                    .on_press(State::leave),
+            )
+            .child(
+                l.home_label(route.title(t), 20., 660., l.primary)
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .children(collections::confirmation(s, route, l, t))
+    };
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let footer = (route == Route::OpenMusic && !s.pages.music.files.is_empty())
         .then(|| music::footer(s, l, t, width));
     #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
     let footer = None::<El>;
+    let toolbar = if preview { 0. } else { 72. };
     let reserved = if footer.is_some() { 84. * l.scale } else { 0. };
     let body = col()
         .key("page-body")
         .w_full()
         .min_h(0.)
-        .max_h((height - 72. - reserved).max(100.))
+        .max_h((height - toolbar - reserved).max(100.))
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
         .scroll_edge_fade(10.)
         .px(28.)
+        .pt(if preview { 28. } else { 0. })
         .pb(28.)
         .child(content);
     let mut panel = col()
@@ -100,6 +109,9 @@ pub(crate) fn desktop_tool(
         .fill(l.background)
         .border(1., l.primary.alpha(0.10))
         .shadow(18., 56., Color::BLACK.alpha(0.42));
+    if preview {
+        panel = super::listener::card_background(panel, l);
+    }
     if let Some(id) = cover.filter(|_| {
         !l.own_color()
             && !s.settings.opaque
@@ -117,7 +129,7 @@ pub(crate) fn desktop_tool(
         );
     }
     let mut panel = panel
-        .child(header)
+        .children((!preview).then(header))
         .child(body)
         .children(footer)
         .modal_tx(true, State::leave)
