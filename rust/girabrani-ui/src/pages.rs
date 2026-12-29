@@ -766,6 +766,10 @@ fn section(title: &str, l: Layout) -> El {
 }
 
 fn action(key: &str, name: &str, l: Layout) -> El {
+    inline_action(key, name, l).w_full()
+}
+
+fn inline_action(key: &str, name: &str, l: Layout) -> El {
     if l.style == crate::Style::Liquid {
         l.pill(key, name)
     } else {
@@ -1554,6 +1558,34 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use girabrani_platform::Status;
+
+    #[test]
+    fn liquid_page_actions_fill_the_column_without_squeezing_inline_search() {
+        for width in [390., 1360.] {
+            let mut rt = album_runtime(width, 844., 1.);
+            rt.update(|s, tx| {
+                s.style = crate::Style::Liquid;
+                s.show(Route::Motion, tx);
+            });
+            rt.frame(0.016);
+            let [left, _, column, _] = rt.presented("content-Motion").unwrap().0;
+            let [x, _, w, h] = rt.presented("choose-video").unwrap().0;
+            assert_eq!((x, w), (left, column));
+            assert!(h >= 48.);
+
+            rt.update(|s, tx| s.show(Route::Lists, tx));
+            rt.frame(0.016);
+            let [left, _, column, _] = rt.presented("playlist-Lists").unwrap().0;
+            let [x, _, w, _] = rt.presented("create-list").unwrap().0;
+            assert_eq!((x, w), (left, column));
+
+            rt.update(|s, tx| s.show(Route::Online(Some(1)), tx));
+            rt.frame(0.016);
+            let [x, _, w, _] = rt.presented("art-query").unwrap().0;
+            let [submit, _, _, _] = rt.presented("search-art").unwrap().0;
+            assert!(w >= 120. && x + w <= submit);
+        }
+    }
 
     #[test]
     fn a_panel_floats_over_the_page_it_was_opened_from() {

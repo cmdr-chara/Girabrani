@@ -309,7 +309,7 @@ pub(super) fn page(s: &State, index: Option<usize>, l: Layout, t: &Strings, widt
         .on_submit(search);
     let loading = matches!(picker.results, Results::Loading);
     let query = picker.query.text.trim();
-    let submit = action("search-art", t.search_short, l)
+    let submit = inline_action("search-art", t.search_short, l)
         .disabled(loading || query.is_empty())
         .on_press(search);
     let field = l.search_field(input);

@@ -287,6 +287,12 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
     let covers = &s.pages.motion;
     let key = collection(s);
     let pick = t.pick_clip;
+    let label = if covers.loading { t.loading } else { pick };
+    let choose_video = if l.style == crate::Style::Liquid {
+        crate::player::video::pick_button("choose-video", label, l)
+    } else {
+        action("choose-video", label, l)
+    };
     let title = match subject(s) {
         Some(Route::List(i)) => s.pages.lists[i].name.as_str(),
         Some(Route::Release(i)) => library::album_key(i).title,
@@ -316,13 +322,9 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
                 ),
         )
         .child(
-            action(
-                "choose-video",
-                if covers.loading { t.loading } else { pick },
-                l,
-            )
-            .disabled(covers.loading)
-            .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, pick)),
+            choose_video
+                .disabled(covers.loading)
+                .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, pick)),
         )
         .child(note(t.clip_hint, l).py(0.).align(rune::Align::Center));
     if s.settings.reduce_motion || cx.is_reduced_motion() {

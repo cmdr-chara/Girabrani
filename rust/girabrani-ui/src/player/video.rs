@@ -595,6 +595,27 @@ fn choices(
     group
 }
 
+pub(crate) fn pick_button(key: &str, label: &str, l: Layout) -> El {
+    let ink = l.on_accent();
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .min_h(52.)
+        .py(10.)
+        .center()
+        .gap(8.)
+        .radius(l.tokens().group_radius.min(26.))
+        .fill(l.accent)
+        .hover_fill(ink.alpha(0.08))
+        .press_fill(ink.alpha(0.14))
+        .child(icon(&VIDEO, 22.).color(ink))
+        .child(l.preference_label(label, 17., 650., ink))
+}
+
 pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
     let cover = s.cover_id(s.selected);
     let l = if l.style == crate::Style::Liquid {
@@ -645,23 +666,7 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
         );
     let pick = t.pick_clip;
     let label = if video.loading { t.loading } else { pick };
-    let choose_video = row()
-        .key("pick-player-video")
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .min_h(48.)
-        .py(10.)
-        .center()
-        .gap(8.)
-        .radius(l.tokens().group_radius.min(24.))
-        .fill(l.accent)
-        .hover_fill(l.on_accent().alpha(0.08))
-        .press_fill(l.on_accent().alpha(0.14))
-        .child(icon(&VIDEO, 20.).color(l.on_accent()))
-        .child(l.preference_label(label, 16., 650., l.on_accent()))
+    let choose_video = pick_button("pick-player-video", label, l)
         .disabled(video.loading)
         .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, pick));
     let compact = path.is_some() && height < 560.;
