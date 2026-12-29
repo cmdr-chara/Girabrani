@@ -2631,12 +2631,22 @@ mod tests {
         let center = x + width / 2.;
         assert!(home < center && center < library);
         assert!(height > 70.);
+        let lift = |rt: &rune::Runtime<State>| {
+            let slot = rt
+                .effect_slots()
+                .find(|s| s.mark == lens::TAB_LENS)
+                .unwrap();
+            lens::tab_lift(slot.scale, 1.)
+        };
+        let peak = lift(&rt);
+        assert!(peak > 0.8);
         for _ in 0..15 {
             rt.frame(0.016);
         }
         let [x, _, width, settling] = lens_rect(&rt).unwrap();
         assert!((x + width / 2. - library).abs() < 2.);
         assert!(settling > 56. && settling < height);
+        assert!((0.1..peak).contains(&lift(&rt)));
         rt.frame(0.22);
         assert!(lens_rect(&rt).is_none());
 

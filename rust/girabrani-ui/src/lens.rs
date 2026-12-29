@@ -98,14 +98,21 @@ pub(super) fn tabs(
         .effect_fallback(ground.alpha(density))
 }
 
-pub(super) fn tab_lens(element: El, dark: bool, accent: Color, height: f32) -> El {
+pub(super) const TAB_SHELL_SCALE: f32 = 1.06;
+pub(super) const TAB_LENS_SCALE: f32 = 1.32;
+
+// Rune includes both transforms in the effect's pixels per point.
+// Dividing its rectangle by that scale would cancel the animation.
+pub(super) fn tab_lift(effect_scale: f32, display_scale: f32) -> f32 {
+    ((effect_scale / display_scale - 1.) / (TAB_SHELL_SCALE * TAB_LENS_SCALE - 1.)).clamp(0., 1.)
+}
+
+pub(super) fn tab_lens(element: El, dark: bool, accent: Color) -> El {
     let [r, g, b, _] = accent.premul_srgb(1.);
     overlay(element)
         .effect(TAB_LENS)
         .effect_bleed(TAB_LENS_BLEED)
-        // The sign selects the theme. The magnitude is the unscaled
-        // height, so the reflection follows Rune's actual spring position.
-        .effect_data([if dark { -height } else { height }, r, g, b])
+        .effect_data([if dark { -1. } else { 1. }, r, g, b])
 }
 
 impl crate::Layout {
@@ -551,6 +558,7 @@ impl Renderer {
         pass: &mut gpu::RenderPass<'_>,
         site: &EffectSite<'_>,
         index: usize,
+        display_scale: f32,
     ) {
         let (Some(backdrop), Some(scattered)) = (site.backdrop, self.scattered.get(index)) else {
             return;
@@ -627,7 +635,12 @@ impl Renderer {
             ],
             [site.origin[0], site.origin[1], site.data[2], tab_mode],
             if site.mark == TAB_LENS {
-                [site.data[1], site.data[2], site.data[3], 0.]
+                [
+                    site.data[1],
+                    site.data[2],
+                    site.data[3],
+                    tab_lift(site.scale, display_scale),
+                ]
             } else {
                 [measures.push, measures.reach, room, pill]
             },
@@ -746,6 +759,7 @@ impl EffectCompositor for Glass {
         };
         self.active = true;
         let clear = frame.clear_color();
+        let display_scale = frame.scale();
         frame.prepare_ui();
         let mut index = 0;
         let queue = frame.queue;
@@ -762,7 +776,7 @@ impl EffectCompositor for Glass {
                         renderer.scatter(device, queue, encoder, site, index);
                     }
                     EffectPhase::Draw(pass) => {
-                        renderer.draw(device, queue, pass, site, index);
+                        renderer.draw(device, queue, pass, site, index, display_scale);
                         index += 1;
                     }
                 }

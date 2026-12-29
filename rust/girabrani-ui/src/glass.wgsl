@@ -11,7 +11,7 @@ struct Glass {
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
     extra: vec4f,    // target origin, density, tab mode (1 strip, -1 held lens)
-    lens: vec4f,     // push, reach, corner room, pill (held tabs carry the accent in RGB)
+    lens: vec4f,     // push, reach, corner room, pill (held tabs carry accent RGB and lift)
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
 };
@@ -195,7 +195,7 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     let light = u.finish.z > 0.0;
     // As the lens settles, compress the reflection against its outline
     // and let the neutral selection underneath show through.
-    let lift = clamp((half_size.y * 2.0 / (scale * abs(u.finish.z)) - 1.0) / 0.40, 0.0, 1.0);
+    let lift = u.lens.w;
     let opacity = visible * select(1.0, smoothstep(0.0, 0.32, lift), held);
     let shadow = select(0.055, 0.11 * lift, held) * smoothstep(-u.shape.z, 0.0, depth * scale);
     if (coverage <= 0.0) { return vec4f(0.0, 0.0, 0.0, shadow * opacity); }

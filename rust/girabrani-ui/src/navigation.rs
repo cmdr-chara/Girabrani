@@ -1964,7 +1964,11 @@ impl DockLayout {
         // The layout and the distance between drag stops stay fixed.
         let mut bar = row()
             .key("nav-bar")
-            .scale(if tab_lens && lifted { 1.06 } else { 1. })
+            .scale(if tab_lens && lifted {
+                super::lens::TAB_SHELL_SCALE
+            } else {
+                1.
+            })
             .scale_motion(self.motion)
             .padding(4.0)
             .h(self.tab_height)
@@ -2090,7 +2094,11 @@ impl DockLayout {
                 .key("tab-lens")
                 .size(width, height)
                 .absolute(4., 4.)
-                .scale(if tab_lens && lifted { 1.32 } else { 1. })
+                .scale(if tab_lens && lifted {
+                    super::lens::TAB_LENS_SCALE
+                } else {
+                    1.
+                })
                 .scale_motion(if lifted {
                     rune::Curve::Spring(Spring::new(0.19, 0.))
                 } else {
@@ -2105,7 +2113,7 @@ impl DockLayout {
                     .offset_motion(self.motion),
             };
             bar = bar.child(if tab_lens {
-                super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent), height)
+                super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent))
             } else {
                 overlay
             });
