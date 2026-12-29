@@ -93,29 +93,13 @@ pub(super) fn tabs(
             )
             .shadow(1., 8., Color::BLACK.alpha(0.055));
     }
-    let frost = |surface| {
-        overlay(surface)
-            .effect(TABS)
-            .effect_backdrop(!reuse_frost)
-            .effect_data([if dark { -1. } else { 1. }, count, density, blur_scale])
-            .effect_fallback(ground.alpha(density))
-    };
-    if reuse_frost {
-        // A drag can start before a press frame or after a GPU cache trim.
-        // Put a neutral backing below the cached surface for that case.
-        let layer = rune::el()
-            .key("cached-tab-frost")
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .paint_order(-1)
-            .inert();
-        return element
-            .transition(rune::Transition::none())
-            .fill(ground.alpha(0.9))
-            .child(frost(layer));
-    }
-    frost(element)
+    // Keep a single surface. An animated backing fill would still cover
+    // the page when the first live frame is captured after a long drag.
+    overlay(element)
+        .effect(TABS)
+        .effect_backdrop(!reuse_frost)
+        .effect_data([if dark { -1. } else { 1. }, count, density, blur_scale])
+        .effect_fallback(ground.alpha(density))
 }
 
 pub(super) const TAB_SHELL_SCALE: f32 = 1.06;
@@ -229,6 +213,7 @@ struct Renderer {
     // Left edge and pitch of the row so the moving lens magnifies each
     // symbol around its own centre, even when it spans two destinations.
     tab_grid: [f32; 2],
+    empty: Option<gpu::TextureView>,
     layout: gpu::BindGroupLayout,
     modules: [gpu::ShaderModule; 2],
     /// Glass and bubble, for each format in use.
@@ -435,6 +420,7 @@ impl Renderer {
             uniforms: Vec::new(),
             scattered: Vec::new(),
             tab_grid: [0.; 2],
+            empty: None,
         };
         renderer.prepare_format(device, format);
         renderer
@@ -591,23 +577,27 @@ impl Renderer {
         index: usize,
         display_scale: f32,
     ) {
-        let scattered = self.scattered.get(index).and_then(Option::as_ref);
-        let backdrop = if let Some(backdrop) = site.backdrop {
-            backdrop
-        } else {
-            // A drag leaves the page in place. Reuse the frost from the
-            // press frame, never a detached button or a previous layout.
-            let Some(strip) = scattered else { return };
-            let Some([x, y]) = strip_center(site) else {
-                return;
-            };
-            let Some([cx, cy]) = strip.strip_center else {
-                return;
-            };
-            if (x - cx).abs() > 1. || (y - cy).abs() > 1. {
-                return;
+        let mut scattered = self.scattered.get(index).and_then(Option::as_ref);
+        let mut density = site.data[2];
+        let backdrop = match site.backdrop {
+            Some(view) => view,
+            None => {
+                // The strip can move or lose its texture under memory pressure.
+                // Draw a neutral surface only on a cache miss.
+                scattered =
+                    scattered.filter(|strip| {
+                        strip.strip_center.zip(strip_center(site)).is_some_and(
+                            |([cx, cy], [x, y])| (x - cx).abs() <= 1. && (y - cy).abs() <= 1.,
+                        )
+                    });
+                if let Some(strip) = scattered {
+                    &strip.views[0][0]
+                } else {
+                    density = 1.;
+                    self.empty
+                        .get_or_insert_with(|| Scattered::view(device, [1, 1]))
+                }
             }
-            &strip.views[0][0]
         };
         let bubble = site.mark == BUBBLE;
         let [close, far] = match scattered {
@@ -679,7 +669,7 @@ impl Renderer {
                 site.data[0],
                 site.opacity,
             ],
-            [site.origin[0], site.origin[1], site.data[2], tab_mode],
+            [site.origin[0], site.origin[1], density, tab_mode],
             if site.mark == TAB_LENS {
                 [
                     site.data[1],
@@ -740,30 +730,30 @@ impl Renderer {
 }
 
 impl Scattered {
+    fn view(device: &gpu::Device, size: [u32; 2]) -> gpu::TextureView {
+        device
+            .create_texture(&gpu::TextureDescriptor {
+                label: Some("scattered glass backdrop"),
+                size: gpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format: SCATTERED,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+    }
+
     fn new(device: &gpu::Device, sizes: [[u32; 2]; 2]) -> Self {
-        let view = |size: [u32; 2]| {
-            device
-                .create_texture(&gpu::TextureDescriptor {
-                    label: Some("scattered glass backdrop"),
-                    size: gpu::Extent3d {
-                        width: size[0],
-                        height: size[1],
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: gpu::TextureDimension::D2,
-                    format: SCATTERED,
-                    usage: gpu::TextureUsages::RENDER_ATTACHMENT
-                        | gpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
         Self {
             strip_center: None,
             sizes,
-            views: sizes.map(|size| [view(size), view(size)]),
+            views: sizes.map(|size| [Self::view(device, size), Self::view(device, size)]),
             uniforms: [0; 5].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),
         }
     }
