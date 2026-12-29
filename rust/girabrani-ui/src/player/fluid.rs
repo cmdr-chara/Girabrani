@@ -126,7 +126,7 @@ fn sound(s: &State) -> [f32; 4] {
         ms as f32 * 0.00062,
         bass * 0.5 + previous_bass * 0.35 + older_bass * 0.15,
         treble * 0.6 + previous_treble * 0.3 + older_treble * 0.1,
-        0.,
+        f32::from(s.player.fluid.expanded),
     ]
 }
 

@@ -30,7 +30,10 @@ fn flow(p: vec2f, time: f32) -> vec2f {
     let source = q + eddy * 0.055 + ripple * (0.008 + treble * 0.018);
     // Reflect at the image boundary to avoid a stretched strip of edge pixels.
     let sleeve = rune_tex0(1.0 - abs(1.0 - abs(source + 0.5)));
-    let fade = smoothstep(vec2f(0.70), vec2f(1.0), uv);
-    let mask = mix(fade, vec2f(0.0), smoothstep(vec2f(0.80), vec2f(1.0), bounds));
+    // The labels return immediately. Restore their backdrop while the texture
+    // is still zooming out, using the compact extent for the fade.
+    let extent = select(u_rune.params[1].xy, bounds, sound.w > 0.5);
+    let fade = smoothstep(vec2f(0.70), vec2f(1.0), in.uv / extent);
+    let mask = mix(fade, vec2f(0.0), smoothstep(vec2f(0.80), vec2f(1.0), extent));
     return sleeve * (1.0 - mask.x) * (1.0 - mask.y);
 }
