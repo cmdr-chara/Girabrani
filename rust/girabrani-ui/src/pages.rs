@@ -605,6 +605,18 @@ impl Route {
             | Self::Online(Some(id))
             | Self::Add(id)
             | Self::TrackMarks(id) => Some(id),
+            #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+            Self::OutputRate => Self::Output.wears_song(s, l),
+            Self::Processing | Self::Output => s
+                .pages
+                .stack
+                .iter()
+                .rev()
+                .find_map(|(route, _)| match route {
+                    Self::Info(id) | Self::Track(id) => Some(*id),
+                    _ => None,
+                })
+                .or_else(|| s.player.has_session.then_some(s.selected)),
             Self::Tags(None)
             | Self::Artwork(None)
             | Self::Online(None)
@@ -612,6 +624,7 @@ impl Route {
             | Self::AddSelection
             | Self::SelectTracks
             | Self::Queue
+            | Self::About
             | Self::Profile(_)
             | Self::AutoEq => s.player.has_session.then_some(s.selected),
             _ => self.song(s),
@@ -1558,6 +1571,39 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use girabrani_platform::Status;
+
+    #[test]
+    fn liquid_about_and_profile_actions_line_up_with_their_content() {
+        for width in [320., 390., 1360.] {
+            let mut rt = album_runtime(width, 844., 1.);
+            rt.update(|s, tx| {
+                s.style = crate::Style::Liquid;
+                s.show(Route::About, tx);
+            });
+            rt.frame(0.016);
+            let [left, _, column, _] = rt.presented("about-sleeve").unwrap().0;
+            let [x, _, w, h] = rt.presented("check-updates").unwrap().0;
+            assert_eq!((x, w), (left, column));
+            assert!(h >= 52.);
+
+            rt.update(|s, tx| s.show(Route::Listener, tx));
+            rt.frame(0.016);
+            let [left, _, column, _] = rt.presented("listener-name-field").unwrap().0;
+            let [x, _, w, _] = rt.presented("choose-photo").unwrap().0;
+            assert_eq!((x, w), (left, column));
+
+            rt.update(|s, tx| s.show(Route::Card, tx));
+            rt.frame(0.016);
+            let [left, _, side, _] = rt.presented("share-card").unwrap().0;
+            let [x, y, w, h] = rt.presented("card-save").unwrap().0;
+            let [copy_x, copy_y, copy_w, _] = rt.presented("card-copy").unwrap().0;
+            assert_eq!(copy_x + copy_w, left + side);
+            assert!(x + w <= copy_x || y + h <= copy_y);
+            if width == 320. {
+                assert_eq!((w, copy_w), (side, side));
+            }
+        }
+    }
 
     #[test]
     fn liquid_page_actions_fill_the_column_without_squeezing_inline_search() {

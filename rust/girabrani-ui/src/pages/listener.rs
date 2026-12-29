@@ -1188,6 +1188,19 @@ fn choose_photo(s: &mut State, tx: &mut Tx) {
     });
 }
 
+fn editor_buttons(l: Layout, width: f32, buttons: impl IntoIterator<Item = El>) -> El {
+    let line = row().center().gap(10.).flex_wrap();
+    if l.style != Style::Liquid {
+        return line.w_full().children(buttons);
+    }
+    let min_width = (180. * l.scale).min(width);
+    line.w(width).children(
+        buttons
+            .into_iter()
+            .map(|button| button.grow(1.).min_w(min_width).min_h(48.).radius(24.)),
+    )
+}
+
 fn parse_goal(text: &str) -> Option<u32> {
     let text = text.trim();
     if text.is_empty() {
@@ -1256,17 +1269,16 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .center()
                 .gap(14.)
                 .child(listener.avatar(104., l.accent))
-                .child(
-                    row()
-                        .gap(10.)
-                        .center()
-                        .child(
-                            chip("choose-photo", &PICTURE, t.choose_photo, l)
-                                .disabled(listener.busy)
-                                .on_press(choose_photo),
-                        )
-                        .children(remove),
-                ),
+                .child(editor_buttons(
+                    l,
+                    width.min(620.),
+                    std::iter::once(
+                        chip("choose-photo", &PICTURE, t.choose_photo, l)
+                            .disabled(listener.busy)
+                            .on_press(choose_photo),
+                    )
+                    .chain(remove),
+                )),
         )
         .children(
             listener
@@ -1411,9 +1423,12 @@ pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             .disabled(s.pages.listener.busy)
             .on_press(move |s: &mut State, tx: &mut Tx| export(s, tx, side, kind))
     };
-    let buttons = row().w_full().center().gap(10.).flex_wrap();
-    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
-    let buttons = buttons.child(button("card-share", &SHARE, t.share, Export::Share));
+    let buttons = [
+        #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
+        button("card-share", &SHARE, t.share, Export::Share),
+        button("card-save", &SAVE, t.save_image, Export::Save),
+        button("card-copy", &COPY, t.copy_image, Export::Copy),
+    ];
     let result = s.pages.listener.outcome.map(|outcome| match outcome {
         Outcome::Saved => t.image_saved,
         Outcome::Copied => t.copied,
@@ -1424,11 +1439,7 @@ pub(super) fn card_page(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         .center()
         .gap(18.)
         .child(card(s, l, t, side))
-        .child(
-            buttons
-                .child(button("card-save", &SAVE, t.save_image, Export::Save))
-                .child(button("card-copy", &COPY, t.copy_image, Export::Copy)),
-        )
+        .child(editor_buttons(l, side, buttons))
         .children(result.map(|text| note(text, l).align(rune::Align::Center)))
 }
 

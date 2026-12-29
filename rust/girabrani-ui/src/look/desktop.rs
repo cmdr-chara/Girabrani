@@ -188,6 +188,31 @@ impl Layout {
             .child(labels)
     }
 
+    pub fn primary_action(self, key: &str, symbol: &'static Icon, label: &str) -> El {
+        let ink = self.on_accent();
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .press_on_return()
+            .w_full()
+            .min_h(52.)
+            .py(10.)
+            .center()
+            .gap(8.)
+            .radius(self.tokens().group_radius.min(26.))
+            .fill(self.accent)
+            .hover_fill(ink.alpha(0.08))
+            .press_fill(ink.alpha(0.14))
+            .child(icon(symbol, 22.).color(ink))
+            .child(
+                self.preference_label(label, 17., 650., ink)
+                    .shrink()
+                    .min_w(0.),
+            )
+    }
+
     /// A command as wide as its name.
     pub fn pill(self, key: &str, name: &str) -> El {
         row()

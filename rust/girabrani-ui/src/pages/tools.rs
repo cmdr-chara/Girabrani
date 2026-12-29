@@ -1687,6 +1687,61 @@ fn show_welcome(s: &mut State, tx: &mut Tx) {
     s.welcome = Some(crate::welcome::Step::Intro);
 }
 
+const CODE: rune::Icon = rune::Icon {
+    name: "repository-code",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>"#,
+};
+
+fn about_header(l: Layout, width: f32) -> El {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    if l.style != crate::Style::Liquid {
+        return col()
+            .w_full()
+            .center()
+            .gap(8.)
+            .pt(12.)
+            .child(crate::branded_record(
+                if width < 400. { 104. } else { 144. },
+                false,
+            ))
+            .child(l.preference_label("Girabrani", 30., 800., l.primary))
+            .child(l.preference_label(version, 15., 560., l.secondary));
+    }
+
+    let side = (width * 0.62).min(316.);
+    let height = (side * 0.68).clamp(128., 196.);
+    let size = (width * 0.095 / l.scale).min(46.);
+    let mut sleeve = col()
+        .key("about-sleeve")
+        .w_full()
+        .min_h(height)
+        .clip_rounded(l.tokens().group_radius)
+        .continuous_corners()
+        .gradient(
+            l.background.mix(l.accent, 0.19),
+            l.background.mix(l.accent, 0.06),
+        )
+        .border_gradient(1., l.primary.alpha(0.16), l.primary.alpha(0.04));
+    if width >= 260. {
+        sleeve =
+            sleeve.child(blank_record(side, l).absolute(width - side * 0.72, (height - side) / 2.));
+    }
+    sleeve.child(
+        col()
+            .w_full()
+            .min_h(height)
+            .center()
+            .px(20.)
+            .gap(4.)
+            .child(
+                l.preference_label("Girabrani", size, 790., l.primary)
+                    .w_full(),
+            )
+            .child(l.preference_label(version, 16., 560., l.secondary).w_full()),
+    )
+}
+
 fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let expanded = s.pages.licenses_open;
     let chevron = || rune::icon(&library::CHEVRON, 16.).color(l.secondary);
@@ -1701,7 +1756,7 @@ fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         row()
             .key("repository")
             .href("https://github.com/cmdr-chara/Girabrani"),
-        &FOLDER,
+        &CODE,
         "GitHub",
         l,
     )
@@ -1721,30 +1776,20 @@ fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     } else {
         0.
     }));
+    let liquid = l.style == crate::Style::Liquid;
+    let limit = if liquid { 584. } else { 500. };
+    let updates = super::updates::panel(s, l, t);
     let mut body = col()
         .w_full()
-        .max_w(500.)
+        .max_w(limit)
         .self_center()
-        .gap(20.)
-        .child(
-            col()
-                .w_full()
-                .center()
-                .gap(8.)
-                .pt(12.)
-                .child(crate::branded_record(
-                    if width < 400. { 104. } else { 144. },
-                    false,
-                ))
-                .child(l.preference_label("Girabrani", 30., 800., l.primary))
-                .child(l.preference_label(
-                    concat!("v", env!("CARGO_PKG_VERSION")),
-                    15.,
-                    560.,
-                    l.secondary,
-                )),
-        )
-        .child(super::updates::panel(s, l, t).max_w(320.).self_center())
+        .gap(if liquid { 14. } else { 20. })
+        .child(about_header(l, width.min(limit)))
+        .child(if liquid {
+            updates.w_full()
+        } else {
+            updates.max_w(320.).self_center()
+        })
         .child(l.settings_group(vec![welcome, github, licenses], 51.));
     if expanded {
         body = body

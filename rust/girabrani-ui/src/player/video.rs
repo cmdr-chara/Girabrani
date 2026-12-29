@@ -596,24 +596,7 @@ fn choices(
 }
 
 pub(crate) fn pick_button(key: &str, label: &str, l: Layout) -> El {
-    let ink = l.on_accent();
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_on_return()
-        .w_full()
-        .min_h(52.)
-        .py(10.)
-        .center()
-        .gap(8.)
-        .radius(l.tokens().group_radius.min(26.))
-        .fill(l.accent)
-        .hover_fill(ink.alpha(0.08))
-        .press_fill(ink.alpha(0.14))
-        .child(icon(&VIDEO, 22.).color(ink))
-        .child(l.preference_label(label, 17., 650., ink))
+    l.primary_action(key, &VIDEO, label)
 }
 
 pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
