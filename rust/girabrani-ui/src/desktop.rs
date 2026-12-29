@@ -1036,6 +1036,45 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_icons_and_labels_stay_in_place_during_selection() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(1360., 820., 1.);
+            rt.update(|s, _| s.style = style);
+            rt.frame(0.5);
+            rt.set_system_reduced_motion(false);
+            rt.core_mut().enable_motion_needs_cause();
+            let positions = |rt: &rune::Runtime<State>| {
+                let entries = rt.elements();
+                entries
+                    .iter()
+                    .filter_map(|e| {
+                        let parent = &entries[e.parent?];
+                        if !matches!(parent.key.as_deref(), Some("tab-home" | "tab-library"))
+                            || e.key.as_deref() == Some("sidebar-selection")
+                        {
+                            return None;
+                        }
+                        Some(e.rect[0])
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let initial = positions(&rt);
+            assert_eq!(initial.len(), 4);
+            for key in ["tab-library", "tab-home"] {
+                tap(&mut rt, key);
+                for dt in [0., 0.04, 0.5] {
+                    rt.frame(dt);
+                    assert_eq!(positions(&rt), initial, "{style:?} {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sidebar_selection_tracks_navigation_and_respects_reduced_motion() {
         for reduced in [false, true] {
             let mut rt = album_runtime(1360., 820., 1.);

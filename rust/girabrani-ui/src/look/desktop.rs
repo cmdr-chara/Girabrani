@@ -314,12 +314,24 @@ impl Layout {
                 self.accent.alpha(0.24)
             } else {
                 self.primary.alpha(0.11)
-            });
-        let button = if !active {
+            })
+            .child(icon(symbol, 19.).color(if active {
+                tint
+            } else {
+                self.primary.alpha(0.82)
+            }))
+            .child(
+                self.home_label(title, 14.5, if active { 660. } else { weight }, tint)
+                    .grow(1.)
+                    .min_w(0.),
+            );
+        if !active {
             button
         } else if slides {
+            // Append the highlight so the icon and label keep their child slots.
             let face = el()
                 .absolute(0., 0.)
+                .paint_order(-1)
                 .w_full()
                 .h_full()
                 .radius(radius)
@@ -335,17 +347,6 @@ impl Layout {
             })
         } else {
             button.fill(self.accent.alpha(0.15))
-        };
-        button
-            .child(icon(symbol, 19.).color(if active {
-                tint
-            } else {
-                self.primary.alpha(0.82)
-            }))
-            .child(
-                self.home_label(title, 14.5, if active { 660. } else { weight }, tint)
-                    .grow(1.)
-                    .min_w(0.),
-            )
+        }
     }
 }
