@@ -36,14 +36,15 @@ impl Draft {
 
     fn dock(self, s: &State, cx: &rune::Cx<State>, l: Layout, width: f32) -> DockLayout {
         let theme = self.theme.or_else(|| s.song_theme(self.style));
-        let tokens = self.style.themed(l.dark, theme);
+        let dynamic = self.theme.is_none() && theme.is_some();
+        let tokens = self.style.palette(l.dark, theme, dynamic);
         let metal = s.settings.metal && self.style.offers_finish();
         let translucent =
             crate::navigation::translucent(cx, &s.settings) && s.settings.blur_scale() > 0.;
         let layout = Layout {
             style: self.style,
             theme,
-            dynamic: self.theme.is_none() && theme.is_some(),
+            dynamic,
             accent: rune::Color::srgb(tokens.accent),
             background: rune::Color::srgb(tokens.background),
             glass: self.style == Style::Liquid && !metal && translucent && tokens.blur > 0.,
@@ -120,7 +121,7 @@ fn swatches(s: &State, l: Layout, t: &Strings) -> El {
     let draft = s.settings.theme_draft;
     let song = s.song_theme(draft.style);
     let choice = |key: String, name: String, theme: Option<Seed>| {
-        let tokens = draft.style.themed(l.dark, theme.or(song));
+        let tokens = draft.style.palette(l.dark, theme.or(song), theme.is_none());
         let selected = draft.theme == theme;
         let auto = theme.is_none() && matches!(draft.style, Style::Liquid | Style::Material);
         let width = if auto { 62. * l.scale.max(1.) } else { 38. };
@@ -254,8 +255,7 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
         body = body.child(l.settings_group(
             vec![entry("theme-from-song", t.theme_from_song, l).on_press(
                 |s: &mut State, tx: &mut Tx| {
-                    let color = art::palette(s.cover_id(s.selected)).vinyl_colors()[0];
-                    s.settings.theme_draft.theme = Some(girabrani_themes::seed(color));
+                    s.settings.theme_draft.theme = Some(s.cover_seed(s.settings.theme_draft.style));
                     tx.scroll_into_view("theme-preview");
                 },
             )],
@@ -339,10 +339,9 @@ mod tests {
             rt.update(|_, tx| tx.scroll_center_in("page-body", "theme-from-song"));
             rt.frame(0.016);
             tap(&mut rt, "theme-from-song");
-            let cover = crate::art::palette(rt.state.cover_id(rt.state.selected));
             assert_eq!(
                 rt.state.settings.theme_draft.theme,
-                Some(girabrani_themes::seed(cover.vinyl_colors()[0]))
+                Some(rt.state.cover_seed(style))
             );
             rt.update(|_, tx| tx.scroll_center_in("page-body", "theme-style"));
             rt.frame(0.016);

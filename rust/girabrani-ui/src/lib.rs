@@ -419,15 +419,24 @@ impl State {
         !self.library_ready && self.catalog.tracks().is_empty()
     }
 
+    fn cover_seed(&self, style: Style) -> girabrani_themes::Seed {
+        let palette = art::palette(self.cover_id(self.selected));
+        if style == Style::Liquid {
+            palette.dominant_seed()
+        } else {
+            girabrani_themes::seed(palette.vinyl_colors()[0])
+        }
+    }
+
     /// The theme editor can preview a different style from the active one.
     fn song_theme(&self, style: Style) -> Option<girabrani_themes::Seed> {
         if style == Style::Miuix || !self.player.has_session || self.catalog.tracks().is_empty() {
             return None;
         }
-        let color = art::palette(self.cover_id(self.selected)).vinyl_colors()[0];
-        let [hue, saturation] = girabrani_themes::seed(color);
+        let [hue, saturation] = self.cover_seed(style);
         // Strong covers would turn every surface into the cover.
-        Some([hue, saturation.min(58)])
+        let limit = if style == Style::Liquid { 84 } else { 58 };
+        Some([hue, saturation.min(limit)])
     }
 
     fn app_theme(&self) -> Option<girabrani_themes::Seed> {
@@ -450,7 +459,8 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
     let theme = s.app_theme();
-    let tokens = s.style.themed(dark, theme);
+    let dynamic = s.settings.theme.is_none() && theme.is_some();
+    let tokens = s.style.palette(dark, theme, dynamic);
     let inline_controls = cfg!(target_os = "android")
         || (s.style == Style::Liquid && !cfg!(any(target_os = "ios", target_env = "ohos")));
     let italian = match s.settings.language {
@@ -467,7 +477,7 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         custom_font: s.pages.fonts.app.is_some(),
         tint: None,
         theme,
-        dynamic: s.settings.theme.is_none() && theme.is_some(),
+        dynamic,
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
@@ -1378,6 +1388,10 @@ fn page(
         .w_full()
         .h_full()
         .children((!covered_search).then_some(page));
+    // Rune still fades colors under Reduce Motion unless the spring is disabled.
+    if layout.style == Style::Liquid && layout.dynamic && layout.reduced_motion {
+        root = root.motion(rune::Spring::NONE);
+    }
     // The page fades in over its own color, never over a bare window.
     root = if root_home_wash {
         home_layout.home_wash(root, s.cover_id(s.selected))
@@ -4029,7 +4043,9 @@ mod tests {
             let blue = rt.state.app_theme().unwrap();
             rt.update(|s, _| s.sync_playback(0, Status::Playing, 0));
             rt.frame(0.016);
-            assert_ne!(rt.state.app_theme().unwrap()[0], blue[0]);
+            let [red, _] = rt.state.app_theme().unwrap();
+            assert!(!(15..=345).contains(&red), "Apertura hue: {red}");
+            assert!((205..=230).contains(&blue[0]), "Blue Hour hue: {}", blue[0]);
             assert!(rt.state.settings.theme.is_none());
             rt.update(|s, _| {
                 s.settings.theme = Some([140, 64]);

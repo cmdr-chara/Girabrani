@@ -105,7 +105,7 @@ impl Layout {
     }
 
     pub fn tokens(self) -> girabrani_themes::Tokens {
-        self.style.themed(self.dark, self.theme)
+        self.style.palette(self.dark, self.theme, self.dynamic)
     }
 
     pub fn surface(self) -> Color {

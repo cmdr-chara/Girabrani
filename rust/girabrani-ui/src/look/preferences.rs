@@ -30,6 +30,14 @@ pub(crate) enum Field {
 }
 
 impl Layout {
+    fn settings_icon(self, color: u32) -> (Color, Color) {
+        if self.style == Style::Liquid && self.dynamic {
+            (self.accent, self.on_accent())
+        } else {
+            (Color::srgb(color), Color::WHITE)
+        }
+    }
+
     pub fn style_sample(self, style: Style, selected: bool) -> El {
         let ink = Color::srgb(style.tokens(self.dark).accent);
         let sample = el().size(36., 36.).center().fill(ink);
@@ -145,7 +153,7 @@ impl Layout {
 
     /// The card that opens a section on the phone, as in iOS.
     pub fn section_intro(self, symbol: &'static Icon, color: u32, title: &str, about: &str) -> El {
-        let solid = Color::srgb(color);
+        let (solid, ink) = self.settings_icon(color);
         col()
             .w_full()
             .px(16.)
@@ -160,7 +168,7 @@ impl Layout {
                     .continuous_corners()
                     .gradient(solid.mix(Color::WHITE, 0.16), solid)
                     .center()
-                    .child(icon(symbol, 34.).color(Color::WHITE)),
+                    .child(icon(symbol, 34.).color(ink)),
             )
             .child(self.preference_label(title, 22., 680., self.primary).pt(6.))
             .child(self.preference_label(about, 15., 420., self.secondary))
@@ -309,7 +317,10 @@ impl Layout {
             .press_fill(self.accent.alpha(0.14));
         if let Some((symbol, color)) = pick {
             let (side, radius, bg, tint) = match self.style {
-                Style::Liquid => (28., 7., Color::srgb(color), Color::WHITE),
+                Style::Liquid => {
+                    let (bg, tint) = self.settings_icon(color);
+                    (28., 7., bg, tint)
+                }
                 Style::Material if main => (46., 22., self.accent, self.surface()),
                 Style::Material if destination => (40., 20., self.container(), self.accent),
                 Style::Material => (40., 12., self.container(), self.accent),
@@ -442,7 +453,11 @@ impl Layout {
     /// The three looks, each drawn in its own shapes and colors. Tapping one applies it.
     pub fn look_choice(self, style: Style, cover: art::PreviewCover, side: f32) -> El {
         let selected = self.style == style;
-        let tokens = style.tokens(self.dark);
+        let tokens = if selected && self.dynamic && style == Style::Liquid {
+            self.tokens()
+        } else {
+            style.tokens(self.dark)
+        };
         let accent = Color::srgb(tokens.accent);
         let page = Color::srgb(tokens.background);
         let ink = Color::srgb(if self.dark { 0xf4f2f7 } else { 0x211f29 });
@@ -593,13 +608,18 @@ impl Layout {
     /// The plain capsule that marks a choice, as in iOS, or its metal rim when that finish is on.
     fn pane(self, base: El, radius: f32) -> El {
         let base = base.radius(radius);
+        let tint = if self.dynamic {
+            Color::WHITE.mix(self.accent, 0.55)
+        } else {
+            Color::WHITE
+        };
         let base = match (self.dark, self.metal) {
             (false, true) => base
                 .fill(Color::WHITE)
                 .shadow(1., 5., Color::BLACK.alpha(0.14)),
-            (true, true) => base.gradient(Color::WHITE.alpha(0.24), Color::WHITE.alpha(0.11)),
+            (true, true) => base.gradient(tint.alpha(0.24), tint.alpha(0.11)),
             (false, false) => base.fill(Color::WHITE),
-            (true, false) => base.fill(Color::WHITE.alpha(0.22)),
+            (true, false) => base.fill(tint.alpha(0.22)),
         };
         if self.metal {
             super::metal::rim(base, radius)
@@ -641,7 +661,7 @@ impl Layout {
                 .matched_motion(rune::Curve::tween(0.26, super::SETTLE))
                 .inert()
         });
-        let solid = Color::srgb(color);
+        let (solid, glyph) = self.settings_icon(color);
         let tile = match self.style {
             Style::Liquid => el()
                 .size(24., 24.)
@@ -649,7 +669,7 @@ impl Layout {
                 .continuous_corners()
                 .gradient(solid.mix(Color::WHITE, 0.16), solid)
                 .center()
-                .child(icon(symbol, 15.).color(Color::WHITE)),
+                .child(icon(symbol, 15.).color(glyph)),
             // Tonal circles. The open one lights up and turns into a rounded square.
             Style::Material => {
                 let (fill, ink) = if open {
@@ -815,7 +835,7 @@ impl Layout {
     }
 
     pub fn style_preview(self, style: Style, cover: art::PreviewCover) -> El {
-        let tokens = style.themed(self.dark, self.theme);
+        let tokens = style.palette(self.dark, self.theme, self.dynamic);
         let accent = Color::srgb(tokens.accent);
         let cover = el().pixels_fit(cover.sleeve(), rune::SurfaceFit::Fill);
         let hero = match style {
@@ -1275,17 +1295,24 @@ impl Layout {
     /// `key` names the row that holds the switch.
     pub fn switch(self, key: &str, active: bool) -> El {
         if self.style == Style::Liquid {
-            let track = if active {
+            let track = if active && self.dynamic {
+                self.accent
+            } else if active {
                 Color::srgb(0x34c759)
             } else {
                 Color::srgb(if self.dark { 0xebebf5 } else { 0x3c3c43 }).alpha(0.3)
             };
             let knob = self.white_knob(key, [37., 24.], [59., 39.], false);
+            let motion = if self.reduced_motion {
+                rune::Spring::NONE
+            } else {
+                rune::Spring::new(0.21, 0.)
+            };
             return row()
                 .size(63., 28.)
                 .radius(14.)
                 .fill(track)
-                .motion(rune::Spring::new(0.21, 0.))
+                .motion(motion)
                 .child(
                     knob.absolute(if active { 24. } else { 2. }, 2.)
                         .frame_motion(rune::Spring::new(0.3, 0.)),
