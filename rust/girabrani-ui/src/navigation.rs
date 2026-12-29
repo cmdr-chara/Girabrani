@@ -2071,15 +2071,25 @@ impl DockLayout {
         };
         // A displaced inset catches the upper curve and tapers out before
         // the sides. It follows the selection's live bounds on release.
-        lens.gradient(neutral.alpha(0.08), neutral.alpha(0.115))
-            .box_shadow(rune::Shadow {
-                x: 0.55,
-                y: 1.8,
-                spread: -1.,
-                blur: 1.25,
-                color: Color::WHITE.alpha(if self.layout.dark { 0.46 } else { 0.92 }),
-                inset: true,
-            })
+        let highlight = rune::Shadow {
+            x: 0.55,
+            y: 1.8,
+            spread: -1.,
+            blur: 1.25,
+            color: Color::WHITE.alpha(if self.layout.dark { 0.46 } else { 0.92 }),
+            inset: true,
+        };
+        let mut face = lens.gradient(neutral.alpha(0.08), neutral.alpha(0.115));
+        if !self.layout.dark {
+            // Give the glint contrast even over a white library page.
+            face = face.box_shadow(rune::Shadow {
+                y: 3.4,
+                blur: 3.2,
+                color: Color::BLACK.alpha(0.13),
+                ..highlight
+            });
+        }
+        face.box_shadow(highlight)
     }
 
     fn tabs(self, s: &State, strings: &Strings) -> El {
