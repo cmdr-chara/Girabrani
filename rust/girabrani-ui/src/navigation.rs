@@ -1393,6 +1393,44 @@ pub(super) const SETTINGS: Icon = Icon {
     body: r#"<path fill="currentColor" fill-rule="evenodd" d="M10 1h4l.6 2.5 1.5.6 2.2-1.3 2.9 2.9-1.3 2.2.6 1.5L23 10v4l-2.5.6-.6 1.5 1.3 2.2-2.9 2.9-2.2-1.3-1.5.6L14 23h-4l-.6-2.5-1.5-.6-2.2 1.3-2.9-2.9 1.3-2.2-.6-1.5L1 14v-4l2.5-.6.6-1.5-1.3-2.2 2.9-2.9 2.2 1.3 1.5-.6ZM16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0Z"/>"#,
 };
 
+// Rune owns the continuous scale and position animations. Wake only to
+// start the contraction and to retire the backdrop once it has finished.
+#[derive(Default)]
+pub(super) enum DockLens {
+    #[default]
+    Rest,
+    Pressed,
+    Travelling(f64),
+    Settling(f64),
+}
+
+impl DockLens {
+    const SETTLE: f32 = 0.38;
+
+    fn release(&mut self, tx: &mut Tx) {
+        let end = tx.clock() + f64::from(Self::SETTLE);
+        *self = Self::Settling(end);
+        tx.wake_at(end);
+    }
+
+    pub fn poll(&mut self, tx: &mut Tx, scroll: &DockScroll) -> bool {
+        match *self {
+            Self::Rest | Self::Pressed => return false,
+            Self::Settling(_) if scroll.moving => *self = Self::Rest,
+            Self::Travelling(end) | Self::Settling(end) if tx.clock() < end => {
+                tx.wake_at(end);
+                return false;
+            }
+            Self::Travelling(_) => {
+                self.release(tx);
+                tx.animated();
+            }
+            Self::Settling(_) => *self = Self::Rest,
+        }
+        true
+    }
+}
+
 pub(super) struct DockDrag {
     pub index: usize,
     offset: rune::Live<[f32; 2]>,
@@ -1876,7 +1914,12 @@ impl DockLayout {
         } else {
             Color::BLACK
         };
-        lens.fill(neutral.alpha(0.10))
+        lens.gradient(neutral.alpha(0.085), neutral.alpha(0.115))
+            .border_gradient(
+                1.,
+                Color::WHITE.alpha(if self.layout.dark { 0.21 } else { 0.63 }),
+                Color::WHITE.alpha(0.035),
+            )
     }
 
     fn tabs(self, s: &State, strings: &Strings) -> El {
@@ -1906,18 +1949,22 @@ impl DockLayout {
         let drag = s.dock_preview.as_ref();
         let preview = drag.map_or(selected, |d| d.index);
         let magnify = drag.is_some() && self.motion != Spring::NONE;
-        let tab_lens = magnify && self.refracting_tabs();
+        let elastic = self.motion != Spring::NONE;
+        let glass = elastic && self.refracting_tabs();
+        let lifted =
+            drag.is_some() || matches!(s.dock_lens, DockLens::Pressed | DockLens::Travelling(_));
+        let tab_lens = glass
+            && (drag.is_some() || (selected < slots && !matches!(s.dock_lens, DockLens::Rest)));
         let refract = magnify
             && !tab_lens
             && !self.layout.inline_glass
             && self.blur > 0.
             && (layout.style == Style::Liquid || self.floats());
-        let elastic = self.motion != Spring::NONE;
         // Grow the shell around its centre while the finger holds the lens.
         // The layout and the distance between drag stops stay fixed.
         let mut bar = row()
             .key("nav-bar")
-            .scale(if tab_lens { 1.06 } else { 1. })
+            .scale(if tab_lens && lifted { 1.06 } else { 1. })
             .scale_motion(self.motion)
             .padding(4.0)
             .h(self.tab_height)
@@ -1931,6 +1978,9 @@ impl DockLayout {
                 let index = (target / width).round() as usize;
                 if drag.phase == rune::Phase::Up {
                     s.dock_preview = None;
+                    if glass {
+                        s.dock_lens.release(tx);
+                    }
                     if !drag.cancelled() && (index != selected || s.settings.open) {
                         destinations[index].0.select(s, tx);
                     }
@@ -1952,7 +2002,7 @@ impl DockLayout {
             destinations.into_iter().take(slots).enumerate()
         {
             let highlighted = index == preview;
-            let tint = if highlighted && !tab_lens {
+            let tint = if highlighted && !(tab_lens && lifted) {
                 self.ink(layout.accent)
             } else {
                 layout.primary
@@ -2008,27 +2058,66 @@ impl DockLayout {
                 .a11y_selected(index == selected)
                 .label(name)
                 .focusable(true)
-                .press_scale(if elastic { 1.08 } else { 1. })
+                .press_scale(if elastic && !glass { 1.08 } else { 1. })
                 .press_scale_snap_reduced_motion(true)
-                .on_press(move |s: &mut State, tx: &mut Tx| destination.select(s, tx))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if glass {
+                        // A quick tap can start and end within one frame.
+                        let end = tx.clock() + 0.12;
+                        s.dock_lens = DockLens::Travelling(end);
+                        tx.wake_at(end);
+                    }
+                    destination.select(s, tx);
+                })
                 .child(content);
+            let tab = if glass {
+                tab.on_pressing_change(|s: &mut State, down, tx| {
+                    if down {
+                        s.dock_lens = DockLens::Pressed;
+                    } else if matches!(s.dock_lens, DockLens::Pressed) {
+                        s.dock_lens.release(tx);
+                    }
+                })
+            } else {
+                tab
+            };
             bar = bar.child(tab);
         }
-        if (refract || tab_lens)
-            && let Some(preview) = drag
-        {
+        if glass {
+            // Keep the same transform at rest so a tap travels from the
+            // previous selection, even if no press frame was presented.
+            let overlay = el()
+                .key("tab-lens")
+                .size(width, height)
+                .absolute(4., 4.)
+                .scale(if tab_lens && lifted { 1.32 } else { 1. })
+                .scale_motion(if lifted {
+                    rune::Curve::Spring(Spring::new(0.19, 0.))
+                } else {
+                    rune::Curve::tween(DockLens::SETTLE, rune::Easing::EASE_IN_OUT)
+                })
+                .paint_order(1)
+                .inert();
+            let overlay = match drag {
+                Some(preview) => overlay.live_offset(&preview.offset),
+                None => overlay
+                    .offset(selected.min(slots - 1) as f32 * width, 0.)
+                    .offset_motion(self.motion),
+            };
+            bar = bar.child(if tab_lens {
+                super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent), height)
+            } else {
+                overlay
+            });
+        } else if refract && let Some(preview) = drag {
             let overlay = el()
                 .size(width, height)
                 .absolute(4., 4.)
-                .scale(if tab_lens { 1.32 } else { 1.22 })
+                .scale(1.22)
                 .paint_order(1)
                 .live_offset(&preview.offset)
                 .inert();
-            bar = bar.child(if tab_lens {
-                super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent))
-            } else {
-                super::lens::overlay(overlay)
-            });
+            bar = bar.child(super::lens::overlay(overlay));
         }
         let panel = self.tab_surface(bar, self.tab_height / 2., tab_lens);
         if detached {
@@ -2181,7 +2270,10 @@ impl DockLayout {
         // Draw the strip inline during motion. Only the moving lens needs
         // a live backdrop, including when Search sits outside the strip.
         if self.refracting_tabs()
-            && (s.dock_scroll.moving || progress > 0. || s.dock_preview.is_some())
+            && (s.dock_scroll.moving
+                || progress > 0.
+                || s.dock_preview.is_some()
+                || matches!(s.dock_lens, DockLens::Pressed | DockLens::Travelling(_)))
         {
             let bg = self.layout.media_background();
             self.motion_wash = Some(if s.tab == Tab::Home && self.layout.theme.is_none() {

@@ -146,6 +146,7 @@ struct State {
     tab: Tab,
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
+    dock_lens: navigation::DockLens,
     metal_motion: look::metal::Motion,
     swipe_offset: std::sync::OnceLock<rune::Live<[f32; 2]>>,
     benchmark: bool,
@@ -1576,6 +1577,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         tx.animated();
     }
     let redraw = s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
+        | s.dock_lens.poll(tx, &s.dock_scroll)
         | s.player.scene_moving.get()
         | s.player.poll_record()
         | s.poll_lyric_search()
@@ -2597,6 +2599,63 @@ mod tests {
         }
         assert!(rt.find("dock-tabs").is_some());
         assert_eq!(rt.effect_slots().count(), 0);
+    }
+
+    #[test]
+    fn liquid_lens_travels_on_tap_and_contracts_before_retiring() {
+        use rune::TouchPhase;
+        let mut rt = inline_phone(Style::Liquid);
+        rt.state.settings.detached_search = false;
+        rt.set_system_reduced_motion(false);
+        rt.poll = Some(poll);
+        rt.core_mut().enable_motion_needs_cause();
+        rt.frame(0.);
+        let lens_rect = |rt: &rune::Runtime<State>| {
+            rt.effect_slots()
+                .find(|slot| slot.mark == lens::TAB_LENS)
+                .map(|slot| slot.rect)
+        };
+        let (home, y) = rt.find("tab-home").unwrap();
+        let (library, _) = rt.find("tab-library").unwrap();
+        assert!(lens_rect(&rt).is_none());
+        rt.touch(1, TouchPhase::Started, library, y, 0.);
+        rt.frame(0.016);
+        assert!(lens_rect(&rt).is_some());
+        rt.touch(1, TouchPhase::Ended, library, y, 0.02);
+        rt.frame(0.016);
+        assert!(rt.state.tab == Tab::Library);
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        let center = x + width / 2.;
+        assert!(home < center && center < library);
+        assert!(height > 70.);
+        for _ in 0..15 {
+            rt.frame(0.016);
+        }
+        let [x, _, width, settling] = lens_rect(&rt).unwrap();
+        assert!((x + width / 2. - library).abs() < 2.);
+        assert!(settling > 56. && settling < height);
+        rt.frame(0.22);
+        assert!(lens_rect(&rt).is_none());
+
+        // The hand-off from a live drag must not restart at the old tab.
+        rt.touch(2, TouchPhase::Started, library, y, 0.6);
+        rt.touch(2, TouchPhase::Moved, home, y, 0.7);
+        for _ in 0..12 {
+            rt.frame(0.016);
+        }
+        rt.touch(2, TouchPhase::Ended, home, y, 0.82);
+        rt.frame(0.016);
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        assert!(
+            (x + width / 2. - home).abs() < 8.,
+            "{x} + {width}/2 vs {home}"
+        );
+        assert!(height > 70.);
+        rt.frame(0.4);
+        assert!(lens_rect(&rt).is_none());
     }
 
     #[test]

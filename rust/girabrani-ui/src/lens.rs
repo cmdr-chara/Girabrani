@@ -78,7 +78,7 @@ pub(super) fn tabs(
     if let Some(wash) = motion_wash {
         // Simulate low-frequency colour with the page wash. Only a small
         // fraction of the sharp artwork and lettering should pass through.
-        let opacity = if dragging_lens { 0.58 } else { 0.82 };
+        let opacity = if dragging_lens { 0.76 } else { 0.82 };
         let tint = wash
             .mix(ground, density)
             .alpha(opacity + (1. - opacity) * density);
@@ -98,12 +98,14 @@ pub(super) fn tabs(
         .effect_fallback(ground.alpha(density))
 }
 
-pub(super) fn tab_lens(element: El, dark: bool, accent: Color) -> El {
+pub(super) fn tab_lens(element: El, dark: bool, accent: Color, height: f32) -> El {
     let [r, g, b, _] = accent.premul_srgb(1.);
     overlay(element)
         .effect(TAB_LENS)
         .effect_bleed(TAB_LENS_BLEED)
-        .effect_data([if dark { -1. } else { 1. }, r, g, b])
+        // The sign selects the theme. The magnitude is the unscaled
+        // height, so the reflection follows Rune's actual spring position.
+        .effect_data([if dark { -height } else { height }, r, g, b])
 }
 
 impl crate::Layout {
