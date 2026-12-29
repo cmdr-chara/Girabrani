@@ -57,7 +57,7 @@ pub struct Strings {
     pub mini_player: &'static str,
     #[cfg(target_os = "windows")]
     pub window_actions: [&'static str; 4],
-    pub player_views: [&'static str; 4],
+    pub player_views: [&'static str; 5],
     pub lyric_size: &'static str,
     pub lyric_style: &'static str,
     pub lyric_view: &'static str,
@@ -747,6 +747,7 @@ pub const IT: Strings = Strings {
         "Vinile",
         "Copertina a schermo intero",
         "Giradischi",
+        "Copertina fluida",
     ],
     lyric_size: "Dimensione dei versi",
     lyric_style: "Stile dei versi",
@@ -1505,7 +1506,13 @@ pub const EN: Strings = Strings {
     mini_player: "Mini player",
     #[cfg(target_os = "windows")]
     window_actions: ["Minimize", "Maximize", "Restore", "Close window"],
-    player_views: ["Classic", "Vinyl", "Full-screen artwork", "Turntable"],
+    player_views: [
+        "Classic",
+        "Vinyl",
+        "Full-screen artwork",
+        "Turntable",
+        "Fluid artwork",
+    ],
     lyric_size: "Lyrics size",
     lyric_style: "Lyrics style",
     lyric_view: "Lyrics view",

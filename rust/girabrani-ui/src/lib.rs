@@ -388,6 +388,7 @@ fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bo
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Only the visible player can opt into continuous redraws in schedule_progress.
     s.player.scene_moving.set(false);
+    s.player.fluid.active.set(false);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     cx.keyboard_focus_only();
     if s.settings.reduce_motion {
@@ -1617,6 +1618,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | s.expire_undo(now)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
+    player::fluid::poll(s, now, tx);
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     let redraw = player::youtube::poll(s, now, tx) | redraw;
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -1739,7 +1741,7 @@ pub fn start() {
         .effect_compositor(lens::Glass::default())
         // The player draws these first. Compile them before it opens, not during its opening.
         .prewarm_effects(PREWARMED)
-        .prewarm_shaders([look::metal::shader()])
+        .prewarm_shaders([look::metal::shader(), player::fluid::shader()])
         .chrome(rune::Chrome {
             full_size_content: false,
             ..rune::Chrome::DEFAULT

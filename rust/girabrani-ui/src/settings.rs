@@ -50,6 +50,8 @@ pub(super) enum PlayerView {
     /// A record larger than the window, with an arm that seeks.
     #[default]
     Turntable,
+    /// The sleeve flows with the music and can fill the window.
+    Fluid,
 }
 
 /// How the open player arranges lyrics.
@@ -135,11 +137,12 @@ pub(super) const LYRIC_VIEWS: &[LyricView] = &[
     LyricView::Sunburst,
 ];
 
-const PLAYER_VIEWS: [PlayerView; 4] = [
+const PLAYER_VIEWS: [PlayerView; 5] = [
     PlayerView::Classic,
     PlayerView::Vinyl,
     PlayerView::Fullscreen,
     PlayerView::Turntable,
+    PlayerView::Fluid,
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -860,7 +863,10 @@ impl State {
     }
 
     pub(super) fn apply_audio_settings(&mut self) {
-        if self.settings.wave_seek || self.settings.skip_silence {
+        if self.settings.wave_seek
+            || self.settings.skip_silence
+            || self.settings.player_view == PlayerView::Fluid
+        {
             self.prepare_waveform();
         }
         if let Some(output) = &self.output {
@@ -1353,7 +1359,11 @@ impl Picker {
             Self::Finish => s.settings.metal = i == 1,
             Self::Mode => s.settings.dark = MODES[i],
             Self::Artwork => s.settings.artwork = ARTWORK_STYLES[i],
-            Self::PlayerView => s.settings.player_view = PLAYER_VIEWS[i],
+            Self::PlayerView => {
+                s.player.fluid.expanded = false;
+                s.settings.player_view = PLAYER_VIEWS[i];
+                s.prepare_waveform();
+            }
             Self::LyricStyle => s.settings.lyric_style = i,
             Self::LyricView => s.settings.lyric_view = LYRIC_VIEWS[i],
             Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
@@ -1681,19 +1691,23 @@ pub(super) fn with_picker(
         .options(s, layout, t, cx.window_width())
         .map(|(_, item)| inset_focus(item));
     options = if matches!(picker, Picker::PlayerView) {
-        // Keep two pairs together until all four previews fit in one row.
-        let mut pair = || row().gap(12.).children(items.by_ref().take(2));
-        options.child(
-            row()
-                .key("player-previews")
-                .w_full()
-                .flex_wrap()
-                .justify_evenly()
-                .gap(12.)
-                .pb(8.)
-                .child(pair())
-                .child(pair()),
-        )
+        // The widest dialog has 540 dp inside its padding. Fit all five across
+        // there, otherwise wrap in pairs and center the last card separately.
+        let previews = row().key("player-previews").w_full().pb(8.);
+        if width >= 592. {
+            options.child(previews.gap(10.).children(items.map(|item| item.w(100.))))
+        } else {
+            let mut pair = || row().gap(12.).children(items.by_ref().take(2));
+            options.child(
+                previews
+                    .flex_wrap()
+                    .justify_evenly()
+                    .gap(12.)
+                    .child(pair())
+                    .child(pair())
+                    .child(row().w_full().justify_center().children(items)),
+            )
+        }
     } else if matches!(picker, Picker::LyricView) {
         options.child(
             row()
@@ -3508,7 +3522,7 @@ mod tests {
             for _ in 0..30 {
                 rt.frame(0.016);
             }
-            let [classic, vinyl, fullscreen, deck] = [0, 1, 2, 3].map(|i| {
+            let [classic, vinyl, fullscreen, deck, fluid] = [0, 1, 2, 3, 4].map(|i| {
                 let rect = rt.presented(&format!("player-view-{i}")).unwrap().0;
                 let [x, y, w, h] = rect;
                 assert!(x >= 0. && x + w <= width && y >= 0. && y + h <= 844.);
@@ -3520,8 +3534,11 @@ mod tests {
                 assert_eq!(classic[0], fullscreen[0]);
                 assert_eq!(vinyl[0], deck[0]);
                 assert!(fullscreen[1] >= classic[1] + classic[3]);
+                assert!(fluid[1] >= fullscreen[1] + fullscreen[3]);
+                assert!((fluid[0] + fluid[2] / 2. - width / 2.).abs() < 1.);
             } else {
                 assert_eq!(classic[1], deck[1]);
+                assert_eq!(classic[1], fluid[1]);
             }
             tap(&mut rt, "player-view-3");
             assert!(rt.state.settings.player_view == PlayerView::Turntable);

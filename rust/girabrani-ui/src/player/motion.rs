@@ -113,6 +113,7 @@ impl Player {
     }
 
     pub(super) fn close(&mut self) {
+        self.fluid.expanded = false;
         self.visualizer = None;
         self.preview = None;
         let (from, velocity) = self.pose(None);

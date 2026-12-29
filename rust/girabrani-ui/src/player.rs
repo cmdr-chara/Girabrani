@@ -12,6 +12,7 @@ mod landscape;
 pub(super) use actions::{QUEUE, playback_modes, utilities};
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(crate) use landscape::setup_turntable;
+pub(crate) mod fluid;
 pub(super) mod motion;
 pub(crate) mod video;
 mod visuals;
@@ -111,6 +112,7 @@ pub(super) struct Player {
     pub tapped_lyric: Option<u32>,
     pub(crate) visualizer: Option<LyricView>,
     pub(crate) visualizer_controls: bool,
+    pub(crate) fluid: fluid::Motion,
 }
 
 impl State {
@@ -477,6 +479,7 @@ impl Player {
     }
 
     fn reset_panel(&mut self) {
+        self.fluid.expanded = false;
         self.visualizer = None;
         self.video.editing = false;
         self.tapped_lyric = None;
@@ -489,7 +492,9 @@ impl Player {
 
     pub(crate) fn back(&mut self) {
         self.tapped_lyric = None;
-        if self.visualizer.is_some() {
+        if self.fluid.expanded {
+            self.fluid.expanded = false;
+        } else if self.visualizer.is_some() {
             self.visualizer = None;
         } else if self.video.editing {
             self.video.editing = false;
@@ -582,7 +587,9 @@ fn header(
         .on_press(|s: &mut State| s.player.close())
         .touch_drag_axis(false)
         .on_drag(move |s: &mut State, drag, tx| s.player.drag(drag, travel, tx));
-    let show_score = s.player.panel == Panel::Cover
+    let fluid = s.player.panel == Panel::Cover && s.settings.player_view == PlayerView::Fluid;
+    let show_score = !fluid
+        && s.player.panel == Panel::Cover
         && s.settings.player_view != PlayerView::Fullscreen
         && !s.settings.hide_player_rating;
     let liquid_record = s.record_header() && layout.style == crate::Style::Liquid;
@@ -605,13 +612,11 @@ fn header(
             hero || show_score || cx.window_width() >= 720.,
         )
     };
-    let mut header = video::header(
-        row().w_full().px(16.).child(collapse),
-        s,
-        layout,
-        strings,
-        cx,
-    );
+    let bar = row().w_full().px(16.).child(collapse);
+    if fluid {
+        return bar.child(fluid::toggle(s, layout, strings));
+    }
+    let mut header = video::header(bar, s, layout, strings, cx);
     if show_score {
         header = header.child(
             rating(s, layout, strings, hero)
@@ -1428,11 +1433,14 @@ fn details(
             toggle
         };
         let credit = col().w(0.).grow(1.).gap(5.).child(title).child(artist);
+        let thumbnail = (s.settings.player_view == PlayerView::Fluid && width >= 300.)
+            .then(|| artwork(s, strings, 48.).radius(12.));
         col().w_full().child(
             row()
                 .w_full()
                 .center_y()
                 .gap(8.)
+                .children(thumbnail)
                 .child(credit)
                 .child(action),
         )
@@ -1591,6 +1599,8 @@ pub(super) fn sheet(
     // The turntable needs room. Without it the usual record takes its place.
     let vinyl = matches!(view, PlayerView::Vinyl | PlayerView::Turntable);
     let fullscreen = view == PlayerView::Fullscreen;
+    let fluid = view == PlayerView::Fluid;
+    let focused = fluid && s.player.fluid.expanded;
     let reduced = cx.is_reduced_motion();
     let hidden = crate::desktop::hides_player(s, cx);
     let full_bleed = !alternate && s.settings.artwork == super::settings::ArtworkStyle::FullBleed;
@@ -1650,7 +1660,11 @@ pub(super) fn sheet(
         accent: Color::srgb(colors.accent),
         ..layout
     };
-    let movie = video::layer(s, cx, progress);
+    let movie = if fluid {
+        None
+    } else {
+        video::layer(s, cx, progress)
+    };
     let video_controls = movie.is_some();
     let turntable = stage.as_ref().is_some_and(landscape::Stage::dark);
     if alternate || turntable || backdrop || movie.is_some() {
@@ -1730,6 +1744,9 @@ pub(super) fn sheet(
     } else if fullscreen {
         // Account for two title lines, the glass insets and the utility row.
         374. + (layout.scale - 1.) * 126. + extra
+    } else if fluid {
+        // Leave room for two lines alongside the sleeve and favorite button.
+        370. + (layout.scale - 1.) * 126. + extra
     } else {
         334. + (layout.scale - 1.) * 126. + extra
     };
@@ -1759,7 +1776,9 @@ pub(super) fn sheet(
             width * 1.19
         };
         // On short phones the picker can borrow space from the disc.
-        let minimum = if record_inset > 0. {
+        let minimum = if fluid {
+            96.
+        } else if record_inset > 0. {
             164. - record_inset - picker
         } else {
             164.
@@ -1891,7 +1910,9 @@ pub(super) fn sheet(
     } else {
         (height - offset).max(0.)
     };
-    let (body, moving_art) = if let Some(stage) = &stage {
+    let (body, moving_art) = if focused {
+        (fluid::compact(s, layout, strings, width, height), None)
+    } else if let Some(stage) = &stage {
         (
             sheet_fade(
                 stage.body(s, layout, strings, s.lyric_effects(cx)),
@@ -1927,6 +1948,10 @@ pub(super) fn sheet(
             visuals::record(s, strings, sleeve, grow, reduced, wide, hidden)
                 .offset(x, 0.)
                 .offset_motion(rune::Spring::NONE)
+        } else if fluid {
+            el().size(if wide { sleeve } else { pane }, sleeve)
+                .key("cover-area")
+                .on_press(|s: &mut State| s.player.fluid.expanded = true)
         } else if fullscreen || immersive {
             el().size(pane, sleeve).key("cover-area")
         } else if !showing_panel {
@@ -2220,7 +2245,20 @@ pub(super) fn sheet(
     if !record_background {
         background = background.gradient(if immersive { bg } else { tint }, bg);
     }
-    if let Some(movie) = movie {
+    if fluid {
+        let bounds = if wide {
+            [left + (width + side - pane) * 0.5 + 32., cx.window_height()]
+        } else {
+            [cx.window_width(), top + side + 96.]
+        };
+        background = background
+            .fill(bg)
+            .child(fluid::field(s, cx, bounds))
+            .child(Layout::artwork_shade(&[
+                (0., Color::BLACK.alpha(0.68)),
+                (0.22, Color::TRANSPARENT),
+            ]));
+    } else if let Some(movie) = movie {
         background = background.child(movie);
     } else if listening && lyric_view.animated() {
         background = visuals::backdrop(background, cover_id, false, width, blur_background).child(
@@ -2432,7 +2470,7 @@ pub(super) fn sheet(
             },
             false,
         ));
-    if railed && !s.player.video.watching(s.selected) {
+    if railed && !focused && !s.player.video.watching(s.selected) {
         // Centered against the window's edge, whatever the song's layout.
         root = root.child(controls(
             col()
@@ -2464,7 +2502,7 @@ pub(super) fn sheet(
         } else {
             art_x(side) + sleeve
         };
-        if split_panel || below || stage.is_some() {
+        if split_panel || below || stage.is_some() || fluid {
             root = root.child(
                 artwork(s, strings, tokens.dock.art_size)
                     .key("lifted-art")

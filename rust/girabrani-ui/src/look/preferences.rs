@@ -1119,6 +1119,11 @@ impl Layout {
             .clip_rounded(18.)
             .gradient(top, base);
         let frame = match view {
+            PlayerView::Fluid => frame.child(
+                crate::player::fluid::preview(cover(W, 104.), image.sleeve())
+                    .absolute(0., 0.)
+                    .clip_fade(0., 0., 0., 28.),
+            ),
             PlayerView::Fullscreen => frame.child(cover(W, H).absolute(0., 0.)).child(
                 el().size(W, 96.)
                     .absolute(0., H - 96.)

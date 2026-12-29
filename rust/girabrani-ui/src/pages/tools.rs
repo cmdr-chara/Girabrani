@@ -574,6 +574,7 @@ impl State {
         let i = self.selected;
         let needs_file = (self.settings.wave_seek
             || self.settings.skip_silence
+            || self.settings.player_view == crate::settings::PlayerView::Fluid
             || self.player.visualizer.is_some())
             && girabrani_library::local_track(i).is_some();
         if (!needs_file && self.pages.current() != Some(Route::Visual))
