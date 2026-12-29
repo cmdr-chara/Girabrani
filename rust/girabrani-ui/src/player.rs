@@ -1830,7 +1830,11 @@ pub(super) fn sheet(
     let radius = dock.sheet_radius(progress);
     // The navigation rail and queue are different widths on desktop.
     let margin = leading + dock.inset();
-    let mini_width = dock.width - 2. * dock.inset();
+    let mini_width = if dock.cover_only {
+        dock.mini_height
+    } else {
+        dock.width - 2. * dock.inset()
+    };
     let inset = margin + tokens.dock.art_inset + if dock.stacked { 8. } else { 0. };
     // Interpolate between the two actual left edges. Recentring a changing
     // width here would swing the cover to the right before it fills the sheet.
@@ -2464,21 +2468,23 @@ pub(super) fn sheet(
                     .inert(),
             );
         }
-        let transport = super::controls::lifted_transport(
-            s,
-            DockLayout {
-                layout: ink,
-                ..dock
-            },
-            strings,
-            edge - margin,
-            grows,
-        )
-        .key("lifted-transport")
-        .w(mini_width)
-        .absolute(left + margin, 0.)
-        .transition(rune::Transition::none());
-        root = root.child(sheet_fade(transport, mini));
+        if !dock.cover_only {
+            let transport = super::controls::lifted_transport(
+                s,
+                DockLayout {
+                    layout: ink,
+                    ..dock
+                },
+                strings,
+                edge - margin,
+                grows,
+            )
+            .key("lifted-transport")
+            .w(mini_width)
+            .absolute(left + margin, 0.)
+            .transition(rune::Transition::none());
+            root = root.child(sheet_fade(transport, mini));
+        }
     }
     if !s.player.open {
         return (root.inert(), sheet_header);

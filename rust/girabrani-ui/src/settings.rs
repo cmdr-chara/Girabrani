@@ -182,6 +182,7 @@ pub(super) struct Settings {
     pub dark: Option<bool>,
     pub metal: bool,
     pub detached_search: bool,
+    pub fold_to_cover: bool,
     pub artwork: ArtworkStyle,
     pub hide_vinyl: bool,
     pub player_view: PlayerView,
@@ -572,6 +573,7 @@ impl State {
             ),
             ("artwork_style".into(), self.settings.artwork as usize),
             ("hide_vinyl".into(), self.settings.hide_vinyl as usize),
+            ("fold_to_cover".into(), self.settings.fold_to_cover as usize),
             ("player_view".into(), self.settings.player_view as usize),
             (
                 "solid_player_titlebar".into(),
@@ -762,6 +764,7 @@ impl State {
         }
         self.settings.metal = get("metal") == 1;
         self.settings.hide_vinyl = get("hide_vinyl") == 1;
+        self.settings.fold_to_cover = get("fold_to_cover") == 1;
         self.settings.detached_search =
             !data.contains_key("detached_search") || get("detached_search") == 1;
         self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
@@ -933,6 +936,7 @@ impl State {
                     p.size = 0;
                     p.metal = false;
                     p.detached_search = true;
+                    p.fold_to_cover = false;
                     p.artwork = ArtworkStyle::default();
                     p.hide_vinyl = false;
                     p.artist_page = ArtistPage::default();
@@ -1754,6 +1758,16 @@ fn show_vinyl(t: &Strings, layout: Layout) -> El {
     })
 }
 
+fn fold_to_cover(s: &State, t: &Strings, layout: Layout) -> El {
+    toggle(
+        "fold-to-cover",
+        t.fold_to_cover,
+        s.settings.fold_to_cover,
+        layout,
+        |p| p.fold_to_cover ^= true,
+    )
+}
+
 fn search_in_bar(s: &State, t: &Strings, layout: Layout) -> El {
     toggle(
         "search-in-bar",
@@ -2087,7 +2101,10 @@ fn sections(
                         )
                         .child(
                             layout
-                                .settings_group(vec![search_in_bar(s, t, layout)], 16.)
+                                .settings_group(
+                                    vec![search_in_bar(s, t, layout), fold_to_cover(s, t, layout)],
+                                    16.,
+                                )
                                 .key("navigation-options"),
                         );
                 }
@@ -2142,6 +2159,7 @@ fn sections(
                 add(t.dock_motion, dock_motion(s, t, layout));
                 if layout.style.offers_detached_search() {
                     add(t.search_in_bar, search_in_bar(s, t, layout));
+                    add(t.fold_to_cover, fold_to_cover(s, t, layout));
                 }
             }
             Pane::Library => {
@@ -3119,12 +3137,17 @@ mod tests {
                 rt.frame(0.016);
                 tap(&mut rt, "search-in-bar");
                 assert!(rt.state.settings.detached_search);
+                assert!(!rt.state.settings.fold_to_cover);
+                rt.update(|_, tx| tx.scroll_center_in("preferences-list", "fold-to-cover"));
+                rt.frame(0.016);
+                tap(&mut rt, "fold-to-cover");
                 assert!(rt.find("tab-search").unwrap().0 > rt.find("tab-library").unwrap().0);
             } else {
                 assert!(rt.find("search-in-bar").is_none());
             }
             let mut restored = State::default();
             restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.settings.fold_to_cover, style == Style::Liquid);
             assert_eq!(
                 restored.settings.detached_search,
                 style.offers_detached_search()

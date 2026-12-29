@@ -693,13 +693,16 @@ pub(super) enum Transport {
 impl DockLayout {
     /// How far the record stands out of the mini-player's sleeve.
     fn peek(self) -> f32 {
-        if !self.layout.show_vinyl {
+        if self.cover_only || !self.layout.show_vinyl {
             return 0.;
         }
         (self.mini_theme().art_size * 0.24).round()
     }
 
     pub(super) fn wave_width(self) -> f32 {
+        if self.cover_only {
+            return 1.;
+        }
         let theme = self.mini_theme();
         let actions = match self.transport() {
             _ if self.stacked => 16., // Extra padding around the stacked title.
@@ -1194,12 +1197,16 @@ impl MiniSwipe {
             let Some(track) = s.catalog.tracks().get(i) else {
                 continue;
             };
-            let (title, credit) = player::song_credit(&track.title, s.playback_credit(i));
             let cover = s.cover_id(i);
             let art = el()
                 .size(theme.art_size, theme.art_size)
                 .corners(theme.art_corners)
                 .pixels(super::art::sleeve(cover));
+            if dock.cover_only {
+                strip = strip.child(art.key(key).absolute(direction * self.width, 0.).inert());
+                continue;
+            }
+            let (title, credit) = player::song_credit(&track.title, s.playback_credit(i));
             let labels = col()
                 .min_w(0.)
                 .grow(1.)
@@ -1252,7 +1259,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .key("mini-art")
         .size(theme.art_size, theme.art_size)
         .corners(theme.art_corners);
-    let record = dock.layout.show_vinyl.then(|| {
+    let record = (dock.layout.show_vinyl && !dock.cover_only).then(|| {
         let disc = theme.art_size * 0.92;
         el().key("mini-vinyl")
             .absolute(
@@ -1275,7 +1282,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
                 .children(record)
                 .child(cover),
         )
-        .child(mini_info(s, dock, strings));
+        .children((!dock.cover_only).then(|| mini_info(s, dock, strings)));
     if let Some(swipe) = &s.mini_swipe {
         if swipe.song == s.selected {
             sliding = swipe.bind(sliding, s, dock);
@@ -1311,7 +1318,11 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
             s.player.expand();
         })
         .center_y()
-        .clip_corners([top, 0., 0., bottom])
+        .clip_corners(if dock.cover_only {
+            theme.art_corners
+        } else {
+            [top, 0., 0., bottom]
+        })
         .press_scale(0.98)
         .press_scale_snap_reduced_motion(true)
         .opacity(if lifted { 0. } else { 1. })
@@ -1376,12 +1387,12 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
             }
         })
         .child(info)
-        .child(
+        .children((!dock.cover_only).then(|| {
             dock_buttons(s, dock, strings)
                 .key("mini-actions")
                 .opacity(if lifted { 0. } else { 1. })
-                .opacity_motion(rune::Spring::NONE),
-        );
+                .opacity_motion(rune::Spring::NONE)
+        }));
     let radius = theme.mini_radius.min(dock.mini_height / 2.);
     let panel = if dock.liquid_glass() {
         let hue = super::art::palette(cover_id).vinyl_colors()[0];

@@ -338,6 +338,48 @@ impl Layout {
         symbol: &'static Icon,
     ) -> El {
         let side = ((width - 32.) * 0.54).clamp(132., 220.);
+        let (card, primary, secondary) = self.tall_art(cover, side, symbol);
+        card.child(el().grow(1.)).child(
+            col()
+                .w_full()
+                .padding(14.)
+                .gap(2.)
+                .child(self.home_label(name, 20., 700., primary).max_lines(2))
+                .child(self.home_label(detail, 14., 450., secondary)),
+        )
+    }
+
+    pub fn listening_pick(
+        self,
+        [title, artist, context]: [&str; 3],
+        cover: usize,
+        side: f32,
+        symbol: &'static Icon,
+    ) -> El {
+        let art = (art::home_tile(cover), art::palette(cover));
+        let (card, primary, secondary) = self.tall_art(Some(art), side, symbol);
+        let label = |text: &str, size, weight, color| {
+            self.home_label(text, size, weight, color)
+                .w_full()
+                .truncate()
+        };
+        card.child(el().grow(1.)).child(
+            col()
+                .w_full()
+                .padding(12.)
+                .gap(2.)
+                .child(label(context, 12., 550., secondary))
+                .child(label(title, 18., 700., primary))
+                .child(label(artist, 14., 450., secondary)),
+        )
+    }
+
+    fn tall_art(
+        self,
+        cover: Option<(&rune::Pixels, girabrani_themes::Artwork)>,
+        side: f32,
+        symbol: &'static Icon,
+    ) -> (El, Color, Color) {
         let height = side * 1.34;
         let card = col()
             .size(side, height)
@@ -347,7 +389,7 @@ impl Layout {
             .focusable(true)
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true);
-        let (card, primary, secondary) = if let Some((pixels, palette)) = cover {
+        if let Some((pixels, palette)) = cover {
             let colors = palette.collection_colors(self.dark);
             let base = Color::srgb(colors.base);
             let melt = if cfg!(target_os = "android") {
@@ -404,15 +446,7 @@ impl Layout {
                 self.primary,
                 self.secondary,
             )
-        };
-        card.child(el().grow(1.)).child(
-            col()
-                .w_full()
-                .padding(14.)
-                .gap(2.)
-                .child(self.home_label(name, 20., 700., primary).max_lines(2))
-                .child(self.home_label(detail, 14., 450., secondary)),
-        )
+        }
     }
 
     pub fn home_cover(

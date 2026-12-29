@@ -6,6 +6,7 @@ use girabrani_themes::Style;
 use rune::{Color, El, Icon, Spring, Tx, col, el, icon, row};
 use std::sync::Arc;
 
+mod picks;
 mod releases;
 
 const RECENT_ROWS: usize = 4;
@@ -93,6 +94,8 @@ pub(super) struct HomeRows {
     frequent: Vec<usize>,
     artists: Vec<usize>,
     recent: Vec<usize>,
+    oldest: Option<usize>,
+    related: Vec<usize>,
     pins: Vec<crate::library::Page>,
     from_artists: Vec<usize>,
     releases: Vec<usize>,
@@ -153,17 +156,34 @@ impl State {
                 .take(12)
                 .collect();
             // A filter can hide a long stretch of history. Resolve it only on a change.
-            let recent = self
+            let mut history = self
                 .recently_played
                 .iter()
                 .copied()
-                .filter(|&i| i < self.catalog.tracks().len() && self.visible_in_library(i))
-                .take(if stamp.recent.is_some() {
-                    RECENT_LIMIT
-                } else {
-                    0
-                })
-                .collect();
+                .filter(|&i| i < self.catalog.tracks().len() && self.visible_in_library(i));
+            let mut recent = Vec::new();
+            let mut oldest = None;
+            let mut related = Vec::new();
+            if stamp.recent.is_some() {
+                recent.extend(history.by_ref().take(RECENT_LIMIT));
+                oldest = history.next_back().or_else(|| recent.last().copied());
+                if let Some(&first) = recent.first()
+                    && !self.catalog.artist(first).trim().is_empty()
+                {
+                    let artist = self.catalog.artist_index(first);
+                    related.extend(
+                        visible
+                            .iter()
+                            .copied()
+                            .filter(|&i| {
+                                self.catalog.artist_index(i) == artist
+                                    && !recent.contains(&i)
+                                    && Some(i) != oldest
+                            })
+                            .take(12),
+                    );
+                }
+            }
             let (releases, from_artists) = releases::latest(self, &visible, &stamp, pins);
             self.home_rows.replace(Some(HomeRows {
                 stamp,
@@ -172,6 +192,8 @@ impl State {
                 frequent,
                 artists,
                 recent,
+                oldest,
+                related,
                 pins: pins.to_vec(),
                 from_artists,
                 releases,
@@ -212,7 +234,7 @@ fn home_rows_follow_filters_ratings_play_counts_and_replaced_catalogs() {
 fn compact_recents_keep_four_per_column_and_follow_the_current_track() {
     use crate::tests::{album_runtime, tap};
     use girabrani_platform::Status;
-    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+    for style in [Style::Material, Style::Miuix] {
         let mut rt = album_runtime(390., 1060., 1.);
         rt.update(move |s, _| {
             s.style = style;
@@ -495,7 +517,13 @@ fn artist_shelf(
 }
 
 fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, context: &str) -> El {
-    featured(s, l, t, size, i, context, false)
+    featured(s, l, t, size, i, context, Feature::Track)
+}
+
+enum Feature {
+    Track,
+    Hero,
+    Pick,
 }
 
 fn featured(
@@ -505,7 +533,7 @@ fn featured(
     size: [f32; 2],
     i: usize,
     context: &str,
-    spotlight: bool,
+    feature: Feature,
 ) -> El {
     let title = &s.catalog.tracks()[i].title;
     let artist = s.playback_credit(i);
@@ -518,7 +546,10 @@ fn featured(
         _ => (t.play, &super::controls::PLAY),
     };
     let words = [title, artist, context];
-    let card = if spotlight {
+    let spotlight = matches!(feature, Feature::Hero | Feature::Pick);
+    let card = if matches!(feature, Feature::Pick) {
+        l.listening_pick(words, s.cover_id(i), size[0], symbol)
+    } else if spotlight {
         let seconds = girabrani_library::duration_ms(i) / 1000;
         let duration = if seconds > 0 {
             crate::player::time(seconds)
@@ -830,7 +861,13 @@ fn listening_shelves(
     let next = (!recent.is_empty())
         .then(|| upcoming_shelf(s, l, t, [width, height]))
         .flatten();
-    if let Some((&first, rest)) = recent.split_first() {
+    // On a short, empty-history screen leave the queue controls above the dock.
+    let picks = l.style == Style::Liquid
+        && !l.wide_home(width)
+        && (history || !l.short_home(width, height));
+    if picks && !recent.is_empty() {
+        opening.extend(picks::shelves(s, l, t, width, rows, &mut recent));
+    } else if let Some((&first, rest)) = recent.split_first() {
         // Before anything was played, the shelf below already holds these songs.
         let rest = if history || next.is_none() { rest } else { &[] };
         let room = width - 32.;
@@ -849,7 +886,12 @@ fn listening_shelves(
                 l.show_vinyl,
             );
             memo_shelf(s, l, t, width, &key, state, || {
-                featured(s, l, t, size, first, title, l.style == Style::Liquid).key(&key)
+                let feature = if l.style == Style::Liquid {
+                    Feature::Hero
+                } else {
+                    Feature::Track
+                };
+                featured(s, l, t, size, first, title, feature).key(&key)
             })
         };
         let quick = |&i: &usize| {
@@ -1615,6 +1657,7 @@ pub(super) struct DockLayout {
     pub stacked: bool,
     /// The tabs are folded beside the mini player.
     pub small: bool,
+    pub cover_only: bool,
     /// Sample the whole dock once, before drawing any of its controls.
     pub(super) shared_frost: bool,
     pub mini_height: f32,
@@ -1775,9 +1818,11 @@ impl DockLayout {
 
     const INSET: f32 = 16.0;
 
-    /// From the window's edge to the mini player.
+    /// Leading edge shared by the mini player and the expanding sheet.
     pub fn inset(self) -> f32 {
-        if self.small {
+        if self.cover_only {
+            self.width - Self::INSET - self.mini_height
+        } else if self.small {
             Self::INSET + self.mini_height + 8.
         } else {
             Self::INSET
@@ -1793,8 +1838,9 @@ impl DockLayout {
             && self.width >= 340.
     }
 
-    pub fn shrink(&mut self) {
+    pub fn shrink(&mut self, cover_only: bool) {
         self.small = true;
+        self.cover_only = cover_only;
     }
 
     pub fn watch_scroll(self, viewport: El) -> El {
@@ -1810,7 +1856,10 @@ impl DockLayout {
     /// The bar and the expanding sheet must use the same sleeve geometry.
     pub fn mini_theme(self) -> girabrani_themes::Dock {
         let mut theme = self.layout.tokens().dock;
-        if self.tab_height == 0. {
+        if self.cover_only {
+            theme.art_size = self.mini_height - 2. * theme.art_inset;
+            theme.art_corners = [theme.art_size / 2.; 4];
+        } else if self.tab_height == 0. {
             theme.mini_radius = 20.;
             theme.art_inset = 10.;
             theme.art_corners = [10.; 4];
@@ -1941,6 +1990,7 @@ impl DockLayout {
             layout,
             stacked,
             small: false,
+            cover_only: false,
             shared_frost: false,
             mini_height,
             width,
@@ -2113,8 +2163,12 @@ impl DockLayout {
         };
         let gap = 10.;
         let accessory = if detached { self.tab_height + gap } else { 0. };
-        let width = ((self.width - margin.max(Self::INSET) * 2.0 - 8.0 - accessory) / count)
-            .clamp(48.0, 76.0 * layout.scale.max(1.));
+        let width = if self.cover_only {
+            ((self.width - 8. - accessory) / count).clamp(48., 68.)
+        } else {
+            ((self.width - margin.max(Self::INSET) * 2.0 - 8.0 - accessory) / count)
+                .clamp(48.0, 76.0 * layout.scale.max(1.))
+        };
         let label_size = if self.refracting_tabs() { 11. } else { 11.5 };
         let font_size = (label_size * layout.scale).min((width - 6.0) / 4.4);
         let height = self.tab_height - 8.0;
@@ -2276,7 +2330,7 @@ impl DockLayout {
             .truncate()
             .max_w(width - 4.0);
             // The general-purpose lens bends too strongly for lettering.
-            let caption = if refract {
+            let caption = if refract && !self.cover_only {
                 let foreground = el()
                     .transition(rune::Transition::none())
                     .size(width, height)
@@ -2295,7 +2349,9 @@ impl DockLayout {
             } else {
                 caption
             };
-            let content = stack.child(icon(symbol, 24.0).color(tint)).child(caption);
+            let content = stack
+                .child(icon(symbol, 24.0).color(tint))
+                .children((!self.cover_only).then_some(caption));
             let tab = el()
                 .key(key)
                 .size(width, height)
@@ -2543,7 +2599,12 @@ impl DockLayout {
             .w(self.width)
             .h(self.height() + space)
             .pt(space)
-            .px(self.inset())
+            .pl(self.inset())
+            .pr(if self.cover_only {
+                Self::INSET
+            } else {
+                self.inset()
+            })
             .gap(8.0)
             .center();
         let dock = self.backdrop(dock, s).child(if fixed {
@@ -2551,6 +2612,21 @@ impl DockLayout {
         } else {
             transport
         });
+        if self.cover_only {
+            let width = self.inset() - Self::INSET - 10.;
+            let compact = Self {
+                width,
+                tab_height: self.mini_height,
+                ..self
+            };
+            let tabs = el()
+                .key("dock-row")
+                .size(width, self.mini_height)
+                .pin(Some(Self::INSET), None, None, Some(0.))
+                .center()
+                .child(fade(compact.tabs(s, strings).mount_whole()));
+            return dock.child(tabs);
+        }
         if self.small {
             let search = s.tab == Tab::Search;
             return dock

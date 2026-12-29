@@ -1196,7 +1196,7 @@ fn page(
     let full_reserved = dock.height() + clearance;
     let under = !matches!(browser, Some(pages::Route::List(_)));
     if under && !resume && dock.shrinks() && s.dock_scroll.small {
-        dock.shrink();
+        dock.shrink(s.settings.fold_to_cover);
     }
     let reserved = dock.height() + clearance;
     s.schedule_progress(
@@ -2630,6 +2630,41 @@ mod tests {
             assert_eq!(rt.state.selected, 2);
             tap(&mut rt, "player-previous");
             assert_eq!(rt.state.selected, 1);
+        }
+    }
+
+    #[test]
+    fn folded_cover_keeps_the_three_tabs_and_opens_the_player() {
+        for detached in [false, true] {
+            let mut rt = folding_phone();
+            rt.update(|s, _| {
+                s.settings.fold_to_cover = true;
+                s.settings.detached_search = detached;
+            });
+            rt.frame(0.016);
+            let scroll = |rt: &mut rune::Runtime<State>, dy| {
+                rt.wheel(196., 370., dy);
+                for _ in 0..32 {
+                    rt.frame(0.016);
+                }
+            };
+            let start = rt.presented("mini-art").unwrap().0;
+            scroll(&mut rt, -160.);
+            assert!(rt.find("mini-actions").is_none());
+            assert!(rt.find("mini-vinyl").is_none());
+            let [x, y, w, h] = rt.presented("dock").unwrap().0;
+            assert!((w - h).abs() < 1. && x > 300. && y > start[1]);
+            for key in ["tab-home", "tab-library", "tab-search"] {
+                let [left, top, width, height] = rt.presented(key).unwrap().0;
+                assert!(left >= 0. && left + width <= x && top >= y && top + height <= y + h + 1.);
+            }
+            assert_shared_frost(&rt);
+            scroll(&mut rt, 160.);
+            assert_eq!(rt.presented("mini-art").unwrap().0, start);
+            assert!(rt.find("mini-actions").is_some());
+            scroll(&mut rt, -160.);
+            tap(&mut rt, "mini-art");
+            assert!(rt.state.player.open);
         }
     }
 
