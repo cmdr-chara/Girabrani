@@ -79,6 +79,7 @@ pub(super) fn section(title: &str, layout: Layout) -> El {
 #[derive(PartialEq)]
 struct HomeStamp {
     catalog: u64,
+    suggestions: u64,
     ratings: u64,
     filter: girabrani_library::LibraryFilter,
     favorites: Option<u64>,
@@ -89,7 +90,8 @@ struct HomeStamp {
 
 pub(super) struct HomeRows {
     stamp: HomeStamp,
-    visible: Vec<usize>,
+    has_visible: bool,
+    suggested: Vec<usize>,
     saved: Arc<[usize]>,
     frequent: Vec<usize>,
     artists: Vec<usize>,
@@ -105,6 +107,7 @@ impl State {
     fn home_rows(&self) -> std::cell::Ref<'_, HomeRows> {
         let stamp = HomeStamp {
             catalog: self.catalog.revision(),
+            suggestions: self.radio.revision,
             ratings: self.ratings.revision(),
             filter: self.settings.filter,
             favorites: (!self.settings.hide_saved).then(|| self.favorites.revision()),
@@ -166,8 +169,12 @@ impl State {
             let mut related = Vec::new();
             if stamp.recent.is_some() {
                 recent.extend(history.by_ref().take(RECENT_LIMIT));
-                oldest = history.next_back().or_else(|| recent.last().copied());
+                oldest = history
+                    .rev()
+                    .chain(recent.iter().copied().rev())
+                    .find(|&i| self.suggest(i) && Some(&i) != recent.first());
                 if let Some(&first) = recent.first()
+                    && self.suggest(first)
                     && !self.catalog.artist(first).trim().is_empty()
                 {
                     let artist = self.catalog.artist_index(first);
@@ -184,10 +191,16 @@ impl State {
                     );
                 }
             }
-            let (releases, from_artists) = releases::latest(self, &visible, &stamp, pins);
+            let has_visible = !visible.is_empty();
+            let mut suggested = visible;
+            if !self.radio.less.is_empty() {
+                suggested.retain(|&i| self.suggest(i));
+            }
+            let (releases, from_artists) = releases::latest(self, &suggested, &stamp, pins);
             self.home_rows.replace(Some(HomeRows {
                 stamp,
-                visible,
+                has_visible,
+                suggested,
                 saved: saved.into(),
                 frequent,
                 artists,
@@ -218,7 +231,7 @@ fn home_rows_follow_filters_ratings_play_counts_and_replaced_catalogs() {
     s.play_counts[0] = 7;
     assert_eq!(s.home_rows().frequent, [4, 0, 2]);
     s.settings.filter.minimum_rating = 3;
-    assert!(s.home_rows().visible.is_empty());
+    assert!(!s.home_rows().has_visible);
     s.ratings[2] = 4;
     assert_eq!(s.home_rows().artists, [2]);
     assert_eq!(&*s.home_rows().saved, &[2]);
@@ -227,7 +240,7 @@ fn home_rows_follow_filters_ratings_play_counts_and_replaced_catalogs() {
     s.favorites[2] = false;
     assert!(s.home_rows().saved.is_empty());
     s.catalog = crate::Catalog::default();
-    assert!(s.home_rows().visible.is_empty());
+    assert!(!s.home_rows().has_visible);
 }
 
 #[test]
@@ -629,9 +642,9 @@ fn for_you(s: &State, t: &Strings, index: usize) -> [ForYou; 2] {
     ]
 }
 
-/// The selected song, unless the library filters hide it.
+/// The selected song when it is eligible for recommendations.
 fn current_song(s: &State, ids: &[usize]) -> usize {
-    if s.visible_in_library(s.selected) {
+    if s.visible_in_library(s.selected) && s.suggest(s.selected) {
         s.selected
     } else {
         ids[0]
@@ -647,7 +660,7 @@ fn widgets(s: &State, l: Layout, t: &Strings, index: usize) -> El {
 
 /// Whether the page opens with a featured song, and so with its widgets.
 fn top_has_feature(s: &State, rows: &HomeRows) -> bool {
-    !s.settings.hide_discover && !rows.visible.is_empty() || !rows.recent.is_empty()
+    !s.settings.hide_discover && !rows.suggested.is_empty() || !rows.recent.is_empty()
 }
 
 /// A shelf with its title. A window adds arrows when the covers run past the edge.
@@ -808,7 +821,7 @@ fn listening_shelves(
     [width, height]: [f32; 2],
     rows: &HomeRows,
 ) -> [Vec<El>; 3] {
-    let ids = &rows.visible;
+    let ids = &rows.suggested;
     let mut opening = Vec::new();
     let history = !rows.recent.is_empty();
     // Wide Material and HyperOS keep a single column beside the featured card.
@@ -965,7 +978,11 @@ fn listening_shelves(
             opening.push(line);
         } else {
             opening.push(match l.style {
-                Style::Miuix if room >= 300. * l.scale && !s.hides_home(Section::ForYou) => {
+                Style::Miuix
+                    if room >= 300. * l.scale
+                        && !ids.is_empty()
+                        && !s.hides_home(Section::ForYou) =>
+                {
                     let half = (room - 12.) * 0.5;
                     let height = (half + 70. * l.scale).min(height * 0.30);
                     row()
@@ -1016,6 +1033,40 @@ fn listening_shelves(
                     .key("recent-columns")
             }));
         }
+    }
+    if !picks
+        && !s.settings.hide_discover
+        && history
+        && let Some(i) = rows
+            .oldest
+            .or_else(|| ids.iter().copied().find(|i| !recent.contains(i)))
+    {
+        let caption = if rows.oldest.is_some() {
+            t.rediscover
+        } else {
+            t.explore
+        };
+        let card = l
+            .quick_pick(
+                s.cover_id(i),
+                &s.catalog.tracks()[i].title,
+                s.playback_credit(i),
+                None,
+                52.,
+            )
+            .key(format!("rediscover-{i}"))
+            .tab_always(true)
+            .press_on_return()
+            .on_press(move |s: &mut State| s.select_track(i, None))
+            .holds(Some(Target::Track(i)));
+        opening.push(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(l.home_title(caption))
+                .child(card),
+        );
+        recent.push(i);
     }
     opening.extend(next);
     let releases = &rows.releases;
@@ -1083,14 +1134,31 @@ fn listening_shelves(
 pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]: [f32; 2]) -> El {
     use super::pages::Route;
     let rows = s.home_rows();
-    let ids = &rows.visible;
-    if ids.is_empty() {
+    if !rows.has_visible {
         return super::library::filtered_library(layout, strings);
     }
-    let [opening, mut albums, explore] =
+    let [mut opening, mut albums, explore] =
         listening_shelves(s, layout, strings, [width, height], &rows);
+    if !s.settings.hide_recent
+        && let Some((station, _)) = &s.radio.station
+        && let Some(&seed) = station
+            .first()
+            .filter(|&&i| i < s.catalog.tracks().len() && s.visible_in_library(i))
+    {
+        let title = &s.catalog.tracks()[seed].title;
+        let credit = format!("{title} · {}", s.playback_credit(seed));
+        let button = layout
+            .quick_pick(s.cover_id(seed), strings.resume_radio, &credit, None, 44.)
+            .key("resume-radio")
+            .tab_always(true)
+            .press_on_return()
+            .child(icon(&crate::radio::ICON, 24.).color(layout.accent))
+            .on_press(State::resume_radio);
+        opening.insert(0, button);
+    }
     if let Some((i, years)) = girabrani_library::release_anniversary()
         && s.visible_in_library(i)
+        && s.suggest(i)
     {
         let age = format!("{years} {}", strings.years_ago[usize::from(years != 1)]);
         let track = featured_song(
@@ -1124,36 +1192,37 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
         );
     }
     let (playlists, artists) = collection_shortcuts(s, layout, strings, width, &rows.artists);
-    let current = current_song(s, ids);
     // HyperOS already shows them as widgets beside the featured song.
     let shown = layout.style == Style::Miuix
         && !layout.wide_home(width)
         && !layout.short_home(width, height)
         && width - 32. >= 300. * layout.scale
         && top_has_feature(s, &rows);
-    let highlights = (!shown && !s.hides_home(Section::ForYou)).then(|| {
-        memo_shelf(
-            s,
-            layout,
-            strings,
-            width,
-            "home-highlights",
-            current,
-            || {
-                let [album, artist] = for_you(s, strings, current).map(|item| {
-                    let link =
-                        layout.recommendation(item.kind, item.name, item.image, item.round, width);
-                    item.open(s, link)
-                });
-                col()
-                    .key("home-highlights")
-                    .w_full()
-                    .gap(10.)
-                    .child(layout.home_title(strings.for_you))
-                    .child(layout.highlights(album, artist, width))
-            },
-        )
-    });
+    let highlights =
+        (!shown && !rows.suggested.is_empty() && !s.hides_home(Section::ForYou)).then(|| {
+            let current = current_song(s, &rows.suggested);
+            memo_shelf(
+                s,
+                layout,
+                strings,
+                width,
+                "home-highlights",
+                current,
+                || {
+                    let [album, artist] = for_you(s, strings, current).map(|item| {
+                        let link = layout
+                            .recommendation(item.kind, item.name, item.image, item.round, width);
+                        item.open(s, link)
+                    });
+                    col()
+                        .key("home-highlights")
+                        .w_full()
+                        .gap(10.)
+                        .child(layout.home_title(strings.for_you))
+                        .child(layout.highlights(album, artist, width))
+                },
+            )
+        });
     let listening = layout
         .listening(strings, width)
         .key("page-Stats")

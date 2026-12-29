@@ -295,19 +295,26 @@ impl State {
         self.save_settings();
     }
 
-    fn similar_tracks(&self, order: &[usize]) -> impl Iterator<Item = (usize, u8)> + '_ {
-        let queued: HashSet<_> = order.iter().copied().collect();
-        let seed = self.selected;
+    pub(super) fn affinity(&self, seed: usize) -> impl Fn(usize) -> u8 + '_ {
         let album = girabrani_library::album_key(seed);
         let artist = self.catalog.artist(seed);
         let genre = |i| girabrani_library::local_track(i).and_then(|file| file.genre.as_deref());
         let tag = genre(seed).filter(|g| !g.is_empty());
+        move |i| {
+            4 * u8::from(artist != "—" && self.catalog.artist(i) == artist)
+                + 2 * u8::from(album.title != "—" && girabrani_library::album_key(i) == album)
+                + u8::from(tag.is_some() && genre(i) == tag)
+        }
+    }
+
+    fn similar_tracks(&self, order: &[usize]) -> impl Iterator<Item = (usize, u8)> + '_ {
+        let queued: HashSet<_> = order.iter().copied().collect();
+        let seed = self.selected;
+        let affinity = self.affinity(seed);
         self.library_ids()
             .filter(move |i| !queued.contains(i) && *i != seed)
             .filter_map(move |i| {
-                let score = 4 * u8::from(artist != "—" && self.catalog.artist(i) == artist)
-                    + 2 * u8::from(album.title != "—" && girabrani_library::album_key(i) == album)
-                    + u8::from(tag.is_some() && genre(i) == tag);
+                let score = affinity(i);
                 (score > 0).then_some((i, score))
             })
     }

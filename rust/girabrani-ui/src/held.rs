@@ -28,6 +28,11 @@ pub(super) const TRASH: Icon = Icon {
     view: 24.,
     body: r#"<path d="M4 6.5h16M9.5 6V4h5v2M6.5 7l.8 13h9.4l.8-13M10.2 10.5v6M13.8 10.5v6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
 };
+const LESS: Icon = Icon {
+    name: "suggest-less",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></g>"#,
+};
 /// Travel before a held finger starts choosing, so a small tremor picks nothing.
 const SLOP: f32 = 12.;
 const PAD: f32 = 6.;
@@ -44,6 +49,8 @@ pub(super) enum Target {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
     Play,
+    Radio,
+    SuggestLess,
     Shuffle,
     Next,
     Enqueue,
@@ -299,12 +306,19 @@ impl Target {
         use Action::*;
         let current = matches!(self, Self::Track(i) if s.player.has_session && i == s.selected);
         match self {
-            Self::Track(_) if current => vec![vec![Favorite, AddTo], vec![Album, Artist, Details]],
-            Self::Track(_) => vec![
-                vec![Play, Next, Enqueue],
-                vec![Favorite, AddTo],
-                vec![Album, Artist, Details],
-            ],
+            Self::Track(i) => {
+                let mut groups = Vec::new();
+                if !current {
+                    groups.push(vec![Play, Next, Enqueue]);
+                }
+                let mut actions = vec![Favorite, AddTo, Radio];
+                if !matches!(s.catalog.artist(i).trim(), "" | "—") {
+                    actions.push(SuggestLess);
+                }
+                groups.push(actions);
+                groups.push(vec![Album, Artist, Details]);
+                groups
+            }
             Self::Album(_) => vec![
                 vec![Play, Shuffle, Next, Enqueue],
                 vec![AddTo, Pin, Customize],
@@ -338,6 +352,11 @@ impl Action {
         };
         match self {
             Self::Play => (t.play, &PLAY),
+            Self::Radio => (t.start_radio, &crate::radio::ICON),
+            Self::SuggestLess if matches!(target, Target::Track(i) if !s.suggest(i)) => {
+                (t.suggest_again, &ADD)
+            }
+            Self::SuggestLess => (t.suggest_less, &LESS),
             Self::Shuffle => (t.shuffle, &SHUFFLE),
             Self::Next => (t.next_up, &NEXT_UP),
             Self::Enqueue => (t.enqueue, &LIST),
@@ -423,16 +442,24 @@ impl State {
             return;
         };
         let ids = target.tracks(self);
-        self.release(!matches!(action, Action::Play | Action::Shuffle) || ids.is_empty());
+        self.release(
+            !matches!(action, Action::Play | Action::Shuffle | Action::Radio) || ids.is_empty(),
+        );
         if self.settings.open
             && !matches!(
                 action,
-                Action::Favorite | Action::Pin | Action::Next | Action::Enqueue
+                Action::Favorite
+                    | Action::Pin
+                    | Action::Next
+                    | Action::Enqueue
+                    | Action::SuggestLess
             )
         {
             self.close_settings();
         }
         match action {
+            Action::Radio => self.start_radio(ids[0]),
+            Action::SuggestLess => self.toggle_suggestions(ids[0], tx),
             Action::Play => {
                 if let Target::Track(i) = target {
                     self.request(i, true);
@@ -547,7 +574,8 @@ pub(super) fn layer(
     let [top, right, bottom, left] = crate::safe_area(cx);
     let reduced = cx.is_reduced_motion();
     let dock = DockLayout::new(cx, l, window[0], &s.settings);
-    let width = (252. * l.scale).min(window[0] - 32.);
+    let track = matches!(open.target, Target::Track(_));
+    let width = (if track { 322. } else { 252. } * l.scale).min(window[0] - left - right - 24.);
     let (menu, height) = menu(s, open, dock, t, width, reduced);
     let dismiss = |s: &mut State| s.release(true);
     let scrim = enters(el(), reduced, Transition::opacity())
@@ -844,6 +872,7 @@ fn menu(
                     .gap(14.)
                     .center_y()
                     .role("menuitem")
+                    .press_on_return()
                     .focusable(true)
                     .label(name)
                     .focus_highlight(Color::TRANSPARENT)
@@ -855,7 +884,14 @@ fn menu(
                     })
                     .on_press(move |s: &mut State, tx: &mut Tx| s.pick(at, tx))
                     .child(icon(symbol, 20.).color(ink))
-                    .child(l.home_label(name, 16., 500., ink).truncate()),
+                    .child(if action == Action::SuggestLess {
+                        l.home_label(name, 15., 500., ink)
+                            .min_w(0.)
+                            .grow(1.)
+                            .max_lines(2)
+                    } else {
+                        l.home_label(name, 16., 500., ink).truncate()
+                    }),
             );
             y += line;
             at += 1;
@@ -944,6 +980,97 @@ mod tests {
         });
         rt.frame(0.016);
         rt
+    }
+
+    #[test]
+    fn desktop_radio_and_artist_feedback_work_by_mouse_and_keyboard() {
+        use rune::{Key, KeyEvent, Mods};
+        let press = |rt: &mut rune::Runtime<State>, key: Key| {
+            let mods = Mods {
+                shift: key == Key::Function(10),
+                ..Default::default()
+            };
+            rt.key(KeyEvent { key, mods });
+            rt.frame(0.016);
+            rt.frame(0.016);
+        };
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = crate::tests::album_runtime(1440., 1000., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.tab = crate::Tab::Home;
+                s.query = Default::default();
+                s.recently_played = vec![0, 1, 3, 6];
+                s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+            });
+            rt.frame(0.016);
+            assert!(rt.find("desktop-duration-2").is_some());
+            let (x, y) = rt.find("rediscover-6").unwrap();
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(0.016);
+            rt.frame(0.016);
+            tap(&mut rt, "held-suggestless");
+            assert!(rt.find("rediscover-3").is_some(), "{style:?}");
+            assert!(rt.find("rediscover-6").is_none());
+            assert_eq!(rt.state.recently_played, [0, 1, 3, 6]);
+            assert_eq!(rt.state.library_ids().count(), 8);
+            press(&mut rt, Key::Enter);
+            assert!(rt.find("rediscover-6").is_some(), "undo {style:?}");
+            rt.update(|_, tx| tx.focus("rediscover-6", true));
+            rt.frame(0.016);
+            press(&mut rt, Key::Function(10));
+            assert!(rt.find("held-radio").is_some());
+            for _ in 0..6 {
+                press(&mut rt, Key::Down);
+            }
+            press(&mut rt, Key::Enter);
+            assert_eq!(rt.state.selected, 6);
+            assert_eq!(rt.state.queue[0], 6);
+            assert_eq!(rt.state.queue.len(), 8);
+            let order = rt.state.queue.clone();
+            rt.update(|s, _| {
+                s.sync_playback(s.queue[2], crate::Status::Paused, 0);
+                s.set_queue(vec![0, 1]);
+                s.sync_playback(0, crate::Status::Paused, 0);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "resume-radio");
+            assert_eq!(rt.state.queue, order);
+            assert_eq!(rt.state.selected, order[2]);
+        }
+    }
+
+    #[test]
+    fn phone_radio_and_artist_feedback_refresh_the_memoized_picks() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            s.style = Style::Liquid;
+            s.tab = crate::Tab::Home;
+            s.query = Default::default();
+            s.recently_played = vec![0, 1, 3, 6];
+            s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+        });
+        rt.frame(0.016);
+        let (x, y) = hold(&mut rt, "recent-6");
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        tap(&mut rt, "held-suggestless");
+        assert_eq!(
+            rt.find("recent-3").unwrap().1,
+            rt.find("recent-0").unwrap().1
+        );
+        tap(&mut rt, "undo-artist");
+        assert_eq!(
+            rt.find("recent-6").unwrap().1,
+            rt.find("recent-0").unwrap().1
+        );
+        let (x, y) = hold(&mut rt, "recent-6");
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        tap(&mut rt, "held-radio");
+        assert_eq!(rt.state.selected, 6);
+        assert!(rt.find("resume-radio").is_some());
     }
 
     #[test]

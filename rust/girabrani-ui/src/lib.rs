@@ -30,6 +30,7 @@ mod now_playing;
 mod optics;
 mod pages;
 mod player;
+mod radio;
 mod search;
 mod settings;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -210,6 +211,7 @@ struct State {
     history: Vec<library::Visit>,
     order: girabrani_library::Sort,
     recently_played: Vec<usize>,
+    radio: radio::Radio,
     play_counts: crate::PerTrack<u32>,
     listening: listening::Listening,
 }
@@ -807,6 +809,7 @@ fn page(
             let pose = (
                 (
                     s.queue_revision,
+                    s.radio.revision,
                     s.player.has_session,
                     s.selected,
                     s.status as u8,
@@ -1541,6 +1544,11 @@ fn page(
     };
     let root = settings::with_picker(root, s, cx, layout, strings, width);
     let root = root.children(pages::tools::queue_menu(s, cx, layout, strings));
+    let toast_width = (width - 32.).min(420.);
+    let root = root.children(
+        radio::undo(s, layout, strings, toast_width)
+            .map(|button| button.absolute(left + margin + (width - toast_width) / 2., top + 12.)),
+    );
     held::layer(root, s, cx, layout, strings)
 }
 
@@ -1603,6 +1611,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | s.poll_lyric_search()
         | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
+        | s.expire_undo(now)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]

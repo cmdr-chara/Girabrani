@@ -1135,6 +1135,8 @@ fn clear(s: &State, l: Layout, t: &Strings) -> El {
     body.child(
         entry("confirm-clear-plays", t.clear_plays, l).on_press(|s: &mut State| {
             s.recently_played.clear();
+            s.radio.station = None;
+            s.radio.revision = girabrani_library::next_revision();
             s.play_counts.fill(0);
             s.listening.clear();
             s.pages.clear_history = false;

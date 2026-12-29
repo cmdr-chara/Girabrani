@@ -283,6 +283,14 @@ impl State {
 
     pub(super) fn sync_playback(&mut self, index: usize, status: Status, position_ms: u32) {
         self.player.has_session = true;
+        if !self.settings.private_session
+            && let Some((tracks, current)) = &mut self.radio.station
+            && *current != index
+            && self.queue == *tracks
+            && tracks.contains(&index)
+        {
+            *current = index;
+        }
         // The song clock restarts at a skip, but the turntable keeps moving
         // until the decoder reports the new track's first playback position.
         if (self.selected != index || self.status == Status::Buffering)

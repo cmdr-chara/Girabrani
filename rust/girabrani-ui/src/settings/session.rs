@@ -56,6 +56,8 @@ fn shared(key: &str) -> bool {
             | "page-designs-v1"
             | SESSION
             | "queue-playlist"
+            | "last-radio-v1"
+            | "suggest-less-v1"
             | "lyrics-v1"
             | "positions-v1"
             | "listening-v1"
@@ -159,6 +161,11 @@ pub(super) struct Save {
 impl Save {
     pub(super) fn new(s: &State) -> Self {
         let mut data = s.snapshot();
+        if let Some(station) = &s.radio.station {
+            data.insert("last-radio-v1".into(), station.to_prefs_value().unwrap());
+        }
+        let less: Vec<_> = s.radio.less.iter().cloned().collect();
+        data.insert("suggest-less-v1".into(), less.to_prefs_value().unwrap());
         if s.pages.artwork.saved.iter().any(Option::is_some) {
             data.insert(
                 "cover-cache".into(),
@@ -258,6 +265,16 @@ impl Save {
 
 impl State {
     pub(super) fn restore_session(&mut self, data: &Snapshot) {
+        self.radio = crate::radio::Radio {
+            less: data
+                .get("suggest-less-v1")
+                .and_then(Vec::<String>::from_prefs_value)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            revision: girabrani_library::next_revision(),
+            ..Default::default()
+        };
         if let Some((gains, offset)) = data
             .get(TUNING)
             .and_then(<([i8; 10], i32)>::from_prefs_value)
@@ -289,6 +306,12 @@ impl State {
             return;
         }
         self.recently_played = recent;
+        self.radio.station = data
+            .get("last-radio-v1")
+            .and_then(<(Vec<usize>, usize)>::from_prefs_value)
+            .filter(|(tracks, current)| {
+                tracks.len() <= crate::radio::LIMIT && valid(tracks) && tracks.contains(current)
+            });
         self.play_counts.items = counts;
         if let Some(days) = data
             .get("listening-v1")
@@ -371,6 +394,30 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radio_restores_only_valid_stations_and_keeps_older_sessions_readable() {
+        let mut saved = State::default();
+        saved.radio.station = Some((vec![3, 1, 4], 1));
+        saved.radio.less.insert("Luce".to_owned());
+        let mut data = Save::new(&saved).into_snapshot();
+        let mut restored = State::default();
+        restored.restore_session(&data);
+        assert_eq!(restored.radio.station, saved.radio.station);
+        assert_eq!(restored.radio.less, saved.radio.less);
+        for tracks in [vec![3usize, 1, 1], vec![3, 1, 99], vec![3, 4]] {
+            data.insert(
+                "last-radio-v1".into(),
+                (tracks, 1usize).to_prefs_value().unwrap(),
+            );
+            restored.restore_session(&data);
+            assert!(restored.radio.station.is_none());
+        }
+        data.remove("last-radio-v1");
+        data.remove("suggest-less-v1");
+        restored.restore_session(&data);
+        assert!(restored.radio.station.is_none() && restored.radio.less.is_empty());
+    }
 
     #[test]
     fn restore_checks_additions_against_the_surviving_queue() {

@@ -25,10 +25,11 @@ pub(super) fn shelves(
     } else if let Some(i) = rows.oldest.filter(|&i| i != first) {
         Some((i, t.rediscover))
     } else {
-        rows.visible
+        rows.suggested
             .iter()
             .copied()
             .find(|&i| i != first && s.cover_id(i) != s.cover_id(first))
+            .or_else(|| rows.suggested.iter().copied().find(|&i| i != first))
             .map(|i| (i, t.explore))
     };
     let room = width - 32.;
