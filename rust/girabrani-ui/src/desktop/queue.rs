@@ -269,13 +269,13 @@ fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
     let i = s.selected;
     let cover = s.cover_id(i);
     let (name, artist) = controls::current_credit(s, t);
-    let side = ((width - 16.) / crate::look::PLAYING_REACH)
+    let side = ((width - 16.) / l.playing_reach())
         .min(height * 0.36)
         .max(96.);
-    let disc = side * crate::look::PLAYING_DISC;
-    let record = el()
-        .key("desktop-record")
-        .child(player::stage_record(s, disc, false, true));
+    let artwork = l.playing_record(cover, side, |size| {
+        el().key("desktop-record")
+            .child(player::stage_record(s, size, false, true))
+    });
     let words = row()
         .w_full()
         .center_y()
@@ -298,7 +298,7 @@ fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
         .gap(10.)
         .child(
             el().key(format!("desktop-track-{i}"))
-                .size(side * crate::look::PLAYING_REACH, side)
+                .size(side * l.playing_reach(), side)
                 .role("button")
                 .focusable(true)
                 .press_on_return()
@@ -311,7 +311,7 @@ fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
                 .pressed(l, 0.98)
                 .press_scale_snap_reduced_motion(true)
                 .on_press(|s: &mut State| s.player.expand())
-                .child(l.playing_record(cover, side, record)),
+                .child(artwork),
         )
         .child(words)
 }

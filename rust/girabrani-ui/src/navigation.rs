@@ -707,7 +707,7 @@ fn upcoming_shelf(s: &State, l: Layout, t: &Strings, [width, height]: [f32; 2]) 
         t,
         width,
         "next-shelf",
-        (&next, front, height.to_bits()),
+        (&next, front, height.to_bits(), l.show_vinyl),
         || upcoming_records(s, l, t, [width, height], &next, front),
     ))
 }
@@ -760,7 +760,7 @@ fn upcoming_records(
                 s.pages.pulled = order.get(at).copied();
             },
         )
-        .key(format!("upcoming-{}-{count}", next[0]))
+        .key(format!("upcoming-{}-{count}-{}", next[0], l.show_vinyl))
         .on_mount_any(move |tx| tx.scroll_to_instant("home-next", offset, 0.));
     let shelf = col()
         .w_full()
@@ -844,6 +844,7 @@ fn listening_shelves(
                 s.status.active(),
                 s.settings.track_action,
                 s.settings.pause_on_select,
+                l.show_vinyl,
             );
             memo_shelf(s, l, t, width, &key, state, || {
                 featured(s, l, t, size, first, title, l.style == Style::Liquid).key(&key)

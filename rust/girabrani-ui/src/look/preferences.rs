@@ -404,24 +404,25 @@ impl Layout {
         finish: Option<El>,
         artwork: El,
         artist: El,
+        vinyl: El,
     ) -> El {
         match self.style {
             Style::Material => col()
                 .w_full()
                 .gap(6.)
                 .children(style)
-                .child(self.settings_destinations(vec![mode, artwork, artist])),
+                .child(self.settings_destinations(vec![mode, artwork, artist, vinyl])),
             Style::Liquid => {
                 let mut rows: Vec<_> = style.into_iter().chain([mode]).collect();
                 rows.extend(finish);
-                rows.extend([artwork, artist]);
+                rows.extend([artwork, artist, vinyl]);
                 self.preference_group(rows, 56.)
             }
             Style::Miuix => col()
                 .w_full()
                 .gap(12.)
                 .child(self.preference_group(style.into_iter().chain([mode]).collect(), 0.))
-                .child(self.preference_group(vec![artwork, artist], 0.)),
+                .child(self.preference_group(vec![artwork, artist, vinyl], 0.)),
         }
     }
 

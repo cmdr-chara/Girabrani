@@ -183,6 +183,7 @@ pub(super) struct Settings {
     pub metal: bool,
     pub detached_search: bool,
     pub artwork: ArtworkStyle,
+    pub hide_vinyl: bool,
     pub player_view: PlayerView,
     pub hide_controls_panel: bool,
     pub solid_player_titlebar: bool,
@@ -570,6 +571,7 @@ impl State {
                 self.settings.detached_search as usize,
             ),
             ("artwork_style".into(), self.settings.artwork as usize),
+            ("hide_vinyl".into(), self.settings.hide_vinyl as usize),
             ("player_view".into(), self.settings.player_view as usize),
             (
                 "solid_player_titlebar".into(),
@@ -759,6 +761,7 @@ impl State {
             self.settings.size = 0;
         }
         self.settings.metal = get("metal") == 1;
+        self.settings.hide_vinyl = get("hide_vinyl") == 1;
         self.settings.detached_search =
             !data.contains_key("detached_search") || get("detached_search") == 1;
         self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
@@ -931,6 +934,7 @@ impl State {
                     p.metal = false;
                     p.detached_search = true;
                     p.artwork = ArtworkStyle::default();
+                    p.hide_vinyl = false;
                     p.artist_page = ArtistPage::default();
                     p.blur = None;
                     p.opaque = false;
@@ -1744,6 +1748,12 @@ fn transparency(s: &State, t: &Strings, layout: Layout) -> El {
     })
 }
 
+fn show_vinyl(t: &Strings, layout: Layout) -> El {
+    toggle("show-vinyl", t.show_vinyl, layout.show_vinyl, layout, |p| {
+        p.hide_vinyl ^= true
+    })
+}
+
 fn search_in_bar(s: &State, t: &Strings, layout: Layout) -> El {
     toggle(
         "search-in-bar",
@@ -2033,6 +2043,7 @@ fn sections(
                         .into_iter()
                         .filter(|&p| p != Picker::Finish || layout.style.offers_finish())
                         .map(|picker| picker.field(s, layout, t, width))
+                        .chain([show_vinyl(t, layout)])
                         .collect();
                     layout.settings_group(rows, 16.)
                 } else {
@@ -2045,6 +2056,7 @@ fn sections(
                             .then(|| Picker::Finish.field(s, layout, t, width)),
                         Picker::Artwork.field(s, layout, t, width),
                         Picker::Artist.field(s, layout, t, width),
+                        show_vinyl(t, layout),
                     )
                 };
                 body = body
@@ -2115,6 +2127,7 @@ fn sections(
                         add(&title, button);
                     }
                 }
+                add(t.show_vinyl, show_vinyl(t, layout));
                 add(t.less_glass, transparency(s, t, layout));
                 add(
                     t.reduce_motion,
@@ -3091,6 +3104,11 @@ mod tests {
             tap(&mut rt, "artwork-style-1");
             tap(&mut rt, "choose-artist-page");
             tap(&mut rt, "artist-page-2");
+            assert!(!rt.state.settings.hide_vinyl);
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "show-vinyl"));
+            rt.frame(0.016);
+            tap(&mut rt, "show-vinyl");
+            assert!(rt.state.settings.hide_vinyl);
             rt.update(|_, tx| tx.scroll_center_in("preferences-list", "choose-blur"));
             rt.frame(0.016);
             // Four choices do not fit a phone this narrow, so they open as a list.
@@ -3112,6 +3130,7 @@ mod tests {
                 style.offers_detached_search()
             );
             assert!(restored.settings.artwork == ArtworkStyle::Square);
+            assert!(restored.settings.hide_vinyl);
             assert!(restored.settings.artist_page == ArtistPage::AlbumCover);
             assert_eq!(restored.settings.blur_scale(), 0.5);
             rt.update(|_, tx| tx.scroll_center_in("preferences-list", "opaque"));

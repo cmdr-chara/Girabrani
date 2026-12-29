@@ -749,27 +749,11 @@ impl Layout {
                 .fill(Color::WHITE.mix(light, 0.16))
                 .border(3., Color::WHITE.alpha(0.6))
         };
-        let record = el()
-            .absolute(side * 0.78, (side - disc) * 0.5)
-            .size(disc, disc)
-            .radius(disc * 0.5)
-            .shadow(
-                if cfg!(target_os = "android") { 3. } else { 6. },
-                if cfg!(target_os = "android") { 8. } else { 16. },
-                Color::BLACK.alpha(0.35),
-            )
+        let face = face
             .center()
-            .child(
-                el().absolute(0., 0.)
-                    .size(disc, disc)
-                    .pixels(&art::sleeve_record(cover)),
-            )
-            .child(
-                face.center()
-                    .group_scale(1.08)
-                    .group_motion(HOVER, HOVER)
-                    .child(icon(action, label * 0.5).color(ink)),
-            );
+            .group_scale(1.08)
+            .group_motion(HOVER, HOVER)
+            .child(icon(action, label * 0.5).color(ink));
         let jacket = el()
             .absolute(0., 0.)
             .size(side, side)
@@ -794,11 +778,34 @@ impl Layout {
                     (0.46, Color::WHITE.alpha(0.)),
                 ],
             ));
-        let sleeve = el()
-            .size(side * 1.75, side)
-            .child(record)
-            .child(jacket)
-            .inert();
+        let sleeve = if self.show_vinyl {
+            let record = el()
+                .absolute(side * 0.78, (side - disc) * 0.5)
+                .size(disc, disc)
+                .radius(disc * 0.5)
+                .shadow(
+                    if cfg!(target_os = "android") { 3. } else { 6. },
+                    if cfg!(target_os = "android") { 8. } else { 16. },
+                    Color::BLACK.alpha(0.35),
+                )
+                .center()
+                .child(
+                    el().absolute(0., 0.)
+                        .size(disc, disc)
+                        .pixels(&art::sleeve_record(cover)),
+                )
+                .child(face);
+            el().size(side * 1.75, side).child(record).child(jacket)
+        } else {
+            let inset = (side * 0.07).min(12.);
+            el().size(side, side).child(jacket).child(face.pin(
+                None,
+                None,
+                Some(inset),
+                Some(inset),
+            ))
+        }
+        .inert();
         // Reuse the two shadowed images while scrolling the phone layout.
         // Keep the text outside the texture so glyphs stay pixel-aligned.
         #[cfg(target_os = "android")]

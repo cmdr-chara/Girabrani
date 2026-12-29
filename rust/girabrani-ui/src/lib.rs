@@ -220,6 +220,8 @@ const MONO: &str = "ui-monospace";
 
 #[derive(Clone, Copy)]
 struct Layout {
+    /// Decorative discs beside covers, independent of the full player view.
+    show_vinyl: bool,
     center_lyrics: bool,
     lyric_style: usize,
     /// The chosen lyrics font, for the app or for the playing release.
@@ -449,6 +451,7 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
     };
     let strings = if italian { &strings::IT } else { &strings::EN };
     let layout = Layout {
+        show_vinyl: !s.settings.hide_vinyl,
         center_lyrics: s.settings.center_lyrics,
         lyric_style: s.settings.lyric_style,
         lyric_font: pages::design::lyric_font(s),
@@ -827,6 +830,7 @@ fn page(
                     ),
                     s.settings.language,
                     s.settings.artwork as u8,
+                    layout.show_vinyl,
                     s.settings.hide_recent,
                 ),
                 (
@@ -2194,6 +2198,31 @@ mod tests {
                 "{style:?} cover {x} + {w}, shelf {left} + {width}"
             );
         }
+    }
+
+    #[test]
+    fn hiding_vinyl_reflows_the_cached_shelf_and_mini_player() {
+        let mut rt = album_runtime(390., 840., 1.);
+        rt.update(|s, _| {
+            s.tab = Tab::Home;
+            s.query = rune::TextEdit::default();
+            s.sync_playback(0, Status::Paused, 0);
+        });
+        rt.frame(0.016);
+        let front = |rt: &rune::Runtime<State>| rt.presented("next-1").unwrap().0;
+        let original = front(&rt);
+        assert!(original[2] > original[3]);
+        assert!(rt.find("mini-vinyl").is_some());
+        rt.update(|s, _| s.settings.hide_vinyl = true);
+        rt.frame(0.016);
+        let square = front(&rt);
+        assert_eq!(square[2], square[3]);
+        assert!(rt.find("mini-art").is_some());
+        assert!(rt.find("mini-vinyl").is_none());
+        rt.update(|s, _| s.settings.hide_vinyl = false);
+        rt.frame(0.016);
+        assert_eq!(front(&rt)[2], original[2]);
+        assert!(rt.find("mini-vinyl").is_some());
     }
 
     #[test]

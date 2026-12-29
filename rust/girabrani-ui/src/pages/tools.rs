@@ -1148,11 +1148,6 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
 
 const WAITING: f32 = 56.;
 
-/// The playing sleeve fills the row beside its handle.
-fn playing_side(width: f32) -> f32 {
-    ((width - 96.) / crate::look::PLAYING_REACH).clamp(120., 260.)
-}
-
 /// A row of the queue: small once heard, tall while it plays.
 fn queue_row(l: Layout, side: f32, at: usize, now: Option<usize>) -> f32 {
     let words = 48. * l.scale.max(1.);
@@ -1307,7 +1302,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         crate::controls::move_track(&mut ids, id, to);
     }
     let now = ids.iter().position(|&i| i == s.selected);
-    let side = playing_side(width);
+    let side = ((width - 96.) / l.playing_reach()).clamp(120., 260.);
     let height = queue_row(l, side, 0, None);
     let songs = super::library::track_rows(
         s,
@@ -1321,9 +1316,9 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             let playing = i == s.selected;
             let heard = now.is_some_and(|now| at < now);
             let art = if playing {
-                let disc = side * crate::look::PLAYING_DISC;
-                let disc = crate::player::stage_record(s, disc, false, true);
-                l.playing_record(cover, side, disc)
+                l.playing_record(cover, side, |size| {
+                    crate::player::stage_record(s, size, false, true)
+                })
             } else if heard {
                 l.heard_record(cover, 48.)
             } else {

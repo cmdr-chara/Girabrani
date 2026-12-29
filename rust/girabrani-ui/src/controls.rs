@@ -687,6 +687,9 @@ pub(super) enum Transport {
 impl DockLayout {
     /// How far the record stands out of the mini-player's sleeve.
     fn peek(self) -> f32 {
+        if !self.layout.show_vinyl {
+            return 0.;
+        }
         (self.mini_theme().art_size * 0.24).round()
     }
 
@@ -1154,16 +1157,18 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .key("mini-art")
         .size(theme.art_size, theme.art_size)
         .corners(theme.art_corners);
-    let disc = theme.art_size * 0.92;
-    let record = el()
-        .absolute(
-            theme.art_size + dock.peek() - disc,
-            (theme.art_size - disc) * 0.5,
-        )
-        .size(disc, disc)
-        .radius(disc * 0.5)
-        .pixels(&s.player.mini_record(cover_id))
-        .inert();
+    let record = dock.layout.show_vinyl.then(|| {
+        let disc = theme.art_size * 0.92;
+        el().key("mini-vinyl")
+            .absolute(
+                theme.art_size + dock.peek() - disc,
+                (theme.art_size - disc) * 0.5,
+            )
+            .size(disc, disc)
+            .radius(disc * 0.5)
+            .pixels(&s.player.mini_record(cover_id))
+            .inert()
+    });
     let swipe = s
         .swipe_offset
         .get_or_init(|| rune::Live::new([0.; 2]))
@@ -1176,7 +1181,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .live_offset(swipe.smooth(dock.motion))
         .child(
             el().size(theme.art_size + dock.peek(), theme.art_size)
-                .child(record)
+                .children(record)
                 .child(cover),
         )
         .child(mini_info(s, dock, strings));

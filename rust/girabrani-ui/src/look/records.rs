@@ -10,9 +10,9 @@ const DEPTH: f32 = 1100.;
 /// A waiting sleeve and its record, against the sleeve alone.
 const WAITING_REACH: f32 = 1.34;
 /// The playing sleeve and its record, against the sleeve alone.
-pub(crate) const PLAYING_REACH: f32 = 1.24;
+const PLAYING_REACH: f32 = 1.24;
 /// The playing record's size against its sleeve.
-pub(crate) const PLAYING_DISC: f32 = 0.96;
+const PLAYING_DISC: f32 = 0.96;
 
 pub(crate) struct Sleeve<'a> {
     pub cover: usize,
@@ -26,6 +26,7 @@ pub(crate) struct Sleeve<'a> {
 pub(crate) struct Crate {
     side: f32,
     room: f32,
+    show_vinyl: bool,
 }
 
 impl Crate {
@@ -35,6 +36,7 @@ impl Crate {
         Self {
             side: side.min(room * 0.6),
             room,
+            show_vinyl: l.show_vinyl,
         }
     }
 
@@ -59,7 +61,7 @@ impl Crate {
 
     /// How far a record stands out of its sleeve.
     fn peek(self) -> f32 {
-        self.side * 0.3
+        if self.show_vinyl { self.side * 0.3 } else { 0. }
     }
 
     /// Where a point beside the turned sleeve's middle lands.
@@ -91,6 +93,7 @@ fn every_pulled_sleeve_fits_the_visible_strip() {
             let size = Crate {
                 room: room as f32,
                 side,
+                show_vinyl: true,
             };
             for count in 1..=18 {
                 let mut previous = 0.;
@@ -146,6 +149,9 @@ impl Layout {
 
     /// A song still to come: its sleeve faces you with the record standing out beside it.
     pub(crate) fn waiting_record(self, cover: usize, side: f32) -> El {
+        if !self.show_vinyl {
+            return self.heard_record(cover, side);
+        }
         let disc = (side * 0.92).round();
         let width = (side * WAITING_REACH).round();
         el().size(width, side)
@@ -175,15 +181,21 @@ impl Layout {
     }
 
     /// The song on now: a large sleeve with its record standing out beside it.
-    pub(crate) fn playing_record(self, cover: usize, side: f32, disc: El) -> El {
-        let size = side * PLAYING_DISC;
-        el().size(side * PLAYING_REACH, side)
+    pub(crate) fn playing_record(
+        self,
+        cover: usize,
+        side: f32,
+        disc: impl FnOnce(f32) -> El,
+    ) -> El {
+        let width = side * self.playing_reach();
+        el().size(width, side)
             .shrink_by(0.)
-            .child(
-                el().absolute(side * PLAYING_REACH - size, (side - size) * 0.5)
+            .children(self.show_vinyl.then(|| {
+                let size = side * PLAYING_DISC;
+                el().absolute(width - size, (side - size) * 0.5)
                     .size(size, size)
-                    .child(disc),
-            )
+                    .child(disc(size))
+            }))
             .child(
                 el().absolute(0., 0.)
                     .size(side, side)
@@ -194,10 +206,14 @@ impl Layout {
             )
     }
 
+    pub(crate) fn playing_reach(self) -> f32 {
+        if self.show_vinyl { PLAYING_REACH } else { 1. }
+    }
+
     /// One record of a crate. The front one faces you, the others lean away from it with
     /// their records pointing toward the next sleeve.
     pub(crate) fn record(self, size: Crate, sleeve: &Sleeve, at: usize, front: usize) -> El {
-        let Crate { side, room } = size;
+        let Crate { side, room, .. } = size;
         let (peek, step) = (size.peek(), size.step());
         let away = at as f32 - front as f32;
         let turn = away.clamp(-1., 1.);
@@ -231,7 +247,6 @@ impl Layout {
             Style::Material => 24.,
             Style::Miuix => 16.,
         };
-        let disc = side * 0.94;
         // Keep the vinyl on the same side throughout the turn. Crossing
         // behind its own jacket used to leave a hole between the two covers.
         // On Android a perspective transform renders an extra texture for
@@ -247,14 +262,15 @@ impl Layout {
         let half = side * 0.5;
         let left = project(-half);
         let width = project(half) - left;
-        let disc_left = project(half + peek - disc);
-        let disc_width = project(half + peek) - disc_left;
-        // The label is behind the jacket at this depth.
-        let record = el()
-            .absolute(half + peek + disc_left, (side - disc) * 0.5)
-            .size(disc_width, disc)
-            .frame_motion(FLIP)
-            .pixels(&art::sleeve_record(sleeve.cover));
+        let record = size.show_vinyl.then(|| {
+            let disc = side * 0.94;
+            let disc_left = project(half + peek - disc);
+            let disc_width = project(half + peek) - disc_left;
+            el().absolute(half + peek + disc_left, (side - disc) * 0.5)
+                .size(disc_width, disc)
+                .frame_motion(FLIP)
+                .pixels(&art::sleeve_record(sleeve.cover))
+        });
         let image = if at == front || !cfg!(target_os = "android") {
             art::tile(sleeve.cover)
         } else {
@@ -323,7 +339,7 @@ impl Layout {
             .perspective(DEPTH)
             .rotate_y(-turn * LEAN)
             .rotate_y_motion(FLIP);
-        place.child(sleeve.child(record).child(cover))
+        place.child(sleeve.children(record).child(cover))
     }
 
     /// A crate you flip through: scrolling brings each record to the front in turn.

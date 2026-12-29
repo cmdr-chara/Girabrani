@@ -873,6 +873,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
     state.player.panel = Panel::Lyrics;
     let view = |s: &State, _: &mut Cx<State>| {
         let layout = Layout {
+            show_vinyl: !s.settings.hide_vinyl,
             center_lyrics: false,
             lyric_style: 0,
             lyric_font: None,
