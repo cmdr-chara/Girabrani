@@ -3111,6 +3111,43 @@ mod tests {
     }
 
     #[test]
+    fn lifting_and_reversing_the_mini_player_share_one_live_backdrop() {
+        use rune::TouchPhase;
+        let mut rt = inline_phone(Style::Liquid);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.);
+        let (x, y) = rt.find("expand").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 0.);
+        let mut reach = None;
+        for (step, distance) in [40., 110., 64.].into_iter().enumerate() {
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x,
+                y - distance,
+                (step + 1) as f64 * 0.08,
+            );
+            rt.frame(0.016);
+            let mut slots = rt.effect_slots();
+            let frost = slots.next().unwrap();
+            assert_eq!(frost.mark, lens::FROST);
+            assert!(frost.backdrop);
+            assert_eq!(*reach.get_or_insert(frost.bleed), frost.bleed);
+            let mut strips = 0;
+            for slot in slots.filter(|s| s.mark == lens::TABS) {
+                assert!(!slot.backdrop);
+                assert!(slot.rect[1] - slot.bleed >= frost.rect[1] - frost.bleed - 1.);
+                strips += 1;
+            }
+            assert!(strips >= 2);
+        }
+        rt.touch(1, TouchPhase::Cancelled, x, y, 0.3);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.016);
+        assert_shared_frost(&rt);
+    }
+
+    #[test]
     fn liquid_dock_keeps_sampling_during_scroll_and_momentum() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = inline_phone(style);

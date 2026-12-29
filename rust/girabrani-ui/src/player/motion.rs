@@ -14,8 +14,10 @@ pub(crate) fn reveal(progress: f32, start: f32, end: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+pub(crate) const LIFT_END: f32 = 0.20;
+
 pub(crate) fn lift(progress: f32) -> f32 {
-    reveal(progress, 0., 0.20)
+    reveal(progress, 0., LIFT_END)
 }
 
 #[derive(Default)]

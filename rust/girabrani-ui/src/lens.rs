@@ -68,7 +68,7 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
 }
 
 /// A fixed capture area keeps the texture stable as the two rows fold into one.
-pub(super) fn dock_frost(dock: El, dark: bool, blur_scale: f32, reuse: bool) -> El {
+pub(super) fn dock_frost(dock: El, dark: bool, blur_scale: f32, reuse: bool, extra: f32) -> El {
     // Settings owns its dock so it remains reachable inside the modal.
     // On reparenting, a group fade would sample an empty offscreen layer.
     dock.mount_whole()
@@ -76,7 +76,7 @@ pub(super) fn dock_frost(dock: El, dark: bool, blur_scale: f32, reuse: bool) -> 
         .effect(FROST)
         .effect_backdrop(!reuse)
         .effect_backdrop_bounded(true)
-        .effect_bleed(12.)
+        .effect_bleed(12. + extra)
         .effect_data([if dark { -1. } else { 1. }, 0., 0., 1.25 * blur_scale])
         .effect_fallback(Color::TRANSPARENT)
 }
@@ -223,6 +223,8 @@ struct Renderer {
     uniforms: Vec<gpu::Buffer>,
     /// Bubbles bend the page without blurring it, so their places stay empty.
     scattered: Vec<Option<Scattered>>,
+    // The dock alternates between its resting height and the full lift area.
+    spare_frost: Option<Scattered>,
 }
 
 fn entry(binding: u32, ty: gpu::BindingType) -> gpu::BindGroupLayoutEntry {
@@ -347,7 +349,8 @@ fn shrunk(sigma: f32) -> f32 {
 fn bleed(site: &EffectSite<'_>) -> f32 {
     match site.mark {
         SURFACE => BLEED,
-        DOCK | TABS | FROST => 12.,
+        FROST => site.instance.params[2] / site.scale,
+        DOCK | TABS => 12.,
         TAB_LENS => TAB_LENS_BLEED,
         BUBBLE => BUBBLE_BLEED,
         _ => 10.,
@@ -413,6 +416,7 @@ impl Renderer {
             }),
             uniforms: Vec::new(),
             scattered: Vec::new(),
+            spare_frost: None,
             tab_grid: [0.; 3],
             empty: None,
         };
@@ -485,6 +489,15 @@ impl Renderer {
         };
         let sizes = factors.map(|factor| extent.map(|v| (v / factor).ceil().max(1.) as u32));
         let target = &mut self.scattered[index];
+        if site.mark == FROST && target.as_ref().is_some_and(|t| t.sizes != sizes) {
+            std::mem::swap(target, &mut self.spare_frost);
+            if let Some(spare) = &mut self.spare_frost {
+                // Release the full-window input. The strips share uniform
+                // buffers with the other size, so their cached data expires.
+                spare.dock_input = None;
+                spare.strip_draws.fill(None);
+            }
+        }
         if target.as_ref().is_some_and(|target| target.sizes != sizes) {
             *target = None;
         }

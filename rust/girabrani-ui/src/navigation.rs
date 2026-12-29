@@ -2820,10 +2820,11 @@ impl DockLayout {
     ) -> El {
         // A scroll, a page switch and the player sheet all move pixels under
         // the dock. Keep sampling them even during a simultaneous lens drag.
-        self.shared_frost = self.refracting_tabs() && !self.stacked && progress == 0.;
+        use super::player::motion::LIFT_END;
+        self.shared_frost = self.refracting_tabs() && !self.stacked && progress < LIFT_END;
         if self.mini_height == 0. {
             let dock = el().w(self.width).h(self.tab_height).center();
-            return self.backdrop(dock, s).child(self.tabs(s, strings));
+            return self.backdrop(dock, s, 0.).child(self.tabs(s, strings));
         }
         // Move the mini-player with the sheet, keeping its original drag target
         // in place so reversing the gesture never transfers pointer capture.
@@ -2885,7 +2886,10 @@ impl DockLayout {
             })
             .gap(8.0)
             .center();
-        let dock = self.backdrop(dock, s).child(if fixed {
+        // Cover the entire visible lift with one fixed-size backdrop. Resizing
+        // the texture to the current offset would reallocate it every frame.
+        let extra = if progress > 0. { travel * LIFT_END } else { 0. };
+        let dock = self.backdrop(dock, s, extra).child(if fixed {
             transport.paint_order(1)
         } else {
             transport
@@ -2950,11 +2954,12 @@ impl DockLayout {
         dock.child(fade(tabs))
     }
 
-    fn backdrop(self, dock: El, s: &State) -> El {
+    fn backdrop(self, dock: El, s: &State, extra: f32) -> El {
         if !self.shared_frost {
             return dock;
         }
-        let reuse = self.tab_height > 0.
+        let reuse = extra == 0.
+            && self.tab_height > 0.
             && self.motion != Spring::NONE
             && !self.small
             && !s.dock_scroll.moving
@@ -2965,6 +2970,7 @@ impl DockLayout {
             self.layout.dark,
             self.blur / self.layout.tokens().blur,
             reuse,
+            extra,
         )
     }
 }
