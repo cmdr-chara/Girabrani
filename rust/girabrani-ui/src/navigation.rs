@@ -1413,6 +1413,13 @@ enum LensPhase {
 impl DockLens {
     const SETTLE: f32 = 0.38;
 
+    pub(super) fn switching(&self) -> bool {
+        matches!(
+            self.phase,
+            LensPhase::Travelling(_) | LensPhase::Settling(_)
+        )
+    }
+
     fn slide() -> Spring {
         Spring::from_stiffness_damping(1000., 2. * 1000_f32.sqrt(), 1.)
     }

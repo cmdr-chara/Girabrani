@@ -1299,13 +1299,19 @@ fn page(
     } else {
         content
     };
-    let page = look::entering(
-        el().key(format!("surface-{surface}"))
-            .w_full()
-            .h_full()
-            .child(page.child(content)),
-        [0., 10.],
-    );
+    let page = el()
+        .key(format!("surface-{surface}"))
+        .w_full()
+        .h_full()
+        .child(page.child(content));
+    // During a Liquid tab switch the lens animates over the destination.
+    // Fading in a full-screen layer would cache the empty first frame as
+    // the strip's backdrop until the lens finishes contracting.
+    let page = if dock.refracting_tabs() && s.dock_lens.switching() && !album && !nested {
+        page.transition(rune::Transition::none())
+    } else {
+        look::entering(page, [0., 10.])
+    };
     let page = page.hidden(s.settings.open || browser.is_some());
     // Clip the paint, not the scroll viewport. Resizing the viewport would
     // move rows under the user's finger when a swipe reverses.
