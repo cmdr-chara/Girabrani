@@ -751,15 +751,55 @@ impl Layout {
         }
     }
 
-    /// The record label is the action. Keep its full diameter outside the sleeve.
+    fn listening_controls(
+        mut self,
+        face: El,
+        verb: &str,
+        elapsed: Option<u32>,
+        total: u32,
+        width: f32,
+    ) -> El {
+        let controls = row().center_y().gap(12.).pt(10.).child(face).inert();
+        let duration = crate::player::time(total);
+        let Some(position) = elapsed.filter(|_| total > 0) else {
+            return controls
+                .child(self.home_label(verb, 15., 620., Color::WHITE))
+                .children(
+                    (total > 0)
+                        .then(|| self.home_label(&duration, 14., 480., Color::WHITE.alpha(0.82))),
+                );
+        };
+        let position = position.min(total);
+        let stamp = format!("{} / {duration}", crate::player::time(position));
+        // Reserve the action, both gaps and space for two long timestamps.
+        let wave = (width - 44. - 24. - 114. * self.scale).clamp(48., 188.);
+        self.primary = Color::WHITE;
+        self.accent = Color::WHITE;
+        controls
+            .child(crate::player::progress_wave(
+                self,
+                wave,
+                position as f32 / total as f32,
+                0.45,
+            ))
+            .child(
+                self.home_label(&stamp, 13., 550., Color::WHITE)
+                    .key("listening-time")
+                    .max_lines(1),
+            )
+    }
+
+    /// Keep the wide card's controls beside the title, clear of the artwork.
     pub fn home_hero(
         self,
         [name, artist, context]: [&str; 3],
         cover: usize,
         [width, height]: [f32; 2],
-        action: &'static Icon,
-        duration: &str,
+        (action, verb): (&'static Icon, &str),
+        elapsed: Option<u32>,
+        total: u32,
     ) -> El {
+        let wide = self.wide_home(width + 32.);
         let compact = self.short_home(width + 32., height);
         let stacked = !compact && width < 490. * self.scale.max(1.);
         let inset = if compact {
@@ -781,9 +821,11 @@ impl Layout {
         let ink = Color::srgb(0x090c16);
         let shade = ink.mix(dark, 0.12);
         let disc = side * 0.97;
-        let label = (disc * 0.36).max(44.);
+        let label = if wide { 44. } else { (disc * 0.36).max(44.) };
         let face = el().size(label, label);
-        let face = if self.inline_buttons() {
+        let face = if wide {
+            face.radius(22.).fill(Color::WHITE)
+        } else if self.inline_buttons() {
             crate::lens::button(face, label * 0.5, false)
         } else {
             face.radius(label * 0.5)
@@ -819,9 +861,16 @@ impl Layout {
                     (0.46, Color::WHITE.alpha(0.)),
                 ],
             ));
+        let sleeve_width = if !self.show_vinyl {
+            side
+        } else if wide {
+            side * 1.44
+        } else {
+            side * 1.75
+        };
         let sleeve = if self.show_vinyl {
             let record = el()
-                .absolute(side * 0.78, (side - disc) * 0.5)
+                .absolute(sleeve_width - disc, (side - disc) * 0.5)
                 .size(disc, disc)
                 .radius(disc * 0.5)
                 .shadow(
@@ -835,16 +884,13 @@ impl Layout {
                         .size(disc, disc)
                         .pixels(&art::sleeve_record(cover)),
                 )
-                .child(face);
-            el().size(side * 1.75, side).child(record).child(jacket)
+                .children((!wide).then(|| face.clone()));
+            el().size(sleeve_width, side).child(record).child(jacket)
         } else {
             let inset = (side * 0.07).min(12.);
-            el().size(side, side).child(jacket).child(face.pin(
-                None,
-                None,
-                Some(inset),
-                Some(inset),
-            ))
+            el().size(side, side)
+                .child(jacket)
+                .children((!wide).then(|| face.clone().pin(None, None, Some(inset), Some(inset))))
         }
         .inert();
         // Reuse the two shadowed images while scrolling the phone layout.
@@ -864,13 +910,13 @@ impl Layout {
         } else {
             42.
         };
-        let meta = if compact || duration.is_empty() {
+        let meta = if wide || compact || total == 0 {
             context.to_owned()
         } else {
-            format!("{context}  ·  {duration}")
+            format!("{context}  ·  {}", crate::player::time(total))
         };
         let (name, artist) = crate::player::song_credit(name, artist);
-        let words = col()
+        let mut words = col()
             .min_w(0.)
             .gap(5.)
             .child(
@@ -890,15 +936,17 @@ impl Layout {
                 self.home_label(&artist, 16., 490., Color::WHITE.alpha(0.88))
                     .max_lines(1),
             );
+        let gap = if compact || stacked { 10. } else { 16. };
+        if wide {
+            let available = width - 2. * inset - gap - sleeve_width;
+            words = words.child(self.listening_controls(face, verb, elapsed, total, available));
+        }
         let layout = if stacked {
             col().center().child(sleeve).child(words.w_full())
         } else {
             row().center_y().child(words.w(0.).grow(1.)).child(sleeve)
         };
-        let card = layout
-            .w(width)
-            .gap(if compact || stacked { 10. } else { 16. })
-            .padding(inset);
+        let card = layout.w(width).gap(gap).padding(inset);
         let card = if cfg!(target_os = "android") {
             card.radius(24.)
         } else {
@@ -909,7 +957,24 @@ impl Layout {
             .hover_group()
             .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true);
-        if cfg!(target_os = "android") && stacked {
+        if wide {
+            // The light follows the jacket, even with the record tucked away.
+            let center = 1. - (inset + sleeve_width - side * 0.5) / width;
+            // Reserve the brightest part for the sleeve. Limit luminance under
+            // the white credits and clock even when the album is mostly white.
+            let ambient = vivid.mix(shade, 0.28);
+            let ambient = Color::BLACK.mix(ambient, 0.14 / ambient.luminance().max(0.14));
+            card.radial_gradient(
+                [center, 0.76],
+                [width * 0.78, side * 1.5],
+                [
+                    (0., light.mix(vivid, 0.32)),
+                    (0.22, ambient),
+                    (0.75, shade.mix(ambient, 0.22)),
+                    (1., shade),
+                ],
+            )
+        } else if cfg!(target_os = "android") && stacked {
             card.gradient(vivid.mix(ink, 0.45), shade)
         } else {
             card.linear_gradient(

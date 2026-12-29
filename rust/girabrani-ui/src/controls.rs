@@ -467,7 +467,7 @@ impl State {
         }
     }
 
-    fn resume_at(&self, index: usize) -> u32 {
+    pub(super) fn resume_at(&self, index: usize) -> u32 {
         if self.settings.resume_track && index != self.selected {
             self.resume[index]
         } else {

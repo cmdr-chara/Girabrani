@@ -289,6 +289,49 @@ fn compact_recents_keep_four_per_column_and_follow_the_current_track() {
 }
 
 #[test]
+fn wide_liquid_home_follows_the_playhead_and_saved_resume_point() {
+    use girabrani_platform::Status;
+    let mut rt = crate::tests::album_runtime(1360., 820., 1.);
+    rt.update(|s, _| {
+        s.style = Style::Liquid;
+        s.tab = Tab::Home;
+        s.query = Default::default();
+        s.sync_playback(1, Status::Paused, 8500);
+        s.recently_played = vec![1, 2, 3];
+        s.settings.resume_track = true;
+    });
+    let stamp = |rt: &rune::Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("listening-time"))
+            .and_then(|e| e.text)
+    };
+    rt.frame(0.016);
+    assert_eq!(stamp(&rt).as_deref(), Some("0:08 / 0:17"));
+    rt.update(|s, _| s.player.preview = Some(12000));
+    rt.frame(0.016);
+    assert_eq!(stamp(&rt).as_deref(), Some("0:12 / 0:17"));
+    rt.update(|s, _| {
+        s.settings.hide_vinyl = true;
+        s.sync_playback(2, Status::Paused, 3000);
+    });
+    rt.frame(0.016);
+    assert_eq!(stamp(&rt).as_deref(), Some("0:08 / 0:17"));
+    rt.update(|s, _| s.settings.resume_track = false);
+    rt.frame(0.016);
+    assert!(stamp(&rt).is_none());
+    rt.update(|s, _| {
+        s.settings.resume_track = true;
+        s.settings.track_action = 2;
+    });
+    rt.frame(0.016);
+    assert!(stamp(&rt).is_none());
+    crate::tests::tap(&mut rt, "recent-1");
+    assert_eq!(rt.state.additions, [1]);
+    assert_eq!(rt.state.selected, 2);
+}
+
+#[test]
 fn wide_material_home_keeps_four_recents_beside_the_featured_track() {
     let mut rt = crate::tests::album_runtime(1560., 960., 1.);
     rt.update(|s, _| {
@@ -535,8 +578,19 @@ fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, co
 
 enum Feature {
     Track,
-    Hero,
+    Hero { elapsed: Option<u32> },
     Pick,
+}
+
+// Use the same seek preview and per-track resume policy as playback. Only
+// whole seconds belong in the shelf cache, even during a continuous drag.
+fn listening_seconds(s: &State, i: usize) -> Option<u32> {
+    if s.player.has_session && s.selected == i {
+        let (ms, _) = crate::controls::mini_position(s, girabrani_library::duration_ms(i));
+        return Some(ms / 1000);
+    }
+    let saved = s.resume_at(i);
+    (saved > 0 && s.settings.track_action != 2).then_some(saved / 1000)
 }
 
 fn featured(
@@ -559,19 +613,15 @@ fn featured(
         _ => (t.play, &super::controls::PLAY),
     };
     let words = [title, artist, context];
-    let spotlight = matches!(feature, Feature::Hero | Feature::Pick);
-    let card = if matches!(feature, Feature::Pick) {
-        l.listening_pick(words, s.cover_id(i), size[0], symbol)
-    } else if spotlight {
-        let seconds = girabrani_library::duration_ms(i) / 1000;
-        let duration = if seconds > 0 {
-            crate::player::time(seconds)
-        } else {
-            String::new()
-        };
-        l.home_hero(words, s.cover_id(i), size, symbol, &duration)
-    } else {
-        l.featured_track(words, s.cover_id(i), size, symbol, action)
+    let spotlight = !matches!(feature, Feature::Track);
+    let cover = s.cover_id(i);
+    let card = match feature {
+        Feature::Pick => l.listening_pick(words, cover, size[0], symbol),
+        Feature::Hero { elapsed } => {
+            let total = girabrani_library::duration_ms(i) / 1000;
+            l.home_hero(words, cover, size, (symbol, action), elapsed, total)
+        }
+        Feature::Track => l.featured_track(words, cover, size, symbol, action),
     };
     card.role("button")
         .a11y_selected(s.player.has_session && s.selected == i)
@@ -888,8 +938,14 @@ fn listening_shelves(
         // track. Include the action as well as the artwork in its identity.
         let opener = |size: [f32; 2]| {
             let key = format!("{prefix}-{first}");
+            let elapsed = if history && l.style == Style::Liquid && l.wide_home(width) {
+                listening_seconds(s, first)
+            } else {
+                None
+            };
             let state = (
                 title,
+                elapsed,
                 size.map(f32::to_bits),
                 s.selected == first,
                 s.player.has_session,
@@ -900,7 +956,7 @@ fn listening_shelves(
             );
             memo_shelf(s, l, t, width, &key, state, || {
                 let feature = if l.style == Style::Liquid {
-                    Feature::Hero
+                    Feature::Hero { elapsed }
                 } else {
                     Feature::Track
                 };
