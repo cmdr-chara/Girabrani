@@ -171,7 +171,7 @@ fn finish(color: vec3f, alpha: f32) -> vec4f {
 // The small copy is already diffused by the downsample pass.
 fn tab_frost(at: vec2f) -> vec3f {
     let page = textureSampleLevel(close, smp, within(at), 0.0).rgb;
-    let vivid = clamp(mix(vec3f(luma(page)), page, 1.38), vec3f(0.0), vec3f(1.0));
+    let vivid = clamp(mix(vec3f(luma(page)), page, 1.5), vec3f(0.0), vec3f(1.0));
     let ground = select(0.14, 1.0, u.finish.z > 0.0);
     return mix(vivid, vec3f(ground), u.extra.z);
 }
@@ -238,7 +238,7 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         if (abs(cap_y) < 0.13) {
             let cap_x = max(abs(p.x) - spine, 0.0) * 0.32 / radius;
             let distance = length(vec2f(cap_x, cap_y));
-            let spread = 0.023 * sign(p.x * p.y) * smoothstep(0.0, 0.10, cap_x);
+            let spread = 0.029 * sign(p.x * p.y) * smoothstep(0.0, 0.10, cap_x);
             let bands = 1.0 - smoothstep(vec3f(0.070), vec3f(0.117),
                 vec3f(distance) + vec3f(spread, 0.0, -spread));
             // Compress and diffuse a swath of the artwork into a single
@@ -248,7 +248,7 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
             let page = sharp_at(mirror) * 0.5
                 + (sharp_at(mirror - offset) + sharp_at(mirror + offset)) * 0.25;
             let level = luma(page);
-            let tone = level * mix(0.68, 1.0, smoothstep(0.84, 1.0, level));
+            let tone = level * mix(select(1.13, 0.68, light), 1.0, smoothstep(0.84, 1.0, level));
             let reflected = clamp(tone + (page - level) * 1.38, vec3f(0.0), vec3f(1.0));
             rgb = mix(rgb, reflected, bands);
         }

@@ -2691,8 +2691,19 @@ mod tests {
             "{x} + {width}/2 vs {home}"
         );
         assert!(height > 70.);
-        rt.frame(0.4);
+        // After the first spring crossing only the selection needs to
+        // animate. The strip can still use the destination's cached frost.
+        rt.frame(0.24);
         assert!(lens_rect(&rt).is_none());
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::TABS && !s.backdrop)
+        );
+        rt.frame(0.32);
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::TABS && s.backdrop)
+        );
 
         // Releasing off-centre should finish the slide before shrinking.
         let between = home + 0.6 * (library - home);

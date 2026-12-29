@@ -15,7 +15,7 @@ pub(super) const TAB_LENS: u32 = 6;
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
 // The tab lens reflects pixels inside its bounds. Only its shadow spills out.
-const TAB_LENS_BLEED: f32 = 5.;
+const TAB_LENS_BLEED: f32 = 2.;
 
 // Draw the tint and rim of inline controls without copying the backdrop.
 pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {

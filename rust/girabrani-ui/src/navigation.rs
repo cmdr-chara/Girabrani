@@ -1408,15 +1408,19 @@ enum LensPhase {
     Pressed,
     Travelling(f64),
     Settling(f64),
+    Rebounding(f64),
 }
 
 impl DockLens {
-    const SETTLE: f32 = 0.38;
+    // The lift spring first returns to unit scale after 202 ms. The
+    // selection keeps bouncing, but the lens no longer refracts anything.
+    const SETTLE: f64 = 0.21;
+    const REBOUND: f64 = 0.30;
 
     pub(super) fn switching(&self) -> bool {
         matches!(
             self.phase,
-            LensPhase::Travelling(_) | LensPhase::Settling(_)
+            LensPhase::Travelling(_) | LensPhase::Settling(_) | LensPhase::Rebounding(_)
         )
     }
 
@@ -1446,7 +1450,7 @@ impl DockLens {
     }
 
     fn release(&mut self, tx: &mut Tx) {
-        let end = tx.clock() + f64::from(Self::SETTLE);
+        let end = tx.clock() + Self::SETTLE;
         self.phase = LensPhase::Settling(end);
         tx.wake_at(end);
     }
@@ -1459,8 +1463,12 @@ impl DockLens {
         }
         match self.phase {
             LensPhase::Rest | LensPhase::Pressed => return captured,
-            LensPhase::Settling(_) if scroll.moving => self.phase = LensPhase::Rest,
-            LensPhase::Travelling(end) | LensPhase::Settling(end) if tx.clock() < end => {
+            LensPhase::Settling(_) | LensPhase::Rebounding(_) if scroll.moving => {
+                self.phase = LensPhase::Rest;
+            }
+            LensPhase::Travelling(end) | LensPhase::Settling(end) | LensPhase::Rebounding(end)
+                if tx.clock() < end =>
+            {
                 tx.wake_at(end);
                 return captured;
             }
@@ -1468,7 +1476,12 @@ impl DockLens {
                 self.release(tx);
                 tx.animated();
             }
-            LensPhase::Settling(_) => self.phase = LensPhase::Rest,
+            LensPhase::Settling(end) if tx.clock() < end + Self::REBOUND => {
+                let rest = end + Self::REBOUND;
+                self.phase = LensPhase::Rebounding(rest);
+                tx.wake_at(rest);
+            }
+            LensPhase::Settling(_) | LensPhase::Rebounding(_) => self.phase = LensPhase::Rest,
         }
         true
     }
@@ -2002,9 +2015,10 @@ impl DockLayout {
                 s.dock_lens.phase,
                 LensPhase::Pressed | LensPhase::Travelling(_)
             );
-        let tab_lens = glass
+        let active = glass
             && (drag.is_some()
                 || (selected < slots && !matches!(s.dock_lens.phase, LensPhase::Rest)));
+        let tab_lens = active && (lifted || matches!(s.dock_lens.phase, LensPhase::Settling(_)));
         let refract = magnify
             && !tab_lens
             && !self.layout.inline_glass
@@ -2204,7 +2218,7 @@ impl DockLayout {
                 .inert();
             bar = bar.child(super::lens::overlay(overlay));
         }
-        let reuse = tab_lens && s.dock_lens.capture_frames == 0;
+        let reuse = active && s.dock_lens.capture_frames == 0;
         let panel = self.tab_surface(bar, self.tab_height / 2., count, reuse);
         if detached {
             let search = self.search_button(strings, selected == slots, preview == slots);
