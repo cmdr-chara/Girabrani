@@ -1,7 +1,7 @@
 //! Full-window lyric compositions. Every frame is rebuilt from the playhead,
 //! so pausing holds it and seeking either way lands on the same picture.
 use self::phrase::{Phrase, ease};
-use super::{Cue, Layout, LyricView, State, artwork, interlude, note};
+use super::{Cue, Layout, LyricView, State, interlude, note};
 
 use crate::{art, controls, pages::tools, player, strings::Strings};
 use rune::{Align, BackGestureEvent, Color, ColorMatrix, Cx, El, Spring, col, el, row, text};
@@ -56,8 +56,9 @@ impl Scene {
     }
 }
 
-fn composition(s: &State, scene: &Scene, ms: u32) -> El {
-    let art = artwork(s);
+fn composition(s: &State, scene: &Scene, ms: u32, cx: &Cx<State>) -> El {
+    let image = (!s.youtube_active()).then(|| art::fullscreen(s, cx));
+    let art = image.as_ref().or_else(|| super::artwork(s));
     let lines = s.lines();
     let position = ms.saturating_add_signed(-s.settings.offset_ms);
     let current = girabrani_lyrics::active(lines, position)
@@ -275,7 +276,7 @@ pub(crate) fn view(
         .clip_rounded(0.)
         .on_press(|s: &mut State| s.player.visualizer_controls ^= true)
         .child(
-            composition(s, &scene, ms)
+            composition(s, &scene, ms, cx)
                 // The playhead already interpolates every value.
                 .motion(Spring::NONE)
                 .instant_changes(),
@@ -288,6 +289,18 @@ pub(crate) fn view(
         .child(stage);
     if s.player.visualizer_controls {
         root = root.child(controls(s, &scene, cx, t, ms));
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    if let Some(notice) = super::super::words::notice(s, layout, t) {
+        let [top, right, bottom, left] = crate::safe_area(cx);
+        let width = (scene.w - left - right - 32.).min(600.);
+        let height = (scene.h - top - bottom - 224.).clamp(56., 128.);
+        root = root.child(
+            super::super::sync_prompt(notice, width, height)
+                .absolute((scene.w - width + left - right) * 0.5, top + 68.)
+                .radius(24.)
+                .fill(scene.night),
+        );
     }
     root.modal(false, |s: &mut State| s.player.back())
         .focus_return("open-visualizer")

@@ -218,7 +218,9 @@ impl Stage {
         if actions::stacked_transport(layout, room) {
             controls += 56.;
         }
-        if s.player.rating_open || s.player.timer_open {
+        if s.player.timer_open {
+            controls += actions::timer_height(s, layout, room) + 8.;
+        } else if s.player.rating_open {
             controls += STAR_SIZE + 44.;
         }
         let radius = ((height - controls) / 1.86).min(width * 0.62).min(420.);
@@ -406,7 +408,7 @@ impl Stage {
         if s.player.rating_open {
             column = column.child(rating_picker(s, s.selected, layout, t, true).mt(8.));
         } else if s.player.timer_open {
-            column = column.child(actions::timer_choices(layout, t).mt(8.));
+            column = column.child(actions::timer_choices(s, layout, t, width).mt(8.));
         }
         let body = col().w_full().h(self.height).pl(self.x + inset);
         if compact {

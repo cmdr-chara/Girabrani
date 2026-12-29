@@ -357,6 +357,12 @@ pub(super) fn action(s: &State, t: &Strings) -> Option<(El, bool)> {
         .key("sync-words")
         .role("button")
         .focusable(true)
+        .press_on_return()
+        .help(if synced {
+            t.restore_lyrics
+        } else {
+            t.sync_words
+        })
         .label(t.sync_words)
         .checked(synced)
         .disabled(!synced && s.word_sync.busy())
@@ -417,7 +423,9 @@ pub(super) fn notice(s: &State, l: Layout, t: &Strings) -> Option<El> {
         body = body
             .role("button")
             .focusable(true)
+            .press_on_return()
             .fill(l.primary.alpha(0.1))
+            .hover_fill(l.primary.alpha(0.16))
             .press_fill(l.accent.alpha(0.2))
             .on_press(State::get_word_models);
     }
@@ -425,6 +433,7 @@ pub(super) fn notice(s: &State, l: Layout, t: &Strings) -> Option<El> {
         .key("dismiss-word-sync")
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(if sync.busy() { t.stop_sync } else { t.dismiss })
         .size(48., 48.)
         .radius(24.)
@@ -453,6 +462,30 @@ mod tests {
 
     fn lines(text: &str) -> Vec<Line> {
         girabrani_lyrics::read(text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn timed_lyrics_offer_word_sync_in_single_verse_views() {
+        use crate::settings::LyricView;
+        use crate::tests::{album_runtime, tap};
+        for view in [LyricView::Card, LyricView::Center, LyricView::Cover] {
+            let mut rt = album_runtime(1360., 820., 1.);
+            rt.update(move |s, _| {
+                s.lyrics_scene(crate::Style::Liquid);
+                s.settings.lyric_view = view;
+                s.lyrics[s.selected].replace(girabrani_lyrics::read_document(
+                    &b"[00:01.00]Uno due\n[00:04.00]Tre quattro"[..],
+                ));
+                s.sync_words();
+            });
+            rt.frame(0.016);
+            assert!(rt.find("word-sync-status").is_some());
+            tap(&mut rt, "open-visualizer");
+            assert!(rt.find("word-sync-status").is_some());
+            tap(&mut rt, "dismiss-word-sync");
+            assert!(rt.state.word_sync.asked.is_none());
+            assert!(rt.find("word-sync-status").is_none());
+        }
     }
 
     #[test]

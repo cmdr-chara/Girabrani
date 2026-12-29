@@ -1670,7 +1670,11 @@ pub fn start() {
     #[cfg(feature = "capture")]
     let started = std::time::Instant::now();
     let spec = AppSpec::<State> {
-        setup: Some(|s, waker| s.player.pressing.set_waker(waker)),
+        setup: Some(|s, waker| {
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+            s.player.fullscreen.reader.set_waker(waker.clone());
+            s.player.pressing.set_waker(waker);
+        }),
         poll: Some(poll),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         on_key: Some(shortcuts::fallback),
@@ -1874,6 +1878,11 @@ impl State {
         let mut state = initial_state();
         state.handle = self.handle.take();
         state.player.pressing = std::mem::take(&mut self.player.pressing);
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        {
+            self.player.fullscreen.reader.cancel();
+            state.player.fullscreen.reader = std::mem::take(&mut self.player.fullscreen.reader);
+        }
         state
     }
 
@@ -3789,6 +3798,31 @@ mod tests {
             assert_eq!(rt.find("play").unwrap().1, play);
             assert!(rt.find("track-1").unwrap().1 < play);
         }
+    }
+
+    #[test]
+    fn compact_lyric_card_keeps_the_timer_and_verse_inside_the_artwork_edges() {
+        let mut rt = album_runtime(960., 540., 1.);
+        rt.update(|s, _| {
+            s.lyrics_scene(Style::Liquid);
+            s.settings.lyric_view = settings::LyricView::Card;
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "timer");
+        assert!(rt.find("timer-0").is_none());
+        let [_, top, _, height] = rt.presented("player-art").unwrap().0;
+        for key in ["favorite", "timer-15", "timer-end", "seek", "lyrics-panel"] {
+            let [_, y, _, h] = rt.presented(key).expect(key).0;
+            assert!(
+                y >= top && y + h <= top + height,
+                "{key}: {y} + {h} in {top} + {height}"
+            );
+        }
+        tap(&mut rt, "timer-end");
+        tap(&mut rt, "timer");
+        tap(&mut rt, "timer-0");
+        tap(&mut rt, "timer");
+        assert!(rt.find("timer-0").is_none());
     }
 
     #[test]

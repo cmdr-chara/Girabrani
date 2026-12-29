@@ -158,7 +158,7 @@ pub(crate) fn preview(cover: El, pixels: &Pixels) -> El {
 
 pub(super) fn field(s: &State, cx: &Cx<State>, extent: [f32; 2]) -> El {
     let motion = &s.player.fluid;
-    let cover = art::player_image(s.cover_id(s.selected));
+    let cover = art::fullscreen(s, cx);
     let (w, h) = (cx.window_width(), cx.window_height());
     let base = el().key("fluid-art").absolute(0., 0.).size(w, h).inert();
     let bounds = [

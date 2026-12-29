@@ -7,9 +7,9 @@ struct Bubble {
     fade: vec4u,
     viewport: vec4f, // target extent, scale, sRGB blend
     region: vec4f,   // valid backdrop pixels in the target: min, max
-    shape: vec4f,    // unused, unused, bleed, unused
+    shape: vec4f,    // unused, unused, bleed, pressed circle
     finish: vec4f,   // fade stops, tone (-1 dark, +1 light), opacity
-    extra: vec4f,    // target origin
+    extra: vec4f,    // target origin, lift or negative circle count, flex or circle lift
 };
 @group(0) @binding(0) var<uniform> u: Bubble;
 @group(0) @binding(1) var backdrop: texture_2d<f32>;
@@ -56,7 +56,7 @@ fn shade(p: vec2f) -> f32 {
 }
 
 // The page as perceptual sRGB, `p` points from the middle of the lens.
-fn page(p: vec2f) -> vec3f {
+fn backdrop_rgb(p: vec2f) -> vec3f {
     let at = u.rect.xy - u.extra.xy + u.rect.zw * 0.5 + p * u.viewport.z;
     let q = clamp(at, u.region.xy + 0.5, u.region.zw - 0.5);
     let c = textureSampleLevel(backdrop, smp, q / vec2f(textureDimensions(backdrop)), 0.0);
@@ -65,7 +65,39 @@ fn page(p: vec2f) -> vec3f {
         rgb = encode(rgb / max(c.a, 0.0001)) * c.a;
     }
     let ground = select(0.0, 1.0, u.finish.z > 0.0);
-    return clamp(rgb + ground * (1.0 - c.a), vec3f(0.0), vec3f(1.0)) * (1.0 - shade(p));
+    return clamp(rgb + ground * (1.0 - c.a), vec3f(0.0), vec3f(1.0));
+}
+
+fn page(p: vec2f) -> vec3f {
+    return backdrop_rgb(p) * (1.0 - shade(p));
+}
+
+// Only adjacent circles can contribute to the neck. Blend their distance
+// fields and gradients together so there is no interior rim or double tint.
+fn circle_edge(p: vec2f, index: f32, pitch: f32) -> vec3f {
+    let delta = p - vec2f((index + 0.5) * pitch - half_box().x, 0.0);
+    let radius = 21.5 + select(0.0, 2.5 * u.extra.w, index == u.shape.w);
+    let d = length(delta);
+    return vec3f(d - radius, delta / max(d, 0.001));
+}
+
+fn joined(p: vec2f) -> vec4f {
+    let count = -u.extra.z;
+    let pitch = 2.0 * half_box().x / count;
+    let left = clamp(floor((p.x + half_box().x) / pitch - 0.5), 0.0, count - 2.0);
+    let a = circle_edge(p, left, pitch);
+    let b = circle_edge(p, left + 1.0, pitch);
+    let width = 22.0;
+    let h = clamp(0.5 + 0.5 * (b.x - a.x) / width, 0.0, 1.0);
+    let d = mix(b.x, a.x, h) - width * h * (1.0 - h);
+    let alpha = clamp(0.5 - d * u.viewport.z, 0.0, 1.0);
+    if (alpha == 0.0) { return vec4f(0.0); }
+    let normal = mix(b.yz, a.yz, h);
+    let rim = 1.0 - smoothstep(0.0, 1.4, abs(d + 0.6));
+    let sample = backdrop_rgb(p + normal * 4.0 * exp(min(d, 0.0) * 0.28));
+    let tint = select(vec3f(1.0), vec3f(0.065, 0.07, 0.09), u.finish.z < 0.0);
+    let color = mix(mix(sample, tint, 0.43), vec3f(1.0), rim * (0.15 - 0.10 * normal.y));
+    return vec4f(select(decode(color), color, u.viewport.w > 0.5), 1.0) * alpha;
 }
 
 fn push(depth: f32) -> f32 {
@@ -117,6 +149,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let window = pos.xy + u.extra.xy;
     let p = (window - u.rect.xy - u.rect.zw * 0.5) / u.viewport.z;
     let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
+    if (u.extra.z < 0.0) { return joined(p) * visible; }
     let edge = pill(p, half_box(), t[12].w);
     if (edge.x >= 1.5) {
         let dark = shade(p);

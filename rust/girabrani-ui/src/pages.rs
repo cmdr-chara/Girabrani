@@ -592,9 +592,30 @@ impl Route {
 
     /// Material and HyperOS keep their own background under the cards of a full page.
     fn wears_song(self, s: &State, l: Layout) -> Option<usize> {
-        self.song(s).filter(|_| {
-            l.style == crate::Style::Liquid || matches!(self, Self::Track(_) | Self::Eq)
-        })
+        if l.style != crate::Style::Liquid {
+            return self
+                .song(s)
+                .filter(|_| matches!(self, Self::Track(_) | Self::Eq));
+        }
+        // Keep small tools on the same palette as their parent track, even
+        // when editing a different song from the one playing.
+        match self {
+            Self::Tags(Some(id))
+            | Self::Artwork(Some(id))
+            | Self::Online(Some(id))
+            | Self::Add(id)
+            | Self::TrackMarks(id) => Some(id),
+            Self::Tags(None)
+            | Self::Artwork(None)
+            | Self::Online(None)
+            | Self::ReviewTags
+            | Self::AddSelection
+            | Self::SelectTracks
+            | Self::Queue
+            | Self::Profile(_)
+            | Self::AutoEq => s.player.has_session.then_some(s.selected),
+            _ => self.song(s),
+        }
     }
 
     pub(super) fn palette(self, s: &State, l: Layout) -> Layout {

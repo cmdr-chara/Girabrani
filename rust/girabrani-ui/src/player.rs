@@ -104,6 +104,8 @@ pub(super) struct Player {
     started: Option<Instant>,
     spin: std::cell::RefCell<Option<visuals::Spin>>,
     pub(super) pressing: rune::Latest<([u32; 3], rune::Pixels)>,
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    pub(crate) fullscreen: art::Fullscreen,
     record: Option<([u32; 3], rune::Pixels)>,
     /// Visible lyrics or a visualizer depend on the playhead this frame.
     pub(super) scene_moving: std::cell::Cell<bool>,
@@ -277,7 +279,7 @@ impl State {
         }
     }
 
-    #[cfg(feature = "capture")]
+    #[cfg(any(test, feature = "capture"))]
     pub(super) fn lyrics_scene(&mut self, style: girabrani_themes::Style) {
         self.catalog = girabrani_library::Catalog::album();
         self.style = style;
@@ -654,14 +656,20 @@ fn header(
                 s.player.visualizer_controls = false;
                 s.prepare_waveform();
             });
-        header = header.child(layout.player_header_action(expand, &video::EXPAND));
-    }
-    if s.player.panel == Panel::Lyrics && !s.lines().is_empty() {
         header = header.child(
-            super::lyrics::actions(s, layout, strings, railed)
-                .key("lyric-actions")
-                .mount_whole()
-                .transition(rune::Transition::none()),
+            super::lyrics::actions(
+                s,
+                layout,
+                strings,
+                railed,
+                (
+                    expand,
+                    rune::icon(&video::EXPAND, 22.).color(layout.primary),
+                ),
+            )
+            .key("lyric-actions")
+            .mount_whole()
+            .transition(rune::Transition::none()),
         );
     }
     header
@@ -1475,7 +1483,7 @@ fn details(
     if s.player.rating_open {
         info = info.child(rating_picker(s, selected, layout, strings, true));
     } else if s.player.timer_open {
-        info = info.child(actions::timer_choices(layout, strings));
+        info = info.child(actions::timer_choices(s, layout, strings, width));
     }
     if s.status == Status::Failed {
         info = info.child(label(
@@ -1732,7 +1740,9 @@ pub(super) fn sheet(
             controls += tokens.player.title * layout.scale;
         }
     }
-    let picker = if s.player.rating_open || s.player.timer_open {
+    let picker = if s.player.timer_open {
+        actions::timer_height(s, layout, pane)
+    } else if s.player.rating_open {
         STAR_SIZE + 4.
     } else {
         0.0
@@ -2120,6 +2130,9 @@ pub(super) fn sheet(
                 .child(verse.key("lyrics-panel"))
                 .child(col().w(pane).child(info).child(playback))
         } else if arrangement == LyricView::Card {
+            // A two-row timer can exceed the spare room in a square card.
+            let card_height = card.max((410. + picker).min(height));
+            let verse_height = (card_height - 306. - picker).clamp(48., 160.);
             let verse = Layout {
                 scale: layout.scale * 0.72,
                 ..layout
@@ -2128,15 +2141,15 @@ pub(super) fn sheet(
                 s,
                 verse,
                 strings,
-                [pane, (card - 330.).clamp(64., 160.)],
+                [pane, verse_height],
                 s.lyric_effects(cx),
             );
             let song = col()
                 .w(card_column)
-                .h(card)
+                .h(card_height)
                 .px(28.)
                 .center()
-                .gap(16.)
+                .gap(if verse_height < 112. { 8. } else { 16. })
                 .child(col().w(pane).child(info).child(playback))
                 .child(layout.divider(0.))
                 .child(verse.key("lyrics-panel"));
@@ -2147,7 +2160,7 @@ pub(super) fn sheet(
                 .fill(layout.background.alpha(0.62))
                 .border(1., layout.primary.alpha(0.10))
                 .shadow(16., 50., Color::BLACK.alpha(0.30))
-                .child(visual.radius(0.))
+                .child(visual.radius(0.).h(card_height))
                 .child(song)
         } else if backdrop {
             col()
@@ -2274,8 +2287,7 @@ pub(super) fn sheet(
         // The moving cover itself fills the sheet, including behind the controls.
         background = background.fill(bg);
     } else if fullscreen || backdrop {
-        background =
-            visuals::cover_field(background, cover_id, cx.window_width() * layout.pixel_scale);
+        background = visuals::cover_field(background, &art::fullscreen(s, cx));
         if compact_art {
             // The verses run across the brightest part of the cover in portrait.
             background = background.child(
@@ -2359,6 +2371,7 @@ pub(super) fn sheet(
         let x = (left + inset) * (1. - grow);
         root = root.child(
             artwork(s, strings, reveal(cx.window_width()))
+                .pixels_fit(&art::fullscreen(s, cx), rune::SurfaceFit::Fill)
                 .h(reveal(cx.window_height()))
                 .absolute(x, mini_y * compact)
                 .corners(tokens.dock.art_corners.map(|v| v * (1. - grow)))

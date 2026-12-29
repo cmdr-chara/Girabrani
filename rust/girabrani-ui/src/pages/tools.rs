@@ -1914,7 +1914,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             body.child(routes(l, t, &[Eq]))
         }
         About => about(s, l, t, width),
-        Online(index) => covers::page(s, index, l, t),
+        Online(index) => covers::page(s, index, l, t, width),
         _ => unreachable!(),
     }
 }

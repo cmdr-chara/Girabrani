@@ -100,7 +100,12 @@ pub(crate) fn desktop_tool(
         .fill(l.background)
         .border(1., l.primary.alpha(0.10))
         .shadow(18., 56., Color::BLACK.alpha(0.42));
-    if let Some(id) = cover.filter(|_| !l.own_color() && !s.settings.opaque) {
+    if let Some(id) = cover.filter(|_| {
+        !l.own_color()
+            && !s.settings.opaque
+            && !cx.system_reduced_transparency()
+            && !cx.system_increased_contrast()
+    }) {
         // The cover lights the panel from above, too soft to compete with the text.
         panel = panel.child(
             el().absolute(0., -60.)

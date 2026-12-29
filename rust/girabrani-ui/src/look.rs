@@ -214,7 +214,11 @@ impl Layout {
     pub fn input_field(self, field: El, search: bool) -> El {
         let base = row().gap(9.).center_y();
         let shell = match self.style {
-            Style::Liquid => base.px(12.).radius(24.).fill(self.secondary.alpha(0.10)),
+            Style::Liquid => base
+                .px(14.)
+                .radius(24.)
+                .fill(self.primary.alpha(0.085))
+                .border_gradient(1., self.primary.alpha(0.18), self.primary.alpha(0.055)),
             Style::Material => base
                 .px(22.)
                 .radius(48.)

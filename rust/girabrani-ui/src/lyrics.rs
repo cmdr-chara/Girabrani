@@ -360,55 +360,66 @@ pub(super) fn romaji(s: &State, t: &Strings) -> Option<(El, bool)> {
     Some((button, shown))
 }
 
-pub(super) fn actions(s: &State, layout: Layout, strings: &Strings, railed: bool) -> El {
-    let button = |key: &str, name: &str, symbol: &'static Icon| {
-        let action = el().key(key).role("button").focusable(true).label(name);
-        layout.player_header_action(action, symbol)
+pub(super) fn actions(
+    s: &State,
+    layout: Layout,
+    strings: &Strings,
+    railed: bool,
+    expand: (El, El),
+) -> El {
+    let button = |key: &str, name: &str| {
+        el().key(key)
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(name)
+            .help(name)
     };
-    let track = &s.lyrics[s.selected];
-    let title = strings.open_lyrics;
-    let open = button("open-lyrics", title, &OPEN)
-        .disabled(track.loading)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title));
-    let name = format!(
-        "{}, {}",
-        strings.lyric_view, strings.lyric_views[s.settings.lyric_view as usize]
-    );
-    let arrange =
-        button("lyric-view", &name, &VIEW).on_press(|s: &mut State| s.settings.choose_lyric_view());
-    let reading = romaji(s, strings).map(|(button, shown)| {
-        let ink = if shown { layout.accent } else { layout.primary };
-        layout.player_header_face(
-            button,
-            text("あA").font(TextStyle::new(14., 700.)).color(ink),
-        )
-    });
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    let sync = words::action(s, strings).map(|(button, synced)| {
-        let ink = if synced {
+    let symbol = |mark: &'static Icon, active: bool| {
+        icon(mark, 22.).color(if active {
             layout.accent
         } else {
             layout.primary
-        };
-        layout.player_header_face(button, icon(&words::SYNC, 22.).color(ink))
-    });
-    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-    let sync: Option<El> = None;
-    let mut actions = row()
-        .gap(6.0)
-        .children(sync)
-        .children((!railed).then_some(reading).flatten())
-        .children((!railed).then_some(arrange))
-        .child(open);
-    if track.imported.is_some() || track.loading {
-        actions = actions.child(
-            button("restore-lyrics", strings.restore_lyrics, &RESTORE).on_press(|s: &mut State| {
-                s.lyrics[s.selected].replace(None);
-                s.save_settings();
-            }),
-        );
+        })
+    };
+    let mut actions = vec![expand];
+    if !s.lines().is_empty() {
+        let track = &s.lyrics[s.selected];
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+        if let Some((sync, synced)) = words::action(s, strings) {
+            actions.push((sync, symbol(&words::SYNC, synced)));
+        }
+        if !railed {
+            if let Some((reading, shown)) = romaji(s, strings) {
+                let ink = if shown { layout.accent } else { layout.primary };
+                actions.push((
+                    reading,
+                    text("あA").font(TextStyle::new(14., 700.)).color(ink),
+                ));
+            }
+            let name = format!(
+                "{}, {}",
+                strings.lyric_view, strings.lyric_views[s.settings.lyric_view as usize]
+            );
+            let arrange = button("lyric-view", &name)
+                .on_press(|s: &mut State| s.settings.choose_lyric_view());
+            actions.push((arrange, symbol(&VIEW, false)));
+        }
+        let title = strings.open_lyrics;
+        let open = button("open-lyrics", title)
+            .disabled(track.loading)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title));
+        actions.push((open, symbol(&OPEN, false)));
+        if track.imported.is_some() || track.loading {
+            let restore =
+                button("restore-lyrics", strings.restore_lyrics).on_press(|s: &mut State| {
+                    s.lyrics[s.selected].replace(None);
+                    s.save_settings();
+                });
+            actions.push((restore, symbol(&RESTORE, false)));
+        }
     }
-    actions
+    layout.lyric_buttons(actions)
 }
 
 // Both the one-line preview and full lyrics keep completed words lit during pauses.
@@ -500,6 +511,11 @@ pub(super) fn current(
     if s.lines().first().is_none_or(|line| line.start_ms.is_none()) {
         return panel(s, layout, strings, width, height, position, effects);
     }
+    // Timed songs in Card and Center skip the full lyrics panel.
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    if let Some(notice) = words::notice(s, layout, strings) {
+        return sync_prompt(notice, width, height);
+    }
     layout.scale *= s.settings.lyric_scale();
     layout.center_lyrics = true;
     let position = position.saturating_add_signed(-s.settings.offset_ms);
@@ -551,6 +567,16 @@ pub(crate) fn single(
         )
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+fn sync_prompt(notice: El, width: f32, height: f32) -> El {
+    col()
+        .size(width, height)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(col().w_full().min_h(height).center().child(notice))
+}
+
 pub(super) fn panel(
     s: &State,
     layout: Layout,
@@ -562,12 +588,22 @@ pub(super) fn panel(
 ) -> El {
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if let Some(notice) = words::notice(s, layout, strings) {
-        const NOTICE: f32 = 80.;
-        let room = (height - NOTICE).max(0.);
+        let reserved = (if width < 460. { 136. } else { 96. }) * layout.scale;
+        if height < reserved + 72. {
+            return sync_prompt(notice, width, height);
+        }
         return col()
             .size(width, height)
-            .child(row().w_full().h(NOTICE).center_y().child(notice))
-            .child(verses(s, layout, strings, width, room, position, effects));
+            .child(sync_prompt(notice, width, reserved))
+            .child(verses(
+                s,
+                layout,
+                strings,
+                width,
+                height - reserved,
+                position,
+                effects,
+            ));
     }
     verses(s, layout, strings, width, height, position, effects)
 }

@@ -795,7 +795,34 @@ pub(super) fn loop_step(s: &State, t: &Strings) -> (&'static str, String) {
 }
 
 pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> El {
-    let mut body = col().w_full().gap(8.).child(note(t.local_tags, l).py(4.));
+    let mut body = col().w_full().gap(12.);
+    if let Some(i) = index {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(12.)
+                .center_y()
+                .px(4.)
+                .child(
+                    el().size(52., 52.)
+                        .radius(13.)
+                        .pixels(art::sleeve(s.cover_id(i))),
+                )
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(3.)
+                        .child(
+                            l.preference_label(s.catalog.artist(i), 16., 620., l.primary)
+                                .truncate(),
+                        )
+                        .child(l.preference_label(t.local_tags, 13., 450., l.secondary)),
+                ),
+        );
+    } else {
+        body = body.child(note(t.local_tags, l).py(4.));
+    }
     if index.is_some() {
         body = body.child(field("tag-title", t.title, &s.pages.name, l, |s| {
             &mut s.pages.name
@@ -1012,10 +1039,13 @@ pub(super) fn artwork(s: &State, index: Option<usize>, l: Layout, t: &Strings, w
                 .child(l.radio(true)),
         );
     }
-    let side = ((width - 56.) / 2.).clamp(48., 180.);
-    for pair in (0..girabrani_library::track_count()).step_by(2) {
-        let mut line = row().gap(12.).self_center();
-        for i in pair..(pair + 2).min(girabrani_library::track_count()) {
+    let gap = 10.;
+    let columns = (((width + gap) / (132. + gap)) as usize).clamp(2, 5);
+    let side = ((width + gap) / columns as f32 - gap).max(48.);
+    let total = girabrani_library::track_count();
+    for start in (0..total).step_by(columns) {
+        let mut line = row().w_full().gap(gap);
+        for i in start..(start + columns).min(total) {
             let selected = index.map_or_else(
                 || s.pages.covers.iter().all(|&v| v == Some(i)),
                 |id| s.cover_id(id) == i,
@@ -1032,6 +1062,7 @@ pub(super) fn artwork(s: &State, index: Option<usize>, l: Layout, t: &Strings, w
                 .label(&s.catalog.tracks()[i].title)
                 .role("radio")
                 .focusable(true)
+                .press_on_return()
                 .checked(selected)
                 .on_press(move |s: &mut State| {
                     s.pages.artwork.clear(index);
@@ -1045,7 +1076,7 @@ pub(super) fn artwork(s: &State, index: Option<usize>, l: Layout, t: &Strings, w
                     s.save_settings();
                 });
             if selected {
-                item = item.child(
+                item = item.border(3., l.accent).child(
                     el().absolute(side - 40., 8.)
                         .size(32., 32.)
                         .radius(16.)

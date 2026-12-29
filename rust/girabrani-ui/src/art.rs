@@ -158,7 +158,7 @@ mod desktop;
 #[cfg(any(target_os = "android", test))]
 mod player_covers;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-pub(super) use desktop::{clear_featured, request_carousel};
+pub(super) use desktop::{Fullscreen, clear_featured, request_carousel};
 #[cfg(any(target_os = "android", test))]
 pub(super) use player_covers::request_shelf;
 mod landscape;
@@ -866,6 +866,20 @@ pub(super) fn player_image(index: usize) -> Pixels {
     large(index).clone()
 }
 
+pub(super) fn fullscreen(s: &crate::State, cx: &rune::Cx<crate::State>) -> Pixels {
+    let id = s.cover_id(s.selected);
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    if s.player.open {
+        let pixels = cx.window_width().max(cx.window_height()) * cx.env().scale;
+        if let Some(image) = s.player.fullscreen.image(s, id, pixels) {
+            return image;
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    let _ = cx;
+    player_image(id)
+}
+
 #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
 pub(super) fn promote(s: &crate::State) {
     let minimum = if cfg!(target_os = "android") {
@@ -939,7 +953,7 @@ pub(super) fn promote(index: usize) {
     worker.request(index);
 }
 
-#[cfg(any(
+#[cfg(all(
     test,
     not(any(target_os = "ios", target_os = "android", target_env = "ohos"))
 ))]
@@ -963,11 +977,11 @@ fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-fn folder_cover_among(
+fn folder_cover_among<T>(
     track: &std::path::Path,
     images: &[std::path::PathBuf],
-    mut decode: impl FnMut(&[u8]) -> Option<Cover>,
-) -> Option<Cover> {
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<T> {
     use std::io::Read;
     let mut candidates = Vec::new();
     for path in images {
@@ -1037,6 +1051,13 @@ fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
         signature(decode_cover(album).unwrap())
     );
     fs::write(folder.join("song.png"), song).unwrap();
+    let source = girabrani_library::LocalTrack {
+        path: track.clone(),
+        ..Default::default()
+    };
+    let fullscreen = desktop::read_original(&source, 2048).unwrap();
+    assert_eq!(fullscreen.len(), 2048 * 2048 * 4);
+    assert_eq!(fullscreen, raster(song, 2048).unwrap());
     assert_eq!(
         signature(folder_cover(&track, false).unwrap()),
         signature(decode_cover(song).unwrap())

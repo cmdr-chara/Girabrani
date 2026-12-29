@@ -180,6 +180,15 @@ pub(super) fn bubble(element: El, dark: bool, profile: f32, lift: f32, flex: f32
         .effect_data([if dark { -1. } else { 1. }, profile, lift, flex])
 }
 
+// Negative lift selects a row of connected lenses. Keep a single fixed
+// backdrop for the row as one of its circles grows under the pointer.
+pub(super) fn joined(element: El, dark: bool, count: usize, (index, lift): (f32, f32)) -> El {
+    overlay(element)
+        .effect(BUBBLE)
+        .effect_bleed(BUBBLE_BLEED)
+        .effect_data([if dark { -1. } else { 1. }, index, -(count as f32), lift])
+}
+
 // One uniform per simultaneous lens. Several surfaces share the SURFACE mark,
 // so a buffer keyed by mark would make earlier draws use the last rectangle.
 type Uniform = [[f32; 4]; 11];
@@ -711,7 +720,11 @@ impl Renderer {
                 }),
                 points((radius * wide).min(half)),
                 points(bleed(site)),
-                side,
+                if site.mark == BUBBLE && site.data[2] < 0. {
+                    site.data[1]
+                } else {
+                    side
+                },
             ],
             [
                 site.fade_stops[0],
@@ -757,6 +770,7 @@ impl Renderer {
         }
         write(queue, buffer, &data);
         let table = match site.mark {
+            BUBBLE if site.data[2] < 0. => 3,
             BUBBLE => 3 + site.data[1].clamp(0., 3.) as usize,
             _ => material as usize,
         };

@@ -69,12 +69,32 @@ impl Layout {
             return button;
         };
         let key = id(key);
+        let button = self.track_lens(button, key);
+        if !self.reduced_motion
+            && let Some((owner, lift, flex)) = self.button_lens
+            && owner == key
+            && lift > 0.01
+        {
+            let face = bounds()
+                .key("press-glass")
+                .absolute(0., 0.)
+                .paint_order(-1)
+                .inert();
+            let dark = self.primary.luminance() > 0.4;
+            let lens = crate::lens::bubble(face, dark, 0., lift, flex);
+            return button.child(lens);
+        }
+        button
+    }
+
+    fn track_lens(self, button: El, key: u64) -> El {
         let button = button.press_scale(1.);
         if self.reduced_motion {
             return button.press_fill(self.primary.alpha(0.12));
         }
-        let button = button.press_fill(Color::TRANSPARENT).on_pressing_change(
-            move |s: &mut State, down, tx| {
+        button
+            .press_fill(Color::TRANSPARENT)
+            .on_pressing_change(move |s: &mut State, down, tx| {
                 let now = tx.clock();
                 if down {
                     s.button_lens = Some(ButtonLens {
@@ -90,22 +110,47 @@ impl Layout {
                     lens.released = Some(now.max(lens.start + 0.065));
                 }
                 tx.wake_at(now);
-            },
-        );
-        if let Some((owner, lift, flex)) = self.button_lens
-            && owner == key
-            && lift > 0.01
-        {
-            let face = bounds()
-                .key("press-glass")
-                .absolute(0., 0.)
-                .paint_order(-1)
-                .inert();
-            let dark = self.primary.luminance() > 0.4;
-            let lens = crate::lens::bubble(face, dark, 0., lift, flex);
-            return button.child(lens);
+            })
+    }
+
+    pub(crate) fn lyric_buttons(self, buttons: Vec<(El, El)>) -> El {
+        let count = buttons.len();
+        let mut bar = rune::row();
+        if !self.glass || count < 2 {
+            bar = bar.gap(6.);
+            for (button, mark) in buttons {
+                bar = bar.child(self.player_header_face(button, mark));
+            }
+            return bar;
         }
-        button
+        let mut pressed = (0., 0.);
+        for (index, (button, mark)) in buttons.into_iter().enumerate() {
+            let key = id(button.key.as_deref().expect("keyed lyric action"));
+            if !self.reduced_motion
+                && let Some((owner, lift, _)) = self.button_lens
+                && owner == key
+            {
+                pressed = (index as f32, lift);
+            }
+            let target = button
+                .size(48., 48.)
+                .center()
+                .radius(24.)
+                .hover_fill(self.primary.alpha(0.07));
+            bar = bar.child(self.track_lens(target, key).child(mark));
+        }
+        let face = el()
+            .key("lyric-glass")
+            .absolute(0., 0.)
+            .size(48. * count as f32, 48.)
+            .paint_order(-1)
+            .inert();
+        bar.child(crate::lens::joined(
+            face,
+            self.primary.luminance() > 0.4,
+            count,
+            pressed,
+        ))
     }
 
     /// Whether held thumbs turn into glass.

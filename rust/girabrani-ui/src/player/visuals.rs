@@ -145,10 +145,10 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
 }
 
 /// The cover as large as the window, dark enough for verses to sit on it.
-pub(super) fn cover_field(base: El, id: usize, pixels: f32) -> El {
+pub(super) fn cover_field(base: El, image: &rune::Pixels) -> El {
     let layer = || el().absolute(0., 0.).w_full().h_full();
     base.fill(Color::BLACK)
-        .child(layer().pixels_fit(&art::featured(id, pixels), rune::SurfaceFit::Fill))
+        .child(layer().pixels_fit(image, rune::SurfaceFit::Fill))
         .child(layer().fill(Color::BLACK.alpha(0.42)))
         .child(layer().linear_gradient(
             PI,
@@ -250,12 +250,16 @@ impl Player {
     }
 
     pub(crate) fn poll_record(&mut self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        let updated = self.fullscreen.poll(self.open);
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+        let updated = false;
         let Some(record) = self.pressing.take() else {
-            return false;
+            return updated;
         };
         self.record = Some(record);
         if self.open {
-            self.panel == Panel::Cover
+            updated || self.panel == Panel::Cover
         } else {
             cfg!(target_os = "android")
         }
