@@ -250,6 +250,10 @@ impl Layout {
             return self.album_image(image, art::large(cover));
         }
         let image = image.pixels_fit(art::tile(cover), rune::SurfaceFit::Fill);
+        Self::match_release(image, source)
+    }
+
+    fn match_release(image: El, source: Option<usize>) -> El {
         if let Some(index) = source {
             image
                 .matched(format!("release-art-{index}"))
@@ -495,7 +499,14 @@ impl Layout {
         playlist: bool,
         video: El,
     ) -> El {
-        let artwork = |image| self.release_image(image, cover, release).key("banner-art");
+        let artwork = |image: El| {
+            #[cfg(target_os = "android")]
+            if release.is_some() && girabrani_library::local_count() > 0 {
+                let image = image.pixels_fit(&art::player_image(cover), rune::SurfaceFit::Fill);
+                return Self::match_release(image, release).key("banner-art");
+            }
+            self.release_image(image, cover, release).key("banner-art")
+        };
         if style == ArtworkStyle::Square {
             let mut side = (width * 0.72).min(248.) / self.scale.max(1.);
             if playlist {

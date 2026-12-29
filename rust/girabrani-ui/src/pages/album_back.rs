@@ -152,6 +152,29 @@ mod tests {
     use BackGestureEvent::*;
 
     #[test]
+    fn returning_from_an_album_restores_the_folded_dock() {
+        let mut rt = crate::tests::album_runtime(390., 840., 1.);
+        rt.update(|s, tx| {
+            let mut pos = rune::ScrollPos::default();
+            pos.source = rune::ScrollSource::Direct;
+            pos.max[1] = 400.;
+            pos.offset[1] = 120.;
+            crate::navigation::DockScroll::track(s, pos, tx);
+            s.dock_scroll.poll(tx, true);
+            assert!(s.dock_scroll.small);
+            s.show(Route::Release(1), tx);
+        });
+        rt.frame(0.016);
+        assert!(!rt.state.dock_scroll.small);
+        rt.update(|s, tx| s.leave(tx));
+        rt.frame(0.016);
+        rt.update(|s, tx| {
+            s.dock_scroll.poll(tx, true);
+            assert!(s.dock_scroll.small);
+        });
+    }
+
+    #[test]
     fn the_mini_player_is_interactive_over_an_album() {
         let mut rt = crate::tests::album_runtime(390., 840., 1.);
         rt.set_system_reduced_motion(false);

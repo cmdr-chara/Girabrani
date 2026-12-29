@@ -5,20 +5,25 @@ use girabrani_library::local_track;
 use std::sync::{Mutex, OnceLock};
 
 const AHEAD: usize = 5;
-type Queue = [Option<usize>; AHEAD + 2];
+const BANNER: usize = 1;
+type Queue = [Option<usize>; AHEAD + 3];
 
 pub(super) fn window(s: &crate::State) -> Queue {
     use girabrani_core::Step;
     let next =
         girabrani_platform::queue_targets::<AHEAD>(&s.queue, s.selected, Step::Next, s.repeat);
-    // Prioritize the current track and both adjacent tracks before the rest
-    // of the lookahead. A burst of skips then consumes already decoded covers.
-    let mut tracks = [None; AHEAD + 2];
+    // Load visible images first. Browsing an album must not evict the
+    // adjacent tracks or shorten playback lookahead.
+    let mut tracks = Queue::default();
     tracks[0] = Some(s.selected);
-    tracks[1] = next[0];
-    tracks[2] = s.step(Step::Previous);
-    tracks[3..].copy_from_slice(&next[1..]);
-    tracks.map(|track| track.map(|id| s.cover_id(id)))
+    tracks[2] = next[0];
+    tracks[3] = s.step(Step::Previous);
+    tracks[4..].copy_from_slice(&next[1..]);
+    let mut covers = tracks.map(|track| track.map(|id| s.cover_id(id)));
+    if let Some(crate::pages::Route::Release(id)) = s.pages.current() {
+        covers[BANNER] = Some(s.release_cover(id));
+    }
+    covers
 }
 
 #[derive(Default)]
@@ -49,13 +54,13 @@ impl Cache {
             return false;
         }
         self.images.push((index, pixels));
-        self.wanted[0] == Some(index)
+        self.wanted[0] == Some(index) || self.wanted[BANNER] == Some(index)
     }
 }
 
 fn cache() -> std::sync::MutexGuard<'static, Cache> {
     static CACHE: Mutex<Cache> = Mutex::new(Cache {
-        wanted: [None; AHEAD + 2],
+        wanted: [None; AHEAD + 3],
         images: Vec::new(),
     });
     CACHE.lock().unwrap_or_else(|e| e.into_inner())
@@ -74,7 +79,11 @@ pub(super) fn request(ids: Queue, handle: Option<rune::AppHandle<crate::State>>)
         // A failed read (e.g. before the media permission grant) can be retried
         // at the next playback event, even if the queue hasn't changed.
         if cache.wanted == ids
-            && (reader.is_pending() || ids[0].is_none_or(|i| cache.image(i).is_some()))
+            && (reader.is_pending()
+                || ids[..=BANNER]
+                    .iter()
+                    .flatten()
+                    .all(|&i| cache.image(i).is_some()))
         {
             return;
         }
@@ -88,7 +97,7 @@ pub(super) fn request(ids: Queue, handle: Option<rune::AppHandle<crate::State>>)
             if image(i).is_some() {
                 continue;
             }
-            // At most 28 MiB for seven cached 1024 px covers. Never upscale
+            // At most 32 MiB for eight cached 1024 px covers. Never upscale
             // a disk thumbnail into this slot, even for the first tracks.
             let Some(pixels) = load(i, 1024) else {
                 continue;
@@ -131,9 +140,27 @@ mod tests {
     use super::*;
 
     fn neighbors(ids: [Option<usize>; 3]) -> Queue {
-        let mut wanted = [None; AHEAD + 2];
-        wanted[..3].copy_from_slice(&ids);
+        let mut wanted = Queue::default();
+        wanted[0] = ids[0];
+        wanted[2..4].copy_from_slice(&ids[1..]);
         wanted
+    }
+
+    #[test]
+    fn album_outside_playback_refreshes_the_banner_and_keeps_the_queue() {
+        let mut s = crate::State::default();
+        s.queue = (0..10).collect();
+        let playback = window(&s);
+        s.pages.stack.push((crate::pages::Route::Release(12), 0.));
+        let mut cache = Cache::default();
+        cache.select(window(&s));
+        let cover = s.release_cover(12);
+        assert_eq!(cache.wanted[BANNER], Some(cover));
+        assert_eq!(cache.wanted[2..], playback[2..]);
+        assert!(cache.publish(cover, Pixels::default()));
+        cache.select(playback);
+        assert!(cache.image(cover).is_none());
+        assert!(!cache.publish(cover, Pixels::default()));
     }
 
     #[test]
@@ -221,7 +248,7 @@ mod tests {
         assert_eq!(cache.image(17).unwrap().id(), next.id());
         assert!(!cache.publish(1, Pixels::default()));
         assert!(cache.image(1).is_none());
-        cache.select([Some(23); AHEAD + 2]);
+        cache.select([Some(23); AHEAD + 3]);
         assert!(cache.image(17).is_none());
         assert!(cache.publish(23, next.clone()));
         assert!(!cache.publish(23, next));

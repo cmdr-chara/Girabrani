@@ -206,6 +206,7 @@ pub(super) struct Pages {
     licenses_open: bool,
     pub(super) album_scrolled: bool,
     album_origin: Option<album_back::Origin>,
+    collection_dock: Option<crate::navigation::DockScroll>,
     album_back: Option<album_back::Gesture>,
     pub artwork: covers::Picker,
     profile: Option<(usize, tools::ProfileState)>,
@@ -265,6 +266,7 @@ impl Pages {
         self.current().is_some_and(|route| !route.shows_dock())
     }
     pub fn clear(&mut self) {
+        self.collection_dock = None;
         self.album_origin = None;
         self.album_back = None;
         self.services = Default::default();
@@ -328,6 +330,11 @@ impl State {
         self.pages.album_back = None;
         if self.pages.stack.is_empty() {
             self.pages.album_origin = None;
+            // The new page reports zero scroll on mount. Keep that report
+            // separate from the collection's folded dock and scroll anchor.
+            if matches!(route, Route::Release(_)) {
+                self.pages.collection_dock = Some(std::mem::take(&mut self.dock_scroll));
+            }
         }
         if route == Route::Motion {
             self.pages.motion.failed = false;
@@ -407,6 +414,10 @@ impl State {
             _ => {}
         }
         self.pages.stack.push((route, 0.));
+        #[cfg(target_os = "android")]
+        if matches!(route, Route::Release(_)) {
+            crate::art::promote(self);
+        }
         let depth = self.pages.stack.len();
         if self.settings.open
             && !self.player.open
@@ -439,9 +450,18 @@ impl State {
             Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
             _ => {}
         }
-        self.pages.stack.pop();
+        let _removed = self.pages.stack.pop();
+        #[cfg(target_os = "android")]
+        if matches!(_removed, Some((Route::Release(_), _)))
+            || matches!(self.pages.current(), Some(Route::Release(_)))
+        {
+            crate::art::promote(self);
+        }
         if self.pages.stack.is_empty() {
             self.pages.album_origin = None;
+            if let Some(scroll) = self.pages.collection_dock.take() {
+                self.dock_scroll = scroll;
+            }
         }
         // A nested playlist editor may have changed the song's membership.
         if matches!(self.pages.current(), Some(Route::Info(_))) {
