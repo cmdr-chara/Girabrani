@@ -147,6 +147,7 @@ struct State {
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
     dock_lens: navigation::DockLens,
+    button_lens: Option<knob::ButtonLens>,
     metal_motion: look::metal::Motion,
     swipe_offset: std::sync::OnceLock<rune::Live<[f32; 2]>>,
     benchmark: bool,
@@ -234,8 +235,10 @@ struct Layout {
     style: Style,
     background: Color,
     player_glass: bool,
-    /// Keep small Liquid controls in the main pass at every Android blur level.
+    /// Only the pressed control needs a separate lens on Android.
     inline_controls: bool,
+    button_lens: Option<(u64, f32, f32)>,
+    reduced_motion: bool,
     /// High blur still allows multipass backgrounds behind the controls.
     inline_glass: bool,
     /// Buttons over artwork are glass.
@@ -457,6 +460,8 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         background: Color::srgb(tokens.background),
         player_glass: false,
         inline_controls: cfg!(target_os = "android"),
+        button_lens: s.button_lens.map(|lens| lens.shape()),
+        reduced_motion: cx.is_reduced_motion(),
         inline_glass: cfg!(target_os = "android") && s.settings.blur_scale() <= 1.,
         glass: s.style == Style::Liquid
             && !s.settings.metal
@@ -1584,6 +1589,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     }
     let redraw = s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
         | s.dock_lens.poll(tx, &s.dock_scroll)
+        | knob::ButtonLens::poll(s, tx)
         | s.player.scene_moving.get()
         | s.player.poll_record()
         | s.poll_lyric_search()
@@ -2514,6 +2520,50 @@ mod tests {
     }
 
     #[test]
+    fn liquid_buttons_refract_only_on_press_and_rebound_without_resizing_icons() {
+        use rune::TouchPhase;
+        let mut rt = inline_phone(Style::Liquid);
+        rt.poll = Some(poll);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.);
+        let bubble = |rt: &rune::Runtime<State>| {
+            rt.effect_slots()
+                .find(|s| s.mark == lens::BUBBLE)
+                .map(|s| (s.data[2], s.data[3], s.backdrop, s.rect))
+        };
+        for key in ["settings", "play"] {
+            let (x, y) = rt.find(key).unwrap();
+            let bounds = rt.presented(key).unwrap().0;
+            assert!(bubble(&rt).is_none());
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            let (lift, flex, backdrop, rect) = bubble(&rt).expect(key);
+            assert!(lift > 0. && flex > 0. && backdrop, "{key}: {lift} {flex}");
+            assert_eq!(bounds, rect);
+            assert_eq!(bounds, rt.presented(key).unwrap().0);
+            for _ in 0..16 {
+                rt.frame(0.016);
+            }
+            assert!(bubble(&rt).unwrap().0 > 0.95);
+            rt.touch(1, TouchPhase::Cancelled, x, y, 0.32);
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            assert!(bubble(&rt).unwrap().1 < 0.);
+            rt.frame(0.4);
+            assert!(bubble(&rt).is_none());
+        }
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.);
+        let (x, y) = rt.find("play").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 1.);
+        rt.frame(0.08);
+        assert!(bubble(&rt).is_none());
+    }
+
+    #[test]
     fn liquid_button_groups_keep_independent_targets() {
         for width in [320., 374., 430.] {
             let mut rt = inline_phone(Style::Liquid);
@@ -2604,7 +2654,12 @@ mod tests {
             }
         }
         assert!(rt.find("dock-tabs").is_some());
-        assert_eq!(rt.effect_slots().count(), 0);
+        assert_eq!(
+            rt.effect_slots()
+                .filter(|slot| slot.mark == lens::TABS && slot.backdrop)
+                .count(),
+            3
+        );
     }
 
     #[test]
@@ -2750,7 +2805,7 @@ mod tests {
             let marks = |rt: &rune::Runtime<State>| {
                 rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
             };
-            assert_eq!(marks(&rt), [lens::TABS]);
+            assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
             let slot = rt.effect_slots().next().unwrap();
             assert_eq!(slot.data[2..], [0.4, scale]);
             assert_eq!(slot.rect[3], 64.);
@@ -2760,7 +2815,7 @@ mod tests {
             rt.touch(1, TouchPhase::Started, x, y, 0.);
             rt.touch(1, TouchPhase::Moved, target, y, 0.1);
             rt.frame(0.016);
-            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS]);
+            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS, lens::TABS]);
             let held = rt.effect_slots().next().unwrap();
             let [x0, y0, width, height] = held.rect;
             assert!((x0 + width / 2. - (left + w / 2.)).abs() <= 1.);
@@ -2769,7 +2824,7 @@ mod tests {
             assert!((height / held.scale - h).abs() <= 1.);
             assert_eq!(
                 rt.effect_slots().map(|s| s.backdrop).collect::<Vec<_>>(),
-                [false, true]
+                [false, true, false]
             );
             rt.update(|s, tx| {
                 let mut pos = rune::ScrollPos::default();
@@ -2777,7 +2832,8 @@ mod tests {
                 navigation::DockScroll::follow(s, pos, tx);
             });
             rt.frame(0.016);
-            assert_eq!(marks(&rt), [lens::TAB_LENS]);
+            assert_eq!(marks(&rt), [lens::TABS, lens::TAB_LENS, lens::TABS]);
+            assert!(rt.effect_slots().all(|slot| slot.backdrop));
             rt.touch(1, TouchPhase::Ended, target, y, 0.2);
             rt.frame(0.016);
             assert!(rt.state.tab == Tab::Library);
@@ -2787,14 +2843,15 @@ mod tests {
                 navigation::DockScroll::follow(s, pos, tx);
             });
             rt.frame(0.016);
-            assert!(marks(&rt).is_empty());
+            assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
+            assert!(rt.effect_slots().all(|slot| slot.backdrop));
             rt.frame(0.2);
-            assert_eq!(marks(&rt), [lens::TABS]);
+            assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
         }
     }
 
     #[test]
-    fn inline_glass_limits_backdrop_sampling_to_liquid_tabs_at_normal_blur() {
+    fn liquid_dock_keeps_sampling_during_scroll_and_momentum() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = inline_phone(style);
             rt.set_system_reduced_motion(true);
@@ -2804,10 +2861,11 @@ mod tests {
                 rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
             };
             if style == Style::Liquid {
-                assert_eq!(marks(&rt), [lens::TABS]);
+                assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
                 rt.update(|s, _| s.settings.detached_search = true);
                 rt.frame(0.016);
-                assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
+                let surfaces = [lens::TABS; 3];
+                assert_eq!(marks(&rt), surfaces);
                 rt.poll = Some(poll);
                 let scroll = |rt: &mut rune::Runtime<State>, source| {
                     rt.update(|s, tx| {
@@ -2818,13 +2876,15 @@ mod tests {
                     rt.frame(0.016);
                 };
                 scroll(&mut rt, rune::ScrollSource::Direct);
-                assert!(marks(&rt).is_empty());
+                assert_eq!(marks(&rt), surfaces);
+                assert!(rt.effect_slots().all(|slot| slot.backdrop));
                 rt.frame(0.12);
                 scroll(&mut rt, rune::ScrollSource::Momentum);
                 rt.frame(0.1);
-                assert!(marks(&rt).is_empty());
+                assert_eq!(marks(&rt), surfaces);
+                assert!(rt.effect_slots().all(|slot| slot.backdrop));
                 rt.frame(0.1);
-                assert_eq!(marks(&rt), [lens::TABS, lens::TABS]);
+                assert_eq!(marks(&rt), surfaces);
                 rt.update(|s, _| {
                     s.restore(&[("blur".into(), rune::rune_json::Value::Int(1))].into())
                 });

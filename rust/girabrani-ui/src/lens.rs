@@ -66,33 +66,16 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::TRANSPARENT)
 }
 
-pub(super) fn tabs(
+/// The mini player has zero tab stops, detached buttons have one.
+pub(super) fn strip(
     element: El,
     dark: bool,
     density: f32,
     blur_scale: f32,
-    motion_wash: Option<Color>,
     count: f32,
     reuse_frost: bool,
 ) -> El {
     let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff });
-    if let Some(wash) = motion_wash {
-        // Simulate low-frequency colour with the page wash. Only a small
-        // fraction of the sharp artwork and lettering should pass through.
-        let opacity = 0.82;
-        let tint = wash
-            .mix(ground, density)
-            .alpha(opacity + (1. - opacity) * density);
-        return element
-            .transition(rune::Transition::none())
-            .fill(tint)
-            .border_gradient(
-                1.,
-                Color::WHITE.alpha(if dark { 0.31 } else { 0.88 }),
-                Color::WHITE.alpha(if dark { 0.14 } else { 0.45 }),
-            )
-            .shadow(1., 8., Color::BLACK.alpha(0.055));
-    }
     // Keep a single surface. An animated backing fill would still cover
     // the page when the first live frame is captured after a long drag.
     overlay(element)
@@ -123,13 +106,6 @@ pub(super) fn tab_lens(element: El, dark: bool, accent: Color) -> El {
 impl crate::Layout {
     pub(crate) fn inline_buttons(self) -> bool {
         self.glass && self.inline_controls
-    }
-
-    // Adjacent targets share one rim. The buttons keep their own hit boxes.
-    pub(crate) const JOIN_GAP: f32 = 12.;
-
-    pub(crate) fn joins_buttons(self, gap: f32) -> bool {
-        self.inline_buttons() && gap <= Self::JOIN_GAP
     }
 
     pub(crate) fn button_face(self, base: El, radius: f32) -> El {
@@ -594,7 +570,7 @@ impl Renderer {
     ) {
         let scattered = self.scattered.get_mut(index).and_then(Option::as_mut);
         let mut cache = None;
-        let mut density = site.data[2];
+        let mut detail = site.data[3];
         let [backdrop, close, far] = match (site.backdrop, scattered) {
             (Some(view), Some(s)) => [view, &s.views[0][0], &s.views[1][0]],
             (Some(view), None) => [view; 3],
@@ -611,7 +587,7 @@ impl Renderer {
                 if let Some(strip) = stale {
                     strip.strip_draw = None;
                 }
-                density = 1.;
+                detail = -1.;
                 let empty = self
                     .empty
                     .get_or_insert_with(|| Scattered::view(device, [1, 1]));
@@ -651,8 +627,24 @@ impl Renderer {
         };
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
+        // Keep the captured region stable while the pressed lens changes aspect.
+        let mut rect = site.instance.rect;
+        let mut opacity = site.opacity;
+        if site.mark == BUBBLE && site.data[2] > 0. {
+            let [_, _, lift, flex] = site.data;
+            let size = w.min(h) * (0.68 + 0.34 * lift);
+            let width = size * (1. + 0.18 * flex);
+            let height = size * (1. - 0.16 * flex);
+            rect = [
+                rect[0] + (w - width) * 0.5,
+                rect[1] + (h - height) * 0.5,
+                width,
+                height,
+            ];
+            opacity *= lift.min(1.);
+        }
         let data: Uniform = [
-            site.instance.rect,
+            rect,
             site.instance.clip,
             site.instance.fade.map(f32::from_bits),
             [
@@ -676,9 +668,9 @@ impl Renderer {
                 site.fade_stops[0],
                 site.fade_stops[1],
                 site.data[0],
-                site.opacity,
+                opacity,
             ],
-            [site.origin[0], site.origin[1], density, 0.],
+            [site.origin[0], site.origin[1], site.data[2], detail],
             if site.mark == TAB_LENS {
                 [
                     site.data[1],
@@ -852,7 +844,11 @@ impl EffectCompositor for Glass {
         let clear = frame.clear_color();
         let display_scale = frame.scale();
         frame.prepare_ui();
-        let mut index = 0;
+        // The tab lens is inserted between the tabs and the mini player.
+        // Reserve their cache slots so a new lens never evicts either copy.
+        let mut next = 2;
+        let mut reserved = [Some(0), Some(1)];
+        let mut pending = None;
         let queue = frame.queue;
         frame
             .ui
@@ -862,13 +858,24 @@ impl EffectCompositor for Glass {
                 {
                     return;
                 }
+                let index = *pending.get_or_insert_with(|| {
+                    if site.mark == TABS && site.data[1] != 1. {
+                        let mini = site.data[1] == 0.;
+                        if let Some(index) = reserved[usize::from(mini)].take() {
+                            return index;
+                        }
+                    }
+                    let index = next;
+                    next += 1;
+                    index
+                });
                 match phase {
                     EffectPhase::Backdrop(encoder) => {
                         renderer.scatter(device, queue, encoder, site, index);
                     }
                     EffectPhase::Draw(pass) => {
                         renderer.draw(device, queue, pass, site, index, display_scale);
-                        index += 1;
+                        pending = None;
                     }
                 }
             });

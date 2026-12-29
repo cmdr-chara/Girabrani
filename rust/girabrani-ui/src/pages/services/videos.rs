@@ -510,10 +510,13 @@ fn collection_banner(s: &State, l: Layout, t: &Strings, width: f32, top: Option<
                     .child(play_button("account-play", t.embed_player).on_press(play_list(true)));
             }
             banner = banner.child(
-                l.cover_action(&EXTERNAL, &t.external_player.replace("%s", "YouTube Music"))
-                    .key("account-external")
-                    .on_press(play_list(false))
-                    .pin(None, Some(top.unwrap_or_default() + 4.), Some(8.), None),
+                l.cover_action(
+                    "account-external",
+                    &EXTERNAL,
+                    &t.external_player.replace("%s", "YouTube Music"),
+                )
+                .on_press(play_list(false))
+                .pin(None, Some(top.unwrap_or_default() + 4.), Some(8.), None),
             );
         }
     } else {

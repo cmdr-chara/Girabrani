@@ -393,20 +393,14 @@ pub(super) fn stacked_transport(layout: Layout, width: f32) -> bool {
     width < 272. || layout.scale > 1.3
 }
 
-pub(crate) fn playback_modes(
-    s: &State,
-    l: Layout,
-    t: &Strings,
-    prefix: &str,
-    joined: bool,
-) -> (El, El) {
+pub(crate) fn playback_modes(s: &State, l: Layout, t: &Strings, prefix: &str) -> (El, El) {
     let mode = |key: &str, name: &str, symbol: &'static Icon, active| {
         let action = button(key, name)
             .size(48., 48.)
             .radius(24.)
             .checked(active)
             .press_fill(l.accent.alpha(0.22));
-        l.mode_icon(action, symbol, active, joined)
+        l.mode_icon(action, symbol, active)
     };
     let shuffled = s.before_shuffle.is_some();
     let shuffle = mode(
@@ -439,7 +433,7 @@ pub(crate) fn playback_modes(
 
 pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     if stacked_transport(l, width) {
-        let (shuffle, repeat) = playback_modes(s, l, t, "player", false);
+        let (shuffle, repeat) = playback_modes(s, l, t, "player");
         return col()
             .w_full()
             .center()
@@ -461,26 +455,18 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let width = width.min(416.);
     // Keep the full transport on narrow phones by reducing the outer gaps.
     let span = (width - 112.).max(172.);
-    let keys = &l.tokens().player;
-    let inner_width = span.min(keys.play_width + 2. * (keys.side_size + Layout::JOIN_GAP));
-    let joined = l.joins_buttons((width - inner_width - 2. * 48.) / 2.);
-    let (shuffle, repeat) = playback_modes(s, l, t, "player", joined);
-    let transport = if joined {
-        controls::Transport::JoinedPlayer(span)
-    } else {
-        controls::Transport::Player(span)
-    };
-    let row = row()
+    let (shuffle, repeat) = playback_modes(s, l, t, "player");
+    row()
         .w(width)
         .self_center()
         .justify_between()
         .center_y()
         .child(shuffle)
-        .child(controls::buttons(s, l, t, transport))
-        .child(repeat);
-    if joined {
-        l.button_face(row, keys.play_width / 2.)
-    } else {
-        row
-    }
+        .child(controls::buttons(
+            s,
+            l,
+            t,
+            controls::Transport::Player(span),
+        ))
+        .child(repeat)
 }

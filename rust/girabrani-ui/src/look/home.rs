@@ -159,23 +159,19 @@ impl Layout {
         if !self.glass {
             return self.action(button, symbol);
         }
-        button
+        let button = button
             .size(48., 48.)
             .center()
             .radius(24.)
             .fill(Color::TRANSPARENT)
             .press_fill(self.primary.alpha(0.10))
-            .press_scale(if self.inline_buttons() { 1.08 } else { 0.92 })
+            .press_scale(0.92)
             .press_scale_snap_reduced_motion(true)
-            .child(icon(symbol, 24.).color(self.primary))
+            .child(icon(symbol, 24.).color(self.primary));
+        self.press_lens(button)
     }
 
     pub fn home_heading(self, title: El, actions: El, width: f32) -> El {
-        let actions = if self.inline_buttons() {
-            self.button_face(actions, 24.)
-        } else {
-            actions
-        };
         if width < 144. + 124. * self.scale {
             return col()
                 .key("heading")

@@ -13,7 +13,106 @@ fn id(key: &str) -> u64 {
     hasher.finish()
 }
 
+/// Only the glass moves. The icon and hit box stay anchored to the row.
+#[derive(Clone, Copy)]
+pub(super) struct ButtonLens {
+    key: u64,
+    start: f64,
+    released: Option<f64>,
+    time: f64,
+}
+
+impl ButtonLens {
+    const DOWN: Spring = Spring::new(0.24, 0.24);
+    const UP: Spring = Spring::new(0.32, 0.36);
+
+    pub(super) fn shape(self) -> (u64, f32, f32) {
+        let end = self.released.unwrap_or(self.time).min(self.time);
+        let (mut lift, mut speed) = Self::DOWN.sample(0., 0., 1., (end - self.start) as f32);
+        if self.time > end {
+            (lift, speed) = Self::UP.sample(lift, speed, 0., (self.time - end) as f32);
+        }
+        // The leading edge flattens on impact, then springs back through round.
+        let flex = speed / (speed * speed + 64.).sqrt();
+        (self.key, lift.clamp(0., 1.12), flex)
+    }
+
+    pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
+        let Some(lens) = &mut s.button_lens else {
+            return false;
+        };
+        let now = tx.clock();
+        if let Some(end) = lens.released {
+            if now >= end + 0.32 {
+                s.button_lens = None;
+                return true;
+            }
+        } else if lens.time >= lens.start + 0.24 {
+            return false;
+        }
+        lens.time = now;
+        tx.wake_at(now);
+        true
+    }
+}
+
 impl Layout {
+    pub fn press_lens(self, button: El) -> El {
+        self.press_lens_in(button, || el().w_full().h_full())
+    }
+
+    pub fn press_lens_in(self, button: El, bounds: impl FnOnce() -> El) -> El {
+        if !self.inline_buttons() {
+            return button;
+        }
+        let Some(key) = button.key.as_deref() else {
+            return button;
+        };
+        let key = id(key);
+        let button = button.press_scale(1.);
+        if self.reduced_motion {
+            return button.press_fill(self.primary.alpha(0.12));
+        }
+        let button = button.press_fill(Color::TRANSPARENT).on_pressing_change(
+            move |s: &mut State, down, tx| {
+                let now = tx.clock();
+                if down {
+                    s.button_lens = Some(ButtonLens {
+                        key,
+                        start: now,
+                        time: now,
+                        released: None,
+                    });
+                } else if let Some(lens) = &mut s.button_lens
+                    && lens.key == key
+                {
+                    // Even a tap between frames has time to lift the surface.
+                    lens.released = Some(now.max(lens.start + 0.065));
+                }
+                tx.wake_at(now);
+            },
+        );
+        if let Some((owner, lift, flex)) = self.button_lens
+            && owner == key
+            && lift > 0.01
+        {
+            let face = bounds()
+                .key("press-glass")
+                .absolute(0., 0.)
+                .paint_order(-1)
+                .inert();
+            let dark = self.primary.luminance() > 0.4;
+            let lens = crate::lens::bubble(face, dark, false).effect_data([
+                if dark { -1. } else { 1. },
+                0.,
+                lift,
+                flex,
+            ]);
+            return button.child(lens);
+        }
+        button
+    }
+
     /// Whether held thumbs turn into glass.
     fn lenses(self) -> bool {
         self.glass || self.tonal

@@ -159,7 +159,7 @@ impl Layout {
             .press_scale_snap_reduced_motion(true);
         let button = match self.style {
             Style::Liquid if self.inline_buttons() => {
-                self.button_face(button, 24.).press_scale(1.1)
+                self.press_lens(self.button_face(button, 24.))
             }
             Style::Liquid => button
                 .radius(24.)

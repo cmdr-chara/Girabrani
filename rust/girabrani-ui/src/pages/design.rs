@@ -238,8 +238,7 @@ fn edit(s: &mut State, change: impl FnOnce(&mut Design)) {
 }
 
 pub(crate) fn button(l: Layout, t: &Strings) -> El {
-    l.cover_action(&PALETTE, t.customize)
-        .key("customize-page")
+    l.cover_action("customize-page", &PALETTE, t.customize)
         .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Design, tx))
 }
 

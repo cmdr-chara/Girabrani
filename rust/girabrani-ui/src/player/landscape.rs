@@ -623,7 +623,7 @@ fn keys(s: &State, layout: Layout, t: &Strings, width: f32) -> El {
         t,
         super::super::controls::Transport::Player((width - pairs * (2. * KEY + 8.)).min(natural)),
     );
-    let (shuffle, repeat) = playback_modes(s, layout, t, "player", false);
+    let (shuffle, repeat) = playback_modes(s, layout, t, "player");
     let favorite = current_favorite("favorite", s, layout, t);
     let lyrics = actions::panel_button(s, layout, t, Panel::Lyrics);
     let more = actions::more(t)

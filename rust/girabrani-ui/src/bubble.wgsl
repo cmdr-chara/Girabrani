@@ -126,7 +126,13 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     var c = lensed(p);
     let depth = -edge.x * t[13].z / (2.0 * half_box().y);
     let amount = t[13].w * clamp((10.64 - depth) / 9.88, 0.0, 1.0) * step(1.0, depth);
-    if (amount > 0.0) {
+    if (u.extra.z > 0.0) {
+        // A moving pair of highlights remains visible even on a uniform player background.
+        let light = normalize(vec2f(0.56 + u.extra.w * 0.55, 0.83));
+        let peak = pow(abs(dot(edge.yz, light)), 8.0);
+        let rim = 1.0 - smoothstep(0.0, 2.2, abs(edge.x + 0.8));
+        c = mix(c, vec3f(1.0), (0.09 + 0.6 * peak) * rim);
+    } else if (amount > 0.0) {
         // Red leads sideways and blue trails, less so in smaller lenses.
         let reach = clamp((2.0 * half_box().y - 26.0) / 22.0, 0.0, 1.0);
         let stride = vec2f(-edge.z * reach, 0.0);

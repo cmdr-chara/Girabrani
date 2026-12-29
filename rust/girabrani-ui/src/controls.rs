@@ -681,8 +681,6 @@ pub(super) enum Transport {
     Desktop,
     Expanded,
     Player(f32),
-    /// The outer shuffle and repeat buttons share the player's glass.
-    JoinedPlayer(f32),
     Fullscreen(f32),
 }
 
@@ -747,15 +745,11 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 ((width - play - 2. * side) * 0.5).clamp(0., 36.),
             )
         }
-        Transport::Player(width) | Transport::JoinedPlayer(width) if full.immersive => {
+        Transport::Player(width) if full.immersive => {
             let extra = width - 2. * full.side_size - full.play_width;
-            (
-                full.side_size,
-                full.play_width,
-                (extra / 2.).clamp(0., Layout::JOIN_GAP),
-            )
+            (full.side_size, full.play_width, (extra / 2.).clamp(0., 12.))
         }
-        Transport::Player(width) | Transport::JoinedPlayer(width) => {
+        Transport::Player(width) => {
             let max = full.side_size * 2. + full.play_width;
             let buttons = (width - 8.).min(max);
             let side = (buttons * full.side_size / max).max(48.);
@@ -764,8 +758,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         Transport::Expanded => (full.side_size, full.play_width, 20.),
         _ => (48., 48., 0.),
     };
-    let joined = transport != Transport::Desktop && layout.joins_buttons(gap);
-    let play_height = if plain { 64. } else { play_width };
+    let bare = transport != Transport::Desktop && layout.inline_buttons();
     // Material keys give way to the one under the finger, and Play changes shape with the music.
     let shifts = layout.style == girabrani_themes::Style::Material
         && matches!(transport, Transport::Player(_) | Transport::Fullscreen(_));
@@ -790,17 +783,10 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         let mut control = el().size(48.0, 48.0).radius(24.0).key(key);
         let glyph = if expanded {
             control = control.key(format!("player-{key}"));
-            control = if joined && primary {
-                let inset = el()
-                    .absolute(4., 4.)
-                    .size(play_width - 8., play_height - 8.)
-                    .inert();
-                control
-                    .size(play_width, play_height)
-                    .radius(play_height / 2.)
-                    .child(layout.play_button(inset, play_height / 2. - 4.))
-            } else if joined && plain {
-                control.size(side, play_height).radius(play_height / 2.)
+            control = if bare {
+                let width = if primary { play_width } else { side };
+                let height = if plain { 64. } else { width };
+                control.size(width, height).radius(height / 2.)
             } else if plain {
                 layout.fullscreen_button(control, if primary { play_width } else { side }, primary)
             } else if primary {
@@ -811,7 +797,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 control.size(side, side).radius(side / 2.0)
             };
             let filled = primary && (plain || full.play_fill);
-            if !joined && !plain {
+            if !bare && !plain {
                 if full.immersive && primary {
                     control = control.size(play_width, play_width);
                 }
@@ -823,8 +809,6 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                     );
                 if primary {
                     control = layout.play_button(control, full.play_radius);
-                } else if layout.inline_buttons() {
-                    control = layout.button_face(control, side / 2.);
                 }
             }
             let symbol = match step {
@@ -884,7 +868,9 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             }
             look::swapped(symbol, size).color(if let Some(ink) = tone {
                 ink
-            } else if primary && plain && !layout.inline_buttons() {
+            } else if bare {
+                layout.primary
+            } else if primary && plain {
                 Color::BLACK
             } else if filled || (primary && full.immersive && !layout.metal) {
                 layout.background
@@ -922,16 +908,15 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 &PLAYER_PLAY
             };
-            if primary {
-                let face = el().size(38., 38.).radius(19.).center();
-                let face = if joined {
-                    layout.play_button(face, 19.)
-                } else {
-                    face.fill(layout.primary)
-                };
+            if primary && !bare {
+                let face = el()
+                    .size(38., 38.)
+                    .radius(19.)
+                    .center()
+                    .fill(layout.primary);
                 face.child(look::swapped(symbol, 22.).color(layout.background))
             } else {
-                look::swapped(symbol, 22.).color(layout.primary)
+                look::swapped(symbol, if primary { 25. } else { 22. }).color(layout.primary)
             }
         } else if primary {
             mini_play(s, layout, symbol)
@@ -950,7 +935,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 }
             });
         }
-        control
+        let control = control
             .center()
             .role("button")
             .label(name)
@@ -969,7 +954,8 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             .press_scale_snap_reduced_motion(true)
             .mount_whole()
             .on_press(move |s: &mut State| s.transport_press(step))
-            .child(glyph)
+            .child(glyph);
+        layout.press_lens(control)
     };
     let mut actions = row().gap(gap).center_y();
     if !compact {
@@ -1000,16 +986,10 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             },
         );
     }
-    if matches!(transport, Transport::JoinedPlayer(_)) {
-        return actions;
-    }
-    if joined {
-        return layout.button_face(actions, play_height / 2.);
-    }
     if transport != Transport::Desktop || s.youtube_active() {
         return actions;
     }
-    let (shuffle, repeat) = player::playback_modes(s, layout, strings, "mini", false);
+    let (shuffle, repeat) = player::playback_modes(s, layout, strings, "mini");
     let favorite = player::current_favorite("mini-favorite", s, layout, strings);
     let hover = layout.primary.alpha(0.09);
     row()
@@ -1289,5 +1269,5 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
     } else {
         panel
     };
-    dock.surface(panel, radius)
+    dock.mini_surface(panel, radius)
 }

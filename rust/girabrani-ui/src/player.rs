@@ -587,7 +587,9 @@ fn header(
         collapse
     };
     let collapse = if liquid_record {
-        collapse.child(layout.record_header_icon(&DOWN).ml(4.))
+        layout
+            .press_lens_in(collapse, || el().size(48., 48.))
+            .child(layout.record_header_icon(&DOWN).ml(4.))
     } else {
         layout.collapse_face(
             collapse,
@@ -882,6 +884,8 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             background: Color::BLACK,
             player_glass: false,
             inline_controls: false,
+            button_lens: None,
+            reduced_motion: false,
             inline_glass: false,
             glass: false,
             pressed_knob: None,
@@ -1217,6 +1221,11 @@ fn rating(s: &State, layout: Layout, strings: &Strings, hero: bool) -> El {
                 layout.primary,
             ));
     }
+    if layout.inline_buttons() {
+        return layout
+            .press_lens(button)
+            .child(layout.rating_stars(score, hero));
+    }
     if s.record_header() && layout.style == crate::Style::Liquid {
         return button
             .radius(24.)
@@ -1339,12 +1348,7 @@ fn details(
     let selected = s.selected;
     let alternate = s.player.panel == Panel::Cover && s.settings.player_view != PlayerView::Classic;
     let fullscreen = alternate && s.settings.player_view == PlayerView::Fullscreen;
-    let toggle = current_favorite("favorite", s, layout, strings);
-    let toggle = if layout.inline_buttons() {
-        layout.button_face(toggle, STAR_SIZE / 2.)
-    } else {
-        toggle
-    };
+    let toggle = layout.press_lens(current_favorite("favorite", s, layout, strings));
     let full_size =
         if panel_header && s.player.panel == Panel::Lyrics && width < 180. * layout.scale {
             18.

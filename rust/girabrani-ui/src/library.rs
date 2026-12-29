@@ -907,16 +907,14 @@ pub(super) fn artist_tools(s: &State, l: Layout, t: &Strings) -> El {
         return el().inert();
     }
     let shuffle = l
-        .cover_action(&super::look::SHUFFLE, t.shuffle)
-        .key("shuffle-artist")
+        .cover_action("shuffle-artist", &super::look::SHUFFLE, t.shuffle)
         .on_press(|s: &mut State| {
             if s.play_collection(s.artist_tracks().to_vec(), true) {
                 s.player.expand();
             }
         });
     let tags = l
-        .cover_action(&player::LYRICS, t.bulk)
-        .key("collection-tags")
+        .cover_action("collection-tags", &player::LYRICS, t.bulk)
         .on_press(move |s: &mut State, tx: &mut Tx| s.edit_collection_tags(&ids, tx));
     row()
         .gap(4.)
@@ -1159,8 +1157,7 @@ pub(super) fn compact_header(
         .child(
             // The compact header is opaque, so glass would have nothing to bend.
             Layout { glass: false, ..l }
-                .cover_action(symbol, label)
-                .key("collection-transport")
+                .cover_action("collection-transport", symbol, label)
                 .disabled(tracks.is_empty())
                 .on_press(move |s: &mut State| {
                     if s.player.has_session && tracks.contains(&s.selected) {

@@ -1612,8 +1612,8 @@ pub(super) struct DockLayout {
     pub stacked: bool,
     /// The tabs are folded beside the mini player.
     pub small: bool,
-    /// Approximate the diffused backdrop with the page wash during motion.
-    pub motion_wash: Option<Color>,
+    /// Only the tab lens is moving, so the dock can keep its last backdrop.
+    pub(super) reuse_frost: bool,
     pub mini_height: f32,
     pub tab_height: f32,
     pub width: f32,
@@ -1889,18 +1889,7 @@ impl DockLayout {
             .density(if self.layout.dark { 0.64 } else { 0.42 })
             .max(0.32);
         if self.layout.inline_controls {
-            // The waveform needs an uninterrupted field even when folded
-            // beside the tabs, where the page fade is weakest.
-            let density = if self.small && self.refracting_tabs() {
-                1.
-            } else {
-                0.78 + 0.22 * opacity
-            };
-            let tint = if self.refracting_tabs() && !self.stacked {
-                self.layout.media_background().mix(tint, opacity)
-            } else {
-                tint
-            };
+            let density = 0.78 + 0.22 * opacity;
             return super::lens::tinted(base, radius, tint.alpha(density)).continuous_corners();
         }
         let panel =
@@ -1949,7 +1938,7 @@ impl DockLayout {
             layout,
             stacked,
             small: false,
-            motion_wash: None,
+            reuse_frost: false,
             mini_height,
             width,
             blur,
@@ -2044,18 +2033,33 @@ impl DockLayout {
             && self.blur >= self.layout.tokens().blur
     }
 
-    fn tab_surface(self, base: El, radius: f32, count: f32, reuse_frost: bool) -> El {
+    pub(super) fn mini_surface(self, base: El, radius: f32) -> El {
+        if !self.refracting_tabs() || self.stacked {
+            return self.surface(base, radius);
+        }
+        // Diffuse small lettering behind the waveform more than behind the tabs.
+        super::lens::strip(
+            base.radius(radius),
+            self.layout.dark,
+            self.density(if self.layout.dark { 0.53 } else { 0.58 })
+                .max(0.38),
+            1.45 * self.blur / self.layout.tokens().blur,
+            0.,
+            self.reuse_frost,
+        )
+    }
+
+    fn tab_surface(self, base: El, radius: f32, count: f32) -> El {
         if !self.refracting_tabs() {
             return self.surface(base, radius);
         }
-        super::lens::tabs(
+        super::lens::strip(
             base.radius(radius),
             self.layout.dark,
             self.density(0.4),
             self.blur / self.layout.tokens().blur,
-            self.motion_wash,
             count,
-            reuse_frost,
+            self.reuse_frost && count > 1.,
         )
     }
 
@@ -2333,8 +2337,7 @@ impl DockLayout {
                 .inert();
             bar = bar.child(super::lens::overlay(overlay));
         }
-        let reuse = active && s.dock_lens.capture_frames == 0;
-        let panel = self.tab_surface(bar, self.tab_height / 2., count, reuse);
+        let panel = self.tab_surface(bar, self.tab_height / 2., count);
         if detached {
             let search = self.search_button(strings, selected == slots, preview == slots);
             row()
@@ -2375,7 +2378,16 @@ impl DockLayout {
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.target = false)
             .child(icon(symbol, 26.).color(tint).mount_whole());
-        self.tab_surface(button, size / 2., 1., false)
+        self.round_button(button, size)
+    }
+
+    fn round_button(self, button: El, size: f32) -> El {
+        let button = if self.motion != Spring::NONE && self.refracting_tabs() {
+            self.layout.press_lens(button)
+        } else {
+            button
+        };
+        self.tab_surface(button, size / 2., 1.)
     }
 
     fn button_press(self, size: f32) -> f32 {
@@ -2417,7 +2429,7 @@ impl DockLayout {
             .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
             .child(lens.child(icon(&SEARCH, 27.).color(tint)).mount_whole());
-        self.tab_surface(button, size / 2., 1., false)
+        self.round_button(button, size)
     }
 
     fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {
@@ -2478,16 +2490,14 @@ impl DockLayout {
         progress: f32,
         resume: bool,
     ) -> El {
-        // A page switch must sample the incoming page immediately. Reserve
-        // the cheaper inline wash for scrolling and player motion.
-        if self.refracting_tabs() && (s.dock_scroll.moving || progress > 0.) {
-            let bg = self.layout.media_background();
-            self.motion_wash = Some(if s.tab == Tab::Home && self.layout.theme.is_none() {
-                self.layout.aura_colors(s.cover_id(s.selected), bg)(0.5)
-            } else {
-                bg
-            });
-        }
+        // A scroll, a page switch and the player sheet all move pixels under
+        // the dock. Keep sampling them even during a simultaneous lens drag.
+        self.reuse_frost = self.motion != Spring::NONE
+            && !self.small
+            && !s.dock_scroll.moving
+            && progress == 0.
+            && s.dock_lens.capture_frames == 0
+            && !matches!(s.dock_lens.phase, LensPhase::Rest);
         if self.mini_height == 0. {
             return el()
                 .w(self.width)

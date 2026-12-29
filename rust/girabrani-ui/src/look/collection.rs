@@ -315,15 +315,24 @@ impl Layout {
         } else {
             &ARROW
         };
-        self.cover_action(symbol, t.back).key("back")
+        self.cover_action("back", symbol, t.back)
     }
 
-    pub fn cover_action(self, symbol: &'static Icon, name: &str) -> El {
-        el().role("button")
+    pub fn cover_action(self, key: &'static str, symbol: &'static Icon, name: &str) -> El {
+        let button = el()
+            .key(key)
+            .role("button")
             .focusable(true)
             .label(name)
             .size(48., 48.)
-            .center()
+            .center();
+        if self.inline_buttons() {
+            return self.press_lens(button).child(
+                self.cover_face(40.)
+                    .child(icon(symbol, 22.).color(self.primary)),
+            );
+        }
+        button
             .press_scale(if self.glass {
                 self.glass_press(40.)
             } else {

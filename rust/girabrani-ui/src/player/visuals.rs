@@ -58,7 +58,10 @@ pub(super) fn route_button(state: &State, l: Layout, t: &Strings) -> El {
             }
             s.show(crate::pages::Route::Output, tx);
         });
-    if state.record_header() && l.style == crate::Style::Liquid {
+    if l.inline_buttons() {
+        l.press_lens(button)
+            .child(icon(&ROUTE, 24.).color(l.primary))
+    } else if state.record_header() && l.style == crate::Style::Liquid {
         button
             .press_scale(0.94)
             .press_scale_snap_reduced_motion(true)

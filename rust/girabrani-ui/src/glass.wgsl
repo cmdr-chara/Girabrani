@@ -10,7 +10,7 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, reserved
+    extra: vec4f,    // target origin, density, blur scale (negative if cache lost)
     lens: vec4f,     // push, reach, corner room, pill (held tabs carry accent RGB and lift)
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius (tab lens: row origin, pitch, flex)
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
@@ -261,6 +261,11 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         // A broad, curved shoulder bends the page into the resting strip.
         let shoulder = clamp(depth, 0.0, 24.0);
         let bend = 24.0 - sqrt(shoulder * (48.0 - shoulder));
+        if (u.extra.w < 0.0) {
+            let alpha = coverage * u.extra.z * opacity;
+            let ground = vec3f(select(0.14, 1.0, light));
+            return finish(ground * alpha, alpha);
+        }
         rgb = tab_frost(at - normal * (scale * bend));
     }
     let peak = glint * glint;
