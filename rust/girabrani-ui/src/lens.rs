@@ -193,6 +193,8 @@ const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 struct Scattered {
     // Window pixels, so child slots can sample the same copy from their own targets.
     dock_region: Option<[f32; 4]>,
+    dock_input: Option<(gpu::TextureView, gpu::BindGroup)>,
+    dock_uniform: Option<ScatterUniform>,
     strip_draws: [Option<(Uniform, gpu::BindGroup)>; 3],
     sizes: [[u32; 2]; 2],
     views: [[gpu::TextureView; 2]; 2],
@@ -528,25 +530,42 @@ impl Renderer {
             passes.into_iter().zip(&target.uniforms).take(count)
         {
             let data: ScatterUniform = [source, step, mode];
-            write(queue, buffer, &data);
-            let group = device.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some("glass scatter"),
-                layout: &self.scatter_layout,
-                entries: &[
-                    gpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 1,
-                        resource: gpu::BindingResource::TextureView(input),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 2,
-                        resource: gpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
+            // The dock only runs the shrink pass. Rune reuses its backdrop
+            // texture, even though the pixels inside change on every scroll.
+            if site.mark != FROST || target.dock_uniform != Some(data) {
+                write(queue, buffer, &data);
+                if site.mark == FROST {
+                    target.dock_uniform = Some(data);
+                }
+            }
+            let group = if let Some((view, group)) = &target.dock_input
+                && view == input
+            {
+                group.clone()
+            } else {
+                let group = device.create_bind_group(&gpu::BindGroupDescriptor {
+                    label: Some("glass scatter"),
+                    layout: &self.scatter_layout,
+                    entries: &[
+                        gpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 1,
+                            resource: gpu::BindingResource::TextureView(input),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 2,
+                            resource: gpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                });
+                if site.mark == FROST {
+                    target.dock_input = Some((input.clone(), group.clone()));
+                }
+                group
+            };
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 label: Some("glass scatter"),
                 color_attachments: &[Some(gpu::RenderPassColorAttachment {
@@ -786,6 +805,8 @@ impl Scattered {
     fn new(device: &gpu::Device, sizes: [[u32; 2]; 2]) -> Self {
         Self {
             dock_region: None,
+            dock_input: None,
+            dock_uniform: None,
             strip_draws: [None, None, None],
             sizes,
             views: sizes.map(|size| [Self::view(device, size), Self::view(device, size)]),
@@ -812,6 +833,7 @@ impl EffectCompositor for Glass {
             && let Some(Some(dock)) = renderer.scattered.first_mut()
         {
             dock.dock_region = None;
+            dock.dock_input = None;
         }
         if !frame
             .effect_slots()
