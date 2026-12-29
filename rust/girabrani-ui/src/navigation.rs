@@ -2069,8 +2069,36 @@ impl DockLayout {
                 };
                 DockDrag::update(s, tx, index, offset, glass);
             });
+        // Both faces of the glass need the same animated bounds. Otherwise
+        // the smaller resting highlight shows through as a second ring.
+        let glass_shape = glass.then(|| {
+            let shape = el()
+                .size(width, height)
+                .absolute(4., 4.)
+                .scale(if tab_lens && lifted {
+                    super::lens::TAB_LENS_SCALE
+                } else {
+                    1.
+                })
+                .scale_motion(DockLens::lift())
+                .inert();
+            match drag {
+                Some(preview) => shape.live_offset(&preview.offset),
+                None => shape
+                    .offset(selected.min(slots - 1) as f32 * width, 0.)
+                    .offset_motion(DockLens::slide()),
+            }
+        });
         if selected < slots || drag.is_some() {
-            bar = bar.child(self.indicator(width, height, selected, drag, tab_lens && lifted));
+            let indicator = if let Some(shape) = &glass_shape {
+                let face = shape.clone().key("selection").radius(height / 2.);
+                self.tab_highlight(face)
+                    .opacity(if lifted { 0. } else { 1. })
+                    .opacity_motion(DockLens::slide())
+            } else {
+                self.indicator(width, height, selected, drag)
+            };
+            bar = bar.child(indicator);
         }
         for (index, (destination, key, name, symbol)) in
             destinations.into_iter().take(slots).enumerate()
@@ -2157,27 +2185,10 @@ impl DockLayout {
             };
             bar = bar.child(tab);
         }
-        if glass {
+        if let Some(shape) = glass_shape {
             // Keep the same transform at rest so a tap travels from the
             // previous selection, even if no press frame was presented.
-            let overlay = el()
-                .key("tab-lens")
-                .size(width, height)
-                .absolute(4., 4.)
-                .scale(if tab_lens && lifted {
-                    super::lens::TAB_LENS_SCALE
-                } else {
-                    1.
-                })
-                .scale_motion(DockLens::lift())
-                .paint_order(1)
-                .inert();
-            let overlay = match drag {
-                Some(preview) => overlay.live_offset(&preview.offset),
-                None => overlay
-                    .offset(selected.min(slots - 1) as f32 * width, 0.)
-                    .offset_motion(DockLens::slide()),
-            };
+            let overlay = shape.key("tab-lens").paint_order(1);
             bar = bar.child(if tab_lens {
                 super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent))
             } else {
@@ -2280,14 +2291,7 @@ impl DockLayout {
         self.tab_surface(button, size / 2., 1., false)
     }
 
-    fn indicator(
-        self,
-        width: f32,
-        height: f32,
-        selected: usize,
-        drag: Option<&DockDrag>,
-        lifted: bool,
-    ) -> El {
+    fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {
         let layout = self.layout;
         let fill = if self.floats() && layout.tonal && layout.dark {
             layout.accent.alpha(0.10)
@@ -2302,30 +2306,21 @@ impl DockLayout {
             .radius(height / 2.0)
             .absolute(4.0, 4.0)
             .scale(match drag {
-                Some(_) if self.motion == Spring::NONE || self.refracting_tabs() => 1.,
+                Some(_) if self.motion == Spring::NONE => 1.,
                 Some(_) if layout.style == Style::Miuix => 1.06,
                 Some(_) => 1.22,
                 None => 1.,
             })
             .scale_motion(self.motion)
             .inert();
-        let slide = if self.refracting_tabs() && self.motion != Spring::NONE {
-            DockLens::slide()
-        } else {
-            self.motion
-        };
         let lens = match drag {
             Some(preview) => lens.live_offset(&preview.offset),
             None => lens
                 .offset(selected as f32 * width, 0.)
-                .offset_motion(slide),
+                .offset_motion(self.motion),
         };
         let indicator = if self.refracting_tabs() {
-            // Crossfade the selection with the lift so it never cuts a
-            // second outline into the moving lens's backdrop.
             self.tab_highlight(lens)
-                .opacity(if lifted { 0. } else { 1. })
-                .opacity_motion(DockLens::slide())
         } else if drag.is_some() && self.floats() && !self.layout.inline_glass {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))

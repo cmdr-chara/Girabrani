@@ -207,7 +207,7 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         // Return to the original sample at the outline so the moving rim
         // cannot skip a letter stroke or the stem of the music note.
         let lip = 1.0 - smoothstep(0.0, 10.0 * lift + 0.01, depth);
-        let inside = smoothstep(0.0, 8.0, depth);
+        let inside = smoothstep(0.0, 9.0, depth);
         // Magnify around each destination instead of pulling the adjacent
         // icons apart when the lens straddles a tab boundary.
         let pitch = max(u.body.y, 1.0);
@@ -218,9 +218,11 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         let zoom = vec2f(local_x, p.y) * (lift / (5.0 + lift));
         // Bow the ink towards the nearest curved edge. Ramp up from zero
         // on both sides of the bevel to keep strokes connected across it.
-        let direction = normal + p / radius;
-        let bevel = direction * (scale * lift * lip * smoothstep(0.0, 4.0, depth));
-        let center = at - inside * zoom - bevel;
+        let bevel = normal * (scale * lift * lip * 1.9);
+        // Fold the frosted strip over the top and bottom of the raised
+        // lens. Only the two reflections should reveal the sharp artwork.
+        let fold = smoothstep(0.76, 1.0, abs(p.y) / radius);
+        let center = at - inside * (zoom + bevel) - vec2f(0.0, p.y * fold * lift * 0.20);
         let sample = sharp_at(center);
         // Only ink inside the moving lens takes on the accent. The rest of
         // each symbol retains the page's foreground as the rim passes it.
@@ -241,13 +243,13 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
                 vec3f(distance) + vec3f(spread, 0.0, -spread));
             // Compress and diffuse a swath of the artwork into a single
             // highlight so that a hard cover edge can't bisect the reflection.
-            let mirror = at - p + vec2f(p.x * 0.18, sign(p.y) * radius * (0.93 - cap_y * 0.24));
+            let mirror = at - p + vec2f(p.x * 0.14, sign(p.y) * radius * (0.95 - cap_y * 0.16));
             let offset = vec2f(radius * 0.18, 0.0);
             let page = sharp_at(mirror) * 0.5
                 + (sharp_at(mirror - offset) + sharp_at(mirror + offset)) * 0.25;
             let level = luma(page);
-            let tone = level * mix(0.88, 1.0, smoothstep(0.8, 1.0, level));
-            let reflected = clamp(tone + (page - level) * 1.12, vec3f(0.0), vec3f(1.0));
+            let tone = level * mix(0.68, 1.0, smoothstep(0.84, 1.0, level));
+            let reflected = clamp(tone + (page - level) * 1.38, vec3f(0.0), vec3f(1.0));
             rgb = mix(rgb, reflected, bands);
         }
     } else {
