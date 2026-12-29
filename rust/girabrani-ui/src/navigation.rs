@@ -2069,12 +2069,17 @@ impl DockLayout {
         } else {
             Color::BLACK
         };
-        lens.gradient(neutral.alpha(0.085), neutral.alpha(0.115))
-            .border_gradient(
-                1.,
-                Color::WHITE.alpha(if self.layout.dark { 0.42 } else { 1. }),
-                Color::WHITE.alpha(0.07),
-            )
+        // A displaced inset catches the upper curve and tapers out before
+        // the sides. It follows the selection's live bounds on release.
+        lens.gradient(neutral.alpha(0.08), neutral.alpha(0.115))
+            .box_shadow(rune::Shadow {
+                x: 0.55,
+                y: 1.8,
+                spread: -1.,
+                blur: 1.25,
+                color: Color::WHITE.alpha(if self.layout.dark { 0.46 } else { 0.92 }),
+                inset: true,
+            })
     }
 
     fn tabs(self, s: &State, strings: &Strings) -> El {

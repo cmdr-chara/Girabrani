@@ -169,11 +169,15 @@ fn finish(color: vec3f, alpha: f32) -> vec4f {
 }
 
 // The small copy is already diffused by the downsample pass.
-fn tab_frost(at: vec2f) -> vec3f {
+fn tab_frost(at: vec2f, depth: f32) -> vec3f {
     let page = textureSampleLevel(close, smp, within(at), 0.0).rgb;
     let vivid = clamp(mix(vec3f(luma(page)), page, 1.5), vec3f(0.0), vec3f(1.0));
     let ground = select(0.14, 1.0, u.finish.z > 0.0);
-    return mix(vivid, vec3f(ground), u.extra.z);
+    // Let the reflected artwork show through the bevel. Keep the full
+    // requested density under the icons and at the opaque end of the dial.
+    let bevel = 1.0 - smoothstep(1.0, 6.0, depth);
+    let density = u.extra.z * (1.0 - 0.85 * bevel * (1.0 - u.extra.z));
+    return mix(vivid, vec3f(ground), density);
 }
 
 const REFLECTION_GAIN: f32 = 2.0;
@@ -202,10 +206,8 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
 
     let normal = radial / max(r, 0.001);
     let flex = u.body.z;
-    let light_dir = select(vec2f(0.63, 0.777), normalize(vec2f(-0.78 + flex, 0.626 + flex)), held);
-    let glint = dot(normal, light_dir);
-    let edge = 1.0 - smoothstep(0.25, 1.25, depth);
     var rgb: vec3f;
+    var shine = 0.0;
     if (held) {
         // Return to the original sample at the outline so the moving rim
         // cannot skip a letter stroke or the stem of the music note.
@@ -263,6 +265,12 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
                 vec3f(0.0), vec3f(1.0));
             rgb = mix(rgb, highlight, bands);
         }
+        let glint = dot(normal, normalize(vec2f(-0.78 + flex, 0.626 + flex)));
+        let peak = glint * glint;
+        let edge = 1.0 - smoothstep(0.25, 1.25, depth);
+        let rim = 0.28 + 0.84 * peak * peak;
+        let bloom = (1.0 - smoothstep(0.0, 3.2, depth)) * peak * 0.40;
+        shine = REFLECTION_GAIN * lift * select(0.67, 1.0, light) * (edge * rim + bloom);
     } else {
         // A broad, curved shoulder bends the page into the resting strip.
         let shoulder = clamp(depth, 0.0, 24.0);
@@ -272,13 +280,22 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
             let ground = vec3f(select(0.14, 1.0, light));
             return finish(ground * alpha, alpha);
         }
-        rgb = tab_frost(at - normal * (scale * bend));
+        rgb = tab_frost(at - normal * (scale * bend), depth);
+
+        // Tilt the normal along the flat part of the pill so the two
+        // highlights roll off towards opposite ends of the strip.
+        if (depth < 2.4) {
+            let facing = normalize(normal + 0.38 * p / half_size);
+            let glint = dot(facing, vec2f(0.50, 0.866));
+            let peak = glint * glint;
+            let edge = 1.0 - smoothstep(0.15, 1.05, depth);
+            let bloom = 1.0 - smoothstep(0.0, 2.4, depth);
+            let source = select(0.62, 1.0, glint < 0.0);
+            shine = select(0.46, 0.95, light) * (0.10 * edge
+                + source * peak * peak * (0.82 * edge + 0.38 * bloom));
+        }
     }
-    let peak = glint * glint;
-    let rim = 0.28 + 0.84 * peak * peak;
-    let bloom = (1.0 - smoothstep(0.0, 3.2, depth)) * peak * 0.40;
-    let strength = REFLECTION_GAIN * select(0.75, lift, held) * select(0.67, 1.0, light);
-    rgb = mix(rgb, vec3f(1.0), min(1.0, (edge * rim + bloom) * strength));
+    rgb = mix(rgb, vec3f(1.0), min(1.0, shine));
     let alpha = coverage + (1.0 - coverage) * shadow;
     return finish(rgb * coverage * opacity, alpha * opacity);
 }
