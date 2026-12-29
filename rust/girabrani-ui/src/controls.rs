@@ -777,7 +777,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         Transport::Expanded => (full.side_size, full.play_width, 20.),
         _ => (48., 48., 0.),
     };
-    let bare = transport != Transport::Desktop && layout.inline_buttons();
+    let bare = layout.inline_buttons();
     // Material keys give way to the one under the finger, and Play changes shape with the music.
     let shifts = layout.style == girabrani_themes::Style::Material
         && matches!(transport, Transport::Player(_) | Transport::Fullscreen(_));
@@ -896,46 +896,32 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 layout.primary
             })
-        } else if transport == Transport::Desktop
-            && (tokens.dock.play == MiniPlay::Plain || s.youtube_active())
+        } else if tokens.dock.play == MiniPlay::Plain
+            || (transport == Transport::Desktop && s.youtube_active())
         {
-            if primary {
-                el().size(42., 42.)
-                    .radius(21.)
-                    .center()
-                    .fill(layout.primary)
-                    .child(
-                        look::swapped(if playing { &PLAYER_PAUSE } else { &PLAYER_PLAY }, 25.)
-                            .color(layout.background),
-                    )
-            } else {
-                look::swapped(
-                    if step == Some(Step::Previous) {
-                        &SKIP_BACK
-                    } else {
-                        &SKIP_FORWARD
-                    },
-                    23.,
-                )
-                .color(layout.primary)
-            }
-        } else if compact && tokens.dock.play == MiniPlay::Plain {
-            let symbol = if !primary {
-                &SKIP_FORWARD
-            } else if playing {
-                &PLAYER_PAUSE
-            } else {
-                &PLAYER_PLAY
+            let symbol = match step {
+                Some(Step::Previous) => &SKIP_BACK,
+                Some(Step::Next | Step::Ended) => &SKIP_FORWARD,
+                None if playing => &PLAYER_PAUSE,
+                None => &PLAYER_PLAY,
             };
             if primary && !bare {
+                let (size, icon) = if compact { (38., 22.) } else { (42., 25.) };
                 let face = el()
-                    .size(38., 38.)
-                    .radius(19.)
+                    .size(size, size)
+                    .radius(size / 2.)
                     .center()
                     .fill(layout.primary);
-                face.child(look::swapped(symbol, 22.).color(layout.background))
+                face.child(look::swapped(symbol, icon).color(layout.background))
             } else {
-                look::swapped(symbol, if primary { 25. } else { 22. }).color(layout.primary)
+                let size = if primary {
+                    25.
+                } else if compact {
+                    22.
+                } else {
+                    23.
+                };
+                look::swapped(symbol, size).color(layout.primary)
             }
         } else if primary {
             mini_play(s, layout, symbol)
@@ -1013,7 +999,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
     let hover = layout.primary.alpha(0.09);
     row()
         .center_y()
-        .child(favorite.hover_fill(hover))
+        .child(layout.press_lens(favorite.hover_fill(hover)))
         .child(shuffle.hover_fill(hover))
         .child(actions)
         .child(repeat.hover_fill(hover))
@@ -1024,7 +1010,10 @@ fn dock_buttons(s: &State, dock: DockLayout, strings: &Strings) -> El {
     if dock.transport() != Transport::Desktop || s.youtube_active() {
         return actions;
     }
-    actions.child(crate::desktop::toggle(s, dock.layout, strings))
+    actions.child(
+        dock.layout
+            .press_lens(crate::desktop::toggle(s, dock.layout, strings)),
+    )
 }
 
 fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {

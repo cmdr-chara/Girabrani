@@ -2,9 +2,24 @@ use super::*;
 use crate::knob::Press;
 
 impl Layout {
-    pub fn desktop_panel(self, panel: El) -> El {
+    pub fn desktop_panel(self, panel: El, settings: &crate::settings::Settings) -> El {
         let panel = panel.px(12.).py(16.);
-        if self.style != Style::Liquid || self.theme.is_some() {
+        if self.glass && settings.glass() < 100 {
+            let density = f32::from(settings.glass()) / 100.;
+            let tint = Color::srgb(self.tokens().dock.surface);
+            let glass = crate::lens::shifting(panel, self.dark, settings.blur_scale());
+            return glass.radius(24.).continuous_corners().child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .radius(24.)
+                    .continuous_corners()
+                    .fill(tint.alpha(density * density))
+                    .paint_order(-1)
+                    .inert(),
+            );
+        }
+        if self.style != Style::Liquid || !self.metal || self.theme.is_some() || settings.opaque {
             let plain = Self { tint: None, ..self };
             return panel.fill(match self.style {
                 Style::Miuix => plain.home_surface(),
@@ -255,19 +270,26 @@ impl Layout {
         page.gradient(top, bg.mix(top, 0.58))
     }
 
-    pub fn desktop_link(self, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, true)
+    pub fn desktop_link(self, key: &str, title: &str, symbol: &'static Icon, active: bool) -> El {
+        self.press_tab(self.sidebar_button(title, symbol, active, true).key(key))
     }
 
     // Search and Settings sit outside the scrolling list. The highlight
     // should never sweep across the whole window to reach either of them.
-    pub fn desktop_shortcut(self, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, false)
+    pub fn desktop_shortcut(
+        self,
+        key: &str,
+        title: &str,
+        symbol: &'static Icon,
+        active: bool,
+    ) -> El {
+        self.press_tab(self.sidebar_button(title, symbol, active, false).key(key))
     }
 
     fn sidebar_button(self, title: &str, symbol: &'static Icon, active: bool, slides: bool) -> El {
         let tint = if active { self.accent } else { self.primary };
         let (radius, weight) = match self.style {
+            Style::Liquid if self.glass => (21., 510.),
             Style::Liquid => (10., 510.),
             Style::Material => (24., 530.),
             Style::Miuix => (12., 430.),
@@ -281,6 +303,7 @@ impl Layout {
             .role("button")
             .label(title)
             .focusable(true)
+            .press_on_return()
             .a11y_selected(active)
             .radius(radius)
             .hover_fill(if active {
@@ -295,19 +318,29 @@ impl Layout {
             });
         let button = if !active {
             button
-        } else if slides {
-            button.child(
-                el().key("sidebar-selection")
-                    .absolute(0., 0.)
-                    .w_full()
-                    .h_full()
-                    .radius(radius)
-                    .fill(self.accent.alpha(0.15))
+        } else if slides || self.glass {
+            let mut face = el()
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .radius(radius)
+                .inert();
+            if slides {
+                face = face
+                    .key("sidebar-selection")
                     .matched("sidebar-selection")
-                    .matched_in_place()
-                    .matched_motion(super::PANEL_SWITCH)
-                    .inert(),
-            )
+                    .matched_in_place();
+                face = if self.glass {
+                    face.matched_motion(crate::navigation::DockLens::slide())
+                } else {
+                    face.matched_motion(super::PANEL_SWITCH)
+                };
+            }
+            button.child(if self.glass {
+                self.tab_highlight(face.fill(self.accent.alpha(0.08)))
+            } else {
+                face.fill(self.accent.alpha(0.15))
+            })
         } else {
             button.fill(self.accent.alpha(0.15))
         };

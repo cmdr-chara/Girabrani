@@ -1592,7 +1592,7 @@ impl DockLens {
         )
     }
 
-    fn slide() -> Spring {
+    pub(super) fn slide() -> Spring {
         Spring::from_stiffness_damping(1000., 2. * 1000_f32.sqrt(), 1.)
     }
 
@@ -1828,8 +1828,7 @@ impl DockScroll {
     // Scroll reports can stop without a final zero-velocity sample. Only
     // rebuild the dock on the two edges of a gesture, including its coast.
     pub fn motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
-        if cfg!(any(target_os = "android", test))
-            && s.style == Style::Liquid
+        if s.style == Style::Liquid
             && s.settings.blur_scale() >= 1.
             && matches!(
                 pos.source,
@@ -1938,7 +1937,7 @@ impl DockLayout {
         if self.cover_only {
             theme.art_size = self.mini_height - 2. * theme.art_inset;
             theme.art_corners = [theme.art_size / 2.; 4];
-        } else if self.tab_height == 0. {
+        } else if self.tab_height == 0. && !self.refracting_tabs() {
             theme.mini_radius = 20.;
             theme.art_inset = 10.;
             theme.art_corners = [10.; 4];
@@ -1975,7 +1974,7 @@ impl DockLayout {
     }
 
     pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
-        if cfg!(target_os = "android") {
+        if cfg!(target_os = "android") || self.refracting_tabs() {
             return viewport.scroll_edge_fade(0.).scroll_margin(reserved);
         }
         // The desktop glass samples the page until the tabs.
@@ -2194,9 +2193,11 @@ impl DockLayout {
             self.shared_frost,
         )
     }
+}
 
-    fn tab_highlight(self, lens: El) -> El {
-        let neutral = if self.layout.dark {
+impl Layout {
+    pub(super) fn tab_highlight(self, lens: El) -> El {
+        let neutral = if self.dark {
             Color::WHITE
         } else {
             Color::BLACK
@@ -2208,11 +2209,11 @@ impl DockLayout {
             y: 1.8,
             spread: -1.,
             blur: 1.25,
-            color: Color::WHITE.alpha(if self.layout.dark { 0.46 } else { 0.92 }),
+            color: Color::WHITE.alpha(if self.dark { 0.46 } else { 0.92 }),
             inset: true,
         };
         let mut face = lens.gradient(neutral.alpha(0.08), neutral.alpha(0.115));
-        if !self.layout.dark {
+        if !self.dark {
             // Give the glint contrast even over a white library page.
             face = face.box_shadow(rune::Shadow {
                 y: 3.4,
@@ -2223,14 +2224,16 @@ impl DockLayout {
         }
         face.box_shadow(highlight)
     }
+}
 
+impl DockLayout {
     fn tabs(self, s: &State, strings: &Strings) -> El {
         let layout = self.layout;
         let detached = layout.style.offers_detached_search() && s.settings.detached_search;
         let destinations = [
-            (Tab::Home, "tab-home", strings.home, &HOME),
-            (Tab::Library, "tab-library", strings.library, &LIBRARY_NOTE),
-            (Tab::Search, "tab-search", strings.search_short, &SEARCH),
+            ("tab-home", strings.home, Some(&HOME)),
+            ("tab-library", strings.library, Some(&LIBRARY_NOTE)),
+            ("tab-search", strings.search_short, Some(&SEARCH)),
         ];
         // Only the contiguous slots in the capsule participate in its drag.
         let slots = destinations.len() - usize::from(detached);
@@ -2248,11 +2251,69 @@ impl DockLayout {
             ((self.width - margin.max(Self::INSET) * 2.0 - 8.0 - accessory) / count)
                 .clamp(48.0, 76.0 * layout.scale.max(1.))
         };
+        // Settings overlays the current page so Back restores its scroll position.
+        let selected = s.tab as usize;
+        let panel = self.tab_strip(
+            s,
+            width,
+            selected,
+            &destinations[..slots],
+            |s, tx, index| {
+                [Tab::Home, Tab::Library, Tab::Search][index].select(s, tx);
+            },
+        );
+        if detached {
+            let preview = s.dock_preview.as_ref().map_or(selected, |d| d.index);
+            row()
+                .role("tablist")
+                .gap(gap)
+                .center_y()
+                .child(panel)
+                .child(self.search_button(strings, selected == slots, preview == slots))
+        } else if layout.style == Style::Material {
+            panel
+                .role("tablist")
+                .shadow(3.0, 10.0, Color::BLACK.alpha(0.12))
+        } else {
+            panel.role("tablist")
+        }
+    }
+
+    pub(super) fn listening_tabs(mut self, s: &State, width: f32, t: &Strings) -> El {
+        self.tab_height = 52.;
+        // Leave room at either end for the shell, raised lens and overshoot.
+        let strip = self.tab_strip(
+            s,
+            (width * 0.78 - 8.) / 2.,
+            usize::from(s.desktop_lyrics),
+            &[
+                ("desktop-show-queue", t.queue, None),
+                ("desktop-show-lyrics", t.lyrics, None),
+            ],
+            |s, _, index| s.desktop_lyrics = index == 1,
+        );
+        el().w_full()
+            .h(self.tab_height)
+            .center()
+            .child(strip.role("tablist"))
+    }
+
+    // Wide windows replace the bottom tabs with a listening panel. Only
+    // one strip is mounted, so both can drive the same live lens.
+    fn tab_strip(
+        self,
+        s: &State,
+        width: f32,
+        selected: usize,
+        destinations: &[(&str, &str, Option<&'static Icon>)],
+        select: impl Fn(&mut State, &mut Tx, usize) + Copy + 'static,
+    ) -> El {
+        let layout = self.layout;
+        let slots = destinations.len();
+        let count = slots as f32;
         let label_size = if self.refracting_tabs() { 11. } else { 11.5 };
         let font_size = (label_size * layout.scale).min((width - 6.0) / 4.4);
         let height = self.tab_height - 8.0;
-        // Settings overlays the current page so Back restores its scroll position.
-        let selected = s.tab as usize;
         let drag = s.dock_preview.as_ref();
         let preview = drag.map_or(selected, |d| d.index);
         let magnify = drag.is_some() && self.motion != Spring::NONE;
@@ -2319,7 +2380,7 @@ impl DockLayout {
                         if glass {
                             s.dock_lens.capture_page(tx);
                         }
-                        destinations[index].0.select(s, tx);
+                        select(s, tx, index);
                     }
                     return;
                 }
@@ -2370,7 +2431,8 @@ impl DockLayout {
         if selected < slots || drag.is_some() {
             let indicator = if let Some(shape) = &glass_shape {
                 let face = shape.clone().key("selection").radius(height / 2.);
-                self.tab_highlight(face)
+                layout
+                    .tab_highlight(face)
                     .opacity(if lifted { 0. } else { 1. })
                     .opacity_motion(DockLens::slide())
             } else {
@@ -2378,9 +2440,7 @@ impl DockLayout {
             };
             bar = bar.child(indicator);
         }
-        for (index, (destination, key, name, symbol)) in
-            destinations.into_iter().take(slots).enumerate()
-        {
+        for (index, &(key, name, symbol)) in destinations.iter().enumerate() {
             let highlighted = index == preview;
             let tint = if highlighted && !(tab_lens && lifted) {
                 self.ink(layout.accent)
@@ -2428,9 +2488,16 @@ impl DockLayout {
             } else {
                 caption
             };
-            let content = stack
-                .child(icon(symbol, 24.0).color(tint))
-                .children((!self.cover_only).then_some(caption));
+            let content = if let Some(symbol) = symbol {
+                stack
+                    .child(icon(symbol, 24.0).color(tint))
+                    .children((!self.cover_only).then_some(caption))
+            } else {
+                layout
+                    .home_label(name, 15., 630., tint)
+                    .max_w(width - 8.)
+                    .truncate()
+            };
             let tab = el()
                 .key(key)
                 .size(width, height)
@@ -2440,6 +2507,7 @@ impl DockLayout {
                 .a11y_selected(index == selected)
                 .label(name)
                 .focusable(true)
+                .press_on_return()
                 .press_scale(if elastic && !glass { 1.08 } else { 1. })
                 .press_scale_snap_reduced_motion(true)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -2455,7 +2523,7 @@ impl DockLayout {
                         );
                         s.dock_lens.capture_page(tx);
                     }
-                    destination.select(s, tx);
+                    select(s, tx, index);
                 })
                 .child(content);
             let tab = if glass {
@@ -2490,22 +2558,7 @@ impl DockLayout {
                 .inert();
             bar = bar.child(super::lens::overlay(overlay));
         }
-        let panel = self.tab_surface(bar, self.tab_height / 2., count);
-        if detached {
-            let search = self.search_button(strings, selected == slots, preview == slots);
-            row()
-                .role("tablist")
-                .gap(gap)
-                .center_y()
-                .child(panel)
-                .child(search)
-        } else if layout.style == Style::Material {
-            panel
-                .role("tablist")
-                .shadow(3.0, 10.0, Color::BLACK.alpha(0.12))
-        } else {
-            panel.role("tablist")
-        }
+        self.tab_surface(bar, self.tab_height / 2., count)
     }
 
     /// The folded tabs: where you are. Pressing it brings them back.
@@ -2566,7 +2619,7 @@ impl DockLayout {
         };
         let lens = el().size(size - 8., size - 8.).radius(size / 2.).center();
         let lens = if highlighted && self.refracting_tabs() {
-            self.tab_highlight(lens)
+            self.layout.tab_highlight(lens)
         } else {
             lens.fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
         };
@@ -2614,7 +2667,7 @@ impl DockLayout {
                 .offset_motion(self.motion),
         };
         let indicator = if self.refracting_tabs() {
-            self.tab_highlight(lens)
+            layout.tab_highlight(lens)
         } else if drag.is_some() && self.floats() && !self.layout.inline_glass {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))
@@ -2757,14 +2810,20 @@ impl DockLayout {
             return dock;
         }
         let tabs = self.tabs(s, strings);
-        if fixed {
+        // Keep the row mounted when the window switches between stacked
+        // and folding layouts, or transparency is toggled mid-gesture.
+        if fixed || self.layout.inline_controls && self.layout.style == Style::Liquid {
             let row = el()
                 .key("dock-row")
                 .w_full()
                 .h(self.tab_height)
                 .center()
                 .child(fade(tabs.mount_whole()));
-            return dock.child(DockScroll::reveal(row, 0.45));
+            return dock.child(if fixed {
+                DockScroll::reveal(row, 0.45)
+            } else {
+                row
+            });
         }
         dock.child(fade(tabs))
     }
@@ -2773,7 +2832,8 @@ impl DockLayout {
         if !self.shared_frost {
             return dock;
         }
-        let reuse = self.motion != Spring::NONE
+        let reuse = self.tab_height > 0.
+            && self.motion != Spring::NONE
             && !self.small
             && !s.dock_scroll.moving
             && s.dock_lens.capture_frames == 0

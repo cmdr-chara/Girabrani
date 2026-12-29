@@ -168,17 +168,13 @@ pub(super) fn thumb(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::WHITE)
 }
 
-/// The lens a held switch or slider becomes. The page has to be painted below it.
-pub(super) fn bubble(element: rune::El, dark: bool, slider: bool) -> rune::El {
+/// The second component selects the switch/slider table pair. A negative
+/// value extends the round button lens along a labelled row.
+pub(super) fn bubble(element: El, dark: bool, profile: f32, lift: f32, flex: f32) -> El {
     overlay(element)
         .effect(BUBBLE)
         .effect_bleed(BUBBLE_BLEED)
-        .effect_data([
-            if dark { -1. } else { 1. },
-            f32::from(u8::from(slider)),
-            0.,
-            0.,
-        ])
+        .effect_data([if dark { -1. } else { 1. }, profile, lift, flex])
 }
 
 // One uniform per simultaneous lens. Several surfaces share the SURFACE mark,
@@ -220,7 +216,7 @@ struct Renderer {
     shrink: gpu::RenderPipeline,
     blur: gpu::RenderPipeline,
     sampler: gpu::Sampler,
-    tables: [gpu::Buffer; 5],
+    tables: [gpu::Buffer; 7],
     uniforms: Vec<gpu::Buffer>,
     /// Bubbles bend the page without blurring it, so their places stay empty.
     scattered: Vec<Option<Scattered>>,
@@ -394,8 +390,10 @@ impl Renderer {
             clear,
             light,
             dark,
-            optics::bubble(false),
-            optics::bubble(true),
+            optics::bubble(false, true),
+            optics::bubble(true, true),
+            optics::bubble(false, false),
+            optics::bubble(true, false),
         ];
         let mut renderer = Self {
             shrink: pipeline(device, &scatter_layout, &scatter, "shrink", SCATTERED, None),
@@ -658,9 +656,12 @@ impl Renderer {
         let mut rect = site.instance.rect;
         let mut opacity = site.opacity;
         if site.mark == BUBBLE && site.data[2] > 0. {
-            let [_, _, lift, flex] = site.data;
+            let [_, shape, lift, flex] = site.data;
             let size = w.min(h) * (0.68 + 0.34 * lift);
-            let width = size * (1. + 0.18 * flex);
+            // Keep the straight part of a labelled desktop tab. Only its
+            // rounded ends should expand with the button spring.
+            let spine = if shape < 0. { (w - h).max(0.) } else { 0. };
+            let width = spine + size * (1. + 0.18 * flex);
             let height = size * (1. - 0.16 * flex);
             rect = [
                 rect[0] + (w - width) * 0.5,
@@ -740,8 +741,7 @@ impl Renderer {
         }
         write(queue, buffer, &data);
         let table = match site.mark {
-            BUBBLE if site.data[1] > 0. => 4,
-            BUBBLE => 3,
+            BUBBLE => 3 + site.data[1].clamp(0., 3.) as usize,
             _ => material as usize,
         };
         let group = device.create_bind_group(&gpu::BindGroupDescriptor {

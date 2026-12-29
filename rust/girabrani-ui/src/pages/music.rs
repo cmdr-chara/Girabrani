@@ -588,8 +588,7 @@ pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool, active: Option<Route>)
             col().w_full().gap(3.),
             |list, (key, title, symbol, route)| {
                 list.child(
-                    l.desktop_link(title, symbol, active == Some(route))
-                        .key(key)
+                    l.desktop_link(key, title, symbol, active == Some(route))
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             crate::desktop::show(s, route, tx)
                         }),

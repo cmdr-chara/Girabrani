@@ -98,16 +98,18 @@ impl Held {
 const WAKE: WakeKey = WakeKey::new(3);
 const HOLD: Duration = Duration::from_millis(500);
 
+pub(super) fn pressing(s: &mut State, pressing: bool, tx: &mut Tx) {
+    s.held.pressed = pressing.then(|| tx.clock() + HOLD.as_secs_f64());
+    if let Some(due) = s.held.pressed {
+        tx.wake_at_key(WAKE, due);
+    }
+}
+
 /// Lets `item` open its menu. The item keeps its own tap.
 pub(super) fn holds(item: El, target: Target) -> El {
     item.data(target)
         .long_press_delay(HOLD)
-        .on_pressing_change(|s: &mut State, pressing, tx| {
-            s.held.pressed = pressing.then(|| tx.clock() + HOLD.as_secs_f64());
-            if let Some(due) = s.held.pressed {
-                tx.wake_at_key(WAKE, due);
-            }
-        })
+        .on_pressing_change(pressing)
         .on_long_press_drag(move |s: &mut State, drag: &mut Drag, tx| {
             let [x, y] = drag.window;
             match drag.phase {

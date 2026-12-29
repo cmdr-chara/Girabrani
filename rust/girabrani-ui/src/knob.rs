@@ -56,12 +56,32 @@ impl ButtonLens {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ButtonShape {
+    Round,
+    Tab,
+    MenuTab,
+}
+
 impl Layout {
     pub fn press_lens(self, button: El) -> El {
         self.press_lens_in(button, || el().w_full().h_full())
     }
 
     pub fn press_lens_in(self, button: El, bounds: impl FnOnce() -> El) -> El {
+        self.press_glass(button, bounds, ButtonShape::Round)
+    }
+
+    pub fn press_tab(self, button: El) -> El {
+        self.press_glass(button, || el().w_full().h_full(), ButtonShape::Tab)
+    }
+
+    pub fn press_menu_tab(self, button: El, target: crate::held::Target) -> El {
+        let button = crate::held::holds(button, target);
+        self.press_glass(button, || el().w_full().h_full(), ButtonShape::MenuTab)
+    }
+
+    fn press_glass(self, button: El, bounds: impl FnOnce() -> El, shape: ButtonShape) -> El {
         if !self.inline_buttons() {
             return button;
         }
@@ -75,6 +95,11 @@ impl Layout {
         }
         let button = button.press_fill(Color::TRANSPARENT).on_pressing_change(
             move |s: &mut State, down, tx| {
+                // Rune has a single press-change handler. Keep the menu timer
+                // alive even when the lens settles before the long press.
+                if shape == ButtonShape::MenuTab {
+                    crate::held::pressing(s, down, tx);
+                }
                 let now = tx.clock();
                 if down {
                     s.button_lens = Some(ButtonLens {
@@ -102,12 +127,8 @@ impl Layout {
                 .paint_order(-1)
                 .inert();
             let dark = self.primary.luminance() > 0.4;
-            let lens = crate::lens::bubble(face, dark, false).effect_data([
-                if dark { -1. } else { 1. },
-                0.,
-                lift,
-                flex,
-            ]);
+            let profile = if shape == ButtonShape::Round { 0. } else { -1. };
+            let lens = crate::lens::bubble(face, dark, profile, lift, flex);
             return button.child(lens);
         }
         button
@@ -178,15 +199,21 @@ impl Layout {
                 .size(lens[0], lens[1])
                 .radius(lens[0].min(lens[1]) / 2.)
                 .absolute((w - lens[0]) / 2., (h - lens[1]) / 2.);
-            knob = knob.child(crate::lens::bubble(glass, self.dark, slider));
+            let pair = if self.phone_optics() { 0. } else { 2. };
+            let profile = pair + f32::from(u8::from(slider));
+            knob = knob.child(crate::lens::bubble(glass, self.dark, profile, 0., 0.));
         }
         knob.child(face)
+    }
+
+    pub(super) fn phone_optics(self) -> bool {
+        crate::optics::PHONE || self.inline_buttons()
     }
 
     /// How much a glass button `side` points wide grows while pressed: as much as on iOS and
     /// macOS 27.3, where small and wide ones gain the same width.
     pub fn glass_press(self, side: f32) -> f32 {
-        let gain = if crate::optics::PHONE { 16.7 } else { 3. };
+        let gain = if self.phone_optics() { 16.7 } else { 3. };
         (side + gain) / side
     }
 
@@ -235,6 +262,8 @@ mod tests {
                 library_ready: true,
                 ..State::default()
             };
+            // High blur renders a separate lens even on the inline path.
+            state.restore(&[("blur".into(), rune::rune_json::Value::Int(3))].into());
             state.settings.opaque = opaque;
             crate::settings::Settings::appearance_scene(&mut state, style);
             let mut rt = rune::Runtime::new(state, view, (430., 1600.), rune::Env::default());

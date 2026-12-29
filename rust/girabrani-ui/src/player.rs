@@ -2882,9 +2882,9 @@ mod lyric_view_tests {
     }
 
     #[test]
-    fn lyric_buttons_are_glass_unless_transparency_is_off() {
+    fn lyric_buttons_use_temporary_liquid_lenses_and_persistent_material_glass() {
         for (style, opaque, expected) in [
-            (girabrani_themes::Style::Liquid, false, 5),
+            (girabrani_themes::Style::Liquid, false, 2),
             (girabrani_themes::Style::Liquid, true, 0),
             // Material uses glass for collapse and the three transport keys.
             (girabrani_themes::Style::Material, false, 4),
@@ -2919,6 +2919,17 @@ mod lyric_view_tests {
                 .filter(|slot| slot.mark == crate::lens::SURFACE)
                 .count();
             assert_eq!(glass, expected, "{style:?}, opaque={opaque}");
+            rt.poll = Some(crate::poll);
+            rt.set_system_reduced_motion(false);
+            let (x, y) = rt.find("collapse").unwrap();
+            rt.pointer_down(x, y);
+            rt.frame(0.04);
+            rt.frame(0.04);
+            assert_eq!(
+                rt.effect_slots()
+                    .any(|slot| slot.mark == crate::lens::BUBBLE),
+                style == girabrani_themes::Style::Liquid && !opaque
+            );
         }
     }
 }

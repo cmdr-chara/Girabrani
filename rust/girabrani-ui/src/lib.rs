@@ -239,7 +239,7 @@ struct Layout {
     style: Style,
     background: Color,
     player_glass: bool,
-    /// Only the pressed control needs a separate lens on Android.
+    /// Draw a lens only on the pressed control, sharing the dock backdrop.
     inline_controls: bool,
     button_lens: Option<(u64, f32, f32)>,
     reduced_motion: bool,
@@ -446,6 +446,8 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
     let song = s.song_theme();
     let theme = s.settings.theme.or(song);
     let tokens = s.style.themed(dark, theme);
+    let inline_controls = cfg!(target_os = "android")
+        || (s.style == Style::Liquid && !cfg!(any(target_os = "ios", target_env = "ohos")));
     let italian = match s.settings.language {
         1 => true,
         2 => false,
@@ -464,10 +466,10 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         style: s.style,
         background: Color::srgb(tokens.background),
         player_glass: false,
-        inline_controls: cfg!(target_os = "android"),
+        inline_controls,
         button_lens: s.button_lens.map(|lens| lens.shape()),
         reduced_motion: cx.is_reduced_motion(),
-        inline_glass: cfg!(target_os = "android") && s.settings.blur_scale() <= 1.,
+        inline_glass: inline_controls && s.settings.blur_scale() <= 1.,
         glass: s.style == Style::Liquid
             && !s.settings.metal
             && tokens.blur * s.settings.blur_scale() > 0.
@@ -1319,7 +1321,8 @@ fn page(
     // During a Liquid tab switch the lens animates over the destination.
     // Fading in a full-screen layer would cache the empty first frame as
     // the strip's backdrop until the lens finishes contracting.
-    let page = if dock.refracting_tabs() && s.dock_lens.switching() && !album && !nested {
+    let page = if !desktop && dock.refracting_tabs() && s.dock_lens.switching() && !album && !nested
+    {
         page.transition(rune::Transition::none())
     } else {
         look::entering(page, [0., 10.])
@@ -1426,7 +1429,7 @@ fn page(
         root = root.child(
             desktop::panel(
                 s,
-                dock_layout,
+                dock,
                 strings,
                 queue_width,
                 cx.window_height() - top - bottom,
@@ -2429,6 +2432,7 @@ mod tests {
 
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = album_runtime(360.0, 800.0, 1.0);
+            rt.poll = Some(poll);
             rt.update(move |s, _| {
                 s.style = style;
                 s.sync_playback(1, Status::Paused, 8500);
@@ -2467,7 +2471,15 @@ mod tests {
                 if reduced {
                     assert_eq!(edge, end);
                 } else {
-                    assert!(edge > end && edge <= end + 4.);
+                    for _ in 0..32 {
+                        rt.frame(0.016);
+                    }
+                    let edge = rt.find("selection").unwrap().0;
+                    let bound = rt.find("tab-search").unwrap().0;
+                    assert!(
+                        edge > bound && edge <= bound + 4. * lens::TAB_SHELL_SCALE,
+                        "{style:?} {edge} {end} {bound}"
+                    );
                 }
                 rt.touch(1, TouchPhase::Cancelled, end + 28., y, t + 0.2);
                 rt.frame(0.016);
@@ -3027,17 +3039,17 @@ mod tests {
         let mut rt = album_runtime(390., 800., 1.);
         let surface = |rt: &rune::Runtime<State>| {
             rt.effect_slots()
-                .find(|slot| slot.mark == lens::SURFACE)
-                .map(|slot| (slot.data[2], slot.data[3]))
+                .find(|slot| slot.mark == lens::TABS && slot.data[1] > 1.)
+                .map(|slot| slot.data[2])
         };
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((0., 1.)));
+        assert_eq!(surface(&rt), Some(0.4));
         rt.update(|s, _| s.settings.glass = Some(0));
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((0., 0.4)));
+        assert_eq!(surface(&rt), Some(0.4 * 0.4));
         rt.set_viewport((320., 800.), 1.);
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((1., 1.)));
+        assert_eq!(surface(&rt), Some(0.4));
         rt.update(|s, _| s.settings.glass = Some(100));
         rt.frame(0.016);
         assert_eq!(surface(&rt), None);
@@ -3047,11 +3059,13 @@ mod tests {
     fn dock_lens_tracks_the_drag_and_respects_accessibility() {
         use rune::TouchPhase;
         let mut rt = album_runtime(360., 800., 1.);
+        rt.poll = Some(poll);
         rt.set_system_reduced_motion(false);
         rt.frame(0.016);
         let marks =
             |rt: &rune::Runtime<State>| rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>();
-        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE]);
+        let resting = [lens::FROST, lens::TABS, lens::TABS];
+        assert_eq!(marks(&rt), resting);
         let (x, y) = rt.find("tab-library").unwrap();
         let search = rt.find("tab-search").unwrap().0;
         rt.touch(1, TouchPhase::Started, x, y, 0.);
@@ -3060,13 +3074,17 @@ mod tests {
             let target = search + offset;
             rt.touch(1, TouchPhase::Moved, target, y, 0.1 * (i + 1) as f64);
             rt.frame(0.016);
+            for _ in 0..18 {
+                rt.frame(0.016);
+            }
             let slot = rt
                 .effect_slots()
-                .find(|slot| slot.mark == lens::DOCK)
+                .find(|slot| slot.mark == lens::TAB_LENS)
                 .unwrap();
             assert!(slot.backdrop);
             let [left, _, width, _] = slot.rect;
-            assert!((left + width * 0.5 - target).abs() < 1.);
+            let edge = rt.find("tab-search").unwrap().0;
+            assert!((left + width * 0.5 - edge - offset * lens::TAB_SHELL_SCALE).abs() < 1.);
         }
         use rune::gpu::{AdapterInfo, Backend, DeviceType};
         let mut gpu = AdapterInfo::new(DeviceType::VirtualGpu, Backend::Vulkan);
@@ -3077,7 +3095,10 @@ mod tests {
         gpu.name = "Hardware-backed virtual GPU".into();
         rt.core_mut().set_gpu_adapter_info(Some(gpu.into()));
         rt.frame(0.016);
-        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE, lens::DOCK]);
+        assert_eq!(
+            marks(&rt),
+            [lens::FROST, lens::TABS, lens::TAB_LENS, lens::TABS]
+        );
         rt.set_system_increased_contrast(true);
         rt.frame(0.016);
         assert_eq!(rt.effect_slots().count(), 0);
@@ -3088,7 +3109,7 @@ mod tests {
         rt.set_system_reduced_transparency(false);
         rt.set_system_reduced_motion(true);
         rt.frame(0.016);
-        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE]);
+        assert_eq!(marks(&rt), resting);
         rt.touch(1, TouchPhase::Ended, search, y, 0.4);
         rt.frame(0.016);
         assert!(rt.state.tab == Tab::Search);
