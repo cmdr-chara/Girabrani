@@ -202,14 +202,16 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
         // Return to the original sample at the outline so the moving rim
         // cannot skip a letter stroke or the stem of the music note.
         let lip = 1.0 - smoothstep(0.0, 10.0 * lift + 0.01, depth);
-        let inside = smoothstep(0.0, 3.0, depth);
+        let inside = smoothstep(0.0, 9.5, depth);
         // Magnify around each destination instead of pulling the adjacent
         // icons apart when the lens straddles a tab boundary.
         let pitch = max(u.body.y, 1.0);
-        let column = fract((at.x + u.extra.x - u.body.x) / pitch);
-        let local_x = select(p.x, (column - 0.5) * pitch, u.body.y > 0.0);
+        let column = fract((at.x + u.extra.x - u.body.x) / pitch) - 0.5;
+        // Both sides of a tab boundary must sample the same background.
+        let taper = 1.0 - smoothstep(0.30, 0.50, abs(column));
+        let local_x = select(p.x, column * pitch * taper, u.body.y > 0.0);
         let zoom = vec2f(local_x, p.y) * (lift / (5.0 + lift));
-        let bevel = normal * (scale * lip * lip * 4.0 * lift);
+        let bevel = normal * (scale * lip * 1.5 * lift);
         let center = at - inside * (zoom + bevel);
         let sample = sharp_at(center);
         // Only ink inside the moving lens takes on the accent. The rest of

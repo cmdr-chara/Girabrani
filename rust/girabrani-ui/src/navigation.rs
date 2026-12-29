@@ -1393,10 +1393,16 @@ pub(super) const SETTINGS: Icon = Icon {
     body: r#"<path fill="currentColor" fill-rule="evenodd" d="M10 1h4l.6 2.5 1.5.6 2.2-1.3 2.9 2.9-1.3 2.2.6 1.5L23 10v4l-2.5.6-.6 1.5 1.3 2.2-2.9 2.9-2.2-1.3-1.5.6L14 23h-4l-.6-2.5-1.5-.6-2.2 1.3-2.9-2.9 1.3-2.2-.6-1.5L1 14v-4l2.5-.6.6-1.5-1.3-2.2 2.9-2.9 2.2 1.3 1.5-.6ZM16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0Z"/>"#,
 };
 
-// Rune owns the continuous scale and position animations. Wake only to
-// start the contraction and to retire the backdrop once it has finished.
+// Rune owns the continuous transforms. The strip only needs new pixels
+// when the destination changes, not while the lens moves over that page.
 #[derive(Default)]
-pub(super) enum DockLens {
+pub(super) struct DockLens {
+    phase: LensPhase,
+    capture_frames: u8,
+}
+
+#[derive(Default)]
+enum LensPhase {
     #[default]
     Rest,
     Pressed,
@@ -1411,34 +1417,47 @@ impl DockLens {
         Spring::from_stiffness_damping(1000., 2. * 1000_f32.sqrt(), 1.)
     }
 
+    fn capture_page(&mut self, tx: &mut Tx) {
+        // Poll can run before the first paint. Keep sampling through that
+        // frame so a slow page switch cannot reuse the previous page.
+        self.capture_frames = 2;
+        tx.wake_at(tx.clock());
+    }
+
     fn travel(&mut self, tx: &mut Tx, distance: f32, span: f32) {
         // Keep the glass raised until the slide is within 2.5% of the
         // strip's travel. Even a tap on the current tab needs a press frame.
         let duration = Self::slide().settling_duration_from(distance, 0., 0., span * 0.025);
         let end = tx.clock() + f64::from(duration.max(0.09));
-        *self = Self::Travelling(end);
+        self.phase = LensPhase::Travelling(end);
+        self.capture_page(tx);
         tx.wake_at(end);
     }
 
     fn release(&mut self, tx: &mut Tx) {
         let end = tx.clock() + f64::from(Self::SETTLE);
-        *self = Self::Settling(end);
+        self.phase = LensPhase::Settling(end);
         tx.wake_at(end);
     }
 
     pub fn poll(&mut self, tx: &mut Tx, scroll: &DockScroll) -> bool {
-        match *self {
-            Self::Rest | Self::Pressed => return false,
-            Self::Settling(_) if scroll.moving => *self = Self::Rest,
-            Self::Travelling(end) | Self::Settling(end) if tx.clock() < end => {
+        let captured = self.capture_frames == 1;
+        self.capture_frames = self.capture_frames.saturating_sub(1);
+        if self.capture_frames > 0 {
+            tx.wake_at(tx.clock());
+        }
+        match self.phase {
+            LensPhase::Rest | LensPhase::Pressed => return captured,
+            LensPhase::Settling(_) if scroll.moving => self.phase = LensPhase::Rest,
+            LensPhase::Travelling(end) | LensPhase::Settling(end) if tx.clock() < end => {
                 tx.wake_at(end);
-                return false;
+                return captured;
             }
-            Self::Travelling(_) => {
+            LensPhase::Travelling(_) => {
                 self.release(tx);
                 tx.animated();
             }
-            Self::Settling(_) => *self = Self::Rest,
+            LensPhase::Settling(_) => self.phase = LensPhase::Rest,
         }
         true
     }
@@ -1907,7 +1926,7 @@ impl DockLayout {
             && self.blur >= self.layout.tokens().blur
     }
 
-    fn tab_surface(self, base: El, radius: f32, count: f32, held: bool) -> El {
+    fn tab_surface(self, base: El, radius: f32, count: f32, reuse_frost: bool) -> El {
         if !self.refracting_tabs() {
             return self.surface(base, radius);
         }
@@ -1918,7 +1937,7 @@ impl DockLayout {
             self.blur / self.layout.tokens().blur,
             self.motion_wash,
             count,
-            held,
+            reuse_frost,
         )
     }
 
@@ -1966,10 +1985,14 @@ impl DockLayout {
         let magnify = drag.is_some() && self.motion != Spring::NONE;
         let elastic = self.motion != Spring::NONE;
         let glass = elastic && self.refracting_tabs();
-        let lifted =
-            drag.is_some() || matches!(s.dock_lens, DockLens::Pressed | DockLens::Travelling(_));
+        let lifted = drag.is_some()
+            || matches!(
+                s.dock_lens.phase,
+                LensPhase::Pressed | LensPhase::Travelling(_)
+            );
         let tab_lens = glass
-            && (drag.is_some() || (selected < slots && !matches!(s.dock_lens, DockLens::Rest)));
+            && (drag.is_some()
+                || (selected < slots && !matches!(s.dock_lens.phase, LensPhase::Rest)));
         let refract = magnify
             && !tab_lens
             && !self.layout.inline_glass
@@ -2001,6 +2024,9 @@ impl DockLayout {
                         s.dock_lens.release(tx);
                     }
                     if !drag.cancelled() && (index != selected || s.settings.open) {
+                        if glass {
+                            s.dock_lens.capture_page(tx);
+                        }
                         destinations[index].0.select(s, tx);
                     }
                     return;
@@ -2091,8 +2117,8 @@ impl DockLayout {
             let tab = if glass {
                 tab.on_pressing_change(|s: &mut State, down, tx| {
                     if down {
-                        s.dock_lens = DockLens::Pressed;
-                    } else if matches!(s.dock_lens, DockLens::Pressed) {
+                        s.dock_lens.phase = LensPhase::Pressed;
+                    } else if matches!(s.dock_lens.phase, LensPhase::Pressed) {
                         s.dock_lens.release(tx);
                     }
                 })
@@ -2141,7 +2167,8 @@ impl DockLayout {
                 .inert();
             bar = bar.child(super::lens::overlay(overlay));
         }
-        let panel = self.tab_surface(bar, self.tab_height / 2., count, tab_lens && drag.is_some());
+        let reuse = tab_lens && s.dock_lens.capture_frames == 0;
+        let panel = self.tab_surface(bar, self.tab_height / 2., count, reuse);
         if detached {
             let search = self.search_button(strings, selected == slots, preview == slots);
             row()

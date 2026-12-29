@@ -73,13 +73,13 @@ pub(super) fn tabs(
     blur_scale: f32,
     motion_wash: Option<Color>,
     count: f32,
-    dragging_lens: bool,
+    reuse_frost: bool,
 ) -> El {
     let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff });
     if let Some(wash) = motion_wash {
         // Simulate low-frequency colour with the page wash. Only a small
         // fraction of the sharp artwork and lettering should pass through.
-        let opacity = if dragging_lens { 0.76 } else { 0.82 };
+        let opacity = 0.82;
         let tint = wash
             .mix(ground, density)
             .alpha(opacity + (1. - opacity) * density);
@@ -96,14 +96,15 @@ pub(super) fn tabs(
     let frost = |surface| {
         overlay(surface)
             .effect(TABS)
-            .effect_backdrop(!dragging_lens)
+            .effect_backdrop(!reuse_frost)
             .effect_data([if dark { -1. } else { 1. }, count, density, blur_scale])
             .effect_fallback(ground.alpha(density))
     };
-    if dragging_lens {
+    if reuse_frost {
         // A drag can start before a press frame or after a GPU cache trim.
         // Put a neutral backing below the cached surface for that case.
         let layer = rune::el()
+            .key("cached-tab-frost")
             .absolute(0., 0.)
             .w_full()
             .h_full()

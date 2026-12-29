@@ -2635,6 +2635,10 @@ mod tests {
         let [x, _, width, height] = lens_rect(&rt).unwrap();
         let center = x + width / 2.;
         assert!(home < center && center < library);
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::TABS && !s.backdrop)
+        );
         assert!(height > 70.);
         let lift = |rt: &rune::Runtime<State>| {
             let slot = rt
@@ -2649,6 +2653,10 @@ mod tests {
             rt.frame(0.016);
         }
         let [x, _, width, settling] = lens_rect(&rt).unwrap();
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::TABS && !s.backdrop)
+        );
         assert!((x + width / 2. - library).abs() < 2.);
         assert!(settling > 56. && settling < height);
         assert!((0.1..peak).contains(&lift(&rt)));
@@ -2663,6 +2671,10 @@ mod tests {
         }
         rt.touch(2, TouchPhase::Ended, home, y, 0.82);
         rt.frame(0.016);
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::TABS && s.backdrop)
+        );
         let [x, _, width, height] = lens_rect(&rt).unwrap();
         assert!(
             (x + width / 2. - home).abs() < 8.,
