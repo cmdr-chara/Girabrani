@@ -415,10 +415,17 @@ impl Layout {
         )
     }
 
-    pub fn home_cover(self, id: usize, side: f32, title: &str, credit: &str) -> El {
+    pub fn home_cover(
+        self,
+        id: usize,
+        side: f32,
+        title: &str,
+        credit: &str,
+        release: Option<usize>,
+    ) -> El {
         let radius = self.tokens().cover_radius.min(side * 0.14);
         let base = el().size(side, side);
-        let image = el().size(side, side).absolute(0., 0.);
+        let image = self.release_source(el().size(side, side).absolute(0., 0.), release);
         let art = if cfg!(target_os = "android") {
             base.child(
                 image
@@ -1204,12 +1211,19 @@ impl Layout {
         artist: bool,
         width: f32,
     ) -> El {
+        let artwork = |photo: El| {
+            if artist {
+                photo
+            } else {
+                photo.key("featured-art")
+            }
+        };
         if self.wide_home(width) {
             let photo = el()
                 .size(48., 48.)
                 .radius(if artist { 24. } else { 10. })
                 .pixels(image);
-            return self.highlight_link(photo, name, kind);
+            return self.highlight_link(artwork(photo), name, kind);
         }
         let side = if self.style == Style::Material {
             64.
@@ -1227,7 +1241,7 @@ impl Layout {
             .py(12.)
             .radius(20.)
             .press_fill(self.accent.alpha(0.12))
-            .child(photo)
+            .child(artwork(photo))
             .child(self.home_labels(name, kind))
             .child(icon(&CHEVRON, 16.).color(self.secondary));
         match self.style {

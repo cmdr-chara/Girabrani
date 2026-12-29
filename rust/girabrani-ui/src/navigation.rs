@@ -572,7 +572,7 @@ impl ForYou {
                 if let Some(artist) = artist {
                     super::library::Page::Artist(artist).open(s, tx);
                 } else {
-                    s.open_album(index, tx);
+                    s.open_album_from(index, true, tx);
                 }
             })
             .holds(Some(artist.map_or(Target::Album(index), Target::Artist)))
@@ -723,6 +723,7 @@ fn upcoming_records(
     let count = next.len();
     let size = super::look::Crate::upcoming(l, width, height);
     let sleeve = |i: usize| super::look::Sleeve {
+        release: None,
         cover: s.cover_id(i),
         title: &s.catalog.tracks()[i].title,
         credit: s.playback_credit(i),
@@ -812,6 +813,7 @@ fn listening_shelves(
             side,
             &s.catalog.tracks()[i].title,
             s.playback_credit(i),
+            None,
         )
         .key(format!("{prefix}-{i}"))
         .on_press(move |s: &mut State| s.select_track(i, None))
@@ -1017,7 +1019,7 @@ fn listening_shelves(
                     let tracks = art::release_tracks(i);
                     let artist = super::library::album_credit(album, s, &tracks, t);
                     let card = l
-                        .home_cover(s.release_cover(i), side, album.title, artist)
+                        .home_cover(s.release_cover(i), side, album.title, artist, Some(i))
                         .key(format!("new-album-{i}"))
                         .press_on_return()
                         .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx))

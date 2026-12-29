@@ -67,7 +67,8 @@ struct Open {
     at: Option<[f32; 2]>,
     /// The finger that opened the menu is still down.
     held: bool,
-    choice: Option<usize>,
+    choice: Option<Choice>,
+    dragging: Option<rune::Live<[f32; 2]>>,
     preview: Option<preview::Preview>,
 }
 
@@ -108,22 +109,54 @@ pub(super) fn holds(item: El, target: Target) -> El {
                     s.hold(target, rect, None, tx);
                 }
                 Phase::Move if drag.dx.hypot(drag.dy) > SLOP => {
-                    tx.element_at_in("held-menu", x, y, |s: &mut State, picked, tx| {
-                        let choice = picked.and_then(|p| p.data::<Choice>().map(|c| c.0));
-                        s.choose(choice, tx);
+                    let moving = s
+                        .held
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.dragging.is_some());
+                    if let Some(open) = &mut s.held.open {
+                        open.dragging
+                            .get_or_insert_with(|| rune::Live::new([x, y]))
+                            .snap([x, y]);
+                    }
+                    tx.element_at_in("held", x, y, move |s: &mut State, picked, tx| {
+                        let choice = picked.and_then(|p| p.data::<Choice>().copied());
+                        if moving
+                            && s.held
+                                .open
+                                .as_ref()
+                                .is_some_and(|open| open.choice == choice)
+                        {
+                            tx.live_only();
+                        } else {
+                            s.choose(choice, tx);
+                        }
                     });
                 }
-                Phase::Up => {
+                Phase::Move => {
+                    s.choose(None, tx);
                     if let Some(open) = &mut s.held.open {
-                        open.held = false;
-                        match open.choice.take() {
-                            _ if drag.cancelled() => s.release(true),
-                            Some(choice) => s.pick(choice, tx),
-                            None => {}
-                        }
+                        open.dragging = None;
                     }
                 }
-                _ => {}
+                Phase::Up => {
+                    if drag.cancelled() {
+                        s.release(true);
+                    } else if drag.dx.hypot(drag.dy) > SLOP {
+                        // Recheck the lift position, even if the last move was over a target.
+                        tx.element_at_in("held", x, y, |s: &mut State, picked, tx| {
+                            match picked.and_then(|p| p.data::<Choice>().copied()) {
+                                Some(Choice::Row(at)) => s.pick(at, tx),
+                                Some(position) => s.drop_track(position, tx),
+                                None => s.release(true),
+                            }
+                        });
+                    } else if let Some(open) = &mut s.held.open {
+                        open.held = false;
+                        open.dragging = None;
+                        open.choice = None;
+                    }
+                }
             }
         })
         .on_secondary_press(move |_: &mut State, press, tx| {
@@ -159,8 +192,12 @@ impl Holds for El {
     }
 }
 
-/// A menu row's position, for picking the one under a held finger.
-struct Choice(usize);
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice {
+    Row(usize),
+    Next,
+    Last,
+}
 
 impl Target {
     pub fn of(page: Page) -> Option<Self> {
@@ -340,11 +377,12 @@ impl State {
             at,
             held: true,
             choice: None,
+            dragging: None,
             preview,
         });
     }
 
-    fn choose(&mut self, choice: Option<usize>, tx: &mut Tx) {
+    fn choose(&mut self, choice: Option<Choice>, tx: &mut Tx) {
         if let Some(open) = &mut self.held.open
             && open.choice != choice
         {
@@ -352,6 +390,19 @@ impl State {
             if choice.is_some() {
                 tx.haptic(Haptic::Selection);
             }
+        }
+    }
+
+    fn drop_track(&mut self, position: Choice, tx: &mut Tx) {
+        let target = self.held.open.as_ref().map(|open| open.target);
+        self.release(true);
+        if let Some(Target::Track(i)) = target
+            && self.player.has_session
+            && i != self.selected
+            && i < self.catalog.tracks().len()
+        {
+            self.place_in_queue(&[i], position == Choice::Last);
+            tx.haptic(Haptic::Impact(ImpactStrength::Light));
         }
     }
 
@@ -520,6 +571,11 @@ pub(super) fn layer(
         // Taking focus ends a press in progress, so wait for the finger to lift.
         layer = layer.modal(false, dismiss);
     }
+    let can_drop = open.held
+        && s.player.has_session
+        && matches!(open.target, Target::Track(i) if i != s.selected);
+    let drop_height = 64. * l.scale.max(1.);
+    let reserve = if can_drop { drop_height + 24. } else { 0. };
     let room = window[1] - top - bottom;
     layer = if let Some(preview) = &open.preview {
         let gap = 12.;
@@ -575,10 +631,10 @@ pub(super) fn layer(
             .child(place(menu, spot, [0., 0.], reduced))
     } else {
         let [x, y, w, h] = open.rect;
-        let below = y + h + 10. + height <= window[1] - bottom - 8.;
+        let below = y + h + 10. + height <= window[1] - bottom - reserve - 8.;
         let above = y - 10. - height >= top + 8.;
         let highest = top + 8.;
-        let lowest = (window[1] - bottom - 8. - height).max(highest);
+        let lowest = (window[1] - bottom - reserve - 8. - height).max(highest);
         let edge = (window[0] - right - 8. - width).max(left + 8.);
         let (spot, origin) = match open.at {
             Some([px, py]) => (
@@ -604,6 +660,54 @@ pub(super) fn layer(
             .child(lifted(s, open, l, t, reduced))
             .child(place(menu, spot, origin, reduced))
     };
+    if can_drop {
+        let width = (window[0] - left - right - 24.).min(480.);
+        let x = left + (window[0] - left - right - width) * 0.5;
+        let y = window[1] - bottom - drop_height - 12.;
+        let targets = row().size(width, drop_height).padding(5.).gap(6.).children(
+            [
+                (Choice::Next, "drop-next", t.next_up, &NEXT_UP),
+                (Choice::Last, "drop-last", t.queue_last, &LIST),
+            ]
+            .map(|(choice, key, label, symbol)| {
+                let active = open.choice == Some(choice);
+                let ink = if active { l.accent } else { l.primary };
+                col()
+                    .key(key)
+                    .data(choice)
+                    .label(label)
+                    .center()
+                    .gap(3.)
+                    .w((width - 16.) * 0.5)
+                    .min_w(0.)
+                    .h_full()
+                    .radius(18.)
+                    .fill(if active {
+                        l.accent.alpha(0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .child(icon(symbol, 19.).color(ink))
+                    .child(l.home_label(label, 14., 620., ink).truncate())
+            }),
+        );
+        layer = layer.child(dock.menu_surface(targets, 23.).absolute(x, y));
+        if !reduced
+            && let Some(offset) = &open.dragging
+            && let Some(cover) = open.target.cover(s)
+        {
+            layer = layer.child(
+                el().key("drag-cover")
+                    .absolute(-22., -66.)
+                    .size(44., 44.)
+                    .radius(8.)
+                    .pixels(cover)
+                    .shadow(5., 12., Color::BLACK.alpha(0.32))
+                    .live_offset(offset)
+                    .inert(),
+            );
+        }
+    }
     root.child(layer)
 }
 
@@ -721,7 +825,7 @@ fn menu(
             y += DIVIDER;
         }
         for action in group {
-            if open.choice == Some(at) {
+            if open.choice == Some(Choice::Row(at)) {
                 chosen = Some(y);
             }
             let (name, symbol) = action.label(s, open.target, t);
@@ -733,7 +837,7 @@ fn menu(
             rows = rows.child(
                 row()
                     .key(action.key())
-                    .data(Choice(at))
+                    .data(Choice::Row(at))
                     .w_full()
                     .h(line)
                     .px(14.)
@@ -746,7 +850,7 @@ fn menu(
                     .no_focus_ring()
                     .on_focus_change(move |s: &mut State, focused, tx| {
                         if focused {
-                            s.choose(Some(at), tx);
+                            s.choose(Some(Choice::Row(at)), tx);
                         }
                     })
                     .on_press(move |s: &mut State, tx: &mut Tx| s.pick(at, tx))
@@ -809,7 +913,8 @@ pub(super) fn preview(s: &mut State, target: &str) {
         rect,
         at: None,
         held: false,
-        choice: Some(1),
+        choice: Some(Choice::Row(1)),
+        dragging: None,
         preview,
     });
 }
@@ -842,6 +947,42 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_track_chooses_an_explicit_queue_position_or_cancels() {
+        for (destination, expected) in [
+            ("drop-next", vec![1, 2, 4, 3]),
+            ("drop-last", vec![1, 4, 3, 2]),
+            ("outside", vec![1, 4, 2, 3]),
+        ] {
+            let mut rt = songs();
+            rt.set_system_reduced_motion(false);
+            rt.update(|s, _| {
+                s.set_queue(vec![1, 4, 2, 3]);
+                s.settings.queue_start = 2;
+            });
+            rt.frame(0.016);
+            let key = rt.state.catalog.tracks()[2].key.clone();
+            hold(&mut rt, &key);
+            let (x, y) = rt.find("drop-next").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            assert_eq!(
+                rt.state.held.open.as_ref().unwrap().choice,
+                Some(Choice::Next)
+            );
+            assert_eq!(rt.state.queue, [1, 4, 2, 3]);
+            let (x, y) = rt.find(destination).unwrap_or((4., 4.));
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+            assert_eq!(rt.state.queue, expected);
+            assert_eq!(rt.state.selected, 1);
+            assert!(rt.state.held.open.is_none());
+            assert!(rt.find("drop-next").is_none());
+        }
+    }
+
+    #[test]
     fn a_held_finger_slides_onto_an_action_and_lifting_runs_it() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = songs();
@@ -855,7 +996,7 @@ mod tests {
             rt.frame(0.016);
             rt.frame(0.016);
             let open = rt.state.held.open.as_ref().unwrap();
-            assert_eq!(open.choice, Some(3));
+            assert_eq!(open.choice, Some(Choice::Row(3)));
             rt.pointer_up(x, y);
             rt.frame(0.016);
             assert!(rt.state.favorites[2]);
@@ -916,6 +1057,7 @@ mod tests {
                     at: None,
                     held: false,
                     choice: None,
+                    dragging: None,
                     preview,
                 });
             });
@@ -984,9 +1126,9 @@ mod tests {
             rt.frame(0.016);
             assert_eq!(choice(&rt), None);
             press(&mut rt, rune::Key::Down);
-            assert_eq!(choice(&rt), Some(0));
+            assert_eq!(choice(&rt), Some(Choice::Row(0)));
             press(&mut rt, rune::Key::Down);
-            assert_eq!(choice(&rt), Some(1));
+            assert_eq!(choice(&rt), Some(Choice::Row(1)));
             press(&mut rt, rune::Key::Escape);
             assert!(rt.state.held.open.is_none());
         }

@@ -132,8 +132,22 @@ pub(super) fn sort_album(ids: &mut [usize]) {
 
 impl State {
     pub(super) fn open_album(&mut self, index: usize, tx: &mut Tx) {
+        self.open_album_from(index, false, tx);
+    }
+
+    pub(super) fn open_album_from(&mut self, index: usize, featured: bool, tx: &mut Tx) {
         if girabrani_library::local_count() > 0 {
             self.show(super::pages::Route::Release(index), tx);
+            if self.pages.stack.len() == 1 {
+                let key = if featured {
+                    "featured-art".into()
+                } else {
+                    format!("sleeve-{index}")
+                };
+                tx.read_layout(key, |s: &mut State, rect, tx| {
+                    s.pages.start_album(rect, tx);
+                });
+            }
         } else {
             Page::Album.open(self, tx);
         }
@@ -212,14 +226,22 @@ fn release_tiles(
                 l.media_row(
                     key.title,
                     Some(credit),
-                    el().size(48., 48.).radius(8.).pixels(art::sleeve(cover)),
+                    l.release_source(
+                        el().size(48., 48.).radius(8.).pixels(art::sleeve(cover)),
+                        Some(first),
+                    ),
                 )
             } else {
                 let image = el()
                     .size(side, side)
                     .radius(l.tokens().cover_radius)
                     .pixels(art::tile(cover));
-                l.shelf_tile(key.title, Some(credit), image, side)
+                l.shelf_tile(
+                    key.title,
+                    Some(credit),
+                    l.release_source(image, Some(first)),
+                    side,
+                )
             };
             line = line.child(
                 tile.key(format!("release-{first}"))
@@ -559,6 +581,7 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
     let sleeve = |at: usize| {
         let (i, [title, credit]) = entries[at];
         super::look::Sleeve {
+            release: (shelf == Shelf::Albums).then_some(i),
             cover: if shelf == Shelf::Songs {
                 s.cover_id(i)
             } else {

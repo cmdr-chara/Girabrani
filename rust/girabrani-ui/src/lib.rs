@@ -149,7 +149,7 @@ struct State {
     dock_lens: navigation::DockLens,
     button_lens: Option<knob::ButtonLens>,
     metal_motion: look::metal::Motion,
-    swipe_offset: std::sync::OnceLock<rune::Live<[f32; 2]>>,
+    mini_swipe: Option<controls::MiniSwipe>,
     benchmark: bool,
     style: Style,
     settings: settings::Settings,
@@ -1321,7 +1321,9 @@ fn page(
     } else {
         look::entering(page, [0., 10.])
     };
-    let page = page.hidden(s.settings.open || browser.is_some());
+    let revealing_album =
+        matches!(browser, Some(pages::Route::Release(_))) && !desktop && s.pages.revealing_album();
+    let page = page.hidden(s.settings.open || (browser.is_some() && !revealing_album));
     // Clip the paint, not the scroll viewport. Resizing the viewport would
     // move rows under the user's finger when a swipe reverses.
     let page = if desktop {
@@ -1591,7 +1593,9 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
+    let redraw = s.pages.finish_album_back(now)
+        | controls::finish_swipe(s, now)
+        | s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
         | s.dock_lens.poll(tx, &s.dock_scroll)
         | knob::ButtonLens::poll(s, tx)
         | s.player.scene_moving.get()
@@ -3249,6 +3253,7 @@ mod tests {
             (-110.0, TouchPhase::Cancelled, Status::Paused),
         ] {
             let mut rt = album_runtime(360.0, 684.0, 1.0);
+            rt.update(|s, _| s.set_queue(vec![4, 1, 3]));
             rt.set_system_reduced_motion(false);
             rt.frame(0.016);
             let (x, y) = rt.find("expand").unwrap();
@@ -3259,11 +3264,25 @@ mod tests {
             rt.touch(1, TouchPhase::Moved, x + dx, y, 0.1);
             rt.frame(0.016);
             assert_eq!(rt.stats.commits, commits);
-            assert_eq!(rt.state.swipe_offset.get().unwrap().get(), [dx * 0.32, 0.]);
+            let swipe = rt.state.mini_swipe.as_ref().unwrap();
+            assert_eq!(swipe.neighbors, [Some(4), Some(3)]);
+            assert_eq!(swipe.offset.get(), [dx * 1.5, 0.]);
+            let [left, _, width, _] = rt.presented("expand").unwrap().0;
+            let key = if dx < 0. {
+                "mini-next"
+            } else {
+                "mini-previous"
+            };
+            let [x0, _, w, h] = rt.presented(key).unwrap().0;
+            assert!(
+                x0 < left + width && x0 + w > left && h >= 32.,
+                "{key} {x0} {w} {h}"
+            );
+            assert_eq!(rt.state.selected, 1);
             rt.touch(1, phase, x + dx, y, 0.2);
             rt.frame(0.016);
             assert!(!rt.state.player.open);
-            assert_eq!(rt.state.swipe_offset.get().unwrap().get(), [0.; 2]);
+            assert_eq!(rt.state.mini_swipe.as_ref().unwrap().offset.get(), [0.; 2]);
             assert_eq!(rt.state.status, expected);
         }
     }

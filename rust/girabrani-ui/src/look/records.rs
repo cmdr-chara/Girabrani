@@ -15,6 +15,7 @@ const PLAYING_REACH: f32 = 1.24;
 const PLAYING_DISC: f32 = 0.96;
 
 pub(crate) struct Sleeve<'a> {
+    pub release: Option<usize>,
     pub cover: usize,
     pub title: &'a str,
     pub credit: &'a str,
@@ -311,6 +312,7 @@ impl Layout {
             });
         }
         if at == front {
+            cover = self.release_source(cover, sleeve.release);
             let (paper, ink) = self.card(sleeve.cover);
             cover = cover.child(
                 el().key("action")

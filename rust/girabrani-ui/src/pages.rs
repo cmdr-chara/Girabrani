@@ -5,6 +5,7 @@ use girabrani_library::{Playlist, Rule, duration_ms};
 use girabrani_platform::services::Service;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 
+mod album_back;
 mod collections;
 mod desktop;
 pub(crate) mod updates;
@@ -204,6 +205,8 @@ pub(super) struct Pages {
     clear_history: bool,
     licenses_open: bool,
     pub(super) album_scrolled: bool,
+    album_origin: Option<album_back::Origin>,
+    album_back: Option<album_back::Gesture>,
     pub artwork: covers::Picker,
     profile: Option<(usize, tools::ProfileState)>,
     envelopes: crate::PerTrack<Option<tools::Envelope>>,
@@ -262,6 +265,8 @@ impl Pages {
         self.current().is_some_and(|route| !route.shows_dock())
     }
     pub fn clear(&mut self) {
+        self.album_origin = None;
+        self.album_back = None;
         self.services = Default::default();
         self.accounts.reset_form();
         self.videos = Default::default();
@@ -320,6 +325,10 @@ impl State {
     }
 
     pub(super) fn prepare_page(&mut self, route: Route) {
+        self.pages.album_back = None;
+        if self.pages.stack.is_empty() {
+            self.pages.album_origin = None;
+        }
         if route == Route::Motion {
             self.pages.motion.failed = false;
         }
@@ -410,6 +419,7 @@ impl State {
     }
 
     pub(super) fn leave(&mut self, tx: &mut Tx) {
+        self.pages.album_back = None;
         match self.pages.current() {
             #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
             Some(Route::OpenMusic) => self.turntable = Default::default(),
@@ -430,6 +440,9 @@ impl State {
             _ => {}
         }
         self.pages.stack.pop();
+        if self.pages.stack.is_empty() {
+            self.pages.album_origin = None;
+        }
         // A nested playlist editor may have changed the song's membership.
         if matches!(self.pages.current(), Some(Route::Info(_))) {
             self.pages.track_playlists.take();
@@ -1351,6 +1364,24 @@ pub(super) fn page(
         l.section_intro(symbol, color, r.title(t), about)
             .key("section-intro")
     }));
+    // Only a first-level album has the originating collection mounted behind it.
+    let reveal = matches!(r, Release(_))
+        && dock.is_some()
+        && s.pages.stack.len() == 1
+        && !s.settings.open
+        && !cx.is_reduced_motion();
+    let modal = |page: El| {
+        page.key("secondary-page")
+            .modal_tx(false, State::leave)
+            .on_back_gesture(move |s: &mut State, event, tx| {
+                if event == rune::BackGestureEvent::Committed {
+                    s.leave(tx);
+                } else if reveal {
+                    album_back::handle(s, event, width, tx);
+                }
+                true
+            })
+    };
     let mut page = l
         .page_content(col(), true, cx.is_reduced_motion())
         .absolute(0., 0.)
@@ -1360,19 +1391,14 @@ pub(super) fn page(
         .pb(bottom + inset)
         .pl(left + margin)
         .pr(right + margin)
-        .key("secondary-page")
         .fill(if r.shows_dock() || r.wears_song(s, l).is_some() {
             l.background
         } else {
             rune::Color::srgb(l.tokens().background)
-        })
-        .modal_tx(false, State::leave)
-        .on_back_gesture(|s: &mut State, event, tx| {
-            if event == rune::BackGestureEvent::Committed {
-                s.leave(tx);
-            }
-            true
         });
+    if !reveal {
+        page = modal(page);
+    }
     let floating_back = || {
         l.album_back(t)
             .key("page-back")
@@ -1425,7 +1451,29 @@ pub(super) fn page(
                 );
             }
         }
-        return page.child(floating_back());
+        page = page.child(floating_back());
+        // Keep the dock inside the modal hit area but outside the moving album.
+        if reveal {
+            if let Some(origin) = &s.pages.album_origin {
+                let banner = if s.settings.artwork == crate::settings::ArtworkStyle::Square {
+                    let side = (width * 0.72).min(248.) / l.scale.max(1.);
+                    [left + margin + (width - side) / 2., top + 52., side, side]
+                } else {
+                    [
+                        left + margin,
+                        0.,
+                        width,
+                        l.banner_height(width, cx.window_height(), top, false),
+                    ]
+                };
+                page = origin.transition(page, banner, s.pages.album_back.is_some());
+            }
+            if let Some(gesture) = &s.pages.album_back {
+                page = gesture.bind(page);
+            }
+            page = modal(el().absolute(0., 0.).w_full().h_full().child(page));
+        }
+        return page;
     }
     let mut toolbar = l;
     if matches!(r, Editor(_)) && l.style != crate::Style::Liquid && width < 360. {

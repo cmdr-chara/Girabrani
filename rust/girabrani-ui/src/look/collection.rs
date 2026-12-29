@@ -259,6 +259,13 @@ impl Layout {
         }
     }
 
+    /// The collection stays mounted under the album, so its sleeve never
+    /// unmounts for a matched flight. Capture its actual scrolled bounds instead.
+    pub(crate) fn release_source(self, image: El, source: Option<usize>) -> El {
+        let Some(index) = source else { return image };
+        image.key(format!("sleeve-{index}"))
+    }
+
     pub fn album_image(self, image: El, cover: &rune::Pixels) -> El {
         image
             .key("release-art")
@@ -394,11 +401,14 @@ impl Layout {
 
     /// How far a page scrolls before its artwork has passed under the header.
     pub fn banner_threshold(self, width: f32, viewport: f32, playlist: bool) -> f32 {
+        self.artwork_height(width, viewport, playlist) - 24.
+    }
+
+    fn artwork_height(self, width: f32, viewport: f32, playlist: bool) -> f32 {
         let ratio = self.banner_ratio(viewport, playlist);
         self.banner_limit(width, viewport, playlist)
             .min(viewport * ratio)
             / self.scale.max(1.)
-            - 24.
     }
 
     fn banner_limit(self, width: f32, viewport: f32, playlist: bool) -> f32 {
@@ -485,40 +495,36 @@ impl Layout {
         playlist: bool,
         video: El,
     ) -> El {
+        let artwork = |image| self.release_image(image, cover, release).key("banner-art");
         if style == ArtworkStyle::Square {
             let mut side = (width * 0.72).min(248.) / self.scale.max(1.);
             if playlist {
                 side = side.min((viewport * 0.25 - top - 52.).max(64.));
             }
-            return el().w_full().pt(top + 52.).center().child(
-                self.release_image(
-                    el().size(side, side)
-                        .clip_rounded(self.tokens().player.radius)
-                        .child(video)
-                        .radius(self.tokens().player.radius),
-                    cover,
-                    release,
-                ),
-            );
+            return el().w_full().pt(top + 52.).center().child(artwork(
+                el().size(side, side)
+                    .clip_rounded(self.tokens().player.radius)
+                    .child(video)
+                    .radius(self.tokens().player.radius),
+            ));
         }
         let (image, fade, height) = self.banner_frame(width, viewport, top, playlist);
-        let banner = self
-            .release_image(image, cover, release)
-            .child(video)
-            .child(fade);
+        let banner = artwork(image).child(video).child(fade);
         self.lift_heading(banner, width, height)
     }
 
+    pub(crate) fn banner_height(self, width: f32, viewport: f32, top: f32, playlist: bool) -> f32 {
+        self.artwork_height(width, viewport, playlist)
+            .max(top + 64.)
+    }
+
     fn banner_frame(self, width: f32, viewport: f32, top: f32, playlist: bool) -> (El, El, f32) {
-        let scale = self.scale.max(1.);
         let corners = match self.style {
             Style::Liquid => [0.; 4],
             Style::Material => [0., 0., 64., 24.],
             Style::Miuix => [0., 0., 22., 22.],
         };
-        let ratio = self.banner_ratio(viewport, playlist);
-        let limit = self.banner_limit(width, viewport, playlist);
-        let height = (limit.min(viewport * ratio) / scale).max(top + 64.);
+        let height = self.banner_height(width, viewport, top, playlist);
         let image = el()
             .size(width, height)
             .corners(corners)
