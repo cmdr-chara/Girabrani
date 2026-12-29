@@ -603,7 +603,10 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
         l
     };
     let video = &s.player.video;
-    let close = |s: &mut State| s.player.video.editing = false;
+    let close = |s: &mut State, tx: &mut Tx| {
+        s.player.video.editing = false;
+        tx.focus("player-video", true);
+    };
     let path = video.path(s.selected);
     let reduced = cx.is_reduced_motion() || s.settings.reduce_motion;
     let caption = |text: &str| l.preference_label(text, 14., 480., l.secondary).w_full();
@@ -735,10 +738,11 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
                 .fill(l.primary.alpha(0.06))
                 .hover_fill(l.primary.alpha(0.08))
                 .press_on_return()
-                .on_press(|s: &mut State| {
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     if let Some(song) = track_key(s.selected) {
                         s.player.video.links.remove(song);
                         s.player.video.track_changed();
+                        tx.focus("player-video", true);
                         s.save_settings();
                     }
                 }),
@@ -748,7 +752,7 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
         .pt(top)
         .pb(bottom)
         .key("video-editor")
-        .modal(false, close)
+        .modal_tx(false, close)
         .focus_return("player-video")
         .on_background_press(close)
 }
@@ -758,6 +762,39 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use rune::{Key, KeyEvent, Mods, TouchPhase};
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn escape_returns_focus_to_video_after_opening_with_the_mouse() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.sync_playback(1, Status::Paused, 8500);
+            s.player.open = true;
+            s.settings.hide_video = true;
+            s.player
+                .video
+                .links
+                .insert(track_key(1).unwrap().into(), "loop.mp4".into());
+        });
+        rt.frame(0.016);
+        rt.frame(0.5);
+        tap(&mut rt, "player-video");
+        rt.frame(0.016);
+        assert!(rt.state.player.video.editing);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(!rt.state.player.video.editing && rt.state.player.open);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("player-video"))
+        );
+    }
 
     #[test]
     fn video_editor_fits_short_and_narrow_windows_and_keeps_actions_reachable() {
