@@ -204,9 +204,17 @@ const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 /// Each keeps a second texture for the first half of its blur.
 struct Scattered {
     strip_center: Option<[f32; 2]>,
+    strip_draw: Option<(Uniform, gpu::BindGroup)>,
     sizes: [[u32; 2]; 2],
     views: [[gpu::TextureView; 2]; 2],
     uniforms: [gpu::Buffer; 5],
+}
+
+struct Pipelines {
+    glass: gpu::RenderPipeline,
+    bubble: gpu::RenderPipeline,
+    strip: gpu::RenderPipeline,
+    lens: gpu::RenderPipeline,
 }
 
 struct Renderer {
@@ -216,8 +224,7 @@ struct Renderer {
     empty: Option<gpu::TextureView>,
     layout: gpu::BindGroupLayout,
     modules: [gpu::ShaderModule; 2],
-    /// Glass and bubble, for each format in use.
-    pipelines: Vec<(gpu::TextureFormat, [gpu::RenderPipeline; 2])>,
+    pipelines: Vec<(gpu::TextureFormat, Pipelines)>,
     scatter_layout: gpu::BindGroupLayout,
     shrink: gpu::RenderPipeline,
     blur: gpu::RenderPipeline,
@@ -432,10 +439,16 @@ impl Renderer {
             return;
         }
         let blend = Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let pipelines = self
-            .modules
-            .each_ref()
-            .map(|module| pipeline(device, &self.layout, module, "fs", format, blend));
+        // Specialize the strip and lens so neither has to execute the
+        // general glass shader's branches during a drag.
+        let [glass, bubble] = &self.modules;
+        let make = |module, entry| pipeline(device, &self.layout, module, entry, format, blend);
+        let pipelines = Pipelines {
+            glass: make(glass, "fs"),
+            bubble: make(bubble, "fs"),
+            strip: make(glass, "strip"),
+            lens: make(glass, "lens"),
+        };
         self.pipelines.push((format, pipelines));
     }
 
@@ -488,6 +501,7 @@ impl Renderer {
             *target = None;
         }
         let target = target.get_or_insert_with(|| Scattered::new(device, sizes));
+        target.strip_draw = None;
         target.strip_center = strip_center(site);
         // Shrinking and reading back between texels each soften the copy a little already.
         let sigma = |sigma: f32, factor: f32| ((sigma / factor).powi(2) - 0.25).max(0.01).sqrt();
@@ -577,32 +591,31 @@ impl Renderer {
         index: usize,
         display_scale: f32,
     ) {
-        let mut scattered = self.scattered.get(index).and_then(Option::as_ref);
+        let scattered = self.scattered.get_mut(index).and_then(Option::as_mut);
+        let mut cache = None;
         let mut density = site.data[2];
-        let backdrop = match site.backdrop {
-            Some(view) => view,
-            None => {
-                // The strip can move or lose its texture under memory pressure.
-                // Draw a neutral surface only on a cache miss.
-                scattered =
-                    scattered.filter(|strip| {
-                        strip.strip_center.zip(strip_center(site)).is_some_and(
-                            |([cx, cy], [x, y])| (x - cx).abs() <= 1. && (y - cy).abs() <= 1.,
-                        )
-                    });
-                if let Some(strip) = scattered {
-                    &strip.views[0][0]
-                } else {
-                    density = 1.;
-                    self.empty
-                        .get_or_insert_with(|| Scattered::view(device, [1, 1]))
-                }
+        let [backdrop, close, far] = match (site.backdrop, scattered) {
+            (Some(view), Some(s)) => [view, &s.views[0][0], &s.views[1][0]],
+            (Some(view), None) => [view; 3],
+            (None, Some(strip))
+                if strip.strip_center.zip(strip_center(site)).is_some_and(
+                    |([cx, cy], [x, y])| (x - cx).abs() <= 1. && (y - cy).abs() <= 1.,
+                ) =>
+            {
+                cache = Some(&mut strip.strip_draw);
+                [&strip.views[0][0]; 3]
             }
-        };
-        let bubble = site.mark == BUBBLE;
-        let [close, far] = match scattered {
-            Some(scattered) => [&scattered.views[0][0], &scattered.views[1][0]],
-            None => [backdrop; 2],
+            (None, stale) => {
+                // The strip can move or lose its texture under memory pressure.
+                if let Some(strip) = stale {
+                    strip.strip_draw = None;
+                }
+                density = 1.;
+                let empty = self
+                    .empty
+                    .get_or_insert_with(|| Scattered::view(device, [1, 1]));
+                [&*empty; 3]
+            }
         };
         let Some((_, pipelines)) = self.pipelines.iter().find(|(f, _)| *f == site.format) else {
             return;
@@ -637,11 +650,6 @@ impl Renderer {
         };
         let points = |v: f32| v * site.scale;
         let [softness, shadow] = measures.shadow;
-        let tab_mode = match site.mark {
-            TABS => 1.,
-            TAB_LENS => -1.,
-            _ => 0.,
-        };
         let data: Uniform = [
             site.instance.rect,
             site.instance.clip,
@@ -669,7 +677,7 @@ impl Renderer {
                 site.data[0],
                 site.opacity,
             ],
-            [site.origin[0], site.origin[1], density, tab_mode],
+            [site.origin[0], site.origin[1], density, 0.],
             if site.mark == TAB_LENS {
                 [
                     site.data[1],
@@ -687,6 +695,23 @@ impl Renderer {
             },
             [softness, shadow, measures.outline, measures.deepen],
         ];
+        pass.set_pipeline(match site.mark {
+            TABS => &pipelines.strip,
+            TAB_LENS => &pipelines.lens,
+            BUBBLE => &pipelines.bubble,
+            _ => &pipelines.glass,
+        });
+        // A held strip binds only its own textures. Reuse those bindings
+        // and leave the uniform buffer alone once the shell stops growing.
+        if let Some(Some((previous, group))) = cache.as_deref_mut() {
+            if previous != &data {
+                write(queue, buffer, &data);
+                *previous = data;
+            }
+            pass.set_bind_group(0, &*group, &[]);
+            pass.draw(0..4, 0..1);
+            return;
+        }
         write(queue, buffer, &data);
         let table = match site.mark {
             BUBBLE if site.data[1] > 0. => 4,
@@ -723,9 +748,11 @@ impl Renderer {
                 },
             ],
         });
-        pass.set_pipeline(&pipelines[usize::from(bubble)]);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..4, 0..1);
+        if let Some(slot) = cache {
+            *slot = Some((data, group));
+        }
     }
 }
 
@@ -752,6 +779,7 @@ impl Scattered {
     fn new(device: &gpu::Device, sizes: [[u32; 2]; 2]) -> Self {
         Self {
             strip_center: None,
+            strip_draw: None,
             sizes,
             views: sizes.map(|size| [Self::view(device, size), Self::view(device, size)]),
             uniforms: [0; 5].map(|_| uniform_buffer(device, size_of::<ScatterUniform>())),

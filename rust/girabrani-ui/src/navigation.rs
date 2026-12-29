@@ -1476,14 +1476,15 @@ pub(super) struct DockDrag {
 }
 
 impl DockDrag {
-    pub fn update(s: &mut State, tx: &mut Tx, index: usize, x: f32) {
+    pub fn update(s: &mut State, tx: &mut Tx, index: usize, x: f32, glass: bool) {
         if let Some(preview) = &mut s.dock_preview {
             preview.offset.set([x, 0.]);
-            if preview.index == index {
+            // The moving lens colors the ink itself. Crossing a tab boundary
+            // only needs a new view when individual tabs draw their highlight.
+            if glass || preview.index == index {
                 tx.live_only();
-            } else {
-                preview.index = index;
             }
+            preview.index = index;
         } else {
             s.dock_preview = Some(Self {
                 index,
@@ -2045,7 +2046,7 @@ impl DockLayout {
                 } else {
                     target
                 };
-                DockDrag::update(s, tx, index, offset);
+                DockDrag::update(s, tx, index, offset, glass);
             });
         if selected < slots || drag.is_some() {
             bar = bar.child(self.indicator(width, height, selected, drag));

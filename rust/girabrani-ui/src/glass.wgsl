@@ -10,7 +10,7 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, tab mode (1 strip, -1 held lens)
+    extra: vec4f,    // target origin, density, reserved
     lens: vec4f,     // push, reach, corner room, pill (held tabs carry accent RGB and lift)
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius (tab lens: row origin and pitch)
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
@@ -176,7 +176,12 @@ fn tab_frost(at: vec2f) -> vec3f {
     return mix(vivid, vec3f(ground), u.extra.z);
 }
 
-fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
+fn tab_glass(pos: vec4f, held: bool) -> vec4f {
+    let at = pos.xy;
+    let half_size = u.rect.zw * 0.5;
+    let window = at + u.extra.xy;
+    let p = window - u.rect.xy - half_size;
+    let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
     let scale = u.viewport.z;
     let radius = min(half_size.x, half_size.y);
     let spine = max(half_size.x - radius, 0.0);
@@ -184,7 +189,6 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
     let r = length(radial);
     let depth = (radius - r) / scale;
     let coverage = clamp(depth * scale + 0.5, 0.0, 1.0);
-    let held = u.extra.w < 0.0;
     let light = u.finish.z > 0.0;
     // As the lens settles, compress the reflection against its outline
     // and let the neutral selection underneath show through.
@@ -239,7 +243,7 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
             let level = luma(page);
             // Separate pale artwork from light frost and lift dark reflections.
             let tone = select(level * 1.18, mix(level * 0.65, level, smoothstep(0.85, 1.0, level)), light);
-            let reflected = clamp(tone + (page - level) * 2.15, vec3f(0.0), vec3f(1.0));
+            let reflected = clamp(tone + (page - level) * 1.72, vec3f(0.0), vec3f(1.0));
             rgb = mix(rgb, reflected, bands);
         }
     } else {
@@ -258,6 +262,16 @@ fn tab_glass(at: vec2f, p: vec2f, half_size: vec2f, visible: f32) -> vec4f {
 }
 
 @fragment
+fn strip(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return tab_glass(pos, false);
+}
+
+@fragment
+fn lens(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return tab_glass(pos, true);
+}
+
+@fragment
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let half_size = u.rect.zw * 0.5;
     let window = pos.xy + u.extra.xy;
@@ -265,9 +279,6 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let scale = u.viewport.z;
     let tone = u.finish.z;
     let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
-    if (u.extra.w != 0.0) {
-        return tab_glass(pos.xy, p, half_size, visible);
-    }
     let distance = outline_at(p, half_size);
 
     // A soft shadow, a little lower than the glass. Small glass hardly casts one.
