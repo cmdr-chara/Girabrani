@@ -77,19 +77,6 @@ pub(super) fn run(
     }
 }
 
-// Keep the current thumbnail alive for clients that read the URL asynchronously.
-fn artwork(png: &[u8]) -> Option<(tempfile::NamedTempFile, String)> {
-    use std::io::Write;
-    let mut file = tempfile::Builder::new().suffix(".png").tempfile().ok()?;
-    file.write_all(png).ok()?;
-    // Souvlaki strips this prefix and passes the native path to StorageFile.
-    #[cfg(windows)]
-    let url = format!("file://{}", file.path().to_str()?);
-    #[cfg(not(windows))]
-    let url = url::Url::from_file_path(file.path()).ok()?.to_string();
-    Some((file, url))
-}
-
 fn state(playback: Playback, at: Instant) -> MediaPlayback {
     let position = playback.position(at.elapsed());
     if playback.active {

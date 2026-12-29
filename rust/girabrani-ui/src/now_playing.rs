@@ -25,7 +25,7 @@ impl State {
     /// Waits for the first song, so opening the app never takes the keys from another player.
     pub(super) fn publish_playback(&mut self) {
         // A seek or a skip passes through Buffering without actually pausing.
-        if self.status == Status::Buffering {
+        if self.status == Status::Buffering || self.selected >= self.catalog.tracks().len() {
             return;
         }
         if self.now_playing.system.is_none() {
@@ -81,6 +81,14 @@ impl State {
             Press::Play | Press::Pause | Press::Toggle => self.transport_press(None),
             Press::Skip(step) => self.transport_press(Some(step)),
             Press::SeekTo(ms) => self.seek(ms),
+            #[cfg(target_os = "linux")]
+            Press::Speed(percent) => {
+                let delta = (percent.clamp(50, 200) as i16 - 100) as i8;
+                if self.settings.tempo_delta != delta {
+                    self.settings.tempo_delta = delta;
+                    self.save_settings();
+                }
+            }
             Press::SeekBy(ms) => {
                 let target = i64::from(self.transport_elapsed()).saturating_add(ms);
                 self.seek(target.clamp(0, u32::MAX.into()) as u32);
@@ -113,6 +121,13 @@ mod tests {
         s.pressed(Press::Toggle);
         assert!(!s.status.active());
         let before = s.player.elapsed();
+        #[cfg(target_os = "linux")]
+        {
+            s.pressed(Press::Speed(150));
+            assert_eq!(s.settings.tempo_delta, 50);
+            assert_eq!(s.status, Status::Paused);
+            assert_eq!(s.player.elapsed(), before);
+        }
         s.pressed(Press::SeekBy(-10_000));
         assert_eq!(s.player.elapsed(), before - 10_000);
         s.pressed(Press::Skip(Step::Previous));

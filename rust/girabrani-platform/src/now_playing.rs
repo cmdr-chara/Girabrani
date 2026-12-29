@@ -1,13 +1,17 @@
 //! Media keys and the system's own player: Now Playing, SMTC and MPRIS.
+#[cfg(target_os = "linux")]
+use async_channel::{Sender, unbounded as channel};
 use girabrani_core::Step;
-use std::{
-    sync::mpsc::{self, Sender},
-    time::{Duration, Instant},
-};
+#[cfg(not(target_os = "linux"))]
+use std::sync::mpsc::{self, Sender, channel};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+#[path = "now_playing/mpris.rs"]
+mod transport;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod transport;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +22,8 @@ pub enum Press {
     Skip(Step),
     SeekBy(i64),
     SeekTo(u32),
+    #[cfg(target_os = "linux")]
+    Speed(u32),
 }
 
 pub struct Song {
@@ -47,7 +53,7 @@ pub struct NowPlaying(Sender<Message>);
 impl NowPlaying {
     /// `press` runs on a system thread.
     pub fn new(press: impl Fn(Press) + Send + 'static) -> Self {
-        let (sender, messages) = mpsc::channel();
+        let (sender, messages) = channel();
         std::thread::spawn(move || {
             #[cfg(target_os = "macos")]
             macos::run(press, &messages);
@@ -59,13 +65,34 @@ impl NowPlaying {
         Self(sender)
     }
 
+    fn send(&self, message: Message) {
+        #[cfg(target_os = "linux")]
+        let _ = self.0.try_send(message);
+        #[cfg(not(target_os = "linux"))]
+        let _ = self.0.send(message);
+    }
+
     pub fn show(&self, song: Song) {
-        let _ = self.0.send(Message::Song(song));
+        self.send(Message::Song(song));
     }
 
     pub fn update(&self, playback: Playback) {
-        let _ = self.0.send(Message::Playback(playback, Instant::now()));
+        self.send(Message::Playback(playback, Instant::now()));
     }
+}
+
+// Keep the current thumbnail alive for clients that read the URL asynchronously.
+#[cfg(not(target_os = "macos"))]
+fn artwork(png: &[u8]) -> Option<(tempfile::NamedTempFile, String)> {
+    use std::io::Write;
+    let mut file = tempfile::Builder::new().suffix(".png").tempfile().ok()?;
+    file.write_all(png).ok()?;
+    // Souvlaki strips this prefix and passes the native path to StorageFile.
+    #[cfg(windows)]
+    let url = format!("file://{}", file.path().to_str()?);
+    #[cfg(not(windows))]
+    let url = url::Url::from_file_path(file.path()).ok()?.to_string();
+    Some((file, url))
 }
 
 impl Playback {

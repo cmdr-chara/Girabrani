@@ -38,7 +38,13 @@ getrandom = "0.4"
 httparse = "1.10"
 tempfile = "3"
 
-[target.'cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos", target_env = "ohos")))'.dependencies]
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+async-channel = "2.5"
+async-io = "2"
+futures-lite = "2"
+mpris-server = "0.9"
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "linux", target_env = "ohos")))'.dependencies]
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(windows)'.dependencies]

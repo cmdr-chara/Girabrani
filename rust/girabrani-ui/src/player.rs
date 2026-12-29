@@ -227,6 +227,9 @@ impl State {
         self.player.started = (self.status == Status::Playing).then(Instant::now);
         self.player.tempo_delta = delta;
         self.sync_video();
+        // A paused player won't get a new audio callback after a rate change.
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        self.publish_playback();
         if let Some(output) = &self.output {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             output.set_tempo((100 + i16::from(delta)) as u32);
