@@ -15,22 +15,51 @@ struct Setting {
 }
 
 impl Setting {
-    fn center(&self, i: usize) -> [f32; 2] {
-        let [x, y, w] = self.words[i.min(self.words.len() - 1)];
-        [x + w * 0.5, y + self.size * 0.52]
+    /// Center each line once, independently of the playhead.
+    fn center_rows(&mut self, width: f32) {
+        for row in self.words.chunk_by_mut(|a, b| a[1] == b[1]) {
+            let [x, _, w] = row[row.len() - 1];
+            let shift = (width - row[0][0] - x - w) * 0.5;
+            for place in row {
+                place[0] += shift;
+            }
+        }
     }
 
-    /// The point between two words that the camera is crossing.
-    fn focus(&self, cursor: f32) -> ([f32; 2], f32) {
-        let i = cursor.max(0.) as usize;
-        let t = (cursor - i as f32).clamp(0., 1.);
-        let (a, b) = (self.center(i), self.center(i + 1));
-        let width = |i: usize| self.words[i.min(self.words.len() - 1)][2];
-        (
-            [mix(a[0], b[0], t), mix(a[1], b[1], t)],
-            mix(width(i), width(i + 1), t),
-        )
+    /// Follow the singer within a word, then travel to the next one.
+    fn focus(&self, phrase: &Phrase) -> [f32; 2] {
+        let at = |i: usize| {
+            let [x, y, w] = self.words[i];
+            let progress = phrase.words[i].progress(phrase.now);
+            [x + w * mix(0.24, 0.76, progress), y + self.size * 0.54]
+        };
+        let (i, t) = phrase.spotlight();
+        let a = at(i);
+        let b = at((i + 1).min(self.words.len() - 1));
+        [mix(a[0], b[0], t), mix(a[1], b[1], t)]
     }
+}
+
+#[test]
+fn spotlight_reaches_the_next_row_on_the_word_and_retraces_seeks() {
+    let lines =
+        girabrani_lyrics::read("[00:01]<00:01>one <00:02>two <00:02.100>two<00:03>".as_bytes())
+            .unwrap();
+    let cue = super::Cue::at(&lines, 0);
+    let mut setting = Setting {
+        size: 50.,
+        words: vec![[10., 0., 100.], [10., 50., 100.], [120., 50., 100.]],
+    };
+    setting.center_rows(300.);
+    let focus = |ms| setting.focus(&Phrase::new(&cue, ms).unwrap());
+    let position = |ms| focus(ms).map(f32::round);
+    assert_eq!(position(1500), [150., 27.]);
+    assert!(focus(1200)[0] < focus(1700)[0]);
+    assert!(focus(1950)[1] > focus(1700)[1]);
+    let first = focus(2000);
+    assert_eq!(position(2000), [69., 77.]);
+    assert_eq!(position(2100), [179., 77.]);
+    assert_eq!(focus(2000), first);
 }
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
@@ -463,42 +492,112 @@ impl Scene {
         below.child(above)
     }
 
-    /// A hard-edged beam turns the verse from chalk to ink.
+    /// Three overlapping cones taper out just below the current word.
+    fn rays(&self, [x, y]: [f32; 2], size: f32, presence: f32) -> El {
+        let source = [self.w * 0.26, -self.h * 0.48];
+        let bottom = y + size;
+        let end = x + (x - source[0]) * size / (y - source[1]);
+        let color = self.light.mix(self.pale, 0.42);
+        let mut rays = Shape::new();
+        for (spread, strength) in [(1.5, 0.06), (1.15, 0.07), (0.68, 0.06)] {
+            let radius = size * spread;
+            let cone = Path::new()
+                .move_to(source)
+                .line_to([end - radius, bottom])
+                .line_to([end + radius, bottom])
+                .close();
+            rays = rays.fill_path_gradient(
+                &cone,
+                rune::ShapeGradient::linear(
+                    [x, 0.],
+                    [x, bottom],
+                    [
+                        (0., color.alpha(presence * strength)),
+                        (1., color.alpha(0.)),
+                    ],
+                ),
+            );
+        }
+        self.layer().shape(rays)
+    }
+
+    /// The sleeve catches a soft pool of light. Its center tracks the voice
+    /// while the lettering stays in place, including across line breaks.
     fn beam(&self, art: Option<&Pixels>, act: Option<&Act>) -> El {
         let (w, h) = (self.w, self.h);
         let side = w.min(h);
-        let room = self.night.mix(Color::BLACK, 0.5);
-        let mut stage = self.layer().fill(room);
-        let Some(act) = act else {
+        let room = self.night.mix(Color::BLACK, 0.74);
+        let mut stage = self.sleeve(art, [0., 0., w, h]);
+        // Fade from the exposed sleeve on the first cue, keeping the room
+        // dark between adjacent verses.
+        let exposure = act.map_or(1., |act| if act.before.is_none() { act.enter } else { 0. });
+        if exposure > 0. {
             let center = [
-                w * (0.5 + 0.16 * (self.time * 0.7).sin()),
-                h * (0.5 + 0.06 * (self.time * 1.1).cos()),
+                0.5 + 0.12 * (self.time * 0.7).sin(),
+                0.46 + 0.06 * (self.time * 1.1).cos(),
             ];
-            let radius = side * (0.3 + 0.16 * self.bass);
-            let window = [radius - center[0], radius - center[1], w, h];
-            return stage.child(disc(center, radius).child(self.sleeve(art, window)));
-        };
+            stage = stage.child(self.layer().radial_gradient(
+                center,
+                side * (0.54 + 0.1 * self.bass),
+                [
+                    (0., room.alpha(0.)),
+                    (0.42, room.alpha(0.08 * exposure)),
+                    (0.8, room.alpha(0.8 * exposure)),
+                    (1., room.alpha(exposure)),
+                ],
+            ));
+        }
+        let Some(act) = act else { return stage };
+
         let edge = side * 0.09;
         let area = [edge, edge * 1.4, w - edge * 2., h - edge * 2.8];
-        let setting = self.set(&act.phrase, area, h * 0.3);
-        stage = stage.child(self.printing(act, &setting, self.pale, 0.5));
-        let (center, width) = setting.focus(act.phrase.cursor);
-        let radius =
-            (width * 0.56).max(setting.size * 0.72) * (1. + 0.16 * self.bass) * act.presence();
-        if radius < 1. {
-            return stage;
-        }
-        let mut lit = self.layer().fill(self.light.mix(Color::WHITE, 0.3));
+        let mut setting = self.set(&act.phrase, area, (h * 0.24).min(w * 0.12));
+        setting.center_rows(w);
+        let [x, y] = setting.focus(&act.phrase);
+        let presence = act.presence();
+        let radius = setting.size * (1.55 + self.bass * 0.22);
+        stage = stage
+            .child(self.layer().fill(room.alpha(0.91 * (1. - exposure))))
+            .child(self.rays([x, y], setting.size, presence))
+            .child(self.layer().radial_gradient(
+                [x / w, y / h],
+                radius,
+                [
+                    (0., self.light.alpha(0.45 * presence)),
+                    (0.42, self.light.alpha(0.23 * presence)),
+                    (1., self.light.alpha(0.)),
+                ],
+            ));
+
         for (i, word) in act.phrase.words.iter().enumerate() {
-            lit = lit.child(self.word(word.text, &setting, i, room));
+            let [left, top, width] = setting.words[i];
+            let progress = word.progress(act.phrase.now);
+            let lift = word.lift(act.phrase.now);
+            let heard = ease(progress * 4.);
+            let rest = self
+                .pale
+                .mix(Color::WHITE, 0.35)
+                .alpha(mix(0.54, 0.69, heard) * presence);
+            let mut label = self.glyphs(word.text, setting.size, rest);
+            if lift > 0. {
+                let white = Color::WHITE.alpha(presence);
+                let warm = self.pale.alpha(presence);
+                label = label.text_gradient(rune::Gradient::linear(
+                    PI * 0.5,
+                    [
+                        (0., rest.mix(white, lift)),
+                        (progress, rest.mix(white, lift)),
+                        (progress + 0.18, rest.mix(warm, lift)),
+                    ],
+                ));
+            }
+            stage = stage.child(
+                el().absolute(left, top - setting.size * 0.035 * lift)
+                    .size(width + setting.size, setting.size * 1.1)
+                    .child(label),
+            );
         }
-        stage.child(
-            disc(center, radius).child(
-                el().absolute(radius - center[0], radius - center[1])
-                    .size(w, h)
-                    .child(lit),
-            ),
-        )
+        stage
     }
 
     /// The moon crosses the sleeve once per verse. Type changes at its limb.
