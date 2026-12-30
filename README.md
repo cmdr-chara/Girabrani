@@ -11,7 +11,8 @@
 <p align="center">
   <strong><a href="#download">Download</a></strong> ·
   <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Turntable-EN.mp4">Watch Turntable (32s)</a> ·
-  <a href="#build-from-source">Build from source</a>
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="https://github.com/sponsors/cmdr-chara">Sponsor</a>
 </p>
 
 ![Blue Hour by Echo Park in Turntable view. The needle shows the playback position on the record.](docs/images/turntable.webp)
