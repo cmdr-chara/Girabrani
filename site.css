@@ -62,7 +62,7 @@ button {background:none;padding:0;border:0;font:inherit}
   display:grid;position:relative;
   background:linear-gradient(#bc0402 0 10px,var(--ink) 10px);
   grid-template-rows:auto 1fr auto;
-  height:clamp(min(56vw,1060px),100svh,min(78vw,1480px));
+  height:clamp(480px,100svh,min(78vw,1480px));
 }
 .opening[tabindex="-1"]:focus {outline:none}
 .landscape {
@@ -121,7 +121,7 @@ time {font-variant-numeric:tabular-nums;font-size:.9em;color:#d8c8bd}
 .play {width:0;height:0;border-left:14px solid currentColor;border-top:9px solid transparent;border-bottom:9px solid transparent;display:block;margin-left:3px}
 .stage {
   position:absolute;left:50%;top:58%;transform:translate(-50%,-50%);
-  width:min(49vw,78svh,920px);aspect-ratio:1;
+  width:min(49vw,90cqh,920px);aspect-ratio:1;
   pointer-events:none;perspective:1900px;z-index:1;
   --yaw:0deg;--pitch:0deg;
 }
@@ -354,9 +354,6 @@ footer .brand {margin-right:auto}
   display:block;padding:0;position:relative;overflow:clip;
   background:linear-gradient(transparent 60%,#0b0a09 92%),url(assets/horizon.webp) center /cover;
 }
-@media(min-width:761px) {
-  .outro {display:grid;align-content:space-between;min-height:min(100svh,66vw)}
-}
 .links {display:flex;align-items:center;gap:4vw;padding-block:42px;border-top:1px solid var(--rule)}
 .rewind {
   --diameter:min(50vw,920px);
@@ -411,12 +408,33 @@ footer .brand {margin-right:auto}
 .legal main a {text-decoration:underline;text-underline-offset:4px}
 .legal header,.legal footer {border-bottom:1px solid var(--rule)}
 .legal footer {border-top:1px solid var(--rule)}
+@media(min-width:761px) {
+  .hero,.rewind {container-type:size}
+  .hero h1 {font-size:min(25.55vw,61cqh,478px);text-align:center}
+  .stage {top:56%}
+  .watch {max-width:38cqh}
+  .headline p {font-size:clamp(20px,min(1.94vw,4.6cqh),36px)}
+  .outro {
+    display:grid;grid-template-rows:1fr auto;gap:0;
+    height:clamp(420px,100svh,min(66vw,1120px));
+  }
+  .rewind {align-self:stretch;height:auto;--diameter:min(50vw,106cqh,920px)}
+  .rewind span {font-size:min(17.6vw,36cqh,329px)}
+  .links {padding-block:clamp(16px,4svh,42px)}
+  @container (height < 520px) {
+    .headline,.watch {bottom:4%}
+    .headline p {font-size:20px;margin-bottom:12px}
+    .cta {min-height:48px;font-size:16px}
+    .watch {width:145px}
+    .film-caption {font-size:15px}
+  }
+}
 @media(min-width:761px) and (max-width:1050px) {
-  .opening {height:clamp(670px,100svh,92vw);--tilt:42deg}
+  .opening {height:clamp(480px,100svh,92vw);--tilt:42deg}
   .headline p {font-size:20px}
   .watch {width:17vw}
   .tip {bottom:8%;left:3%}
-  .stage {width:47vw;top:56%;left:51%}
+  .stage {width:min(47vw,90cqh);left:51%}
   .split {gap:5vw}
   .app {grid-template-columns:31% 64%;gap:5%}
   .app p {font-size:16px}
@@ -501,12 +519,18 @@ footer .brand {margin-right:auto}
   .stage {width:min(77vw,47svh);top:45%}
   .watch {width:145px}
 }
-@media(max-width:760px) and (max-height:685px) {
-  .opening {height:max(628px,100svh)}
-  .stage {width:min(78vw,285px);top:39%}
+@media(max-width:760px) and (max-height:690px) {
+  .opening {height:max(568px,100svh)}
+  .stage {width:min(78vw,42svh,285px);top:39%}
   .hero h1 {transform:none}
   .tip {bottom:0}
   .watch {width:min(32vw,137px)}
+}
+@media(max-width:760px) and (max-height:627px) {
+  header {height:58px}
+  .watch {width:106px}
+  .headline p {font-size:16px;margin-bottom:10px}
+  .tip {display:none}
 }
 @media(max-width:380px) {
   footer,.links {column-gap:12px;font-size:13px}
