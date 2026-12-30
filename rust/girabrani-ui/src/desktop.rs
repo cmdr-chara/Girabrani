@@ -1631,6 +1631,30 @@ mod tests {
     }
 
     #[test]
+    fn metal_album_buttons_sample_artwork_unless_transparency_is_reduced() {
+        for width in [390., 1360.] {
+            let mut rt = album_runtime(width, 844., 1.);
+            rt.update(|s, _| {
+                s.settings.metal = true;
+                s.prepare_page(Route::Release(0));
+            });
+            for opaque in [false, true] {
+                rt.set_system_reduced_transparency(opaque);
+                rt.frame(0.016);
+                let (x, y) = rt.find("customize-page").unwrap();
+                let samples = rt.effect_slots().any(|slot| {
+                    let [left, top, w, h] = slot.rect;
+                    slot.mark == crate::lens::BUBBLE
+                        && slot.backdrop
+                        && (left..=left + w).contains(&x)
+                        && (top..=top + h).contains(&y)
+                });
+                assert_eq!(samples, !opaque, "width {width}");
+            }
+        }
+    }
+
+    #[test]
     fn metal_mini_player_samples_the_page_only_when_transparency_is_allowed() {
         let mut rt = album_runtime(1360., 820., 1.);
         rt.update(|s, _| {

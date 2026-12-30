@@ -158,7 +158,7 @@ impl Layout {
             .center()
             .press_scale_snap_reduced_motion(true);
         let button = match self.style {
-            Style::Liquid if self.inline_buttons() => self
+            Style::Liquid if self.inline_lenses() => self
                 .button_face(button, 24.)
                 .press_scale(0.92)
                 .press_fill(self.primary.alpha(0.08)),

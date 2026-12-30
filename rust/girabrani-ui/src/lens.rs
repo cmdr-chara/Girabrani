@@ -99,8 +99,12 @@ pub(super) fn tab_lens(element: El, dark: bool, accent: Color) -> El {
 }
 
 impl crate::Layout {
-    pub(crate) fn inline_buttons(self) -> bool {
+    pub(crate) fn inline_lenses(self) -> bool {
         self.glass && self.inline_controls
+    }
+
+    pub(crate) fn inline_buttons(self) -> bool {
+        self.inline_lenses() && !self.metal
     }
 
     pub(crate) fn button_face(self, base: El, radius: f32) -> El {

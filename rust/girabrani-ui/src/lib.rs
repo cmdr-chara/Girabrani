@@ -487,7 +487,6 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         reduced_motion: cx.is_reduced_motion(),
         inline_glass: inline_controls && s.settings.blur_scale() <= 1.,
         glass: s.style == Style::Liquid
-            && !s.settings.metal
             && tokens.blur * s.settings.blur_scale() > 0.
             && navigation::translucent(cx, &s.settings),
         tonal: s.style == Style::Material

@@ -157,7 +157,7 @@ impl Layout {
     }
 
     pub fn home_action(self, button: El, symbol: &'static Icon) -> El {
-        if !self.glass {
+        if !self.glass || self.metal {
             return self.action(button, symbol);
         }
         let button = button

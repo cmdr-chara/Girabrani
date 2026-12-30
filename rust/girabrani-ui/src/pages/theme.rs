@@ -47,7 +47,7 @@ impl Draft {
             dynamic,
             accent: rune::Color::srgb(tokens.accent),
             background: rune::Color::srgb(tokens.background),
-            glass: self.style == Style::Liquid && !metal && translucent && tokens.blur > 0.,
+            glass: self.style == Style::Liquid && translucent && tokens.blur > 0.,
             tonal: self.style == Style::Material && translucent,
             metal,
             ..l

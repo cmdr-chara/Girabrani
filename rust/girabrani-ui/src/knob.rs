@@ -62,7 +62,7 @@ impl Layout {
     }
 
     pub fn press_lens_in(self, button: El, bounds: impl FnOnce() -> El) -> El {
-        if !self.inline_buttons() {
+        if !self.inline_lenses() {
             return button;
         }
         let Some(key) = button.key.as_deref() else {
@@ -302,13 +302,15 @@ mod tests {
 
     #[test]
     fn held_switch_becomes_a_lens_where_there_is_glass() {
-        for (style, blur, opaque, bubbles) in [
-            (Style::Liquid, 2, false, 1),
-            (Style::Liquid, 3, false, 1),
-            (Style::Liquid, 3, true, 0),
-            (Style::Material, 3, false, 1),
-            (Style::Material, 3, true, 0),
-            (Style::Miuix, 3, false, 0),
+        for (style, blur, metal, opaque, bubbles) in [
+            (Style::Liquid, 2, false, false, 1),
+            (Style::Liquid, 2, true, false, 1),
+            (Style::Liquid, 3, true, true, 0),
+            (Style::Liquid, 3, false, false, 1),
+            (Style::Liquid, 3, false, true, 0),
+            (Style::Material, 3, false, false, 1),
+            (Style::Material, 3, false, true, 0),
+            (Style::Miuix, 3, false, false, 0),
         ] {
             let mut state = State {
                 style,
@@ -318,6 +320,7 @@ mod tests {
             state.restore(&[("blur".into(), rune::rune_json::Value::Int(blur))].into());
             state.settings.opaque = opaque;
             crate::settings::Settings::appearance_scene(&mut state, style);
+            state.settings.metal = metal;
             let mut rt = rune::Runtime::new(state, view, (430., 1600.), rune::Env::default());
             let count = |rt: &rune::Runtime<State>| {
                 rt.effect_slots()

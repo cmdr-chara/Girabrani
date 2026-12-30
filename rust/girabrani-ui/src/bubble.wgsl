@@ -77,7 +77,9 @@ fn joined(p: vec2f) -> vec4f {
     let pitch = 2.0 * half_size.x / -u.extra.z;
     let offset = p - vec2f((u.shape.w + 0.5) * pitch - half_size.x, 0.0);
     let lift = u.extra.w * (1.0 - smoothstep(14.0, 30.0, length(offset)));
-    let edge = pill(p, half_size - 1.5 + lift * 2.0, 2.0);
+    // A single button's highlight sits under its metal rim. Groups need space to swell.
+    let inset = select(1.5, 0.5, u.extra.z == -1.0);
+    let edge = pill(p, half_size - inset + lift * 2.0, 2.0);
     let d = edge.x;
     let alpha = clamp(0.5 - d * u.viewport.z, 0.0, 1.0);
     if (alpha == 0.0) { return vec4f(0.0); }
@@ -86,7 +88,10 @@ fn joined(p: vec2f) -> vec4f {
     let sample = backdrop_rgb(p - normal * (9.0 * bend) - offset * (0.2 * lift));
     let dark = u.finish.z < 0.0;
     let tint = select(vec3f(1.0), vec3f(0.05), dark);
-    let base = mix(sample, tint, select(0.48, 0.22, dark));
+    // Light symbols can sit on nearly white album art even in dark mode.
+    let brightness = dot(sample, vec3f(0.2126, 0.7152, 0.0722));
+    let transmission = 0.78 / (1.0 + 2.7 * max(brightness - 0.20, 0.0));
+    let base = mix(tint, sample, select(0.44, transmission, dark));
     let rim = 1.0 - smoothstep(0.0, 1.15, abs(d + 0.52) * u.viewport.z);
     let light = dot(normal, vec2f(-0.48, -0.87));
     let glint = rim * (0.12 + 0.55 * light * light);
