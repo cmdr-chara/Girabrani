@@ -717,15 +717,19 @@ impl Layout {
             Style::Miuix => {
                 let card = self.home_surface();
                 let side = width - 20.;
+                let caption_height = if compact { 86. } else { 112. };
                 base.radius(20.)
                     .continuous_corners()
                     .fill(card)
                     .padding(10.)
-                    .gap(10.)
+                    .gap(if compact { 10. } else { 14. })
                     .child(
                         el().child(
                             art(side)
-                                .size(side, (height - 86. * self.scale).clamp(84., side))
+                                .size(
+                                    side,
+                                    (height - caption_height * self.scale).clamp(84., side),
+                                )
                                 .radius(14.),
                         )
                         .child(
@@ -741,8 +745,13 @@ impl Layout {
                         col()
                             .px(4.)
                             .pb(2.)
-                            .gap(1.)
-                            .child(label(17., 560., self.primary).max_lines(1))
+                            .gap(if compact { 4. } else { 6. })
+                            .children((!compact).then(|| {
+                                self.home_label(context, 13., 500., self.secondary)
+                                    .truncate()
+                                    .mb(2.)
+                            }))
+                            .child(label(19., 580., self.primary).max_lines(1))
                             .child(
                                 self.home_label(artist, 14., 400., self.secondary)
                                     .max_lines(1),

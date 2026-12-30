@@ -113,10 +113,28 @@ impl Layout {
             })
     }
 
+    pub(crate) fn header_capsule(
+        self,
+        face: El,
+        dark: bool,
+        count: usize,
+        pressed: (f32, f32),
+    ) -> El {
+        if self.glass {
+            return crate::lens::joined(face, dark, count, pressed);
+        }
+        let base = self
+            .background
+            .mix(if dark { Color::BLACK } else { Color::WHITE }, 0.55);
+        let ink = if dark { Color::WHITE } else { Color::BLACK };
+        face.gradient(base.mix(ink, 0.12), base.mix(ink, 0.045))
+            .border_gradient(1., Color::WHITE.alpha(0.42), ink.alpha(0.12))
+    }
+
     pub(crate) fn lyric_buttons(self, buttons: Vec<(El, El)>) -> El {
         let count = buttons.len();
         let mut bar = rune::row();
-        if !self.glass || count < 2 {
+        if self.style != Style::Liquid {
             bar = bar.gap(6.);
             for (button, mark) in buttons {
                 bar = bar.child(self.player_header_face(button, mark));
@@ -137,20 +155,22 @@ impl Layout {
                 .center()
                 .radius(24.)
                 .hover_fill(self.primary.alpha(0.07));
-            bar = bar.child(self.track_lens(target, key).child(mark));
+            let target = if self.glass {
+                self.track_lens(target, key)
+            } else {
+                target.press_fill(self.primary.alpha(0.16))
+            };
+            bar = bar.child(target.child(mark));
         }
+        let dark = self.primary.luminance() > 0.4;
         let face = el()
             .key("lyric-glass")
+            .radius(24.)
             .absolute(0., 0.)
             .size(48. * count as f32, 48.)
             .paint_order(-1)
             .inert();
-        bar.child(crate::lens::joined(
-            face,
-            self.primary.luminance() > 0.4,
-            count,
-            pressed,
-        ))
+        bar.child(self.header_capsule(face, dark, count, pressed))
     }
 
     /// Whether held thumbs turn into glass.

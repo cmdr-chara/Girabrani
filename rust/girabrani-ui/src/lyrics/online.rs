@@ -152,11 +152,7 @@ impl State {
             return;
         };
         let track = &self.lyrics[index];
-        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-        let pending = track.embedded_pending || track.sidecar_pending;
-        #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-        let pending = track.embedded_pending;
-        if pending
+        if track.local_pending()
             || track.loading
             || track.imported.is_some()
             || !matches!(track.online, Found::Unasked)

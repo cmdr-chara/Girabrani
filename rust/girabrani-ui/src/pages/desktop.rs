@@ -434,7 +434,7 @@ pub(crate) fn desktop_collection(
 ) -> El {
     let pad = (width * 0.035).clamp(20., 46.);
     let room = width - 2. * pad;
-    let playlist = matches!(route, Route::List(_)) && l.style == crate::Style::Liquid;
+    let playlist = matches!(route, Route::List(_));
     let low = playlist && cx.window_height() < 620.;
     let side = if low {
         120.
@@ -458,7 +458,7 @@ pub(crate) fn desktop_collection(
             | Route::Stats
             | Route::Marks
     );
-    let back = if playlist {
+    let back = if playlist && l.style == crate::Style::Liquid {
         toolbar_button(l, "page-back", t.back, &crate::look::BACK)
     } else {
         l.back_button(t).key("page-back").press_on_return()
@@ -655,7 +655,11 @@ pub(crate) fn desktop_collection(
         } else {
             (0xfcfcfd, 68, 89)
         };
-        let base = Color::srgb(base);
+        let base = if l.style == crate::Style::Liquid {
+            Color::srgb(base)
+        } else {
+            l.background
+        };
         let color = Color::srgb(girabrani_themes::hsl(
             hue,
             saturation.min(max_saturation),
@@ -685,10 +689,11 @@ fn table(
     route: Route,
 ) -> El {
     let show_covers = !matches!(route, Route::Release(_));
-    let playlist = matches!(route, Route::List(_)) && l.style == crate::Style::Liquid;
+    let playlist = matches!(route, Route::List(_));
     let album = show_covers && width >= 734. * l.scale;
     let artist = width >= 654. * l.scale;
     let time_width = 72. * l.scale;
+    let number_width = (l.number_width(ids.len()) + 8.).max(36.);
     let column = |label: &str| l.home_label(label, 13., 590., l.secondary).truncate();
     let cell = |cell: El, share| cell.w(0.).min_w(0.).grow(share);
     let titles = row()
@@ -698,7 +703,7 @@ fn table(
         .h(if playlist { 30. } else { 36. } * l.scale)
         .pl(12.)
         .pr(96.)
-        .child(column("#").w(36.))
+        .child(column("#").w(number_width).shrink_by(0.))
         .child(cell(
             row()
                 .children(show_covers.then(|| el().w(50.)))
@@ -766,7 +771,9 @@ fn table(
                     530.,
                     if selected { tint } else { l.secondary },
                 )
-                .w(36.),
+                .w(number_width)
+                .max_lines(1)
+                .shrink_by(0.),
             )
             .child(cell(title, 1.4))
             .children(artist.then(|| cell(line(credit), 1.)))

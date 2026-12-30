@@ -180,8 +180,7 @@ pub(super) fn bubble(element: El, dark: bool, profile: f32, lift: f32, flex: f32
         .effect_data([if dark { -1. } else { 1. }, profile, lift, flex])
 }
 
-// Negative lift selects a row of connected lenses. Keep a single fixed
-// backdrop for the row as one of its circles grows under the pointer.
+// Negative lift selects the shared lyrics capsule with a local press highlight.
 pub(super) fn joined(element: El, dark: bool, count: usize, (index, lift): (f32, f32)) -> El {
     overlay(element)
         .effect(BUBBLE)

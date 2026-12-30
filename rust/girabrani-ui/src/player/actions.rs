@@ -194,28 +194,13 @@ pub(super) fn rail(s: &State, l: Layout, t: &Strings) -> El {
     };
     let ink = |active: bool| if active { l.accent } else { l.primary };
     let listening = s.player.panel == Panel::Lyrics;
-    let name = if listening {
-        t.lyric_view
-    } else {
-        t.player_view
-    };
-    let views = button(
-        if listening {
-            "lyric-view"
-        } else {
-            "arrange-player"
-        },
-        name,
-    )
-    .on_press(move |s: &mut State, tx: &mut Tx| {
-        if listening {
-            s.settings.choose_lyric_view();
-        } else {
-            s.settings.choose_player_view(tx);
-        }
-    })
-    .child(icon(&VIEWS, 22.).color(l.primary));
-    let mut tools = vec![face(views, false)];
+    let mut tools = Vec::new();
+    if !listening {
+        let views = button("arrange-player", t.player_view)
+            .on_press(|s: &mut State, tx: &mut Tx| s.settings.choose_player_view(tx))
+            .child(icon(&VIEWS, 22.).color(l.primary));
+        tools.push(face(views, false));
+    }
     if listening && let Some((reading, shown)) = crate::lyrics::romaji(s, t) {
         let reading = reading.child(label("あA", 15., 650., ink(shown)));
         tools.push(face(reading, shown));

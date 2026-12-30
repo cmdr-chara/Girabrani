@@ -1228,7 +1228,11 @@ fn swipe_track(s: &mut State, id: usize, drag: &rune::Drag) {
 
 fn queue_summary(ids: &[usize]) -> String {
     let duration = ids.iter().map(|&i| u64::from(duration_ms(i))).sum::<u64>();
-    format!("{} · {}", ids.len(), player::time((duration / 1000) as u32))
+    format!(
+        "{} · {}",
+        ids.len(),
+        player::total_time((duration / 1000) as u32)
+    )
 }
 
 fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
@@ -1397,8 +1401,8 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .a11y_selected(i == s.selected)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
                 .children(
-                    (compact && !filtering && width >= 275. * l.scale && ids.len() < 1000)
-                        .then(|| l.queue_number(at + 1)),
+                    (compact && !filtering && width >= 251. * l.scale + l.number_width(ids.len()))
+                        .then(|| l.queue_number(at + 1, ids.len())),
                 )
                 .child(art)
                 .child(

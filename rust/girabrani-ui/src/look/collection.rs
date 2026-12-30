@@ -723,7 +723,9 @@ impl Layout {
             el().size(48., 48.).radius(6.).pixels(art::sleeve(id))
         } else {
             self.preference_label(&(index + 1).to_string(), 17., 400., self.secondary)
-                .w(24. * self.scale)
+                .w((self.number_width(s.catalog.tracks().len()) * 17. / 13.).ceil())
+                .max_lines(1)
+                .shrink_by(0.)
                 .align(rune::Align::End)
         };
         let duration = crate::player::time(girabrani_library::duration_ms(index) / 1000);
@@ -929,7 +931,7 @@ impl Layout {
                     .radius(corner)
                     .gap(8.)
                     .child(icon(symbol, 19.).color(color));
-                if width >= 64. + 230. * self.scale.max(1.) {
+                if width >= 224. * self.scale.max(1.) {
                     action = action.child(self.preference_label(label, 17., 500., color));
                 }
                 action

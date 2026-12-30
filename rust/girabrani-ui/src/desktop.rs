@@ -206,7 +206,8 @@ pub(super) fn window(
     let trailing = caption::WIDTH;
     #[cfg(not(target_os = "windows"))]
     let trailing = inset.trailing;
-    let show_brand = l.style != crate::Style::Liquid
+    let show_brand = shortcuts.is_none()
+        && l.style != crate::Style::Liquid
         && !compact(cx)
         && (!s.player.has_session || cx.window_width() >= 760.);
     let leading = if shortcuts.is_some() {
@@ -256,7 +257,7 @@ pub(super) fn window(
                 .child(brand(23., 14., ink, accent))
                 .inert()
         }));
-    if l.style == crate::Style::Liquid && wide(s, cx) && !intro && player.is_none() {
+    if wide(s, cx) && !intro && player.is_none() {
         bar = bar.fill(l.desktop_frame());
     } else if visibility > 0. && !compact {
         let opacity = if l.glass {
@@ -318,15 +319,12 @@ pub(super) fn window(
             .press_fill(ink.alpha(0.20))
             .child(icon(symbol, 17.).color(ink))
             .on_press(|s: &mut State| s.transport_press(None));
-        let mut now = row().h(34.).center_y().gap(8.).pl(4.).pr(6.);
-        if l.style != crate::Style::Liquid {
-            now = now
-                .radius(12.)
-                .continuous_corners()
-                .fill(ink.alpha(0.065))
-                .border(1., ink.alpha(0.085));
-        }
-        now = now
+        let mut now = row()
+            .h(34.)
+            .center_y()
+            .gap(8.)
+            .pl(4.)
+            .pr(6.)
             .child(
                 el().key("window-cover")
                     .size(26., 26.)
@@ -440,24 +438,12 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, bar: Option<&mut Window
             None | Some(Route::Group(..) | Route::Facets(_) | Route::Folders)
         );
     let searching = active_tab && s.tab == Tab::Search;
-    let remember_tabs = l.style == crate::Style::Liquid && bar.is_some();
-    let shortcut = l.desktop_shortcut("tab-search", t.search_short, &navigation::SEARCH, searching);
-    let shortcut = if l.style == crate::Style::Liquid {
-        shortcut
-    } else {
-        shortcut.radius(20.).fill(l.primary.alpha(0.065)).border(
-            1.,
-            if searching {
-                l.accent
-            } else {
-                l.primary.alpha(0.09)
-            },
-        )
-    }
-    .on_press(move |s: &mut State, tx: &mut Tx| {
-        history::select(s, tx, Tab::Search, remember_tabs);
-    });
-    let liquid = l.style == crate::Style::Liquid;
+    let remember_tabs = bar.is_some();
+    let shortcut = l
+        .desktop_shortcut("tab-search", t.search_short, &navigation::SEARCH, searching)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            history::select(s, tx, Tab::Search, remember_tabs);
+        });
     let mut links = scroll_area().key("desktop-navigation").gap(3.);
     for (tab, key, title, symbol) in [
         (Tab::Home, "tab-home", t.home, &navigation::HOME),
@@ -470,14 +456,6 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, bar: Option<&mut Window
                 history::select(s, tx, tab, remember_tabs);
             },
         ));
-    }
-    if !liquid {
-        links = links.child(
-            l.home_label(t.browse, 12.5, 650., l.secondary)
-                .px(11.)
-                .pt(20.)
-                .pb(6.),
-        );
     }
     let page = Page::Favorites;
     let active = active_tab && s.tab == Tab::Library && s.collection == page;
@@ -499,47 +477,18 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, bar: Option<&mut Window
     {
         links = links.child(pages::music::link(l, t, true, active_route));
     }
-    if liquid {
-        let rail = profile::rail(s, l, t, shortcut, links, bar);
-        let mut panel = row().key("desktop-sidebar").child(rail);
-        if !s.settings.hide_lists && !s.sidebar.collapsed {
-            let lists = scroll_area()
-                .key("desktop-playlists")
-                .w(0.)
-                .pl(6.)
-                .pr(5.)
-                .gap(3.);
-            panel = panel.child(playlists(s, l, t, lists));
-        }
-        return l.desktop_panel(panel, &s.settings).px(0.);
+    let rail = profile::rail(s, l, t, shortcut, links, bar);
+    let mut panel = row().key("desktop-sidebar").child(rail);
+    if !profile::Sidebar::compact(s) {
+        let lists = scroll_area()
+            .key("desktop-playlists")
+            .w(0.)
+            .pl(6.)
+            .pr(5.)
+            .gap(3.);
+        panel = panel.child(playlists(s, l, t, lists));
     }
-    if !s.settings.hide_lists {
-        links = playlists(s, l, t, links.child(l.divider(10.).mt(14.).mb(8.)));
-    }
-    l.desktop_panel(
-        col()
-            .key("desktop-sidebar")
-            .gap(12.)
-            .children(
-                bar.is_none()
-                    .then(|| brand(29., 20., l.primary, l.accent).px(9.).min_h(40.)),
-            )
-            .child(shortcut)
-            .child(links)
-            .child(
-                l.desktop_shortcut(
-                    "settings",
-                    t.settings,
-                    &navigation::SETTINGS,
-                    s.settings.open,
-                )
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.pages.clear();
-                    settings::show_overview(s, tx);
-                }),
-            ),
-        &s.settings,
-    )
+    l.desktop_panel(panel, &s.settings).px(0.)
 }
 
 fn playlists(s: &State, l: Layout, t: &Strings, mut playlists: El) -> El {
@@ -711,7 +660,7 @@ pub(super) fn panel(
             .key("desktop-lyrics")
         }
     } else {
-        queue::panel(s, l, t, width - 24., height - 94.)
+        queue::panel(s, l, t, width - 24.)
     };
     let part = if s.desktop_lyrics {
         "desktop-words"
@@ -1125,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_icons_and_labels_stay_in_place_during_selection() {
+    fn sidebar_icons_stay_in_place_during_selection() {
         for style in [
             crate::Style::Liquid,
             crate::Style::Material,
@@ -1152,10 +1101,7 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let initial = positions(&rt);
-            assert_eq!(
-                initial.len(),
-                if style == crate::Style::Liquid { 2 } else { 4 }
-            );
+            assert_eq!(initial.len(), 2);
             for key in ["tab-library", "tab-home"] {
                 tap(&mut rt, key);
                 for dt in [0., 0.04, 0.5] {
@@ -1468,6 +1414,7 @@ mod tests {
         let mut rt = album_runtime(1280., 820., 1.);
         rt.update(|s, _| {
             s.catalog = girabrani_library::Catalog::fixture(1000);
+            s.replace_queue((0..1000).collect());
             s.ratings.items.resize(1000, 0);
             s.favorites.items.resize(1000, false);
             s.pages.covers.items.resize(1000, None);
@@ -1490,6 +1437,23 @@ mod tests {
         assert_eq!(rt.scroll_offset_f64("viewport").unwrap().1, 0.);
         assert!(rt.find("desktop-track-2").is_none());
         assert_eq!(rt.find("result-0"), Some(first));
+        let (x, y) = rt.find("thumb").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(x, y + 820.);
+        rt.frame(0.016);
+        rt.pointer_up(x, y + 820.);
+        rt.frame(0.016);
+        assert!(rt.find("desktop-track-999").is_some());
+        assert!(rt.find("desktop-duration-999").is_some());
+        assert!(rt.find("desktop-more-999").is_some());
+        assert!(rt.find("desktop-track-2").is_none());
+        assert!(rt.find("desktop-track-1").is_some()); // Pinned current track.
+        assert!(rt.elements().len() < 2000);
+        assert_eq!(rt.state.queue, (0..1000).collect::<Vec<_>>());
+        assert_eq!(rt.find("result-0"), Some(first));
+        rt.set_viewport((1080., 540.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("desktop-number-999").is_some());
     }
 
     #[test]
@@ -1598,7 +1562,7 @@ mod tests {
         rt.update(|s, _| {
             s.output = Some(crate::Output::new(Arc::new(|_, _, _| {})));
             s.sync_playback(0, girabrani_platform::Status::Paused, 0);
-            s.queue = vec![0, 2, 5, 3];
+            s.replace_queue(vec![0, 2, 5, 3]);
         });
         rt.frame(0.016);
         for target in [2, 5, 3] {
@@ -1621,7 +1585,7 @@ mod tests {
                     ..Default::default()
                 });
                 s.player.queue_playlist = Some("Sera".into());
-                s.queue = vec![3, 1, 6];
+                s.replace_queue(vec![3, 1, 6]);
                 s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
                 if width < 600. {
                     s.player.queue_scene();
@@ -1644,7 +1608,7 @@ mod tests {
         rt.update(|s, _| {
             s.output = Some(crate::Output::new(Arc::new(|_, _, _| {})));
             s.sync_playback(1, girabrani_platform::Status::Paused, 0);
-            s.queue = (0..8).collect();
+            s.replace_queue((0..8).collect());
         });
         rt.frame(0.016);
         let (x, y) = rt.find("mini-seek").unwrap();

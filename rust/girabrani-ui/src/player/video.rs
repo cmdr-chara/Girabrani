@@ -342,32 +342,39 @@ pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<Sta
     }
     let button =
         |key: &str, name: &str, symbol: &'static Icon, selected: bool, text: Option<&str>| {
-            let ink = if selected { l.background } else { l.primary };
-            // Text and the selected state need a fill of their own.
-            if l.glass && !selected && text.is_none() {
+            let liquid = l.style == crate::Style::Liquid;
+            if !liquid && l.glass && !selected && text.is_none() {
                 let button = el().key(key).role("button").focusable(true).label(name);
                 return l.player_header_action(button, symbol).press_on_return();
             }
+            let ink = match (selected, liquid) {
+                (true, true) => l.accent,
+                (true, false) => l.background,
+                _ => l.primary,
+            };
+            let size = if liquid { 40. } else { 36. };
             let face = row()
-                .h(36.)
-                .radius(18.)
+                .h(size)
+                .radius(size / 2.)
                 .center()
-                .fill(if selected {
-                    l.accent
-                } else {
-                    l.primary.alpha(0.10)
-                })
                 .child(icon(symbol, 20.).color(ink));
             let face = if let Some(text) = text {
                 face.px(14.)
                     .gap(8.)
                     .child(crate::label(text, 14. * l.scale, 600., ink))
             } else {
-                face.w(36.)
+                face.w(size)
+            };
+            let face = if liquid {
+                l.header_capsule(face, l.primary.luminance() > 0.4, 1, (0., 0.))
+            } else if selected {
+                face.fill(l.accent)
+            } else {
+                face.fill(l.primary.alpha(0.10))
             };
             el().key(key)
                 .h(48.)
-                .px(6.)
+                .px((48. - size) / 2.)
                 .center()
                 .role("button")
                 .focusable(true)

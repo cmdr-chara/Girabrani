@@ -950,7 +950,7 @@ fn listening_shelves(
         // track. Include the action as well as the artwork in its identity.
         let opener = |size: [f32; 2]| {
             let key = format!("{prefix}-{first}");
-            let elapsed = if history && l.style == Style::Liquid && l.wide_home(width) {
+            let elapsed = if history && l.wide_home(width) {
                 listening_seconds(s, first)
             } else {
                 None
@@ -972,7 +972,21 @@ fn listening_shelves(
                 } else {
                     Feature::Track
                 };
-                featured(s, l, t, size, first, title, feature).key(&key)
+                let timed;
+                let context = if l.style != Style::Liquid
+                    && let Some(seconds) = elapsed
+                {
+                    let total = girabrani_library::duration_ms(first) / 1000;
+                    timed = format!(
+                        "{title}  ·  {} / {}",
+                        crate::player::time(seconds),
+                        crate::player::time(total)
+                    );
+                    &timed
+                } else {
+                    title
+                };
+                featured(s, l, t, size, first, context, feature).key(&key)
             })
         };
         let quick = |&i: &usize| {

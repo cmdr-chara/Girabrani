@@ -296,7 +296,7 @@ pub(super) fn track_summary(ids: &[usize], strings: &Strings) -> String {
     format!(
         "{} · {}",
         song_count(ids.len(), strings),
-        player::time(seconds as u32)
+        player::total_time(seconds as u32)
     )
 }
 
@@ -1284,6 +1284,17 @@ pub(super) fn track_rows(
     height: f32,
     append: impl Fn(El, &State, usize, &Arc<[usize]>) -> El + 'static,
 ) -> El {
+    track_rows_versioned(s, group, ids.clone(), height, ids, append)
+}
+
+pub(super) fn track_rows_versioned(
+    s: &State,
+    group: El,
+    ids: Arc<[usize]>,
+    height: f32,
+    version: impl std::hash::Hash,
+    append: impl Fn(El, &State, usize, &Arc<[usize]>) -> El + 'static,
+) -> El {
     if ids.len() <= 24 {
         return (0..ids.len()).fold(group, |rows, at| append(rows, s, at, &ids));
     }
@@ -1293,7 +1304,7 @@ pub(super) fn track_rows(
             .key("track-rows")
             .w_full()
             .growth(rune::GrowthSpec::default())
-            .virtual_rows_version(&ids)
+            .virtual_rows_version(version)
             .virtual_rows(
                 ids.len(),
                 height,

@@ -768,13 +768,7 @@ impl Layout {
 
     pub fn record_header_face(self, face: El) -> El {
         let face = face.h(40.).radius(20.).center();
-        if !self.glass {
-            return face.fill(self.background.mix(Color::BLACK, 0.4));
-        }
-        if self.inline_buttons() {
-            return face;
-        }
-        self.glass_face(face, true, 20., false, 1.)
+        self.header_capsule(face, true, 1, (0., 0.))
     }
 
     pub fn record_header_icon(self, symbol: &'static Icon) -> El {
@@ -789,8 +783,8 @@ impl Layout {
             (self.primary.alpha(0.08), self.primary)
         };
         let stars = Self::stars(score, ink, 17., 2.).h(36.);
-        if self.inline_buttons() {
-            stars
+        if self.style == Style::Liquid {
+            self.header_capsule(stars.radius(18.), ink.luminance() > 0.4, 1, (0., 0.))
         } else {
             stars.radius(18.).fill(bg)
         }
@@ -827,9 +821,15 @@ impl Layout {
         col().w_full().child(song)
     }
 
-    pub(crate) fn queue_number(self, position: usize) -> El {
+    pub(crate) fn number_width(self, count: usize) -> f32 {
+        let digits = count.max(1).ilog10() + 1;
+        (10. * digits as f32 + 2.).max(24.) * self.scale
+    }
+
+    pub(crate) fn queue_number(self, position: usize, count: usize) -> El {
         self.home_label(&position.to_string(), 13., 490., self.secondary)
-            .w(24. * self.scale)
+            .w(self.number_width(count))
+            .max_lines(1)
             .shrink_by(0.)
             .align(rune::Align::Center)
     }

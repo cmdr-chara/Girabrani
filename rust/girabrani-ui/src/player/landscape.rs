@@ -158,8 +158,14 @@ impl Stage {
         let art = if centered {
             Art::None
         } else if deck || view == PlayerView::Vinyl {
-            let radius = (room * 0.64).min(width * 0.30);
-            let center = [left + width - radius * 0.58, bar + room * 0.64];
+            let clearance = if deck {
+                (room - 380.).min(width - 820.).clamp(0., 80.)
+            } else {
+                0.
+            };
+            let reach = (room - clearance) * 0.64;
+            let radius = reach.min(width * 0.30);
+            let center = [left + width - radius * 0.58, bar + clearance + reach];
             Art::Record(Turntable::new(radius, center))
         } else {
             Art::Cover {
@@ -353,7 +359,8 @@ impl Stage {
         } else {
             (self.width * 0.085).clamp(12., 72.)
         };
-        let width = (self.width - inset).min(520.);
+        let spacious = !self.tall && self.height >= 390. && self.width >= 520.;
+        let width = (self.width - inset).min(if spacious { 480. } else { 520. });
         let size = if self.tall {
             30.
         } else if compact {
@@ -371,7 +378,7 @@ impl Stage {
         let song = crate::look::arriving(col(), "stage-song", s.selected)
             .w(0.)
             .grow(1.)
-            .gap(4.)
+            .gap(if spacious { 8. } else { 4. })
             .child(
                 Layout::player_text(title, size * self.scale, 720., layout.primary)
                     .max_lines(2)
@@ -399,7 +406,13 @@ impl Stage {
             }
             column = column.child(times.mt(12.));
         } else {
-            column = column.child(timeline(s, layout, t, width, "deck-timeline-seek").mt(10.));
+            column = column.child(
+                timeline(s, layout, t, width, "deck-timeline-seek").mt(if spacious {
+                    20.
+                } else {
+                    10.
+                }),
+            );
             if !s.settings.hide_format {
                 column = column
                     .child(quality_badge(s, layout, t, |value| clock(layout, value)).self_center());

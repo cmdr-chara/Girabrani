@@ -3,52 +3,31 @@ use crate::knob::Press;
 
 impl Layout {
     pub(crate) fn desktop_frame(self) -> Color {
-        if self.own_color() {
-            Color::srgb(self.tokens().background)
-        } else {
-            Color::srgb(if self.dark { 0x18181a } else { 0xeeeeef })
+        let plain = Self { tint: None, ..self };
+        match self.style {
+            Style::Material => plain.surface(),
+            Style::Miuix => plain.home_surface(),
+            Style::Liquid if self.own_color() => Color::srgb(self.tokens().background),
+            Style::Liquid => Color::srgb(if self.dark { 0x18181a } else { 0xeeeeef }),
         }
     }
 
     pub fn desktop_panel(self, panel: El, settings: &crate::settings::Settings) -> El {
         let panel = panel.px(12.).py(16.);
-        if self.style == Style::Liquid {
-            let frame = self.desktop_frame();
-            if !self.glass || settings.glass() == 100 {
-                return panel.fill(frame);
-            }
-            let density = f32::from(settings.glass()) / 100.;
-            let bottom = frame.alpha(0.76 + 0.24 * density * density);
-            return crate::lens::shifting(panel, self.dark, settings.blur_scale()).child(
-                el().absolute(0., 0.)
-                    .w_full()
-                    .h_full()
-                    .gradient(frame, bottom)
-                    .paint_order(-1)
-                    .inert(),
-            );
+        let frame = self.desktop_frame();
+        if !self.glass || settings.glass() == 100 {
+            return panel.fill(frame);
         }
-        if self.glass && settings.glass() < 100 {
-            let density = f32::from(settings.glass()) / 100.;
-            let tint = Color::srgb(self.tokens().dock.surface);
-            let glass = crate::lens::shifting(panel, self.dark, settings.blur_scale());
-            let radius = 24.;
-            return glass.radius(radius).continuous_corners().child(
-                el().absolute(0., 0.)
-                    .w_full()
-                    .h_full()
-                    .radius(radius)
-                    .continuous_corners()
-                    .fill(tint.alpha(density * density))
-                    .paint_order(-1)
-                    .inert(),
-            );
-        }
-        let plain = Self { tint: None, ..self };
-        panel.fill(match self.style {
-            Style::Miuix => plain.home_surface(),
-            _ => plain.surface(),
-        })
+        let density = f32::from(settings.glass()) / 100.;
+        let bottom = frame.alpha(0.76 + 0.24 * density * density);
+        crate::lens::shifting(panel, self.dark, settings.blur_scale()).child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .gradient(frame, bottom)
+                .paint_order(-1)
+                .inert(),
+        )
     }
 
     pub fn home_wash(self, page: El, cover: usize) -> El {
@@ -294,12 +273,11 @@ impl Layout {
     }
 
     pub fn desktop_link(self, key: &str, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, true, self.style == Style::Liquid)
+        self.sidebar_button(title, symbol, active, true, true)
             .key(key)
     }
 
-    // Search and Settings sit outside the scrolling list. The highlight
-    // should never sweep across the whole window to reach either of them.
+    // Fixed shortcuts stay outside the scrolling selection animation.
     pub fn desktop_shortcut(
         self,
         key: &str,
@@ -307,7 +285,7 @@ impl Layout {
         symbol: &'static Icon,
         active: bool,
     ) -> El {
-        self.sidebar_button(title, symbol, active, false, self.style == Style::Liquid)
+        self.sidebar_button(title, symbol, active, false, true)
             .key(key)
     }
 
@@ -347,7 +325,7 @@ impl Layout {
             } else {
                 self.primary.alpha(0.11)
             })
-            .children((compact || self.style != Style::Liquid).then(|| {
+            .children(compact.then(|| {
                 icon(symbol, 19.).color(if active {
                     tint
                 } else {

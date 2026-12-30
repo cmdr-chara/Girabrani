@@ -114,12 +114,10 @@ pub(super) fn film(s: &State, l: Layout, width: f32, height: f32, progress: f32)
     )
 }
 
-/// Draw one pair of paths, independent of the number of spokes. The number
-/// of peaks follows the length of the line and the bright edge marks its phase.
+/// Dim the spokes crossing the text without painting over the player's backdrop.
 pub(super) fn sunburst(l: Layout, [w, h]: [f32; 2], phase: f32, peaks: usize) -> El {
     let radius = (h * 0.49).min(w * 0.65);
-    let mut lit = Path::new();
-    let mut dim = Path::new();
+    let mut bands: [(Path, Path); 6] = Default::default();
     for i in 0..120 {
         let t = i as f32 / 120.;
         let angle = t * TAU - FRAC_PI_2;
@@ -127,29 +125,29 @@ pub(super) fn sunburst(l: Layout, [w, h]: [f32; 2], phase: f32, peaks: usize) ->
         let point = |r: f32| [w * 0.5 + x * r * radius, h * 0.5 + y * r * radius];
         let wave = (angle * peaks as f32 + TAU * phase).sin();
         let height = 0.82 + 0.11 * wave + 0.06 * (angle * 21. - phase * TAU).cos();
-        if t <= phase {
-            lit = lit.move_to(point(0.54)).line_to(point(height));
-        } else {
-            dim = dim.move_to(point(0.54)).line_to(point(height));
-        }
+        let band = (y.abs().powi(2) * (bands.len() - 1) as f32).round() as usize;
+        let (lit, dim) = &mut bands[band];
+        let path = if t <= phase { lit } else { dim };
+        *path = std::mem::take(path)
+            .move_to(point(0.54))
+            .line_to(point(height));
     }
     let stroke = (radius * 0.012).max(1.);
+    let mut shape = Shape::new();
+    for (i, (lit, dim)) in bands.iter().enumerate() {
+        let strength = 0.08 + 0.92 * i as f32 / (bands.len() - 1) as f32;
+        shape = shape
+            .stroke_path(
+                dim,
+                stroke,
+                LineCap::Round,
+                l.primary.alpha(0.16 * strength),
+            )
+            .stroke_path(lit, stroke, LineCap::Round, l.accent.alpha(0.78 * strength));
+    }
     el().absolute(0., 0.)
         .size(w, h)
         .inert()
         .clip_rounded(0.)
-        .shape(
-            Shape::new()
-                .stroke_path(&dim, stroke, LineCap::Round, l.primary.alpha(0.16))
-                .stroke_path(&lit, stroke, LineCap::Round, l.accent.alpha(0.78)),
-        )
-        .child(el().size(w, h).absolute(0., 0.).linear_gradient(
-            std::f32::consts::PI,
-            [
-                (0., Color::TRANSPARENT),
-                (0.44, l.background.alpha(0.94)),
-                (0.58, l.background.alpha(0.94)),
-                (1., Color::TRANSPARENT),
-            ],
-        ))
+        .shape(shape)
 }

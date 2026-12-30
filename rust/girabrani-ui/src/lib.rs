@@ -1231,7 +1231,7 @@ fn page(
         dock.shrink(s.settings.fold_to_cover);
     }
     let reserved = dock.height() + clearance;
-    let profile = (desktop && layout.style == Style::Liquid && !s.player.open && progress == 0.)
+    let profile = (desktop && !s.player.open && progress == 0.)
         .then(|| desktop::profile::Reveal::new(s, dock, margin));
     let shift = profile.as_ref().map_or(0., |menu| menu.shift);
     let mut mini = dock;
@@ -1268,7 +1268,7 @@ fn page(
     );
     // The profile reveal already interpolates both edges on one clock.
     // An inherited layout spring would lag behind the menu.
-    let bar = if desktop && layout.style == Style::Liquid {
+    let bar = if desktop {
         bar.key("desktop-dock").motion(rune::Spring::NONE)
     } else {
         bar
@@ -1552,7 +1552,7 @@ fn page(
     } else {
         root = root.child(bar);
     }
-    if desktop && layout.style == Style::Liquid {
+    if desktop {
         root = root.child(desktop::content_edge(
             layout,
             left + margin,
@@ -3260,7 +3260,11 @@ mod tests {
             }
             tap(&mut rt, "expand");
             assert!(rt.find("collapse").is_some());
-            assert_eq!(rt.effect_slots().count(), 0, "{style:?} player");
+            if style == Style::Liquid {
+                assert_eq!(marks(&rt), [lens::BUBBLE; 3]);
+            } else {
+                assert!(marks(&rt).is_empty(), "{style:?} player");
+            }
         }
     }
 

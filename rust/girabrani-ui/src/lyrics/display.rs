@@ -57,15 +57,17 @@ fn artwork(s: &State) -> Option<&Pixels> {
 }
 
 /// A mark for each word on the rim, with a single moving light for line-only LRC.
-fn record(s: &State, l: Layout, side: f32, cue: &Cue, progress: f32, effects: bool) -> El {
+fn record(s: &State, l: Layout, side: f32, cue: Option<&Cue>, progress: f32, effects: bool) -> El {
     let center = side * 0.5;
     let rim = side * 0.47;
     let mut disc = el()
+        .key("lyrics-record")
         .size(side, side)
         .center()
         .inert()
         .child(
-            el().size(side * 0.88, side * 0.88)
+            el().key("lyrics-disc")
+                .size(side * 0.88, side * 0.88)
                 .pixels(art::record())
                 .radius(side * 0.44)
                 .shadow(10., 28., Color::BLACK.alpha(0.36)),
@@ -79,7 +81,8 @@ fn record(s: &State, l: Layout, side: f32, cue: &Cue, progress: f32, effects: bo
     if let Some(image) = artwork(s) {
         let label = side * 0.38;
         disc = disc.child(
-            el().absolute(center - label / 2., center - label / 2.)
+            el().key("lyrics-record-label")
+                .absolute(center - label / 2., center - label / 2.)
                 .size(label, label)
                 .clip_rounded(label / 2.)
                 .pixels_fit(image, SurfaceFit::Fill)
@@ -92,6 +95,7 @@ fn record(s: &State, l: Layout, side: f32, cue: &Cue, progress: f32, effects: bo
                 ),
         );
     }
+    let Some(cue) = cue else { return disc };
     let mark = |at: f32, r: f32, color| {
         let (x, y) = (at * TAU).sin_cos();
         el().absolute(center + rim * x - r, center - rim * y - r)
@@ -168,8 +172,6 @@ pub(super) fn stage(
     current: Option<usize>,
 ) -> El {
     let index = current.unwrap_or(0);
-    let cue = Cue::at(lines, index);
-    let progress = cue.fraction(i64::from(position));
     let view = s.settings.lyric_view;
     let disc = matches!(view, LyricView::Grooves | LyricView::Eclipse);
     let beside = disc && width >= 620. * l.scale && height >= 180.;
@@ -189,6 +191,16 @@ pub(super) fn stage(
         .size(width, height)
         .center()
         .gap(gap);
+    // Reserve the verse column while the new track's tags are being read.
+    // Otherwise the centered record would move twice during every skip.
+    if lines.is_empty() {
+        if side > 0. && view == LyricView::Grooves {
+            stage = stage.child(record(s, l, side, None, 0., false));
+        }
+        return stage.child(el().key("lyrics-waiting").size(room, available));
+    }
+    let cue = Cue::at(lines, index);
+    let progress = cue.fraction(i64::from(position));
     let phase = if !effects {
         0.5
     } else if index % 2 == 0 {
@@ -198,7 +210,7 @@ pub(super) fn stage(
     };
     match view {
         LyricView::Grooves if side > 0. => {
-            stage = stage.child(record(s, l, side, &cue, progress, effects));
+            stage = stage.child(record(s, l, side, Some(&cue), progress, effects));
         }
         LyricView::Prism if effects => {
             stage = stage.child(prism(s, l, [width, height], phase));

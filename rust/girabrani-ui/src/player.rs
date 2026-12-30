@@ -619,7 +619,12 @@ fn header(
             hero || show_score || cx.window_width() >= 720.,
         )
     };
-    let bar = row().w_full().px(16.).child(collapse);
+    let bar = if liquid_record && cx.window_width() >= ROOMY && cx.window_height() >= 500. {
+        row().px(24.).gap(4.).offset(0., 10.)
+    } else {
+        row().px(16.)
+    };
+    let bar = bar.w_full().child(collapse);
     if fluid {
         return bar.child(fluid::toggle(s, layout, strings));
     }
@@ -918,8 +923,7 @@ fn media(
                             layout.waiting_record(cover, 50.)
                         };
                         let numbered = compact
-                            && count < 1000
-                            && width >= 266. * layout.scale
+                            && width >= 242. * layout.scale + layout.number_width(count)
                             && !s.player.reordering;
                         let art = if numbered {
                             // The playing track already has its own header above this list.
@@ -928,7 +932,7 @@ fn media(
                             row()
                                 .center_y()
                                 .gap(8.)
-                                .child(layout.queue_number(number))
+                                .child(layout.queue_number(number, count))
                                 .child(art)
                         } else {
                             art
@@ -1101,6 +1105,19 @@ fn artwork(s: &State, strings: &Strings, side: f32) -> El {
 
 pub(super) fn time(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+pub(super) fn total_time(seconds: u32) -> String {
+    if seconds < 3600 {
+        time(seconds)
+    } else {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    }
 }
 
 /// One continuous stroke, with flat endpoints against the playhead and track start.
@@ -1450,17 +1467,21 @@ fn rating(s: &State, layout: Layout, strings: &Strings, hero: bool) -> El {
                 layout.primary,
             ));
     }
-    if layout.inline_buttons() {
-        return layout
-            .press_lens(button)
-            .child(layout.rating_stars(score, hero));
-    }
-    if s.record_header() && layout.style == crate::Style::Liquid {
-        return button
+    let button = if layout.style == crate::Style::Liquid {
+        button
             .radius(24.)
             .press_scale(0.96)
             .press_scale_snap_reduced_motion(true)
-            .child(layout.record_header_face(Layout::stars(score, Color::WHITE, 20., 4.)));
+    } else {
+        button
+    };
+    if s.record_header() && layout.style == crate::Style::Liquid {
+        return button.child(layout.record_header_face(Layout::stars(
+            score,
+            Color::WHITE,
+            20.,
+            4.,
+        )));
     }
     button.child(layout.rating_stars(score, hero))
 }
@@ -1592,10 +1613,13 @@ fn details(
     );
     let roomy_title =
         s.player.panel == Panel::Cover && motion.railed && motion.relaxed && width >= 360.;
+    let wide_record = s.record_header() && motion.railed && width >= 360.;
     let full_size = if s.plain_player() {
         26.
     } else if roomy_title {
         if song.chars().count() > 24 { 35. } else { 44. }
+    } else if wide_record {
+        34.
     } else if fullscreen {
         24.
     } else if alternate {
@@ -1647,7 +1671,12 @@ fn details(
         } else {
             toggle
         };
-        let credit = col().w(0.).grow(1.).gap(5.).child(title).child(artist);
+        let credit = col()
+            .w(0.)
+            .grow(1.)
+            .gap(if wide_record { 8. } else { 5. })
+            .child(title)
+            .child(artist);
         let thumbnail = (s.settings.player_view == PlayerView::Fluid && width >= 300.)
             .then(|| artwork(s, strings, 48.).radius(12.));
         col().w_full().child(
@@ -1733,7 +1762,7 @@ fn details(
             actions::transport(s, layout, strings, width)
         };
         let face = info
-            .gap(if roomy_title { 12. } else { 0. })
+            .gap(if roomy_title || wide_record { 12. } else { 0. })
             .children(preview)
             .child(timeline(s, layout, strings, width, &motion).key("timeline"))
             .child(play.key("transport").mt(10.))
@@ -2021,6 +2050,9 @@ pub(super) fn sheet(
             164.
         };
         room.max(minimum).min(limit.max(142.))
+    } else if vinyl && railed {
+        // Keep the progress arc and the tonearm clear of both viewport edges.
+        height - 64.
     } else if wide && !showing_panel {
         height.max(142.)
     } else {
@@ -2105,6 +2137,10 @@ pub(super) fn sheet(
     let grow = progress * progress * (2. - progress);
     let reveal = |size: f32| tokens.dock.art_size + (size - tokens.dock.art_size) * grow;
     let art_x = |size: f32| inset + ((width - size) / 2. - inset) * grow;
+    let record_rail = vinyl && railed;
+    let column_gap = if record_rail { 64. } else { 40. };
+    // The 54 px tool rail and its 18 px inset sit outside the two columns.
+    let row_x = art_x(side + column_gap + pane + if record_rail { 72. } else { 0. });
     let sleeve = reveal(side);
     let panel_header = !wide && showing_panel;
     // The heading above a panel grows out of the mini player. One below lyrics fades in.
@@ -2253,7 +2289,7 @@ pub(super) fn sheet(
         // has almost closed. Let the moving sleeve follow the two real endpoints
         // outside that scroll view, keeping its space in the row for the title.
         let (visual, moving_art) = if wide && !showing_panel && progress < 1. {
-            let x = left + art_x(side + 40. + pane);
+            let x = left + row_x;
             let y = mini_y + (expanded_y - mini_y) * grow;
             let moving = visual
                 .absolute(x, y)
@@ -2331,11 +2367,11 @@ pub(super) fn sheet(
             if railed && relaxed && height > 550. && !s.player.rating_open && !s.player.timer_open {
                 details = details.children(actions::upcoming(s, layout, strings));
             }
-            let gap = 10. + 30. * grow;
+            let gap = 10. + (column_gap - 10.) * grow;
             let center_x = (width - sleeve - gap - pane) / 2.;
             row()
                 .gap(gap)
-                .offset(art_x(side + 40. + pane) - center_x, 0.)
+                .offset(row_x - center_x, 0.)
                 .offset_motion(rune::Spring::NONE)
                 .child(col().min_h(height).center().child(visual))
                 .child(col().min_h(height).center().child(details))
@@ -2738,7 +2774,7 @@ pub(super) fn sheet(
         } else if immersive {
             art_x(art_width) + reveal(art_width)
         } else if wide {
-            art_x(side + 40. + pane) + sleeve
+            row_x + sleeve
         } else {
             art_x(side) + sleeve
         };
@@ -3157,6 +3193,35 @@ mod lyric_view_tests {
         });
         rt.frame(0.016);
         assert!(rt.find("romaji").is_none() && rt.find("get-dictionary").is_none());
+    }
+
+    #[test]
+    fn record_header_uses_glass_at_rest_when_transparency_is_enabled() {
+        for opaque in [false, true] {
+            let mut state = State {
+                library_ready: true,
+                style: crate::Style::Liquid,
+                catalog: crate::Catalog::album(),
+                ..State::default()
+            };
+            state.settings.opaque = opaque;
+            state.settings.player_view = PlayerView::Vinyl;
+            state.player.open = true;
+            let mut rt =
+                rune::Runtime::new(state, crate::view, (1200., 800.), rune::Env::default());
+            rt.frame(0.016);
+            for key in ["rating", "player-output"] {
+                let (x, y) = rt.find(key).unwrap();
+                let glass = rt.effect_slots().any(|slot| {
+                    let [left, top, width, height] = slot.rect;
+                    slot.mark == crate::lens::BUBBLE
+                        && slot.backdrop
+                        && (left..=left + width).contains(&x)
+                        && (top..=top + height).contains(&y)
+                });
+                assert_eq!(glass, !opaque, "{key}");
+            }
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub(crate) struct Sidebar {
 
 impl Sidebar {
     pub(crate) fn compact(s: &State) -> bool {
-        s.style == Style::Liquid && (s.sidebar.collapsed || s.settings.hide_lists)
+        s.sidebar.collapsed || s.settings.hide_lists
     }
 
     fn toggle(s: &mut State, tx: &mut Tx) {
@@ -237,7 +237,11 @@ impl Reveal {
         };
         let divider = || l.divider(8.).mt(5.).mb(5.);
         let base = Color::srgb(if l.dark { 0x212124 } else { 0xfafafb });
-        let surface = base.mix(l.background, 0.3).mix(l.accent, 0.018);
+        let surface = match l.style {
+            Style::Liquid => base.mix(l.background, 0.3).mix(l.accent, 0.018),
+            Style::Material => l.surface().mix(l.accent, 0.06),
+            Style::Miuix => l.home_surface(),
+        };
         let panel = col()
             .key("profile-panel")
             .w(self.width)

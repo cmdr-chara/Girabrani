@@ -72,31 +72,26 @@ fn page(p: vec2f) -> vec3f {
     return backdrop_rgb(p) * (1.0 - shade(p));
 }
 
-// Only adjacent circles can contribute to the neck. Blend their distance
-// fields and gradients together so there is no interior rim or double tint.
-fn circle_edge(p: vec2f, index: f32, pitch: f32) -> vec3f {
-    let delta = p - vec2f((index + 0.5) * pitch - half_box().x, 0.0);
-    let radius = 21.5 + select(0.0, 2.5 * u.extra.w, index == u.shape.w);
-    let d = length(delta);
-    return vec3f(d - radius, delta / max(d, 0.001));
-}
-
 fn joined(p: vec2f) -> vec4f {
-    let count = -u.extra.z;
-    let pitch = 2.0 * half_box().x / count;
-    let left = clamp(floor((p.x + half_box().x) / pitch - 0.5), 0.0, count - 2.0);
-    let a = circle_edge(p, left, pitch);
-    let b = circle_edge(p, left + 1.0, pitch);
-    let width = 22.0;
-    let h = clamp(0.5 + 0.5 * (b.x - a.x) / width, 0.0, 1.0);
-    let d = mix(b.x, a.x, h) - width * h * (1.0 - h);
+    let half_size = half_box();
+    let pitch = 2.0 * half_size.x / -u.extra.z;
+    let offset = p - vec2f((u.shape.w + 0.5) * pitch - half_size.x, 0.0);
+    let lift = u.extra.w * (1.0 - smoothstep(14.0, 30.0, length(offset)));
+    let edge = pill(p, half_size - 1.5 + lift * 2.0, 2.0);
+    let d = edge.x;
     let alpha = clamp(0.5 - d * u.viewport.z, 0.0, 1.0);
     if (alpha == 0.0) { return vec4f(0.0); }
-    let normal = mix(b.yz, a.yz, h);
-    let rim = 1.0 - smoothstep(0.0, 1.4, abs(d + 0.6));
-    let sample = backdrop_rgb(p + normal * 4.0 * exp(min(d, 0.0) * 0.28));
-    let tint = select(vec3f(1.0), vec3f(0.065, 0.07, 0.09), u.finish.z < 0.0);
-    let color = mix(mix(sample, tint, 0.43), vec3f(1.0), rim * (0.15 - 0.10 * normal.y));
+    let normal = edge.yz;
+    let bend = exp(min(d, 0.0) * 0.32);
+    let sample = backdrop_rgb(p - normal * (9.0 * bend) - offset * (0.2 * lift));
+    let dark = u.finish.z < 0.0;
+    let tint = select(vec3f(1.0), vec3f(0.19, 0.20, 0.24), dark);
+    let base = mix(sample, tint, select(0.70, 0.48, dark));
+    let rim = 1.0 - smoothstep(0.0, 1.15, abs(d + 0.52) * u.viewport.z);
+    let light = dot(normal, vec2f(-0.48, -0.87));
+    let glint = rim * (0.12 + 0.55 * light * light);
+    let sheen = 0.055 - 0.04 * p.y / half_size.y + 0.08 * bend + 0.14 * lift;
+    let color = mix(base, vec3f(1.0), min(1.0, sheen + glint));
     return vec4f(select(decode(color), color, u.viewport.w > 0.5), 1.0) * alpha;
 }
 
