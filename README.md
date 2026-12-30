@@ -262,11 +262,10 @@ Run `python3 bench/setup.py` from `rust/` to build the offline installer for you
 Desktop updates install only when `Girabrani-updates.json` carries a valid signature from the offline release key.
 The public key is compiled into the binary from `GIRABRANI_UPDATE_PUBKEY`; builds without it link to the release page and never install updates.
 
-1. Once, on your own computer, run `minisign -G -p girabrani-update.pub -s ~/.minisign/girabrani-update.key`.
-   Keep the secret key and its password offline, and never commit or upload them. `.gitignore` excludes `*.key`.
-2. Export the second line of `girabrani-update.pub`, for example `export GIRABRANI_UPDATE_PUBKEY="RWQ..."`, before building every desktop installer with `python3 bench/setup.py`.
+1. Stable builds use the Ed25519 public key in `bench/girabrani-update.pub`. Keep the matching private key and password in protected storage. For an independent distribution, generate a separate key once with `minisign -G -E -p girabrani-update.pub -s ~/.minisign/girabrani-update.key` (Minisign 2). With Minisign 0.12, omit `-E`. Export the second line of your public key as `GIRABRANI_UPDATE_PUBKEY` for both building and signing.
+2. On each build machine, set `GIRABRANI_YOUTUBE_CLIENT_ID` and `GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET` for the same Google **Desktop app** client. Both OAuth values will be recoverable from the installer. Run `python3 bench/setup.py --stable` to check these settings before compilation.
    A new key needs new builds: older installed copies keep trusting only the key they were built with.
-3. Collect the final desktop installers in `target/` and run `python3 bench/setup.py --manifest target/Girabrani-Setup-* --sign ~/.minisign/girabrani-update.key`.
+3. On the signing machine, collect the final desktop installers in `target/` and run `python3 bench/setup.py --stable --manifest target/Girabrani-Setup-* --sign ~/.minisign/girabrani-update.key`.
    The script writes `target/Girabrani-updates.json`, signs it, and checks the signature against `GIRABRANI_UPDATE_PUBKEY`.
 4. Upload the installers, `target/Girabrani-updates.json` and `target/Girabrani-updates.json.minisig` to the GitHub release.
 
