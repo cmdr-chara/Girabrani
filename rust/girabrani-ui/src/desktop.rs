@@ -196,8 +196,7 @@ pub(super) fn window(
                 || s.status.active()
                 || s.player.open)
     });
-    let show_track = l.style != crate::Style::Liquid && track.is_some();
-    let accent = if visibility > 0. && show_track && !l.own_color() {
+    let accent = if visibility > 0. && track.is_some() && !l.own_color() {
         l.album_palette(s.cover_id(s.selected)).accent
     } else {
         l.accent
@@ -236,7 +235,7 @@ pub(super) fn window(
             1.
         } * visibility;
         let base = surface.alpha(opacity);
-        bar = if show_track {
+        bar = if track.is_some() {
             let tint = surface
                 .mix(accent, if l.dark { 0.14 } else { 0.10 })
                 .alpha(opacity);
@@ -259,7 +258,7 @@ pub(super) fn window(
                 .inert(),
         );
     }
-    if show_track {
+    if track.is_some() {
         let (title, credit) = controls::current_credit(s, t);
         let duration = girabrani_library::duration_ms(s.selected);
         let clock = room >= 460. && duration > 0;
@@ -288,16 +287,15 @@ pub(super) fn window(
             .press_fill(ink.alpha(0.20))
             .child(icon(symbol, 17.).color(ink))
             .on_press(|s: &mut State| s.transport_press(None));
-        let mut now = row()
-            .h(34.)
-            .center_y()
-            .gap(8.)
-            .pl(4.)
-            .pr(6.)
-            .radius(12.)
-            .continuous_corners()
-            .fill(ink.alpha(0.065))
-            .border(1., ink.alpha(0.085))
+        let mut now = row().h(34.).center_y().gap(8.).pl(4.).pr(6.);
+        if l.style != crate::Style::Liquid {
+            now = now
+                .radius(12.)
+                .continuous_corners()
+                .fill(ink.alpha(0.065))
+                .border(1., ink.alpha(0.085));
+        }
+        now = now
             .child(
                 el().key("window-cover")
                     .size(26., 26.)
@@ -774,7 +772,7 @@ mod tests {
             rt.frame(0.016);
             rt.frame(0.5);
             let (x, y) = rt.find("collapse").unwrap();
-            let titlebar = rt.presented("window-titlebar").unwrap();
+            let title = rt.presented("window-title").unwrap();
             assert!(rt.presented("titlebar-divider").is_none());
             rt.touch(1, TouchPhase::Started, x, y, 0.);
             for (step, (distance, expected)) in [
@@ -808,8 +806,7 @@ mod tests {
                     (alpha - expected).abs() < 0.002,
                     "divider {alpha} at {distance}"
                 );
-                assert_eq!(rt.presented("window-titlebar").unwrap(), titlebar);
-                assert!(rt.find("window-title").is_none());
+                assert_eq!(rt.presented("window-title").unwrap(), title);
             }
             rt.touch(1, TouchPhase::Ended, x, y, 0.9);
             rt.frame(0.016);
@@ -1039,15 +1036,17 @@ mod tests {
         simulate_titlebar(&mut rt);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
         rt.frame(0.5);
-        let (x, y) = rt.find("open-mini").unwrap();
-        rt.pointer_down(x, y);
-        for _ in 0..3 {
-            rt.frame(0.016);
+        for key in ["window-play", "open-mini"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            assert!(rt.effect_slots().any(|s| s.mark == BUBBLE), "{key}");
+            rt.pointer_up(x, y + 80.);
+            rt.frame(0.5);
+            assert!(!rt.effect_slots().any(|s| s.mark == BUBBLE));
         }
-        assert!(rt.effect_slots().any(|s| s.mark == BUBBLE));
-        rt.pointer_up(x, y + 80.);
-        rt.frame(0.5);
-        assert!(!rt.effect_slots().any(|s| s.mark == BUBBLE));
         rt.set_system_reduced_motion(true);
         rt.frame(0.016);
         let (x, y) = rt.find("play").unwrap();
@@ -1321,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn liquid_titlebar_leaves_playback_to_the_dock() {
+    fn titlebar_keeps_the_track_centered_and_makes_room_for_caption_buttons() {
         let mut rt = album_runtime(1380., 800., 1.);
         simulate_titlebar(&mut rt);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
@@ -1329,35 +1328,12 @@ mod tests {
             rt.set_viewport((width, 800.), 1.);
             rt.frame(0.016);
             assert_eq!(rt.find("window-titlebar"), Some((width / 2., 20.)));
-            assert!(rt.find("open-mini").is_some());
-            assert!(rt.find("play").is_some());
-            for key in [
-                "window-track-1",
-                "window-cover",
-                "window-title",
-                "window-play",
-                "window-progress",
-            ] {
-                assert!(rt.find(key).is_none(), "{key} at {width}");
-            }
-        }
-    }
-
-    #[test]
-    fn titlebar_keeps_the_track_centered_and_makes_room_for_caption_buttons() {
-        let mut rt = album_runtime(1380., 800., 1.);
-        simulate_titlebar(&mut rt);
-        rt.update(|s, _| {
-            s.style = crate::Style::Material;
-            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
-        });
-        for width in [1380., 660., 540.] {
-            rt.set_viewport((width, 800.), 1.);
-            rt.frame(0.016);
-            assert_eq!(rt.find("window-titlebar"), Some((width / 2., 20.)));
             assert_eq!(rt.find("window-progress").is_some(), width >= 1000.);
             assert_eq!(rt.find("window-credit").is_some(), width >= 660.);
             assert_eq!(rt.find("window-track-1"), Some((width / 2., 20.)));
+            assert!(rt.find("window-play").is_some());
+            assert!(rt.find("open-mini").is_some());
+            assert!(rt.find("play").is_some());
             assert!(rt.find("window-cover").unwrap().0 > 140.);
             assert!(rt.find("window-title").unwrap().0 < width - 140.);
         }
