@@ -97,34 +97,56 @@ fn brand(side: f32, size: f32, ink: Color, accent: Color) -> El {
         .child(crate::label("Girabrani", size, 710., ink))
 }
 
-/// Only the corner needs masking. Keep the scrolling page and its glass
+/// Only the corners need masking. Keep the scrolling page and its glass
 /// overlays out of a full-window clipping layer.
-pub(super) fn content_edge(l: Layout, left: f32, top: f32, right: f32, bottom: f32) -> El {
+pub(super) fn content_edge(
+    l: Layout,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    queue_width: Option<f32>,
+) -> El {
     let radius = 12.;
     let frame = l.desktop_frame();
     // Opaque ink keeps the glass rim from darkening the vertical stroke.
     let line = frame.mix(l.primary, if l.dark { 0.025 } else { 0.15 });
-    let corner = el().size(radius, radius).absolute(0., 0.).radial_gradient(
-        [1., 1.],
-        [radius, radius],
-        [
-            (1. - 1.5 / radius, line.alpha(0.)),
-            (1. - 0.75 / radius, line),
-            (1. - 0.25 / radius, line),
-            (1., frame),
-        ],
-    );
-    el().key("desktop-content-edge")
+    let corner = |center| {
+        el().size(radius, radius).radial_gradient(
+            [center, 1.],
+            [radius, radius],
+            [
+                (1. - 1.5 / radius, line.alpha(0.)),
+                (1. - 0.75 / radius, line),
+                (1. - 0.25 / radius, line),
+                (1., frame),
+            ],
+        )
+    };
+    let right = right + queue_width.unwrap_or_default();
+    let end = if queue_width.is_some() { radius } else { 0. };
+    let edge = el()
+        .key("desktop-content-edge")
         .pin(Some(left), Some(top), Some(right), Some(bottom))
         .inert()
-        .child(corner)
+        .child(corner(1.).absolute(0., 0.))
         .child(
-            el().pin(Some(radius), Some(0.), Some(0.), None)
+            el().pin(Some(radius), Some(0.), Some(end), None)
                 .h(1.)
                 .fill(line),
         )
         .child(
             el().pin(Some(0.), Some(radius), None, Some(0.))
+                .w(1.)
+                .fill(line),
+        );
+    if queue_width.is_none() {
+        return edge;
+    }
+    edge.child(corner(0.).pin(None, Some(0.), Some(0.), None))
+        .child(
+            el().key("column-divider")
+                .pin(None, Some(radius), Some(0.), Some(0.))
                 .w(1.)
                 .fill(line),
         )
@@ -510,14 +532,6 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
     )
 }
 
-fn column_divider(l: Layout) -> El {
-    el().key("column-divider")
-        .pin(Some(0.), Some(0.), None, Some(0.))
-        .w(1.)
-        .fill(l.primary.alpha(0.09))
-        .inert()
-}
-
 fn playlists(s: &State, l: Layout, t: &Strings, mut playlists: El) -> El {
     let active_route = s.pages.current();
     let lists = l
@@ -700,10 +714,7 @@ pub(super) fn panel(
     let body = body
         .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
         .transition_motion(switch, rune::Anim::INSTANT);
-    let panel = panel
-        .child(body)
-        .children((l.style == crate::Style::Liquid).then(|| column_divider(l)));
-    l.desktop_panel(panel, &s.settings)
+    l.desktop_panel(panel.child(body), &s.settings)
 }
 
 #[cfg(all(
@@ -1307,13 +1318,23 @@ mod tests {
         simulate_titlebar(&mut rt);
         rt.frame(0.016);
         for compact in [false, true] {
-            let [x, y, _, _] = rt.presented("desktop-content-edge").unwrap().0;
+            let [x, y, page_width, _] = rt.presented("desktop-content-edge").unwrap().0;
             let [_, _, width, _] = rt.presented("desktop-sidebar").unwrap().0;
+            let [panel_x, _, _, _] = rt.presented("desktop-panel").unwrap().0;
+            let [line_x, line_y, stroke, _] = rt.presented("column-divider").unwrap().0;
             assert_eq!(x, width);
             assert_eq!(y, 40.);
+            assert!((x + page_width - panel_x).abs() < 0.1);
+            assert_eq!((line_x + stroke, line_y, stroke), (panel_x, y + 12., 1.));
             assert_eq!(compact, width == profile::RAIL);
             tap(&mut rt, "toggle-playlists");
         }
+        tap(&mut rt, "desktop-show-lyrics");
+        assert!(rt.find("column-divider").is_some());
+        tap(&mut rt, "desktop-queue-toggle");
+        let [x, _, width, _] = rt.presented("desktop-content-edge").unwrap().0;
+        assert!((x + width - 1360.).abs() < 0.1);
+        assert!(rt.find("column-divider").is_none());
         rt.set_viewport((390., 844.), 1.);
         rt.frame(0.016);
         assert!(rt.find("desktop-content-edge").is_none());

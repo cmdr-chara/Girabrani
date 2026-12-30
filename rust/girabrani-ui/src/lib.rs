@@ -1553,6 +1553,7 @@ fn page(
             top,
             right,
             bottom,
+            show_queue.then_some(queue_width),
         ));
     }
     let cover = |cx: &mut Cx<State>, route: pages::Route| {
