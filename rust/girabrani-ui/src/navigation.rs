@@ -622,7 +622,6 @@ fn featured(
         Feature::Pick => l.listening_pick(words, cover, size[0], symbol),
         Feature::Hero { .. } if size[1] < 460. => l
             .quick_pick(cover, title, artist, None, 48.)
-            .fill(l.home_surface())
             .child(l.home_label(context, 14., 500., l.secondary).truncate())
             .child(
                 el().size(48., 48.)

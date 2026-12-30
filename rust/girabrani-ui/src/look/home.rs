@@ -753,7 +753,7 @@ impl Layout {
     }
 
     fn listening_controls(
-        mut self,
+        self,
         face: El,
         verb: &str,
         elapsed: Option<u32>,
@@ -764,18 +764,15 @@ impl Layout {
         let duration = crate::player::time(total);
         let Some(position) = elapsed.filter(|_| total > 0) else {
             return controls
-                .child(self.home_label(verb, 15., 620., Color::WHITE))
+                .child(self.home_label(verb, 15., 620., self.primary))
                 .children(
-                    (total > 0)
-                        .then(|| self.home_label(&duration, 14., 480., Color::WHITE.alpha(0.82))),
+                    (total > 0).then(|| self.home_label(&duration, 14., 480., self.secondary)),
                 );
         };
         let position = position.min(total);
         let stamp = format!("{} / {duration}", crate::player::time(position));
         // Reserve the action, both gaps and space for two long timestamps.
         let wave = (width - 44. - 24. - 114. * self.scale).clamp(48., 188.);
-        self.primary = Color::WHITE;
-        self.accent = Color::WHITE;
         controls
             .child(crate::player::progress_wave(
                 self,
@@ -784,7 +781,7 @@ impl Layout {
                 0.45,
             ))
             .child(
-                self.home_label(&stamp, 13., 550., Color::WHITE)
+                self.home_label(&stamp, 13., 550., self.primary)
                     .key("listening-time")
                     .max_lines(1),
             )
@@ -803,7 +800,9 @@ impl Layout {
         let wide = self.wide_home(width + 32.);
         let compact = self.short_home(width + 32., height);
         let stacked = !compact && width < 490. * self.scale.max(1.);
-        let inset = if compact {
+        let inset = if wide {
+            0.
+        } else if compact {
             12.
         } else if stacked {
             14.
@@ -818,20 +817,22 @@ impl Layout {
         } else {
             (width * 0.26).min((height * 0.22).clamp(140., 230.))
         };
-        let [vivid, light, dark] = art::palette(cover).vinyl_colors().map(Color::srgb);
-        let ink = Color::srgb(0x090c16);
-        let shade = ink.mix(dark, 0.12);
         let disc = side * 0.97;
         let label = if wide { 44. } else { (disc * 0.36).max(44.) };
         let face = el().size(label, label);
         let face = if wide {
-            face.radius(22.).fill(Color::WHITE)
+            face.radius(22.).fill(self.primary)
         } else if self.inline_buttons() {
             crate::lens::button(face, label * 0.5, false)
         } else {
             face.radius(label * 0.5)
-                .fill(Color::WHITE.mix(light, 0.16))
+                .fill(Color::WHITE)
                 .border(3., Color::WHITE.alpha(0.6))
+        };
+        let ink = if wide {
+            self.home_background()
+        } else {
+            Color::srgb(0x090c16)
         };
         let face = face
             .center()
@@ -921,20 +922,15 @@ impl Layout {
             .min_w(0.)
             .gap(5.)
             .child(
-                self.home_label(
-                    &meta,
-                    if compact { 13. } else { 14. },
-                    560.,
-                    Color::WHITE.alpha(0.94),
-                )
-                .max_lines(2),
-            )
-            .child(
-                self.home_label(name, title_size, 760., Color::WHITE)
+                self.home_label(&meta, if compact { 13. } else { 14. }, 560., self.secondary)
                     .max_lines(2),
             )
             .child(
-                self.home_label(&artist, 16., 490., Color::WHITE.alpha(0.88))
+                self.home_label(name, title_size, 760., self.primary)
+                    .max_lines(2),
+            )
+            .child(
+                self.home_label(&artist, 16., 490., self.secondary)
                     .max_lines(1),
             );
         let gap = if compact || stacked { 10. } else { 16. };
@@ -947,58 +943,14 @@ impl Layout {
         } else {
             row().center_y().child(words.w(0.).grow(1.)).child(sleeve)
         };
-        let card = layout.w(width).gap(gap).padding(inset);
-        let card = if cfg!(target_os = "android") {
-            card.radius(24.)
-        } else {
-            card.clip_rounded(24.)
-        };
-        let card = card
-            .continuous_corners()
+        layout
+            .w(width)
+            .gap(gap)
+            .px(inset)
+            .py(if wide { 8. } else { inset })
             .hover_group()
             .pressed(self, 0.985)
-            .press_scale_snap_reduced_motion(true);
-        if wide {
-            // The light follows the jacket, even with the record tucked away.
-            let center = 1. - (inset + sleeve_width - side * 0.5) / width;
-            // Reserve the brightest part for the sleeve. Limit luminance under
-            // the white credits and clock even when the album is mostly white.
-            let ambient = vivid.mix(shade, 0.62);
-            let ambient = Color::BLACK.mix(ambient, 0.14 / ambient.luminance().max(0.14));
-            card.radial_gradient(
-                [center, 0.76],
-                [width * 0.78, side * 1.5],
-                [
-                    (0., light.mix(vivid, 0.32)),
-                    (0.22, ambient),
-                    (0.75, shade.mix(ambient, 0.22)),
-                    (1., shade),
-                ],
-            )
-        } else if cfg!(target_os = "android") && stacked {
-            card.gradient(vivid.mix(ink, 0.45), shade)
-        } else {
-            card.linear_gradient(
-                if stacked {
-                    std::f32::consts::PI
-                } else {
-                    std::f32::consts::FRAC_PI_2
-                },
-                if stacked {
-                    [
-                        (0., vivid.mix(ink, 0.45)),
-                        (0.58, shade.mix(vivid, 0.04)),
-                        (1., shade),
-                    ]
-                } else {
-                    [
-                        (0., shade),
-                        (0.52, shade.mix(vivid, 0.045)),
-                        (1., vivid.mix(ink, 0.35)),
-                    ]
-                },
-            )
-        }
+            .press_scale_snap_reduced_motion(true)
     }
 
     /// HyperOS places shelves inside cards on a gray page. The others sit on the page.
