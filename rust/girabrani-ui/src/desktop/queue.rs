@@ -9,7 +9,7 @@ const HEARD: f32 = 56. + GAP;
 
 fn row_height(style: Style) -> f32 {
     if style == Style::Liquid {
-        52. + GAP
+        44. + GAP
     } else {
         64. + GAP
     }
@@ -35,6 +35,7 @@ pub(crate) struct QueueCache {
 #[derive(Clone)]
 struct Pile {
     ids: Arc<[usize]>,
+    current: Option<usize>,
     ahead: usize,
     remaining: u32,
     count: usize,
@@ -56,7 +57,8 @@ fn pile(s: &State) -> Pile {
     let count = ids.len();
     let mut ahead = count;
     let mut current_ms = 0;
-    if let Some(at) = ids.iter().position(|&i| i == s.selected) {
+    let current = ids.iter().position(|&i| i == s.selected);
+    if let Some(at) = current {
         ids.rotate_left(at + 1);
         ids.pop();
         ahead = if s.settings.current_first {
@@ -71,6 +73,7 @@ fn pile(s: &State) -> Pile {
     let total_ms = current_ms + remaining_ms + duration(&ids[ahead..]);
     let pile = Pile {
         ids: ids.into(),
+        current,
         ahead,
         remaining: (remaining_ms / 1000) as u32,
         count,
@@ -156,11 +159,13 @@ fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
 pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, height: f32) -> El {
     let Pile {
         mut ids,
+        current,
         ahead,
         remaining,
         count,
         seconds,
     } = pile(s);
+    let liquid = l.style == Style::Liquid;
     let left = player::time(remaining);
     let moving = s.desktop_move;
     if let Some(Move { id, to }) = moving
@@ -244,8 +249,14 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, heigh
                     .gap(8.)
                     .key(key)
                     .px(8.)
-                    .pt(if at == 0 { 4. } else { 20. })
-                    .pb(8.)
+                    .pt(if at == 0 {
+                        4.
+                    } else if liquid {
+                        12.
+                    } else {
+                        20.
+                    })
+                    .pb(if liquid { 4. } else { 8. })
                     .child(
                         l.home_label(
                             title,
@@ -259,23 +270,54 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, heigh
                     .child(l.home_label(&size, 13., 560., l.secondary))
             });
             let i = ids[at];
+            // Drag previews and current-first mode rotate the visible rows only.
+            let number = if liquid && count < 1000 && width >= 240. * l.scale {
+                let start = current.map_or(0, |index| index + 1);
+                Some((start + at) % count + 1)
+            } else {
+                None
+            };
             group.child(
                 col()
                     .w_full()
                     .pb(GAP)
                     .key(format!("desktop-entry-{i}"))
                     .children(heading)
-                    .child(strip(s, l, t, i, at < ahead)),
+                    .child(strip(s, l, t, i, at < ahead, number)),
             )
         },
     );
+    let origin = player::queue_origin(s, l, t, "desktop-queue-origin");
+    let now = liquid.then(|| {
+        let position = current.filter(|_| origin.is_none()).map(|at| {
+            l.home_label(
+                &format!("{} {} {count}", at + 1, t.queue_of),
+                13.,
+                530.,
+                l.secondary,
+            )
+        });
+        row()
+            .key("desktop-now-playing")
+            .w_full()
+            .px(8.)
+            .pb(6.)
+            .center_y()
+            .child(
+                l.home_label(t.now_playing, 16., 700., l.primary)
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .children(position)
+    });
     col()
         .key("desktop-queue")
         .min_h(0.)
         .grow(1.)
         .w_full()
+        .children(now)
         .child(stage(s, l, t, width, height))
-        .children(player::queue_origin(s, l, t, "desktop-queue-origin"))
+        .children(origin)
         .child(list)
         .child(l.divider(8.))
         .child(summary)
@@ -288,7 +330,7 @@ fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
     let (name, artist) = controls::current_credit(s, t);
     let compact = l.style == Style::Liquid;
     let side = if compact {
-        48.
+        44.
     } else {
         ((width - 16.) / l.playing_reach())
             .min(height * 0.36)
@@ -311,22 +353,25 @@ fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
                         name,
                         if compact { 16. } else { 20. },
                         if compact { 680. } else { 720. },
-                        l.primary,
+                        if compact { l.accent } else { l.primary },
                     )
                     .truncate(),
                 )
                 .child(l.home_label(&artist, 14., 470., l.secondary).truncate()),
         )
-        .child(pages::more(i, l, t).key(format!("desktop-more-{i}")));
+        .child({
+            let more = pages::more(i, l, t).key(format!("desktop-more-{i}"));
+            if compact { more.size(40., 40.) } else { more }
+        });
     let (stage, words) = if compact {
         (
             row()
                 .center_y()
                 .py(8.)
                 .pl(8.)
-                .mb(12.)
-                .radius(12.)
-                .fill(l.primary.alpha(0.065)),
+                .mb(8.)
+                .radius(10.)
+                .fill(l.accent.alpha(0.10)),
             words.w(0.).grow(1.).min_w(0.),
         )
     } else {
@@ -356,7 +401,7 @@ fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
         .child(words)
 }
 
-fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
+fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool, number: Option<usize>) -> El {
     let title = &s.catalog.tracks()[i].title;
     let credit = s.playback_credit(i);
     let length = player::time(duration_ms(i) / 1000);
@@ -385,15 +430,16 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .min_w(0.)
         .h_full()
         .center_y()
-        .gap(12.)
+        .gap(if l.style == Style::Liquid { 8. } else { 12. })
         .key(format!("desktop-track-{i}"))
         .role("button")
         .focusable(true)
         .press_on_return()
         .label(format!("{title}, {credit}"))
         .on_press(move |s: &mut State| s.request(i, !s.settings.pause_on_select))
+        .children(number.map(|n| l.queue_number(n)))
         .child(if l.style == Style::Liquid {
-            l.heard_record(cover, 42.)
+            l.heard_record(cover, 36.)
         } else if moves {
             l.waiting_record(cover, 52.)
         } else {
@@ -402,7 +448,11 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .child(words);
     let mut item = row()
         .w_full()
-        .h(if moves { row_height(l.style) } else { HEARD } - GAP)
+        .h(if moves || l.style == Style::Liquid {
+            row_height(l.style)
+        } else {
+            HEARD
+        } - GAP)
         .center_y()
         .pl(8.)
         .radius(match l.style {

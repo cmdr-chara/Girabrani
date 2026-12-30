@@ -42,19 +42,32 @@ const EXPORT: rune::Icon = rune::Icon {
 };
 
 pub(super) fn playlist_action(s: &State, l: Layout, t: &Strings, index: Option<usize>) -> El {
-    let (button, label) = if index.is_some() {
+    if let Some(i) = index {
+        return export_button(s, l, t, i, false);
+    }
+    transfer_button(
+        s,
+        entry("import-playlist", t.import_playlist, l),
+        None,
+        t.import_playlist_file,
+    )
+}
+
+pub(super) fn export_button(s: &State, l: Layout, t: &Strings, index: usize, flat: bool) -> El {
+    let button = if flat {
+        desktop::toolbar_button(l, "export-playlist", t.export_playlist, &EXPORT)
+    } else {
         let button = row()
             .key("export-playlist")
             .role("button")
             .focusable(true)
             .label(t.export_playlist);
-        (l.action(button, &EXPORT), t.export_playlist)
-    } else {
-        (
-            entry("import-playlist", t.import_playlist, l),
-            t.import_playlist_file,
-        )
+        l.action(button, &EXPORT)
     };
+    transfer_button(s, button, Some(index), t.export_playlist)
+}
+
+fn transfer_button(s: &State, button: El, index: Option<usize>, label: &'static str) -> El {
     button
         .disabled(matches!(s.pages.playlist_transfer, Transfer::Busy(_)))
         .on_press(move |s: &mut State, tx: &mut Tx| {

@@ -729,7 +729,14 @@ pub(super) fn queue_origin(
     )
 }
 
-fn queue_heading(s: &State, layout: Layout, t: &Strings, width: f32, count: usize) -> El {
+fn queue_heading(
+    s: &State,
+    layout: Layout,
+    t: &Strings,
+    width: f32,
+    count: usize,
+    current: Option<usize>,
+) -> El {
     let toggle = |key: &str, name: &str| el().key(key).role("button").focusable(true).label(name);
     let mut actions = row().center_y();
     if count > 1 {
@@ -743,7 +750,14 @@ fn queue_heading(s: &State, layout: Layout, t: &Strings, width: f32, count: usiz
         .center()
         .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Queue, tx))
         .child(label(t.manage, 15. * layout.scale, 600., layout.accent));
-    let title = if s.player.queue_playlist.is_none() && width >= 96. + 220. * layout.scale {
+    let title = if layout.style == crate::Style::Liquid
+        && s.player.queue_playlist.is_none()
+        && width >= 96. + 220. * layout.scale
+        && count < 99
+        && let Some(at) = current
+    {
+        format!("{} · {} {} {}", t.queue, at + 1, t.queue_of, count + 1)
+    } else if s.player.queue_playlist.is_none() && width >= 96. + 220. * layout.scale {
         format!("{} · {count}", t.queue)
     } else {
         t.queue.to_owned()
@@ -818,7 +832,8 @@ fn media(
         } else {
             (28. * layout.scale).max(48.)
         };
-        let mut ids = s.displayed_queue();
+        let (mut ids, start) = s.displayed_queue();
+        let count = ids.len();
         let current = ids.iter().position(|&id| id == s.selected);
         ids.retain(|&id| id != s.selected);
         let divider = current.filter(|&at| at > 0 && at < ids.len());
@@ -827,7 +842,7 @@ fn media(
         let available = side - heading_height - if origin.is_some() { 44. } else { 0. };
         let compact = layout.style == crate::Style::Liquid;
         let minimum = if compact {
-            (52. * layout.scale).max(52.)
+            (48. * layout.scale).max(48.)
         } else {
             (layout.height - 10.).max(62.)
         };
@@ -852,7 +867,15 @@ fn media(
             .scroll(ScrollSpec {
                 stick_bottom: false,
             });
-        let heading = queue_heading(s, layout, strings, width, ids.len()).h(heading_height);
+        let heading = queue_heading(
+            s,
+            layout,
+            strings,
+            width,
+            ids.len(),
+            current.map(|at| at + start),
+        )
+        .h(heading_height);
         if ids.is_empty() {
             list = list.child(
                 layout
@@ -888,22 +911,46 @@ fn media(
                         let art = if s.benchmark {
                             super::artwork(s, index, layout)
                         } else if compact {
-                            layout.heard_record(cover, 42.)
+                            layout.heard_record(cover, 38.)
                         } else if divider.is_some_and(|now| at < now) {
                             layout.heard_record(cover, 48.)
                         } else {
                             layout.waiting_record(cover, 50.)
                         };
+                        let numbered = compact
+                            && count < 1000
+                            && width >= 266. * layout.scale
+                            && !s.player.reordering;
+                        let art = if numbered {
+                            // The playing track already has its own header above this list.
+                            let slot = at + usize::from(current.is_some_and(|i| at >= i));
+                            let number = (start + slot) % count + 1;
+                            row()
+                                .center_y()
+                                .gap(8.)
+                                .child(layout.queue_number(number))
+                                .child(art)
+                        } else {
+                            art
+                        };
                         let song = super::track_row_with(s, index, layout, art, true)
                             .py(5.)
                             .key(format!("queue-{index}"));
+                        let song = if compact { song.px(4.).gap(10.) } else { song };
                         let entry = if s.player.reordering && width < 196. + 92. * layout.scale {
                             col().w_full().child(song).child(actions.self_center())
                         } else {
                             row()
                                 .w_full()
                                 .center_y()
-                                .child(el().grow(1.).min_w(0.).child(song))
+                                .child(el().key("queue-song").grow(1.).min_w(0.).child(song))
+                                .children((numbered && width >= 310. * layout.scale).then(|| {
+                                    let duration =
+                                        time(girabrani_library::duration_ms(index) / 1000);
+                                    layout
+                                        .home_label(&duration, 13., 480., layout.secondary)
+                                        .key("queue-time")
+                                }))
                                 .child(actions)
                         };
                         let mut item = col().w_full().gap(4.).pb(4.);

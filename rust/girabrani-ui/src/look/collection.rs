@@ -849,6 +849,47 @@ impl Layout {
         self
     }
 
+    pub(crate) fn playlist_row_color(self, at: usize, selected: bool) -> Color {
+        if selected {
+            self.accent.alpha(0.14)
+        } else if at % 2 == 0 {
+            self.primary.alpha(0.045)
+        } else {
+            self.accent.alpha(0.)
+        }
+    }
+
+    pub(crate) fn playlist_buttons(self, t: &Strings, play: El, shuffle: El, width: f32) -> El {
+        let button = |base: El, symbol, label: &str, ink: Color| {
+            let mut button = base
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(label)
+                .w(0.)
+                .grow(1.)
+                .min_h(44.)
+                .radius(22.)
+                .center()
+                .gap(8.)
+                .pressed(self, 0.96)
+                .press_scale_snap_reduced_motion(true)
+                .child(icon(symbol, 18.).color(ink));
+            if width >= 224. * self.scale.max(1.) {
+                button = button.child(self.home_label(label, 15., 620., ink));
+            }
+            button
+        };
+        let play = button(play, &crate::controls::PLAYER_PLAY, t.play, self.background)
+            .fill(self.primary)
+            .hover_fill(self.primary.alpha(0.88));
+        let shuffle = button(shuffle, &home::SHUFFLE, t.shuffle_short, self.primary)
+            .fill(self.primary.alpha(0.06))
+            .border(1., self.primary.alpha(0.16))
+            .hover_fill(self.primary.alpha(0.12));
+        row().w_full().gap(10.).child(play).child(shuffle)
+    }
+
     pub fn collection_actions(
         self,
         t: &Strings,

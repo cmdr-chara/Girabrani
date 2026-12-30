@@ -827,6 +827,13 @@ impl Layout {
         col().w_full().child(song)
     }
 
+    pub(crate) fn queue_number(self, position: usize) -> El {
+        self.home_label(&position.to_string(), 13., 490., self.secondary)
+            .w(24. * self.scale)
+            .shrink_by(0.)
+            .align(rune::Align::Center)
+    }
+
     pub fn queue_row(self, item: El, selected: bool) -> El {
         let base = item.radius(18.);
         let tint = match self.style {

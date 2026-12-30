@@ -3,24 +3,42 @@ use super::*;
 mod editor;
 mod smart;
 
-fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32) -> El {
+pub(super) enum Playback {
+    Collection,
+    Playlist,
+    DesktopPlaylist,
+}
+
+pub(super) fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32, mode: Playback) -> El {
+    let desktop = matches!(mode, Playback::DesktopPlaylist);
     let button = |key: &str, shuffle| {
         let tracks = ids.to_vec();
         row().key(key).on_press(move |s: &mut State| {
-            if s.play_collection(tracks.clone(), shuffle) {
+            if s.play_collection(tracks.clone(), shuffle) && !desktop {
                 s.pages.clear();
                 s.player.expand();
             }
         })
     };
-    let actions = l.collection_actions(
-        t,
-        button("play-list", false),
-        button("shuffle-list", true),
-        Some(width - 56.),
-        false,
-    );
-    library::with_selection(actions, ids, l, t)
+    let (play, shuffle) = if desktop {
+        ("play-album", "shuffle-album")
+    } else {
+        ("play-list", "shuffle-list")
+    };
+    let play = button(play, false);
+    let shuffle = button(shuffle, true);
+    let width = if desktop {
+        width.min(344. * l.scale.max(1.))
+    } else {
+        width
+    };
+    let actions = if l.style == crate::Style::Liquid && !matches!(mode, Playback::Collection) {
+        l.playlist_buttons(t, play, shuffle, width - 56.)
+    } else {
+        l.collection_actions(t, play, shuffle, Some(width - 56.), false)
+    };
+    let actions = library::with_selection(actions, ids, l, t);
+    if desktop { actions.w(width) } else { actions }
 }
 
 pub(super) fn track_selection(s: &State, l: Layout, t: &Strings) -> El {
@@ -285,7 +303,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
         Route::LocalTracks => {
             let ids: Vec<_> = (0..girabrani_library::local_count()).collect();
             body = body
-                .child(playback(&ids, l, t, width))
+                .child(playback(&ids, l, t, width, Playback::Collection))
                 .child(library::track_list(s, l, t, ids.into(), false, 0.));
         }
         Route::Ratings => {
@@ -294,7 +312,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
                 return note(t.no_votes, l);
             }
             rated.sort_by_key(|&i| std::cmp::Reverse(s.ratings[i]));
-            body = body.child(playback(&rated, l, t, width));
+            body = body.child(playback(&rated, l, t, width, Playback::Collection));
             for ids in rated.chunk_by(|&a, &b| s.ratings[a] == s.ratings[b]) {
                 let n = s.ratings[ids[0]];
                 let stars = t.stars[usize::from(n != 1)];
@@ -435,7 +453,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
             );
             body = body
                 .child(heading)
-                .child(playback(&ids, l, t, width))
+                .child(playback(&ids, l, t, width, Playback::Collection))
                 .child(library::track_list(s, l, t, ids.into(), false, 0.));
             if let Route::Release(index) = r {
                 body = body.child(library::related(s, l, t, width, index));
@@ -684,6 +702,12 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
         Route::List(i) => {
             let list = &s.pages.lists[i];
             let ids = s.playlist_ids(list);
+            // The full-bleed page insets the controls below the artwork.
+            let width = if l.style == crate::Style::Liquid && r.cover(s).is_some() {
+                width - 40.
+            } else {
+                width
+            };
             let edit = row()
                 .key("edit-list")
                 .role("button")
@@ -718,7 +742,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                 if !ids.is_empty() {
                     let controls = (width * 0.42).clamp(196., 280.);
                     line = line.child(
-                        playback(&ids, l, t, controls)
+                        playback(&ids, l, t, controls, Playback::Playlist)
                             .w(controls)
                             .key("playlist-playback"),
                     );
@@ -732,14 +756,19 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                 body = body.child(note(t.empty, l).key("empty-playlist"));
             } else {
                 if !inline {
-                    body = body.child(playback(&ids, l, t, width).key("playlist-playback"));
+                    body = body.child(
+                        playback(&ids, l, t, width, Playback::Playlist).key("playlist-playback"),
+                    );
                 }
                 if let Some(message) = s.pages.playlist_transfer.message(t) {
                     body = body.child(note(&message, l).key("playlist-transfer"));
                 }
-                body = body.child(
-                    library::track_list(s, l, t, ids.into(), false, 0.).key("playlist-tracks"),
-                );
+                let tracks = if l.style == crate::Style::Liquid {
+                    library::playlist_rows(s, l, t, ids.into(), width)
+                } else {
+                    library::track_list(s, l, t, ids.into(), false, 0.)
+                };
+                body = body.child(tracks.key("playlist-tracks"));
             }
             let delete = link(Route::Delete(i), l, t).key("delete-list");
             body = body.child(commands(vec![delete], l));

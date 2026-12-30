@@ -151,14 +151,16 @@ impl State {
         }
     }
 
-    pub(super) fn displayed_queue(&self) -> Vec<usize> {
+    /// Return the visible order and its starting offset in the playback queue.
+    pub(super) fn displayed_queue(&self) -> (Vec<usize>, usize) {
         let mut ids = self.queue_order();
         if self.settings.current_first
             && let Some(at) = ids.iter().position(|&i| i == self.selected)
         {
             ids.rotate_left(at);
+            return (ids, at);
         }
-        ids
+        (ids, 0)
     }
 
     // A collection command or session restore can replace the order without

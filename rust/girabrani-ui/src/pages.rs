@@ -636,6 +636,12 @@ impl Route {
             motion::palette(s, l)
         } else if let Some(color) = design::tint(s, self) {
             l.tinted(color)
+        } else if matches!(self, Self::List(_)) && l.style == crate::Style::Liquid {
+            // Use the artwork for accents only. Album ink is meant for a tinted surface.
+            match self.cover(s) {
+                Some(id) if !l.own_color() => l.album_palette(id),
+                _ => l,
+            }
         } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
         } else if let Some(id) = self.wears_song(s, l) {
@@ -1705,6 +1711,44 @@ mod tests {
             assert_eq!(rt.state.pages.current(), Some(Route::Stats));
             assert_eq!(rt.scroll_offset_f64("page-body").unwrap().1, 90.);
         }
+    }
+
+    #[test]
+    fn liquid_playlist_and_queue_keep_the_playback_position_after_wrap() {
+        let mut rt = album_runtime(1080., 540., 1.);
+        crate::desktop::simulate_titlebar(&mut rt);
+        rt.update(|s, tx| {
+            s.style = crate::Style::Liquid;
+            s.settings.current_first = true;
+            s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+            s.pages.lists.push(Playlist {
+                name: "Sera".into(),
+                tracks: vec![4, 1, 6, 3],
+                ..Default::default()
+            });
+            s.sync_playback(1, Status::Paused, 8500);
+            s.show(Route::List(0), tx);
+        });
+        rt.frame(0.016);
+        let [_, y, _, height] = rt.presented("detail-3").unwrap().0;
+        assert!(y + height <= rt.presented("dock").unwrap().0[1]);
+        tap(&mut rt, "detail-1");
+        assert_eq!(rt.state.queue, [4, 1, 6, 3]);
+        assert_eq!(rt.state.player.queue_playlist.as_deref(), Some("Sera"));
+        for (track, number) in [(6, "3"), (3, "4"), (4, "1")] {
+            let path = format!("desktop-track-{track}");
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.path.contains(&path) && e.text.as_deref() == Some(number))
+            );
+        }
+        rt.update(|s, _| s.pages.lists[0].tracks = vec![6]);
+        rt.frame(0.016);
+        tap(&mut rt, "play-album");
+        assert_eq!(rt.state.queue, [6]);
+        assert!(rt.find("desktop-queue-empty").is_some());
+        assert!(rt.find("desktop-current").is_some());
     }
 
     #[test]

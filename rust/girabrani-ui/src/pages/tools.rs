@@ -1147,11 +1147,13 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
 
 const WAITING: f32 = 56.;
 
+const SECTION_HEIGHT: f32 = 30.;
+
 /// Use the same pitch for drag landing and the virtual list.
 fn queue_row(l: Layout, side: f32, at: usize, now: Option<usize>) -> f32 {
     let words = 48. * l.scale.max(1.);
     if l.style == crate::Style::Liquid {
-        return words + 12.;
+        return words + 4.;
     }
     let gap = if l.style == crate::Style::Material {
         3.
@@ -1175,10 +1177,22 @@ fn drag_track(s: &mut State, l: Layout, side: f32, id: usize, at: usize, drag: &
         Phase::Move => {
             let ids = s.queue_order();
             let now = ids.iter().position(|&i| i == s.selected);
+            let from = drag.data as usize;
+            // Include the heading between neighboring row centers in either direction.
             let heights: Vec<_> = (0..ids.len())
-                .map(|at| queue_row(l, side, at, now))
+                .map(|at| {
+                    let boundary = if at < from { at + 1 } else { at };
+                    let mut height = queue_row(l, side, at, now);
+                    if l.style == crate::Style::Liquid
+                        && !s.pages.queue_search
+                        && now.is_some_and(|i| boundary == i || boundary == i + 1)
+                    {
+                        height += SECTION_HEIGHT * l.scale;
+                    }
+                    height
+                })
                 .collect();
-            let to = crate::desktop::landing(&heights, drag.data as usize, drag.dy);
+            let to = crate::desktop::landing(&heights, from, drag.dy);
             s.pages.queue_gesture = QueueGesture::Moving { id, to };
         }
         Phase::Up => {
@@ -1212,19 +1226,22 @@ fn swipe_track(s: &mut State, id: usize, drag: &rune::Drag) {
     };
 }
 
+fn queue_summary(ids: &[usize]) -> String {
+    let duration = ids.iter().map(|&i| u64::from(duration_ms(i))).sum::<u64>();
+    format!("{} · {}", ids.len(), player::time((duration / 1000) as u32))
+}
+
 fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let mut ids = s.queue_order();
     let upcoming = upcoming_tracks(&ids, s.selected);
-    let duration = upcoming
-        .iter()
-        .map(|&i| u64::from(duration_ms(i)))
-        .sum::<u64>();
-    let summary = format!(
-        "{} · {}",
-        upcoming.len(),
-        player::time((duration / 1000) as u32)
-    );
     let searching = s.pages.queue_search;
+    let compact = l.style == crate::Style::Liquid;
+    let sections = compact && !searching && ids.contains(&s.selected);
+    let summary = if sections {
+        library::track_summary(&ids, t)
+    } else {
+        queue_summary(upcoming)
+    };
     let tools = searching.then(|| queue_search(s, l, t, width));
     let command = |key: &str, name: &str, symbol| {
         l.queue_action(key.into(), symbol)
@@ -1304,9 +1321,9 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         crate::controls::move_track(&mut ids, id, to);
     }
     let now = ids.iter().position(|&i| i == s.selected);
-    let compact = l.style == crate::Style::Liquid;
+    let (earlier, current, next) = (t.earlier, t.now_playing, t.upcoming);
     let side = if compact {
-        48.
+        40.
     } else {
         ((width - 96.) / l.playing_reach()).clamp(120., 260.)
     };
@@ -1322,12 +1339,37 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             let cover = s.cover_id(i);
             let playing = i == s.selected;
             let heard = now.is_some_and(|now| at < now);
+            let heading = if !sections {
+                None
+            } else if playing {
+                Some(("queue-now", current))
+            } else if at == 0 {
+                Some(("queue-earlier", earlier))
+            } else if now == Some(at - 1) {
+                Some(("queue-upcoming", next))
+            } else {
+                None
+            };
+            let songs =
+                songs.children(heading.map(|(key, title)| {
+                    row()
+                        .key(key)
+                        .w_full()
+                        .h(SECTION_HEIGHT * l.scale)
+                        .px(8.)
+                        .center_y()
+                        .child(l.home_label(title, 16., 680., l.primary).grow(1.).min_w(0.))
+                        .children((now.is_some_and(|i| at == i + 1)).then(|| {
+                            l.home_label(&queue_summary(&ids[at..]), 13., 500., l.secondary)
+                        }))
+                }));
             let art = if playing {
                 l.playing_record(cover, side, |size| {
                     crate::player::stage_record(s, size, false, true)
                 })
             } else if compact {
-                l.heard_record(cover, 44.)
+                el().size(side * l.playing_reach(), side)
+                    .child(l.heard_record(cover, side))
             } else if heard {
                 l.heard_record(cover, 48.)
             } else {
@@ -1340,7 +1382,13 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .min_h(48.)
                 .grow(1.)
                 .min_w(0.)
-                .gap(if stacked { 14. } else { 12. })
+                .gap(if compact {
+                    8.
+                } else if stacked {
+                    14.
+                } else {
+                    12.
+                })
                 .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
@@ -1348,6 +1396,10 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .label(format!("{title} · {more}"))
                 .a11y_selected(i == s.selected)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+                .children(
+                    (compact && !filtering && width >= 275. * l.scale && ids.len() < 1000)
+                        .then(|| l.queue_number(at + 1)),
+                )
                 .child(art)
                 .child(
                     words
@@ -1386,7 +1438,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 row().center_y()
             }
             .child(song);
-            if !stacked && width >= 300. * l.scale {
+            if !stacked && width >= (if compact { 275. } else { 300. }) * l.scale {
                 let length = crate::player::time(duration_ms(i) / 1000);
                 line = line.child(
                     l.preference_label(&length, 14., 480., l.secondary)
@@ -1435,17 +1487,20 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 }
                 line = line.child(grip);
             }
-            let line = line.key(format!("queue-row-{i}")).w_full().gap(8.).px(10.);
+            let line = line.key(format!("queue-row-{i}")).w_full().gap(8.);
             if compact {
-                songs.child(l.queue_row(line.py(6.).min_h(height), playing))
+                songs.child(
+                    l.queue_row(line.px(4.).py(2.).min_h(height), playing)
+                        .radius(10.),
+                )
             } else {
-                l.append_song(songs, at, line.py(if stacked { 14. } else { 7. }))
+                l.append_song(songs, at, line.px(10.).py(if stacked { 14. } else { 7. }))
             }
         },
     );
     col()
         .w_full()
-        .gap(12.)
+        .gap(if sections { 6. } else { 12. })
         .child(
             row()
                 .w_full()
@@ -1455,7 +1510,10 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         .pl(8.)
                         .grow(1.)
                         .min_w(0.)
-                        .child(l.preference_label(t.upcoming, 16., 620., l.primary))
+                        .children(
+                            (!sections)
+                                .then(|| l.preference_label(t.upcoming, 16., 620., l.primary)),
+                        )
                         .child(l.preference_label(&summary, 14., 480., l.secondary)),
                 )
                 .child(toggle)
@@ -1465,6 +1523,11 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         )
         .children(restore)
         .children(tools)
+        .children(if sections {
+            player::queue_origin(s, l, t, "manage-queue-origin")
+        } else {
+            None
+        })
         .children(empty.then(|| note(t.queue_no_match, l)))
         .child(songs)
 }

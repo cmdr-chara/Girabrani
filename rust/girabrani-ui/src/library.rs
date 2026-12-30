@@ -1286,6 +1286,75 @@ pub(super) fn track_rows(
     )
 }
 
+fn track_button(s: &State, i: usize, ids: &Arc<[usize]>) -> El {
+    let track = &s.catalog.tracks()[i];
+    let tracks = ids.clone();
+    row()
+        .key(if s.pages.current().is_some() {
+            format!("detail-{i}")
+        } else {
+            track.key.clone()
+        })
+        .role("button")
+        .focusable(true)
+        .label(format!("{}, {}", track.title, s.track_credit(i)))
+        .on_press(move |s: &mut State| s.select_track(i, Some(tracks.to_vec())))
+        .holds(Some(Target::Track(i)))
+}
+
+pub(super) fn playlist_rows(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    ids: Arc<[usize]>,
+    width: f32,
+) -> El {
+    let more = t.more;
+    let height = 56. * l.scale.max(1.);
+    track_rows(s, l.song_group(), ids, height, move |songs, s, at, ids| {
+        let i = ids[at];
+        let selected = s.player.has_session && i == s.selected;
+        let ink = if selected { l.accent } else { l.primary };
+        let caption = col()
+            .min_w(0.)
+            .grow(1.)
+            .gap(2.)
+            .child(
+                l.home_label(&s.catalog.tracks()[i].title, 16., 600., ink)
+                    .truncate(),
+            )
+            .child(
+                l.home_label(&s.track_credit(i), 14., 440., l.secondary)
+                    .truncate(),
+            );
+        let song = track_button(s, i, ids)
+            .press_on_return()
+            .a11y_selected(selected)
+            .grow(1.)
+            .min_w(0.)
+            .min_h(height)
+            .center_y()
+            .gap(10.)
+            .pl(8.)
+            .press_fill(l.primary.alpha(0.10))
+            .child(l.heard_record(s.cover_id(i), 40.))
+            .child(caption)
+            .children((width >= 270. * l.scale).then(|| {
+                l.home_label(&player::time(duration_ms(i) / 1000), 13., 480., l.secondary)
+                    .shrink_by(0.)
+            }));
+        songs.child(
+            row()
+                .w_full()
+                .center_y()
+                .radius(10.)
+                .fill(l.playlist_row_color(at, selected))
+                .child(song)
+                .child(super::pages::more_button(i, l, more)),
+        )
+    })
+}
+
 pub(super) fn track_list(
     s: &State,
     layout: Layout,
@@ -1302,22 +1371,7 @@ pub(super) fn track_list(
         layout.height,
         move |songs, s, position, ids| {
             let i = ids[position];
-            let track = &s.catalog.tracks()[i];
-            let artist = s.track_credit(i);
-            let tracks = ids.clone();
-            let tap = row()
-                .key(if s.pages.current().is_some() {
-                    format!("detail-{i}")
-                } else {
-                    track.key.clone()
-                })
-                .role("button")
-                .focusable(true)
-                .label(format!("{}, {artist}", track.title))
-                .on_press(move |s: &mut State| {
-                    s.select_track(i, Some(tracks.to_vec()));
-                })
-                .holds(Some(Target::Track(i)));
+            let tap = track_button(s, i, ids);
             let cover = (!numbered).then(|| s.cover_id(i));
             let song = layout.collection_row(tap, s, i, cover);
             let line = row()

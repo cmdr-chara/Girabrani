@@ -63,7 +63,7 @@ mod search;
 pub(crate) use records::{Crate, Sleeve};
 pub(super) mod welcome;
 
-const BACK: Icon = Icon {
+pub(crate) const BACK: Icon = Icon {
     name: "song-back",
     view: 24.0,
     body: r#"<path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
