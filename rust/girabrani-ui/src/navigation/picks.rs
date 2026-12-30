@@ -33,9 +33,16 @@ pub(super) fn shelves(
             .map(|i| (i, t.explore))
     };
     let room = width - 32.;
-    let side = (room * 0.55)
-        .clamp(156. * l.scale, 232. * l.scale)
-        .min(room);
+    // Show both listening choices in full when the labels have room.
+    let side = if second.is_some() {
+        ((room - 12.) / 2.)
+            .clamp(138. * l.scale, 232. * l.scale)
+            .min(room)
+    } else {
+        (room * 0.55)
+            .clamp(156. * l.scale, 232. * l.scale)
+            .min(room)
+    };
     let mut cards = row().key("home-picks");
     displayed.clear();
     for (i, caption) in [(first, context)].into_iter().chain(second) {
@@ -49,7 +56,7 @@ pub(super) fn shelves(
         displayed.push(i);
     }
     let mut opening = vec![l.shelf(cards)];
-    let square = (room * 0.42).clamp(116., 180.);
+    let square = ((room - 24.) / 2.5).clamp(112., 172.);
     let mut add_strip = |title: &str, key: &str, prefix: &str, ids: &[usize]| {
         let mut items = Vec::new();
         for &i in ids {
@@ -76,7 +83,7 @@ pub(super) fn shelves(
             opening.push(l.home_shelf(title, row().key(key).children(items)));
         }
     };
-    add_strip(t.recent, "home-listening", "recent", &rows.recent);
+    add_strip(t.recent_short, "home-listening", "recent", &rows.recent);
     if discover && !s.hides_home(Section::ForYou) && !rows.related.is_empty() {
         let title = format!("{} {}", t.more_tracks_by, s.catalog.artist(first));
         add_strip(&title, "home-related", "related", &rows.related);

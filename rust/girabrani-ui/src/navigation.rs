@@ -617,6 +617,15 @@ fn featured(
     let cover = s.cover_id(i);
     let card = match feature {
         Feature::Pick => l.listening_pick(words, cover, size[0], symbol),
+        Feature::Hero { .. } if size[1] < 460. => l
+            .quick_pick(cover, title, artist, None, 48.)
+            .fill(l.home_surface())
+            .child(l.home_label(context, 14., 500., l.secondary).truncate())
+            .child(
+                el().size(48., 48.)
+                    .center()
+                    .child(icon(symbol, 22.).color(l.accent)),
+            ),
         Feature::Hero { elapsed } => {
             let total = girabrani_library::duration_ms(i) / 1000;
             l.home_hero(words, cover, size, (symbol, action), elapsed, total)
@@ -926,6 +935,7 @@ fn listening_shelves(
         .flatten();
     // On a short, empty-history screen leave the queue controls above the dock.
     let picks = l.style == Style::Liquid
+        && height >= 460.
         && !l.wide_home(width)
         && (history || !l.short_home(width, height));
     if picks && !recent.is_empty() {
@@ -1076,8 +1086,13 @@ fn listening_shelves(
                     // Reveal the next cover to signal horizontal scrolling.
                     (room - 46.).max((230. * l.scale).min(room))
                 };
+                let per_column = if l.style == Style::Liquid && l.wide_home(width) {
+                    rest.len().div_ceil(count)
+                } else {
+                    RECENT_ROWS
+                };
                 let groups = rest
-                    .chunks(RECENT_ROWS)
+                    .chunks(per_column)
                     .map(|ids| col().w(cell).gap(4.).children(ids.iter().map(quick)))
                     .collect();
                 let title = if l.style == Style::Liquid {
@@ -1093,6 +1108,9 @@ fn listening_shelves(
     if !picks
         && !s.settings.hide_discover
         && history
+        && !(columns
+            && l.style == Style::Liquid
+            && rows.oldest.is_some_and(|i| recent.contains(&i)))
         && let Some(i) = rows
             .oldest
             .or_else(|| ids.iter().copied().find(|i| !recent.contains(i)))

@@ -36,8 +36,7 @@ impl Layout {
     ) -> El {
         let bg = self.home_background();
         let [above, below] = if self.style == Style::Liquid && self.theme.is_none() {
-            let at = self.aura_colors(cover, bg);
-            [at(0.9), at(0.5)]
+            self.home_colors(cover)
         } else {
             [bg; 2]
         };
@@ -140,10 +139,12 @@ impl Layout {
     }
 
     pub fn home_background(self) -> Color {
-        if self.style == Style::Miuix && self.dark && self.theme.is_none() {
-            Color::srgb(0x101010)
-        } else {
-            self.media_background()
+        match self.style {
+            Style::Liquid if self.dark && self.theme.is_none() && self.tint.is_none() => {
+                self.background
+            }
+            Style::Miuix if self.dark && self.theme.is_none() => Color::srgb(0x101010),
+            _ => self.media_background(),
         }
     }
 
@@ -299,7 +300,7 @@ impl Layout {
 
     pub fn home_title(self, name: &str) -> El {
         let (size, weight) = match self.style {
-            Style::Liquid => (22., 700.),
+            Style::Liquid => (20., 680.),
             Style::Material => (24., 600.),
             Style::Miuix => (17., 620.),
         };
@@ -962,7 +963,7 @@ impl Layout {
             let center = 1. - (inset + sleeve_width - side * 0.5) / width;
             // Reserve the brightest part for the sleeve. Limit luminance under
             // the white credits and clock even when the album is mostly white.
-            let ambient = vivid.mix(shade, 0.28);
+            let ambient = vivid.mix(shade, 0.62);
             let ambient = Color::BLACK.mix(ambient, 0.14 / ambient.luminance().max(0.14));
             card.radial_gradient(
                 [center, 0.76],

@@ -148,6 +148,7 @@ struct State {
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
     dock_lens: navigation::DockLens,
+    sidebar: desktop::profile::Sidebar,
     button_lens: Option<knob::ButtonLens>,
     metal_motion: look::metal::Motion,
     mini_swipe: Option<controls::MiniSwipe>,
@@ -673,7 +674,11 @@ fn page(
     let (margin, queue_width) = if desktop {
         let unit = scale.max(1.);
         (
-            (available * 0.17).clamp(196. * unit, 254. * unit),
+            if desktop::profile::Sidebar::compact(s) {
+                desktop::profile::RAIL
+            } else {
+                (available * 0.17).clamp(196. * unit, 254. * unit)
+            },
             (available * 0.225).clamp(264. * unit, 338. * unit),
         )
     } else {
@@ -1173,8 +1178,14 @@ fn page(
     } else {
         page_layout
     };
+    let sidebar_layout = if desktop {
+        desktop::profile::palette(s, dock_layout)
+    } else {
+        dock_layout
+    };
     let mut dock = navigation::DockLayout::new(cx, dock_layout, width, &s.settings);
     if desktop {
+        dock.layout.accent = sidebar_layout.accent;
         dock.tab_height = 0.;
         let theme = dock.mini_theme();
         dock.mini_height = theme.art_size.max(35. * scale + 18.) + 2. * theme.art_inset;
@@ -1219,10 +1230,15 @@ fn page(
         dock.shrink(s.settings.fold_to_cover);
     }
     let reserved = dock.height() + clearance;
+    let profile = (desktop && layout.style == Style::Liquid && !s.player.open && progress == 0.)
+        .then(|| desktop::profile::Reveal::new(s, dock, margin));
+    let shift = profile.as_ref().map_or(0., |menu| menu.shift);
+    let mut mini = dock;
+    mini.width -= shift;
     s.schedule_progress(
         cx,
         show_queue && s.desktop_lyrics && !s.player.open,
-        (dock.mini_height > 0.).then(|| dock.wave_width()),
+        (dock.mini_height > 0.).then(|| mini.wave_width()),
     );
     let travel = (cx.window_height() - bottom - clearance - dock.height()).max(1.0);
     if layout.metal || s.settings.previews_metal() {
@@ -1241,9 +1257,21 @@ fn page(
     let bar = if (empty || hide_local) && desktop && !resume {
         el().inert()
     } else {
-        dock.draw(s, strings, travel, progress, resume)
+        mini.draw(s, strings, travel, progress, resume)
     }
-    .pin(Some(left + margin), None, None, Some(bottom + clearance));
+    .pin(
+        Some(left + margin + shift),
+        None,
+        None,
+        Some(bottom + clearance),
+    );
+    // The profile reveal already interpolates both edges on one clock.
+    // An inherited layout spring would lag behind the menu.
+    let bar = if desktop && layout.style == Style::Liquid {
+        bar.key("desktop-dock").motion(rune::Spring::NONE)
+    } else {
+        bar
+    };
     // The sheet's frame driver appears before the dock while settling. Keep
     // Rune from mounting a second dock and crossfading the two full layers.
     #[cfg(target_os = "android")]
@@ -1446,7 +1474,7 @@ fn page(
     }
     if desktop {
         root = root.child(
-            desktop::sidebar(s, dock_layout, strings, desktop::bar_height(cx) == 0.)
+            desktop::sidebar(s, sidebar_layout, strings, desktop::bar_height(cx) == 0.)
                 .w(margin)
                 .pin(Some(left), Some(top), None, Some(bottom)),
         );
@@ -1518,6 +1546,15 @@ fn page(
     } else {
         root = root.child(bar);
     }
+    if desktop && layout.style == Style::Liquid {
+        root = root.child(desktop::content_edge(
+            layout,
+            left + margin,
+            top,
+            right,
+            bottom,
+        ));
+    }
     let cover = |cx: &mut Cx<State>, route: pages::Route| {
         pages::page(
             s,
@@ -1571,6 +1608,8 @@ fn page(
     } else {
         root.children(over.map(|route| cover(cx, route)))
     };
+    let root = root
+        .children(profile.and_then(|menu| menu.menu(s, sidebar_layout, strings, cx, clearance)));
     let root = settings::with_picker(root, s, cx, layout, strings, width);
     let root = root.children(pages::tools::queue_menu(s, cx, layout, strings));
     let toast_width = (width - 32.).min(420.);
@@ -1634,6 +1673,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | controls::finish_swipe(s, now)
         | s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
         | s.dock_lens.poll(tx, &s.dock_scroll)
+        | s.sidebar.poll(tx)
         | knob::ButtonLens::poll(s, tx)
         | s.player.scene_moving.get()
         | s.player.poll_record()
@@ -2043,6 +2083,13 @@ mod tests {
         rt.set_system_reduced_motion(true);
         rt.frame(0.0);
         rt
+    }
+
+    pub(crate) fn open_settings(rt: &mut rune::Runtime<State>) {
+        if rt.find("desktop-profile").is_some() {
+            tap(rt, "desktop-profile");
+        }
+        tap(rt, "settings");
     }
 
     pub(super) fn tap(rt: &mut rune::Runtime<State>, key: &str) {
@@ -4211,19 +4258,20 @@ mod tests {
     #[test]
     fn desktop_settings_keep_the_sidebar() {
         let mut rt = album_runtime(1280., 820., 1.);
-        tap(&mut rt, "settings");
+        open_settings(&mut rt);
         assert!(rt.find("preferences").is_some() && rt.find("desktop-queue").is_some());
         tap(&mut rt, "desktop-favorites");
         assert!(!rt.state.settings.open);
         assert!(rt.state.collection == library::Page::Favorites);
-        tap(&mut rt, "settings");
+        open_settings(&mut rt);
         tap(&mut rt, "tab-home");
         assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);
         for key in ["open-music", "desktop-lists"] {
-            tap(&mut rt, "settings");
+            open_settings(&mut rt);
             tap(&mut rt, key);
             assert!(!rt.state.settings.open && rt.state.pages.current().is_some());
             rt.update(|s, tx| s.leave(tx));
+            rt.frame(0.016);
             assert!(rt.state.pages.current().is_none() && !rt.state.settings.open);
         }
     }

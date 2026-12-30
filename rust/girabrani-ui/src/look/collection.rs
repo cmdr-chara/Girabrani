@@ -288,7 +288,7 @@ impl Layout {
         let colors = art::hero_palette(id).collection_colors(self.dark);
         let background = Color::srgb(colors.base);
         let strength = match self.style {
-            Style::Liquid => 1.,
+            Style::Liquid => 0.14,
             Style::Material => 0.55,
             Style::Miuix => 0.3,
         };
@@ -433,7 +433,7 @@ impl Layout {
     fn banner_ratio(self, viewport: f32, playlist: bool) -> f32 {
         match (self.style, playlist) {
             (_, false) if self.tall_artwork(viewport, false) => 0.55,
-            (_, true) if self.tall_artwork(viewport, true) => 0.44,
+            (Style::Liquid, true) if self.tall_artwork(viewport, true) => 0.36,
             (_, true) => 0.25,
             (Style::Liquid, _) => 0.445,
             (Style::Material, _) => 0.405,
@@ -525,8 +525,15 @@ impl Layout {
     }
 
     pub(crate) fn banner_height(self, width: f32, viewport: f32, top: f32, playlist: bool) -> f32 {
+        // The Liquid heading overlaps 44 px of artwork. Keep its first line
+        // below the floating back and artwork controls in landscape.
+        let minimum = if playlist && self.style == Style::Liquid {
+            100.
+        } else {
+            64.
+        };
         self.artwork_height(width, viewport, playlist)
-            .max(top + 64.)
+            .max(top + minimum)
     }
 
     fn banner_frame(self, width: f32, viewport: f32, top: f32, playlist: bool) -> (El, El, f32) {
@@ -664,6 +671,17 @@ impl Layout {
                     rune::Align::Start
                 })
         };
+        if self.style == Style::Liquid && !centered && subtitle.is_none() {
+            let labels = col()
+                .w(0.)
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(heading(kind, 13., 550., self.secondary))
+                .child(self.masthead(title, TextStyle::new(29. * self.scale, 700.)))
+                .child(heading(meta, 14., 450., self.secondary));
+            return row().w_full().gap(8.).center_y().child(labels).child(pin);
+        }
         let kind = self
             .preference_label(kind, 13., 400., self.secondary)
             .min_w(0.)

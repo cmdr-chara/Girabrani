@@ -1147,9 +1147,12 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
 
 const WAITING: f32 = 56.;
 
-/// A row of the queue: small once heard, tall while it plays.
+/// Use the same pitch for drag landing and the virtual list.
 fn queue_row(l: Layout, side: f32, at: usize, now: Option<usize>) -> f32 {
     let words = 48. * l.scale.max(1.);
+    if l.style == crate::Style::Liquid {
+        return words + 12.;
+    }
     let gap = if l.style == crate::Style::Material {
         3.
     } else {
@@ -1301,7 +1304,12 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         crate::controls::move_track(&mut ids, id, to);
     }
     let now = ids.iter().position(|&i| i == s.selected);
-    let side = ((width - 96.) / l.playing_reach()).clamp(120., 260.);
+    let compact = l.style == crate::Style::Liquid;
+    let side = if compact {
+        48.
+    } else {
+        ((width - 96.) / l.playing_reach()).clamp(120., 260.)
+    };
     let height = queue_row(l, side, 0, None);
     let songs = super::library::track_rows(
         s,
@@ -1318,18 +1326,21 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 l.playing_record(cover, side, |size| {
                     crate::player::stage_record(s, size, false, true)
                 })
+            } else if compact {
+                l.heard_record(cover, 44.)
             } else if heard {
                 l.heard_record(cover, 48.)
             } else {
                 l.waiting_record(cover, WAITING)
             };
-            let song = if playing { col() } else { row().center_y() };
-            let words = if playing { col() } else { col().grow(1.) };
+            let stacked = playing && !compact;
+            let song = if stacked { col() } else { row().center_y() };
+            let words = if stacked { col() } else { col().grow(1.) };
             let song = song
                 .min_h(48.)
                 .grow(1.)
                 .min_w(0.)
-                .gap(if playing { 14. } else { 12. })
+                .gap(if stacked { 14. } else { 12. })
                 .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
@@ -1345,7 +1356,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         .child(
                             l.preference_label(
                                 title,
-                                if playing { 21. } else { 16. },
+                                if stacked { 21. } else { 16. },
                                 if playing { 740. } else { 620. },
                                 if playing { l.accent } else { l.primary },
                             )
@@ -1369,13 +1380,13 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .touch_drag_axis(true)
                 .on_drag(move |s: &mut State, drag, _| swipe_track(s, i, drag))
                 .child(song.offset(offset, 0.));
-            let mut line = if playing {
+            let mut line = if stacked {
                 row().items_end()
             } else {
                 row().center_y()
             }
             .child(song);
-            if !playing && width >= 300. * l.scale {
+            if !stacked && width >= 300. * l.scale {
                 let length = crate::player::time(duration_ms(i) / 1000);
                 line = line.child(
                     l.preference_label(&length, 14., 480., l.secondary)
@@ -1424,15 +1435,11 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 }
                 line = line.child(grip);
             }
-            let line = line
-                .w_full()
-                .gap(8.)
-                .px(10.)
-                .py(if playing { 14. } else { 7. });
-            if l.style == crate::Style::Liquid {
-                songs.child(line)
+            let line = line.key(format!("queue-row-{i}")).w_full().gap(8.).px(10.);
+            if compact {
+                songs.child(l.queue_row(line.py(6.).min_h(height), playing))
             } else {
-                l.append_song(songs, at, line)
+                l.append_song(songs, at, line.py(if stacked { 14. } else { 7. }))
             }
         },
     );

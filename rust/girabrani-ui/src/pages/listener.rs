@@ -25,7 +25,7 @@ const EXPORT_WIDTH: f32 = 1080.;
 const ACTION_COLUMN: f32 = 260.;
 const COLUMN_GAP: f32 = 32.;
 
-const SHARE: rune::Icon = rune::Icon {
+pub(crate) const SHARE: rune::Icon = rune::Icon {
     name: "share-card",
     view: 24.,
     body: r#"<path d="M12 15V3m-4.500 4.500L12 3l4.500 4.500M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -154,7 +154,7 @@ impl Listener {
         self.outcome = None;
     }
 
-    fn name<'a>(&'a self, t: &'a Strings) -> &'a str {
+    pub(crate) fn name<'a>(&'a self, t: &'a Strings) -> &'a str {
         if self.name.is_empty() {
             t.listening
         } else {
@@ -162,7 +162,7 @@ impl Listener {
         }
     }
 
-    fn avatar(&self, side: f32, tint: Color) -> El {
+    pub(crate) fn avatar(&self, side: f32, tint: Color) -> El {
         let circle = el().size(side, side).clip_rounded(side / 2.);
         match &self.photo {
             Some((_, photo)) => circle.pixels(photo),

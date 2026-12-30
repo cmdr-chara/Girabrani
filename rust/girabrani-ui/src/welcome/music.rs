@@ -476,7 +476,7 @@ mod tests {
             tap(&mut rt, "tab-search");
             assert!(rt.find("search").is_some());
             tap(&mut rt, "tab-home");
-            tap(&mut rt, "settings");
+            crate::tests::open_settings(&mut rt);
             assert!(rt.find("preferences").is_some());
             for route in [
                 pages::Route::Theme,

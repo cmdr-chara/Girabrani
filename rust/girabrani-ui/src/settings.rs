@@ -3000,7 +3000,7 @@ mod tests {
             rt.frame(0.005);
             let before = rt.scroll_offset_f64("viewport").unwrap().1;
             assert!(before > 0.);
-            tap(&mut rt, "settings");
+            crate::tests::open_settings(&mut rt);
             tap(&mut rt, "pane-sound");
             assert!(rt.find("settings-AutoEq").is_some());
             if width < 1080. {
@@ -3264,7 +3264,7 @@ mod tests {
                 s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
             });
             rt.frame(0.016);
-            tap(&mut rt, "settings");
+            crate::tests::open_settings(&mut rt);
             for key in ["desktop-sidebar", "pane-sound", "look-0", "play"] {
                 assert!(rt.find(key).is_some(), "{key}");
             }
@@ -3339,7 +3339,7 @@ mod tests {
         use crate::pages::{DESTINATIONS, Route};
         let mut rt = album_runtime(1280., 820., 1.);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8500));
-        tap(&mut rt, "settings");
+        crate::tests::open_settings(&mut rt);
         for &(route, ..) in DESTINATIONS.iter().copied().flatten() {
             let key = format!("settings-{route:?}");
             rt.update({

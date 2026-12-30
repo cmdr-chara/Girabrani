@@ -825,7 +825,12 @@ fn media(
         let divider_height = 24. * layout.scale + 8.;
         let origin = queue_origin(s, layout, strings, "queue-origin");
         let available = side - heading_height - if origin.is_some() { 44. } else { 0. };
-        let minimum = (layout.height - 10.).max(62.);
+        let compact = layout.style == crate::Style::Liquid;
+        let minimum = if compact {
+            (52. * layout.scale).max(52.)
+        } else {
+            (layout.height - 10.).max(62.)
+        };
         let available = if divider
             .is_some_and(|at| (at + 1) as f32 * (minimum + 4.) + divider_height <= available)
         {
@@ -882,6 +887,8 @@ fn media(
                         let cover = s.cover_id(index);
                         let art = if s.benchmark {
                             super::artwork(s, index, layout)
+                        } else if compact {
+                            layout.heard_record(cover, 42.)
                         } else if divider.is_some_and(|now| at < now) {
                             layout.heard_record(cover, 48.)
                         } else {
@@ -1842,8 +1849,25 @@ pub(super) fn sheet(
             Color::srgb(colors.base).mix(Color::BLACK, 0.76)
         };
     }
+    let mut tint = Color::srgb(colors.top);
+    // The split player keeps its wallpaper mounted as the side panel changes.
+    let queue_background = !wide
+        && s.player.panel == Panel::Queue
+        && layout.style == crate::Style::Liquid
+        && !video_controls;
+    if queue_background {
+        let base = dock.layout.media_background();
+        let sheet = dock.layout.song_sheet(cover_id);
+        tint = base.mix(sheet.background, 0.18);
+        layout = Layout {
+            background: base.mix(sheet.background, 0.05),
+            primary: sheet.primary,
+            secondary: sheet.secondary,
+            accent: sheet.accent,
+            ..layout
+        };
+    }
     let bg = layout.background;
-    let tint = Color::srgb(colors.top);
     let split_panel = wide && showing_panel;
     let gap = if split_panel && listening {
         (width * 0.075).clamp(40., 136.)
@@ -2469,7 +2493,7 @@ pub(super) fn sheet(
                     .opacity(if showing_panel { 0.30 } else { 0.08 }),
             );
         }
-    } else if effects {
+    } else if effects && !queue_background {
         if split_panel {
             background = layout.player_backdrop(background, s.cover_id(s.selected));
             background = layout.listening_background(background, palette, width, panel_height);

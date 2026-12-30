@@ -5,8 +5,15 @@ use girabrani_themes::Style;
 use std::sync::Arc;
 
 const GAP: f32 = 4.;
-const ROW: f32 = 64. + GAP;
 const HEARD: f32 = 56. + GAP;
+
+fn row_height(style: Style) -> f32 {
+    if style == Style::Liquid {
+        52. + GAP
+    } else {
+        64. + GAP
+    }
+}
 
 /// A song on its way to another place in the pile.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -114,7 +121,7 @@ fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
                 return;
             }
             // All upcoming rows have the same height. A tie stays on the nearer side.
-            let steps = ((drag.dy.abs() / ROW - 0.5).ceil().max(0.)) as usize;
+            let steps = ((drag.dy.abs() / row_height(s.style) - 0.5).ceil().max(0.)) as usize;
             let to = if drag.dy > 0. {
                 from.saturating_add(steps).min(ids.len() - 1)
             } else {
@@ -221,7 +228,7 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, heigh
         s,
         list,
         ids,
-        ROW,
+        row_height(l.style),
         move |group, s, at, ids: &Arc<[usize]>| {
             let heading = if at == 0 && ahead > 0 {
                 Some(("desktop-upcoming", t.upcoming, format!("{ahead} · {left}")))
@@ -239,7 +246,16 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, heigh
                     .px(8.)
                     .pt(if at == 0 { 4. } else { 20. })
                     .pb(8.)
-                    .child(l.home_label(title, 18., 700., l.primary).grow(1.).min_w(0.))
+                    .child(
+                        l.home_label(
+                            title,
+                            if l.style == Style::Liquid { 16. } else { 18. },
+                            700.,
+                            l.primary,
+                        )
+                        .grow(1.)
+                        .min_w(0.),
+                    )
                     .child(l.home_label(&size, 13., 560., l.secondary))
             });
             let i = ids[at];
@@ -265,20 +281,24 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, heigh
         .child(summary)
 }
 
-/// The song on now: a large sleeve, with the record standing out beside it.
+/// Keep more of the queue visible beside the Liquid player.
 fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
     let i = s.selected;
     let cover = s.cover_id(i);
     let (name, artist) = controls::current_credit(s, t);
-    let side = ((width - 16.) / l.playing_reach())
-        .min(height * 0.36)
-        .max(96.);
+    let compact = l.style == Style::Liquid;
+    let side = if compact {
+        48.
+    } else {
+        ((width - 16.) / l.playing_reach())
+            .min(height * 0.36)
+            .max(96.)
+    };
     let artwork = l.playing_record(cover, side, |size| {
         el().key("desktop-record")
             .child(player::stage_record(s, size, false, true))
     });
     let words = row()
-        .w_full()
         .center_y()
         .gap(4.)
         .child(
@@ -286,16 +306,35 @@ fn stage(s: &State, l: Layout, t: &Strings, width: f32, height: f32) -> El {
                 .grow(1.)
                 .min_w(0.)
                 .gap(3.)
-                .child(l.home_label(name, 20., 720., l.primary).truncate())
+                .child(
+                    l.home_label(
+                        name,
+                        if compact { 16. } else { 20. },
+                        if compact { 680. } else { 720. },
+                        l.primary,
+                    )
+                    .truncate(),
+                )
                 .child(l.home_label(&artist, 14., 470., l.secondary).truncate()),
         )
         .child(pages::more(i, l, t).key(format!("desktop-more-{i}")));
-    col()
+    let (stage, words) = if compact {
+        (
+            row()
+                .center_y()
+                .py(8.)
+                .pl(8.)
+                .mb(12.)
+                .radius(12.)
+                .fill(l.primary.alpha(0.065)),
+            words.w(0.).grow(1.).min_w(0.),
+        )
+    } else {
+        (col().px(8.).pt(6.).pb(12.), words.w_full())
+    };
+    stage
         .w_full()
         .key("desktop-current")
-        .px(8.)
-        .pt(6.)
-        .pb(12.)
         .gap(10.)
         .child(
             el().key(format!("desktop-track-{i}"))
@@ -327,8 +366,17 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .min_w(0.)
         .gap(2.)
         .child(
-            l.home_label(title, if moves { 16. } else { 15. }, 640., l.primary)
-                .truncate(),
+            l.home_label(
+                title,
+                if moves && l.style != Style::Liquid {
+                    16.
+                } else {
+                    15.
+                },
+                if l.style == Style::Liquid { 610. } else { 640. },
+                l.primary,
+            )
+            .truncate(),
         )
         .child(l.home_label(credit, 13., 440., l.secondary).truncate());
     let cover = s.cover_id(i);
@@ -344,7 +392,9 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .press_on_return()
         .label(format!("{title}, {credit}"))
         .on_press(move |s: &mut State| s.request(i, !s.settings.pause_on_select))
-        .child(if moves {
+        .child(if l.style == Style::Liquid {
+            l.heard_record(cover, 42.)
+        } else if moves {
             l.waiting_record(cover, 52.)
         } else {
             l.heard_record(cover, 44.)
@@ -352,7 +402,7 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool) -> El {
         .child(words);
     let mut item = row()
         .w_full()
-        .h(if moves { ROW } else { HEARD } - GAP)
+        .h(if moves { row_height(l.style) } else { HEARD } - GAP)
         .center_y()
         .pl(8.)
         .radius(match l.style {

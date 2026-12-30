@@ -639,7 +639,16 @@ impl Route {
         } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
         } else if let Some(id) = self.wears_song(s, l) {
-            l.song_sheet(s.cover_id(id))
+            let sheet = l.song_sheet(s.cover_id(id));
+            if self == Self::Queue && !l.own_color() {
+                Layout {
+                    background: l.media_background().mix(sheet.background, 0.12),
+                    accent: sheet.accent,
+                    ..l
+                }
+            } else {
+                sheet
+            }
         } else if self.shows_dock() && self != Self::Stats {
             Layout {
                 background: l.media_background(),
@@ -952,7 +961,7 @@ const SPEAKER: rune::Icon = rune::Icon {
     view: 24.,
     body: r#"<path fill="currentColor" d="M2 9h4l6-5v16l-6-5H2z"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M16 8q4 4 0 8M19 5q6 7 0 14"/>"#,
 };
-const INFO: rune::Icon = rune::Icon {
+pub(crate) const INFO: rune::Icon = rune::Icon {
     name: "app-info",
     view: 24.,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v2m0 2v6"/></g>"#,
@@ -1695,6 +1704,32 @@ mod tests {
             rt.frame(0.016);
             assert_eq!(rt.state.pages.current(), Some(Route::Stats));
             assert_eq!(rt.scroll_offset_f64("page-body").unwrap().1, 90.);
+        }
+    }
+
+    #[test]
+    fn liquid_playlist_actions_clear_the_toolbar_and_dock() {
+        for (width, height) in [(320., 640.), (390., 844.), (640., 320.), (844., 390.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, tx| {
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+                s.pages.lists.push(Playlist {
+                    name: "Sera".into(),
+                    tracks: (0..8).collect(),
+                    rule: None,
+                });
+                s.show(Route::List(0), tx);
+            });
+            rt.frame(0.016);
+            let rect = |key| rt.presented(key).unwrap().0;
+            let [_, top, _, back] = rect("page-back");
+            assert!(rect("playlist-heading")[1] >= top + back, "{width}");
+            let [_, y, _, h] = rect("playlist-playback");
+            assert!(y + h <= rect("mini-drag")[1], "{width}");
+            rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 3000.));
+            rt.frame(0.016);
+            rt.frame(0.016);
+            assert!(rt.find("delete-list").unwrap().1 + 50. < rt.find("play").unwrap().1);
         }
     }
 

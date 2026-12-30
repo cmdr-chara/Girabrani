@@ -13,6 +13,7 @@ use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, icon, row};
 mod caption;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod mini;
+pub(super) mod profile;
 mod queue;
 pub(super) use queue::{Move, QueueCache, landing, toggle};
 
@@ -96,6 +97,39 @@ fn brand(side: f32, size: f32, ink: Color, accent: Color) -> El {
         .child(crate::label("Girabrani", size, 710., ink))
 }
 
+/// Only the corner needs masking. Keep the scrolling page and its glass
+/// overlays out of a full-window clipping layer.
+pub(super) fn content_edge(l: Layout, left: f32, top: f32, right: f32, bottom: f32) -> El {
+    let radius = 12.;
+    let frame = l.desktop_frame();
+    // Opaque ink keeps the glass rim from darkening the vertical stroke.
+    let line = frame.mix(l.primary, if l.dark { 0.025 } else { 0.15 });
+    let corner = el().size(radius, radius).absolute(0., 0.).radial_gradient(
+        [1., 1.],
+        [radius, radius],
+        [
+            (1. - 1.5 / radius, line.alpha(0.)),
+            (1. - 0.75 / radius, line),
+            (1. - 0.25 / radius, line),
+            (1., frame),
+        ],
+    );
+    el().key("desktop-content-edge")
+        .pin(Some(left), Some(top), Some(right), Some(bottom))
+        .inert()
+        .child(corner)
+        .child(
+            el().pin(Some(radius), Some(0.), Some(0.), None)
+                .h(1.)
+                .fill(line),
+        )
+        .child(
+            el().pin(Some(0.), Some(radius), None, Some(0.))
+                .w(1.)
+                .fill(line),
+        )
+}
+
 /// The titlebar is outside the player's modal, so its controls always work.
 pub(super) fn window(
     s: &State,
@@ -120,7 +154,7 @@ pub(super) fn window(
     }
     let inset = cx.chrome_insets();
     let intro = s.welcome == Some(crate::welcome::Step::Intro);
-    let overlay = player.filter(|sheet| {
+    let overlay = player.as_ref().filter(|sheet| {
         sheet.top < height
             && !s.settings.solid_player_titlebar
             && !s.settings.opaque
@@ -143,7 +177,9 @@ pub(super) fn window(
     let trailing = caption::WIDTH;
     #[cfg(not(target_os = "windows"))]
     let trailing = inset.trailing;
-    let show_brand = !compact(cx) && (!s.player.has_session || cx.window_width() >= 760.);
+    let show_brand = l.style != crate::Style::Liquid
+        && !compact(cx)
+        && (!s.player.has_session || cx.window_width() >= 760.);
     let leading = if show_brand {
         inset.leading + 144.
     } else {
@@ -189,7 +225,9 @@ pub(super) fn window(
                 .child(brand(23., 14., ink, accent))
                 .inert()
         }));
-    if visibility > 0. && !compact {
+    if l.style == crate::Style::Liquid && wide(s, cx) && !intro && player.is_none() {
+        bar = bar.fill(l.desktop_frame());
+    } else if visibility > 0. && !compact {
         let opacity = if l.glass {
             bar = bar.backdrop_blur(rune::BackdropBlur::new(18. * visibility));
             if l.dark || intro { 0.72 } else { 0.88 }
@@ -378,6 +416,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
         )
     }
     .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx));
+    let liquid = l.style == crate::Style::Liquid;
     let mut links = scroll_area().key("desktop-navigation").gap(3.);
     for (tab, key, title, symbol) in [
         (Tab::Home, "tab-home", t.home, &navigation::HOME),
@@ -402,23 +441,19 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             },
         ));
     }
+    if !liquid {
+        links = links.child(
+            l.home_label(t.browse, 12.5, 650., l.secondary)
+                .px(11.)
+                .pt(20.)
+                .pb(6.),
+        );
+    }
+    let page = Page::Favorites;
+    let active = active_tab && s.tab == Tab::Library && s.collection == page;
     links = links.child(
-        l.home_label(t.browse, 12.5, 650., l.secondary)
-            .px(11.)
-            .pt(20.)
-            .pb(6.),
-    );
-    for (page, key, symbol) in [(Page::Favorites, "desktop-favorites", &player::HEART)] {
-        let active = (page == Page::Albums && matches!(active_route, Some(Route::Release(_))))
-            || (active_tab
-                && s.tab == Tab::Library
-                && (s.collection == page
-                    || matches!(
-                        (s.collection, page),
-                        (Page::Artist(_), Page::Artists) | (Page::Album, Page::Albums)
-                    )));
-        links = links.child(l.desktop_link(key, page.title(t), symbol, active).on_press(
-            move |s: &mut State, tx: &mut Tx| {
+        l.desktop_link("desktop-favorites", page.title(t), &player::HEART, active)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 if s.settings.open {
                     s.close_settings();
                 }
@@ -428,93 +463,30 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
                 } else {
                     page.open(s, tx);
                 }
-            },
-        ));
-    }
+            }),
+    );
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     {
         links = links.child(pages::music::link(l, t, true, active_route));
     }
-    if !s.settings.hide_lists {
-        let lists = l
-            .desktop_link(
-                "desktop-lists",
-                t.playlists,
-                &player::LIST,
-                active_route == Some(Route::Lists),
-            )
-            .grow(1.)
-            .min_w(0.)
-            .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Lists, tx));
-        let add = el()
-            .size(38., 38.)
-            .key("desktop-new-list")
-            .radius(19.)
-            .center()
-            .role("button")
-            .focusable(true)
-            .label(t.new_list)
-            .hover_fill(l.primary.alpha(0.08))
-            .press_fill(l.accent.alpha(0.16))
-            .child(icon(&pages::ADD, 19.).color(l.secondary))
-            .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Editor(None), tx));
-        links = links.child(l.divider(10.).mt(14.).mb(8.)).child(
-            row()
-                .w_full()
-                .center_y()
-                .child(lists)
-                .child(l.press_lens(add)),
-        );
-        for (i, list) in s.pages.lists.iter().enumerate() {
-            let covers: Vec<_> = s
-                .playlist_ids(list)
-                .into_iter()
-                .take(4)
-                .map(|id| s.cover_id(id))
-                .collect();
-            // Selection follows the open page. The offset marks the playing list.
-            let selected = active_route == Some(Route::List(i));
-            let playing =
-                s.status.active() && s.player.queue_playlist.as_deref() == Some(list.name.as_str());
-            let art = l.playlist_art(&covers, 34., 7.);
-            let item = row()
-                .w_full()
-                .min_h(48.)
-                .px(10.)
-                .gap(10.)
-                .center_y()
-                .radius(12.)
-                .key(format!("desktop-list-{i}"))
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .label(list.name.clone())
-                .a11y_selected(selected)
-                .fill(l.accent.alpha(if selected { 0.15 } else { 0. }))
-                .hover_fill(l.primary.alpha(0.07))
-                .press_fill(l.accent.alpha(0.14))
-                .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx));
-            links = links.child(
-                crate::held::holds(item, Target::List(i))
-                    .child(
-                        art.min_w(34.)
-                            .offset(if playing { 7. } else { 0. }, 0.)
-                            .offset_motion(crate::look::PANEL_SWITCH),
-                    )
-                    .child(
-                        l.home_label(
-                            &list.name,
-                            14.,
-                            if playing { 680. } else { 480. },
-                            if playing { l.accent } else { l.primary },
-                        )
-                        .pl(if playing { 7. } else { 0. })
-                        .truncate()
-                        .grow(1.)
-                        .min_w(0.),
-                    ),
-            );
+    if liquid {
+        let rail = profile::rail(s, l, t, shortcut, links);
+        let mut panel = row().key("desktop-sidebar").child(rail);
+        if !s.settings.hide_lists && !s.sidebar.collapsed {
+            let lists = scroll_area().key("desktop-playlists").w(0.).px(5.).gap(3.);
+            panel = panel
+                .child(
+                    el().key("rail-divider")
+                        .w(1.)
+                        .h_full()
+                        .fill(l.primary.alpha(0.08)),
+                )
+                .child(playlists(s, l, t, lists));
         }
+        return l.desktop_panel(panel, &s.settings).px(0.);
+    }
+    if !s.settings.hide_lists {
+        links = playlists(s, l, t, links.child(l.divider(10.).mt(14.).mb(8.)));
     }
     l.desktop_panel(
         col()
@@ -537,6 +509,101 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             ),
         &s.settings,
     )
+}
+
+fn column_divider(l: Layout) -> El {
+    el().key("column-divider")
+        .pin(Some(0.), Some(0.), None, Some(0.))
+        .w(1.)
+        .fill(l.primary.alpha(0.09))
+        .inert()
+}
+
+fn playlists(s: &State, l: Layout, t: &Strings, mut playlists: El) -> El {
+    let active_route = s.pages.current();
+    let lists = l
+        .sidebar_button(
+            t.playlists,
+            &player::LIST,
+            active_route == Some(Route::Lists),
+            true,
+            false,
+        )
+        .key("desktop-lists")
+        .grow(1.)
+        .min_w(0.)
+        .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Lists, tx));
+    let add = el()
+        .size(38., 38.)
+        .key("desktop-new-list")
+        .press_on_return()
+        .radius(19.)
+        .center()
+        .role("button")
+        .focusable(true)
+        .label(t.new_list)
+        .hover_fill(l.primary.alpha(0.08))
+        .press_fill(l.accent.alpha(0.16))
+        .child(icon(&pages::ADD, 19.).color(l.secondary))
+        .on_press(|s: &mut State, tx: &mut Tx| show(s, Route::Editor(None), tx));
+    playlists = playlists.child(
+        row()
+            .w_full()
+            .center_y()
+            .child(lists)
+            .child(l.press_lens(add)),
+    );
+    for (i, list) in s.pages.lists.iter().enumerate() {
+        let covers: Vec<_> = s
+            .playlist_ids(list)
+            .into_iter()
+            .take(4)
+            .map(|id| s.cover_id(id))
+            .collect();
+        // Selection follows the open page. The offset marks the playing list.
+        let selected = active_route == Some(Route::List(i));
+        let playing =
+            s.status.active() && s.player.queue_playlist.as_deref() == Some(list.name.as_str());
+        let art = l.playlist_art(&covers, 34., 7.);
+        let item = row()
+            .w_full()
+            .min_h(48.)
+            .px(10.)
+            .gap(10.)
+            .center_y()
+            .radius(12.)
+            .key(format!("desktop-list-{i}"))
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(list.name.clone())
+            .a11y_selected(selected)
+            .fill(l.accent.alpha(if selected { 0.15 } else { 0. }))
+            .hover_fill(l.primary.alpha(0.07))
+            .press_fill(l.accent.alpha(0.14))
+            .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx));
+        playlists = playlists.child(
+            crate::held::holds(item, Target::List(i))
+                .child(
+                    art.min_w(34.)
+                        .offset(if playing { 7. } else { 0. }, 0.)
+                        .offset_motion(crate::look::PANEL_SWITCH),
+                )
+                .child(
+                    l.home_label(
+                        &list.name,
+                        14.,
+                        if playing { 680. } else { 480. },
+                        if playing { l.accent } else { l.primary },
+                    )
+                    .pl(if playing { 7. } else { 0. })
+                    .truncate()
+                    .grow(1.)
+                    .min_w(0.),
+                ),
+        );
+    }
+    playlists
 }
 
 pub(super) fn panel(
@@ -634,7 +701,10 @@ pub(super) fn panel(
     let body = body
         .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
         .transition_motion(switch, rune::Anim::INSTANT);
-    l.desktop_panel(panel.child(body), &s.settings)
+    let panel = panel
+        .child(body)
+        .children((l.style == crate::Style::Liquid).then(|| column_divider(l)));
+    l.desktop_panel(panel, &s.settings)
 }
 
 #[cfg(all(
@@ -1062,7 +1132,10 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let initial = positions(&rt);
-            assert_eq!(initial.len(), 4);
+            assert_eq!(
+                initial.len(),
+                if style == crate::Style::Liquid { 2 } else { 4 }
+            );
             for key in ["tab-library", "tab-home"] {
                 tap(&mut rt, key);
                 for dt in [0., 0.04, 0.5] {
@@ -1227,6 +1300,24 @@ mod tests {
         assert!(rt.state.pages.current().is_none());
         assert!(rt.state.tab == Tab::Search);
         assert_eq!(rt.state.query.text, "echo park");
+    }
+
+    #[test]
+    fn content_edge_joins_the_titlebar_to_both_sidebar_widths() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        simulate_titlebar(&mut rt);
+        rt.frame(0.016);
+        for compact in [false, true] {
+            let [x, y, _, _] = rt.presented("desktop-content-edge").unwrap().0;
+            let [_, _, width, _] = rt.presented("desktop-sidebar").unwrap().0;
+            assert_eq!(x, width);
+            assert_eq!(y, 40.);
+            assert_eq!(compact, width == profile::RAIL);
+            tap(&mut rt, "toggle-playlists");
+        }
+        rt.set_viewport((390., 844.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("desktop-content-edge").is_none());
     }
 
     #[test]
@@ -1581,7 +1672,7 @@ mod tests {
         assert_eq!(rt.state.collection, Page::Album);
         assert_eq!(rt.state.queue, order);
         assert!(rt.find("desktop-queue").is_some());
-        tap(&mut rt, "settings");
+        crate::tests::open_settings(&mut rt);
         assert!(rt.state.settings.open);
         assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
         rt.set_system_text_scale(2.);

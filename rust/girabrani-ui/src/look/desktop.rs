@@ -2,69 +2,67 @@ use super::*;
 use crate::knob::Press;
 
 impl Layout {
+    pub(crate) fn desktop_frame(self) -> Color {
+        if self.own_color() {
+            Color::srgb(self.tokens().background)
+        } else {
+            Color::srgb(if self.dark { 0x18181a } else { 0xeeeeef })
+        }
+    }
+
     pub fn desktop_panel(self, panel: El, settings: &crate::settings::Settings) -> El {
         let panel = panel.px(12.).py(16.);
+        if self.style == Style::Liquid {
+            let frame = self.desktop_frame();
+            if !self.glass || settings.glass() == 100 {
+                return panel.fill(frame);
+            }
+            let density = f32::from(settings.glass()) / 100.;
+            let bottom = frame.alpha(0.76 + 0.24 * density * density);
+            return crate::lens::shifting(panel, self.dark, settings.blur_scale()).child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .gradient(frame, bottom)
+                    .paint_order(-1)
+                    .inert(),
+            );
+        }
         if self.glass && settings.glass() < 100 {
             let density = f32::from(settings.glass()) / 100.;
             let tint = Color::srgb(self.tokens().dock.surface);
             let glass = crate::lens::shifting(panel, self.dark, settings.blur_scale());
-            return glass.radius(24.).continuous_corners().child(
+            let radius = 24.;
+            return glass.radius(radius).continuous_corners().child(
                 el().absolute(0., 0.)
                     .w_full()
                     .h_full()
-                    .radius(24.)
+                    .radius(radius)
                     .continuous_corners()
                     .fill(tint.alpha(density * density))
                     .paint_order(-1)
                     .inert(),
             );
         }
-        if self.style != Style::Liquid || !self.metal || self.theme.is_some() || settings.opaque {
-            let plain = Self { tint: None, ..self };
-            return panel.fill(match self.style {
-                Style::Miuix => plain.home_surface(),
-                _ => plain.surface(),
-            });
-        }
-        // The page background spans the whole window. Let its color show
-        // through both panels, with a quieter tint near the bottom.
-        let background = Color::srgb(if self.dark { 0x121216 } else { 0xf3f3f7 });
-        panel.gradient(background.alpha(0.56), background.alpha(0.82))
+        let plain = Self { tint: None, ..self };
+        panel.fill(match self.style {
+            Style::Miuix => plain.home_surface(),
+            _ => plain.surface(),
+        })
     }
 
     pub fn home_wash(self, page: El, cover: usize) -> El {
         if self.style != Style::Liquid || self.theme.is_some() {
             return page;
         }
-        self.aura(page, cover, self.home_background())
+        let [top, bottom] = self.home_colors(cover);
+        page.gradient(top, bottom)
     }
 
-    /// The cover's color over a page and the panels beside it.
-    pub fn aura(self, page: El, cover: usize, bg: Color) -> El {
-        if self.style != Style::Liquid || self.theme.is_some() {
-            return page;
-        }
-        let at = self.aura_colors(cover, bg);
-        if cfg!(target_os = "android") {
-            return page.gradient(at(1.), at(0.5));
-        }
-        // Eased stops: a straight ramp shows where it ends.
-        page.linear_gradient(
-            std::f32::consts::PI,
-            [
-                (0., at(1.)),
-                (0.18, at(0.88)),
-                (0.38, at(0.72)),
-                (0.60, at(0.58)),
-                (0.82, at(0.51)),
-                (1., at(0.5)),
-            ],
-        )
-    }
-
-    pub(crate) fn aura_colors(self, cover: usize, bg: Color) -> impl Fn(f32) -> Color {
+    pub(crate) fn home_colors(self, cover: usize) -> [Color; 2] {
+        let bg = self.home_background();
         let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
-        move |share: f32| bg.mix(tint, share * if self.dark { 0.11 } else { 0.12 })
+        [bg.mix(tint, if self.dark { 0.009 } else { 0.045 }), bg]
     }
 
     pub fn album_palette(mut self, id: usize) -> Self {
@@ -296,7 +294,8 @@ impl Layout {
     }
 
     pub fn desktop_link(self, key: &str, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, true).key(key)
+        self.sidebar_button(title, symbol, active, true, self.style == Style::Liquid)
+            .key(key)
     }
 
     // Search and Settings sit outside the scrolling list. The highlight
@@ -308,13 +307,21 @@ impl Layout {
         symbol: &'static Icon,
         active: bool,
     ) -> El {
-        self.sidebar_button(title, symbol, active, false).key(key)
+        self.sidebar_button(title, symbol, active, false, self.style == Style::Liquid)
+            .key(key)
     }
 
-    fn sidebar_button(self, title: &str, symbol: &'static Icon, active: bool, slides: bool) -> El {
+    pub(crate) fn sidebar_button(
+        self,
+        title: &str,
+        symbol: &'static Icon,
+        active: bool,
+        slides: bool,
+        compact: bool,
+    ) -> El {
         let tint = if active { self.accent } else { self.primary };
         let (radius, weight) = match self.style {
-            Style::Liquid => (10., 510.),
+            Style::Liquid => (10., 620.),
             Style::Material => (24., 530.),
             Style::Miuix => (12., 430.),
         };
@@ -340,16 +347,22 @@ impl Layout {
             } else {
                 self.primary.alpha(0.11)
             })
-            .child(icon(symbol, 19.).color(if active {
-                tint
-            } else {
-                self.primary.alpha(0.82)
-            }))
-            .child(
+            .children((compact || self.style != Style::Liquid).then(|| {
+                icon(symbol, 19.).color(if active {
+                    tint
+                } else {
+                    self.primary.alpha(0.82)
+                })
+            }));
+        let button = if compact {
+            button.px(0.).center().help(title)
+        } else {
+            button.child(
                 self.home_label(title, 14.5, if active { 660. } else { weight }, tint)
                     .grow(1.)
                     .min_w(0.),
-            );
+            )
+        };
         if !active {
             button
         } else if slides {

@@ -1037,6 +1037,14 @@ pub(crate) fn current_credit<'a>(
     }
 }
 
+fn mini_tint(layout: Layout, cover: usize) -> Color {
+    if layout.own_color() {
+        layout.accent
+    } else {
+        Color::srgb(super::art::palette(cover).vinyl_colors()[0])
+    }
+}
+
 fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
     let layout = dock.layout;
     let desktop = dock.transport() == Transport::Desktop;
@@ -1067,17 +1075,11 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
         .child(Layout::player_text(&artist, 13. * layout.scale, 480., ink).truncate());
     if desktop {
         let stamp = format!("{} / {}", stamp, player::time(total / 1000));
-        let labels = row()
-            .w_full()
-            .gap(8.)
-            .center_y()
-            .child(meta)
-            .child(Layout::player_text(
-                &stamp,
-                12. * layout.scale,
-                490.,
-                dock.ink(layout.secondary),
-            ));
+        let labels = row().w_full().gap(8.).center_y().child(meta).children(
+            (dock.wave_width() >= 172. * layout.scale).then(|| {
+                Layout::player_text(&stamp, 12. * layout.scale, 490., dock.ink(layout.secondary))
+            }),
+        );
         let seek = player::seek_slider("mini-seek", strings, value, total)
             .disabled(total == 0)
             .claims_drag_axis(true)
@@ -1220,7 +1222,7 @@ impl MiniSwipe {
                 .gap(10.)
                 .inert();
             if dock.liquid_glass() {
-                let tint = Color::srgb(super::art::palette(cover).vinyl_colors()[0]);
+                let tint = mini_tint(l, cover);
                 preview = preview
                     .radius(theme.art_size * 0.2)
                     .gradient(tint.alpha(0.18), tint.alpha(0.04));
@@ -1398,8 +1400,7 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         }));
     let radius = theme.mini_radius.min(dock.mini_height / 2.);
     let panel = if dock.liquid_glass() {
-        let hue = super::art::palette(cover_id).vinyl_colors()[0];
-        let tint = Color::srgb(hue);
+        let tint = mini_tint(dock.layout, cover_id);
         panel.child(
             el().absolute(0., 0.)
                 .w_full()

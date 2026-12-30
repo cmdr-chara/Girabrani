@@ -179,7 +179,7 @@ impl Layout {
         match self.style {
             Style::Liquid if self.theme.is_none() && self.tint.is_none() => {
                 if self.dark {
-                    Color::WHITE.alpha(0.075)
+                    Color::WHITE.alpha(0.05)
                 } else {
                     Color::WHITE.alpha(0.78)
                 }

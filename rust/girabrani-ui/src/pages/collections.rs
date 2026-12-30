@@ -694,18 +694,46 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             if !ids.is_empty() && ids.iter().all(|&id| id < girabrani_library::local_count()) {
                 actions = actions.child(playlists::playlist_action(s, l, t, Some(i)));
             }
-            let heading = l.album_heading(
-                t.playlist,
-                &design::heading(s, r, &list.name),
-                None,
-                &library::collection_meta(&ids, t),
-                actions.child(l.collection_edit(edit)),
-            );
+            let title = design::heading(s, r, &list.name);
+            let meta = library::collection_meta(&ids, t);
+            let actions = actions.child(l.collection_edit(edit));
+            let inline = l.style == crate::Style::Liquid
+                && width >= 500. * l.scale.max(1.)
+                && !title.is_custom();
+            let heading = if inline {
+                let mut line = row()
+                    .w_full()
+                    .center_y()
+                    .gap(12.)
+                    .child(
+                        col()
+                            .w(0.)
+                            .grow(1.)
+                            .min_w(0.)
+                            .gap(2.)
+                            .child(l.home_label(title.name, 22., 700., l.primary).truncate())
+                            .child(l.home_label(&meta, 14., 450., l.secondary).truncate()),
+                    )
+                    .child(actions);
+                if !ids.is_empty() {
+                    let controls = (width * 0.42).clamp(196., 280.);
+                    line = line.child(
+                        playback(&ids, l, t, controls)
+                            .w(controls)
+                            .key("playlist-playback"),
+                    );
+                }
+                line
+            } else {
+                l.album_heading(t.playlist, &title, None, &meta, actions)
+            };
             body = body.child(heading.key("playlist-heading"));
             if ids.is_empty() {
                 body = body.child(note(t.empty, l).key("empty-playlist"));
             } else {
-                body = body.child(playback(&ids, l, t, width).key("playlist-playback"));
+                if !inline {
+                    body = body.child(playback(&ids, l, t, width).key("playlist-playback"));
+                }
                 if let Some(message) = s.pages.playlist_transfer.message(t) {
                     body = body.child(note(&message, l).key("playlist-transfer"));
                 }

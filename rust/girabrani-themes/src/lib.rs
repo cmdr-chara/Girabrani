@@ -117,7 +117,7 @@ impl Style {
                 name: "Liquid Glass",
                 accent: if dark { 0xff7186 } else { 0xc8173c },
                 destructive: if dark { 0xff8091 } else { 0xb81333 },
-                background: if dark { 0x17161c } else { 0xf2f2f7 },
+                background: if dark { 0x1c1c1e } else { 0xf2f2f7 },
                 cover_radius: 10.0,
                 group_radius: 22.0,
                 dock_radius: 26.0,
