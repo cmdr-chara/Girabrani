@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="#download">Download 0.1.0</a></strong> ·
+  <strong><a href="#download">Download</a></strong> ·
   <a href="https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Turntable-EN.mp4">Watch Turntable (32s)</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
@@ -20,10 +20,10 @@
 
 | Download | Install |
 | :--- | :--- |
-| [macOS · Apple Silicon](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-macos-aarch64.zip) | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed and lacks Apple notarization. |
-| [Windows · x64](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-windows-x86_64.exe) | Run the EXE, then open Girabrani from Start. |
-| [Linux · x86-64](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-linux-x86_64) | Make the installer executable and run it. Requires glibc 2.35+ and ALSA. |
-| [Android 13+ · ARM64](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-0.1.0-arm64.apk) | Open the signed APK on your phone and choose **Install**. |
+| [macOS · Apple Silicon](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-macos-aarch64.zip) | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed and lacks Apple notarization. |
+| [Windows · x64](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-windows-x86_64.exe) | Run the EXE, then open Girabrani from Start. |
+| [Linux · x86-64](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-linux-x86_64) | Make the installer executable and run it. Requires glibc 2.35+ and ALSA. |
+| [Android 13+ · ARM64](https://github.com/cmdr-chara/Girabrani/releases/latest) | Download the ARM64 APK from **Assets**. Open the signed APK on your phone and choose **Install**. |
 
 <details>
 <summary><strong>Run the Linux installer from a terminal</strong></summary>
@@ -40,8 +40,8 @@ chmod +x Girabrani-Setup-linux-x86_64
 <details>
 <summary><strong>Experimental builds for iOS Simulator and OpenHarmony</strong></summary>
 
-- **iOS Simulator on Apple Silicon** · Extract the [simulator ZIP](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-iOS-Simulator-aarch64.zip) and drag Girabrani onto a running Simulator. Use **Choose folder** to copy songs into the app.
-- **OpenHarmony on Oniro x86-64** · Install the [development-signed HAP](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-OpenHarmony-x86_64.hap) on the emulator. Import files with the system picker. Keyboard input, background playback and system media controls are unavailable.
+- **iOS Simulator on Apple Silicon** · Extract the [simulator ZIP](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-iOS-Simulator-aarch64.zip) and drag Girabrani onto a running Simulator. Use **Choose folder** to copy songs into the app.
+- **OpenHarmony on Oniro x86-64** · Install the [development-signed HAP](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-OpenHarmony-x86_64.hap) on the emulator. Import files with the system picker. Keyboard input, background playback and system media controls are unavailable.
 
 </details>
 
@@ -49,7 +49,7 @@ chmod +x Girabrani-Setup-linux-x86_64
 <summary><strong>Choose an install folder or update an existing copy</strong></summary>
 
 On desktop, select **Change** in the installer to choose a parent folder. Setup creates **Girabrani** inside it (**Girabrani.app** on macOS).
-To replace an earlier build of 0.1.0, run setup again and choose the same parent folder.
+To replace an earlier build, run setup again and choose the same parent folder. If you installed the Windows preview marked **1.1.0**, close Girabrani and run the **0.2.0** installer manually because the preview considers 0.2.0 an older version.
 
 Girabrani checks for newer stable versions at startup. To check manually, open **Settings → About Girabrani**.
 On desktop, **Install** checks the minisign signature of the release manifest, downloads the update, checks its size and SHA-256 digest from that manifest, and updates the running copy for the next launch.
@@ -108,7 +108,7 @@ Import an LRC file to follow the current line and individual words when the file
 The search phrase stays on your device. Select a result to play the song.
 
 If you enable LRCLIB and a song lacks word timings, Girabrani sends the title, artist, album and duration to look up lyrics.
-A **Private session** disables these requests. On desktop, **Sync the words** estimates word timings locally after a one-time 441 MB model download.
+A **Private session** disables these requests. On desktop and mobile, **Sync the words** estimates word timings for the selected local song on your device after a one-time 441 MB model download.
 
 </details>
 

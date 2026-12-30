@@ -76,26 +76,26 @@ impl Style {
 
     /// This style in the listener's own color. Its accent reads on every surface.
     pub fn themed(self, dark: bool, theme: Option<Seed>) -> Tokens {
+        self.palette(dark, theme, false)
+    }
+
+    /// Liquid settings use deeper washes for artwork than for a saved accent.
+    pub fn palette(self, dark: bool, theme: Option<Seed>, dynamic: bool) -> Tokens {
         let mut tokens = self.tokens(dark);
         let Some([hue, saturation]) = theme else {
             return tokens;
         };
-        let (background, surface) = if dark { (7, 14) } else { (96, 98) };
-        tokens.background = hsl(hue, saturation / 2, background);
-        tokens.dock.surface = hsl(hue, saturation * 2 / 5, surface);
-        // Material keeps more color in its dark surfaces and lights them with a pale tone.
-        let material = dark && self == Self::Material;
-        if material {
-            tokens.background = hsl(hue, saturation * 7 / 10, 8);
-            tokens.dock.surface = hsl(hue, saturation * 11 / 20, 15);
-        }
-        let steps = if material {
-            80..=100
-        } else if dark {
-            60..=100
-        } else {
-            0..=46
+        let (background, surface, steps) = match (self, dark, dynamic) {
+            (Self::Liquid, true, true) => ((70, 10), (54, 16), 69..=100),
+            (Self::Liquid, false, true) => ((84, 94), (72, 98), 0..=44),
+            (Self::Material, true, _) => ((70, 8), (55, 15), 80..=100),
+            (_, true, _) => ((50, 7), (40, 14), 60..=100),
+            (_, false, _) => ((50, 96), (40, 98), 0..=46),
         };
+        let wash =
+            |(strength, lightness): (u16, u16)| hsl(hue, saturation * strength / 100, lightness);
+        tokens.background = wash(background);
+        tokens.dock.surface = wash(surface);
         let reads = |&color: &u32| {
             [tokens.background, tokens.dock.surface]
                 .iter()
@@ -117,7 +117,7 @@ impl Style {
                 name: "Liquid Glass",
                 accent: if dark { 0xff7186 } else { 0xc8173c },
                 destructive: if dark { 0xff8091 } else { 0xb81333 },
-                background: if dark { 0x17161c } else { 0xf2f2f7 },
+                background: if dark { 0x1c1c1e } else { 0xf2f2f7 },
                 cover_radius: 10.0,
                 group_radius: 22.0,
                 dock_radius: 26.0,
@@ -357,6 +357,12 @@ impl HueBucket {
 }
 
 impl Artwork {
+    /// The winning hue bucket covers a broad area of the sleeve. The most
+    /// saturated single pixel can be a tiny reflection of a different color.
+    pub fn dominant_seed(self) -> Seed {
+        seed(self.dominant)
+    }
+
     /// Raw cover colours for the record and its reflections, away from text.
     pub fn vinyl_colors(self) -> [u32; 3] {
         [self.vivid, self.highlight, self.dominant]
@@ -643,10 +649,15 @@ mod tests {
             for hue in (0..=360).step_by(6) {
                 for saturation in (0..=100).step_by(10) {
                     for (dark, ink) in [(true, 0xc1bccb), (false, 0x615d6c)] {
-                        let tokens = style.themed(dark, Some([hue, saturation]));
-                        for under in [tokens.background, tokens.dock.surface] {
-                            assert!(contrast(tokens.accent, under) >= 4.5, "{hue} {saturation}");
-                            assert!(contrast(ink, under) >= 4.5, "{hue} {saturation}");
+                        for dynamic in [false, true] {
+                            let tokens = style.palette(dark, Some([hue, saturation]), dynamic);
+                            for under in [tokens.background, tokens.dock.surface] {
+                                assert!(
+                                    contrast(tokens.accent, under) >= 4.5,
+                                    "{hue} {saturation}"
+                                );
+                                assert!(contrast(ink, under) >= 4.5, "{hue} {saturation}");
+                            }
                         }
                     }
                 }

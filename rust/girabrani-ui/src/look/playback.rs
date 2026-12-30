@@ -22,6 +22,17 @@ impl Layout {
     }
 
     pub fn mode_icon(self, button: El, symbol: &'static Icon, active: bool) -> El {
+        if self.inline_buttons() {
+            let ink = if active {
+                self.accent
+            } else {
+                self.primary.alpha(0.78)
+            };
+            return self
+                .press_lens(button)
+                .mount_whole()
+                .child(super::swapped(symbol, 24.).color(ink));
+        }
         let (button, ink) = match (self.style, active) {
             (_, false) => (button, self.primary),
             (Style::Liquid, true) => (button.fill(self.accent), self.background),
@@ -73,11 +84,15 @@ impl Layout {
                     .center()
                     .child(el().size(36., 5.).radius(2.5).fill(self.primary.alpha(0.5)));
             }
-            return button.child(
-                self.cover_face(if self.glass { 40. } else { 36. })
-                    .ml(2.)
-                    .child(icon(down, 22.).color(self.primary)),
-            );
+            let face = el()
+                .key("collapse-glass")
+                .size(40., 40.)
+                .radius(20.)
+                .center();
+            let face = self.header_capsule(face, self.primary.luminance() > 0.4, 1, (0., 0.));
+            return self
+                .press_lens_in(button, || el().size(48., 48.))
+                .child(face.ml(4.).child(icon(down, 22.).color(self.primary)));
         }
         let face = el().size(40., 40.).center();
         let face = if self.tonal {
@@ -144,11 +159,21 @@ impl Layout {
                 background.alpha(t * t * (3. - 2. * t) * growth),
             )
         });
-        el().absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .linear_gradient(std::f32::consts::PI, stops)
-            .inert()
+        Self::artwork_shade(&stops)
+    }
+
+    pub(crate) fn artwork_shade(stops: &[(f32, Color)]) -> El {
+        let shade = col().absolute(0., 0.).w_full().h_full().inert();
+        if !cfg!(target_os = "android") {
+            return shade.linear_gradient(std::f32::consts::PI, stops);
+        }
+        // Rune draws each gradient interval across its entire box. Paint
+        // non-overlapping strips instead, keeping the original stop colors.
+        let mut shade = shade.child(el().h_frac(stops[0].0));
+        for &[(start, from), (end, to)] in stops.array_windows() {
+            shade = shade.child(el().w_full().h_frac(end - start).gradient(from, to));
+        }
+        shade.child(el().w_full().grow(1.).fill(stops.last().unwrap().1))
     }
 
     pub fn cover_header(self, alpha: f32, height: f32, top: f32) -> El {
@@ -208,6 +233,15 @@ impl Layout {
             .child(light(second, highlight))
     }
 
+    pub fn player_selection(self, button: El, active: bool, radius: f32, alpha: f32) -> El {
+        if active && self.style == Style::Liquid && self.player_blur > 0. {
+            return self.button_face(button, radius);
+        }
+        button
+            .radius(radius)
+            .fill(self.primary.alpha(if active { alpha } else { 0. }))
+    }
+
     pub fn player_utility(self, button: El, index: usize, active: bool) -> El {
         let button = button
             .w(0.)
@@ -218,10 +252,8 @@ impl Layout {
             .pressed(self, 0.95)
             .press_scale_snap_reduced_motion(true);
         match self.style {
-            Style::Liquid => button
-                .h(48.)
-                .radius(16.)
-                .fill(self.primary.alpha(if active { 0.14 } else { 0. })),
+            Style::Liquid if self.inline_buttons() => self.press_lens(button.h(48.).radius(24.)),
+            Style::Liquid => self.player_selection(button.h(48.), active, 16., 0.14),
             Style::Material => {
                 let left = if index == 0 || active { 22. } else { 6. };
                 let right = if index == 4 || active { 22. } else { 6. };
@@ -239,15 +271,42 @@ impl Layout {
         }
     }
 
+    fn player_surface(self, base: El, radius: f32, tint: Color) -> El {
+        match self.style {
+            Style::Liquid if self.player_blur > 0. => {
+                let dark = self.primary.luminance() > 0.4;
+                let glass = crate::lens::shifting(base.radius(radius), dark, 1.);
+                if self.metal {
+                    super::metal::rim(glass, radius)
+                } else {
+                    glass
+                }
+            }
+            Style::Material if self.tonal => {
+                let ground = if self.primary.luminance() > 0.4 {
+                    Color::BLACK
+                } else {
+                    Color::WHITE
+                };
+                self.tonal_glass(base, radius, tint.mix(ground, 0.68).alpha(0.22))
+            }
+            Style::Miuix if self.player_blur > 0. => base
+                .radius(radius)
+                .continuous_corners()
+                .backdrop_blur(
+                    rune::BackdropBlur::new(self.player_blur)
+                        .saturate(self.tokens().dock.saturation),
+                )
+                .fill(tint),
+            _ => base.radius(radius).fill(tint),
+        }
+    }
+
     /// The column that holds the player's tools in a window.
     pub fn player_rail(self, tools: Vec<El>) -> El {
         let rail = col().padding(4.).gap(2.).children(tools);
         match self.style {
-            Style::Liquid if self.glass => {
-                let dark = self.primary.luminance() > 0.4;
-                self.glass_face(rail, dark, 27., false, 1.)
-            }
-            Style::Liquid => {
+            Style::Liquid if self.player_blur <= 0. => {
                 let rail = rail.radius(27.).fill(self.primary.alpha(0.07));
                 if self.metal {
                     super::metal::rim(rail, 27.)
@@ -255,11 +314,11 @@ impl Layout {
                     rail.border(1., self.primary.alpha(0.10))
                 }
             }
-            Style::Material => rail.radius(27.).fill(self.accent.alpha(0.13)),
-            Style::Miuix => rail
-                .radius(20.)
-                .continuous_corners()
-                .fill(self.primary.alpha(0.08)),
+            Style::Liquid => self.player_surface(rail, 27., Color::TRANSPARENT),
+            Style::Material => self.player_surface(rail, 27., self.accent.alpha(0.13)),
+            Style::Miuix => {
+                self.player_surface(rail.continuous_corners(), 20., self.primary.alpha(0.08))
+            }
         }
     }
 
@@ -323,22 +382,25 @@ impl Layout {
 
     pub fn player_header_face(self, button: El, mark: El) -> El {
         let button = button.size(48., 48.).radius(24.).center();
+        if self.inline_buttons() {
+            return self.press_lens(button).child(mark);
+        }
         if self.glass {
             return button
                 .press_scale(self.glass_press(40.))
                 .press_scale_snap_reduced_motion(true)
                 .child(self.cover_face(40.).child(mark));
         }
-        let button = button.press_fill(self.accent.alpha(0.16)).child(mark);
-        if self.style == Style::Liquid {
-            button.fill(Color::BLACK.alpha(0.32)).border_gradient(
-                0.8,
-                self.primary.alpha(0.22),
-                self.primary.alpha(0.05),
-            )
-        } else {
-            button.fill(self.primary.alpha(0.10))
+        let button = button.press_fill(self.accent.alpha(0.16));
+        if self.style != Style::Liquid {
+            return self
+                .player_surface(button, 24., self.primary.alpha(0.10))
+                .child(mark);
         }
+        button
+            .child(mark)
+            .fill(Color::BLACK.alpha(0.32))
+            .border_gradient(0.8, self.primary.alpha(0.22), self.primary.alpha(0.05))
     }
 
     pub fn fullscreen_button(self, base: El, width: f32, primary: bool) -> El {
@@ -358,7 +420,13 @@ impl Layout {
     }
 
     pub fn play_button(self, button: El, radius: f32) -> El {
-        if self.metal {
+        if self.player_blur > 0. && self.style != Style::Material {
+            self.player_surface(
+                button.fill(Color::TRANSPARENT),
+                radius,
+                self.accent.alpha(0.78),
+            )
+        } else if self.metal {
             let face = button
                 .gradient(self.primary.alpha(0.16), self.primary.alpha(0.035))
                 .shadow(2., 8., Color::BLACK.alpha(0.12));
@@ -390,7 +458,7 @@ impl Layout {
             return super::metal::rim(thumb.fill(self.primary), width / 2.);
         }
         if self.style == Style::Liquid {
-            if self.player_glass && !self.inline_glass && player.preview.is_some() {
+            if self.player_blur > 0. && !self.inline_glass && player.preview.is_some() {
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 if !rune::is_headless()
                     && let Some(view) = player
@@ -734,13 +802,32 @@ impl Layout {
         }
     }
 
+    pub fn record_header_face(self, face: El) -> El {
+        let face = face.h(40.).radius(20.).center();
+        self.header_capsule(face, true, 1, (0., 0.))
+    }
+
+    pub fn record_header_icon(self, symbol: &'static Icon) -> El {
+        self.record_header_face(el().w(40.))
+            .child(icon(symbol, 24.).color(Color::WHITE))
+    }
+
     pub fn rating_stars(self, score: u8, over_art: bool) -> El {
         let (bg, ink) = if over_art {
             (Color::BLACK.alpha(0.54), Color::WHITE)
         } else {
             (self.primary.alpha(0.08), self.primary)
         };
-        let mut stars = row().h(36.).px(12.).gap(2.).center().radius(18.).fill(bg);
+        let stars = Self::stars(score, ink, 17., 2.).h(36.);
+        if self.style == Style::Liquid {
+            self.header_capsule(stars.radius(18.), ink.luminance() > 0.4, 1, (0., 0.))
+        } else {
+            self.player_surface(stars, 18., bg)
+        }
+    }
+
+    pub fn stars(score: u8, ink: Color, side: f32, gap: f32) -> El {
+        let mut stars = row().px(12.).gap(gap).center();
         for n in 1..=5 {
             let filled = n <= score;
             let star = if filled {
@@ -748,21 +835,39 @@ impl Layout {
             } else {
                 &crate::player::STAR
             };
-            stars = stars.child(icon(star, 17.).color(ink.alpha(if filled { 1. } else { 0.78 })));
+            stars = stars.child(icon(star, side).color(ink.alpha(if filled { 1. } else { 0.78 })));
         }
         stars
     }
 
     pub fn player_info(self, title: El, artist: El, favorite: El) -> El {
         let credit = col().min_w(0.).grow(1.).gap(5.).child(title).child(artist);
-        let song = row()
-            .w_full()
-            .gap(12.)
-            .center_y()
-            .child(credit)
-            .child(favorite.fill(self.primary.alpha(0.09)));
+        let song =
+            row()
+                .w_full()
+                .gap(12.)
+                .center_y()
+                .child(credit)
+                .child(if self.inline_buttons() {
+                    favorite
+                } else {
+                    favorite.fill(self.primary.alpha(0.09))
+                });
         // Ratings and sleep timer options are appended beneath this row.
         col().w_full().child(song)
+    }
+
+    pub(crate) fn number_width(self, count: usize) -> f32 {
+        let digits = count.max(1).ilog10() + 1;
+        (10. * digits as f32 + 2.).max(24.) * self.scale
+    }
+
+    pub(crate) fn queue_number(self, position: usize, count: usize) -> El {
+        self.home_label(&position.to_string(), 13., 490., self.secondary)
+            .w(self.number_width(count))
+            .max_lines(1)
+            .shrink_by(0.)
+            .align(rune::Align::Center)
     }
 
     pub fn queue_row(self, item: El, selected: bool) -> El {

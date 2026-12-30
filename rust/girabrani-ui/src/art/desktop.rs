@@ -1,8 +1,6 @@
 //! Keep player artwork ahead of the actual queue, including shuffle. Album
 //! tiles share the same live image, but have a bounded, lower-resolution cache.
-use super::{
-    TRACKS, album_mate, folder_cover, has_local_cover, large, pending_preview, raster, sleeve,
-};
+use super::{TRACKS, album_mate, has_local_cover, large, pending_preview, raster, sleeve};
 use girabrani_library::local_track;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -197,15 +195,84 @@ fn load(i: usize, side: u32) -> Option<(u32, Vec<u8>)> {
     } else {
         local_track(album_mate(i)?)?
     };
+    read_original(track, side).map(|pixels| (side, pixels))
+}
+
+pub(super) fn read_original(track: &girabrani_library::LocalTrack, side: u32) -> Option<Vec<u8>> {
     let mut image = None;
     if let Ok(file) = track.open() {
         let _ =
             girabrani_audio::inspect_file(&track.path, file, |bytes| image = raster(bytes, side));
     }
-    image.map(|pixels| (side, pixels)).or_else(|| {
-        let cover = folder_cover(&track.path, false)?;
-        resize(&cover.full)
+    image.or_else(|| {
+        let images = super::folder_images(track.path.parent()?)?;
+        super::folder_cover_among(&track.path, &images, |bytes| raster(bytes, side))
     })
+}
+
+// Keep one window-sized image separate from the queue. The aperture in
+// Spotlight reveals a crop of the entire window, even when it is small.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Source {
+    id: usize,
+    custom: Option<std::path::PathBuf>,
+    side: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct Fullscreen {
+    pub(crate) reader: rune::Latest<Option<(Source, rune::Pixels)>>,
+    ready: Option<(Source, rune::Pixels)>,
+}
+
+impl Fullscreen {
+    pub(crate) fn poll(&mut self, open: bool) -> bool {
+        if !open {
+            if self.ready.take().is_some() || self.reader.is_busy() {
+                self.reader.cancel();
+            }
+            return false;
+        }
+        if let Some(result) = self.reader.take() {
+            self.ready = result;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn image(&self, s: &crate::State, id: usize, pixels: f32) -> Option<rune::Pixels> {
+        if pixels <= PLAYER as f32 {
+            return None;
+        }
+        let custom = if id >= girabrani_library::track_count() {
+            let picker = &s.pages.artwork;
+            Some(picker.directory()?.join(picker.saved[s.selected].as_ref()?))
+        } else {
+            local_track(id)?;
+            None
+        };
+        // Quantize resize events and cap the resident texture at 16 MiB.
+        let side = (pixels.ceil() as u32)
+            .clamp(1024, 2048)
+            .next_multiple_of(512);
+        let key = Source { id, custom, side };
+        self.reader.request_if_changed(&key, |source| {
+            let data = if let Some(path) = &source.custom {
+                let bytes = crate::pages::covers::read(std::fs::File::open(path).ok()?)?;
+                raster(&bytes, source.side)?
+            } else {
+                let track = local_track(source.id)?;
+                read_original(track, source.side).or_else(|| {
+                    let mate = local_track(album_mate(source.id)?)?;
+                    read_original(mate, source.side)
+                })?
+            };
+            let image = rune::Pixels::from_rgba(source.side, source.side, data);
+            Some((source, image))
+        });
+        let (source, image) = self.ready.as_ref()?;
+        (source.id == id && source.custom == key.custom).then(|| image.clone())
+    }
 }
 
 #[cfg(test)]

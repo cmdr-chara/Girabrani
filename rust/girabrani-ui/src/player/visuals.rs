@@ -24,13 +24,13 @@ pub(super) fn glass(content: El, width: f32, blur: bool, progress: f32) -> El {
     panel.child(content)
 }
 
-pub(super) fn route_button(_state: &State, l: Layout, t: &Strings) -> El {
+pub(super) fn route_button(state: &State, l: Layout, t: &Strings) -> El {
     #[cfg(target_os = "ios")]
-    if (_state.pages.current().is_none()
-        || (_state.plain_player()
-            && _state.pages.current() == Some(crate::pages::Route::Track(_state.selected))))
-        && _state.player.open
-        && let Some(view) = _state
+    if (state.pages.current().is_none()
+        || (state.plain_player()
+            && state.pages.current() == Some(crate::pages::Route::Track(state.selected))))
+        && state.player.open
+        && let Some(view) = state
             .player
             .route_picker
             .get_or_init(girabrani_platform::glass::route_picker)
@@ -42,7 +42,8 @@ pub(super) fn route_button(_state: &State, l: Layout, t: &Strings) -> El {
         view: 24.,
         body: r#"<path d="M5.7 19a10 10 0 1 1 12.6 0M8 16a6 6 0 1 1 8 0" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="M12 15l5 7H7z" fill="currentColor"/><circle cx="12" cy="11" r="2" fill="currentColor"/>"#,
     };
-    el().size(48., 48.)
+    let button = el()
+        .size(48., 48.)
         .radius(24.)
         .center()
         .key("player-output")
@@ -56,8 +57,18 @@ pub(super) fn route_button(_state: &State, l: Layout, t: &Strings) -> El {
                 return;
             }
             s.show(crate::pages::Route::Output, tx);
-        })
-        .child(icon(&ROUTE, 24.).color(l.primary))
+        });
+    if state.record_header() && l.style == crate::Style::Liquid {
+        button
+            .press_scale(0.94)
+            .press_scale_snap_reduced_motion(true)
+            .child(l.record_header_icon(&ROUTE))
+    } else if l.inline_buttons() {
+        l.press_lens(button)
+            .child(icon(&ROUTE, 24.).color(l.primary))
+    } else {
+        button.child(icon(&ROUTE, 24.).color(l.primary))
+    }
 }
 
 pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
@@ -86,6 +97,19 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 
 pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bool) -> El {
     let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
+    if cfg!(target_os = "android") && vinyl {
+        // Fold the dark overlay into the record's light. The outside of the
+        // radial gradient is already dark where the transport sits.
+        return base.radial_gradient(
+            [0.33, 0.3],
+            width * 0.85,
+            [
+                (0., light.mix(vivid, 0.55).mix(Color::BLACK, 0.30)),
+                (0.36, vivid.mix(Color::BLACK, 0.73)),
+                (1., dominant.mix(Color::BLACK, 0.98)),
+            ],
+        );
+    }
     let mut field = if vinyl {
         base.radial_gradient(
             [0.33, 0.3],
@@ -121,10 +145,10 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
 }
 
 /// The cover as large as the window, dark enough for verses to sit on it.
-pub(super) fn cover_field(base: El, id: usize, pixels: f32) -> El {
+pub(super) fn cover_field(base: El, image: &rune::Pixels) -> El {
     let layer = || el().absolute(0., 0.).w_full().h_full();
     base.fill(Color::BLACK)
-        .child(layer().pixels_fit(art::featured(id, pixels), rune::SurfaceFit::Fill))
+        .child(layer().pixels_fit(image, rune::SurfaceFit::Fill))
         .child(layer().fill(Color::BLACK.alpha(0.42)))
         .child(layer().linear_gradient(
             PI,
@@ -218,16 +242,39 @@ fn keep_spin(held: &mut Option<Spin>, (ms, speed): (u32, f32), turning: bool) ->
 
 impl Player {
     pub(crate) fn request_record(&self, colors: [u32; 3]) {
-        self.pressing
-            .request_if_changed(&colors, |colors| (colors, art::pressed(colors)));
+        self.pressing.request_if_changed(&colors, |colors| {
+            #[cfg(target_os = "android")]
+            art::warm_player_parts();
+            (colors, art::pressed(colors))
+        });
     }
 
     pub(crate) fn poll_record(&mut self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        let updated = self.fullscreen.poll(self.open);
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+        let updated = false;
         let Some(record) = self.pressing.take() else {
-            return false;
+            return updated;
         };
         self.record = Some(record);
-        self.open && self.panel == Panel::Cover
+        if self.open {
+            updated || self.panel == Panel::Cover
+        } else {
+            cfg!(target_os = "android")
+        }
+    }
+
+    pub(crate) fn mini_record(&self, cover_id: usize) -> rune::Pixels {
+        // Draw the prepared record in the dock so its first texture upload
+        // happens before the sheet starts moving. Ignore late pressings.
+        #[cfg(target_os = "android")]
+        if let Some((colors, pixels)) = &self.record
+            && *colors == art::palette(cover_id).vinyl_colors()
+        {
+            return pixels.clone();
+        }
+        art::sleeve_record(cover_id)
     }
 
     // Never wait for a full pressing in a frame. Use the mini player's disc
@@ -320,6 +367,7 @@ pub(super) fn lit_record(
     t: &Strings,
     side: f32,
     needle: f32,
+    groove_reveal: f32,
     reduced: bool,
     hidden: bool,
 ) -> El {
@@ -339,11 +387,18 @@ pub(super) fn lit_record(
     let colors = art::palette(id).vinyl_colors();
     let label = side * PRINT;
     let picture = artwork(s, t, label);
-    let groove = groove(colors, side, needle);
-    let groove = match spin {
-        Some(spin) => groove.live_rotation(&spin.turn),
-        None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
-    };
+    let line = (groove_reveal > 0.).then(|| {
+        // Grow an opaque stroke. A translucent path tessellates each join,
+        // and fading the group would require another disc-sized texture.
+        let groove = groove(colors, side, needle, groove_reveal);
+        let rotating = match spin {
+            Some(spin) => groove.live_rotation(&spin.turn),
+            None => groove.rotate(phase).rotate_motion(rune::Spring::NONE),
+        };
+        rotating
+            .key("platter-groove")
+            .transition(rune::Transition::none())
+    });
     // Screen blending needs a separate pipeline and a disc-sized target.
     // On Android composite the radial light directly over the record.
     let light = glow(colors, side, needle);
@@ -364,7 +419,7 @@ pub(super) fn lit_record(
             !reduced,
         ))
         .child(light)
-        .child(groove)
+        .children(line)
 }
 
 /// The record beside the desktop queue. It shares its turn with the player's,
@@ -412,6 +467,22 @@ pub(super) fn glow(colors: [u32; 3], side: f32, needle: f32) -> El {
     let light = Color::srgb(colors[1]).mix(Color::WHITE, 0.25);
     let vivid = Color::srgb(colors[0]);
     let start = needle.min(RIM - 0.004);
+    if cfg!(target_os = "android") {
+        // The illuminated band runs from the needle to the rim. A circular
+        // border paints it once even as the needle moves through the song.
+        let diameter = side * RIM;
+        let inset = (side - diameter) * 0.5;
+        return el()
+            .size(diameter, diameter)
+            .absolute(inset, inset)
+            .radius(diameter * 0.5)
+            .border_gradient(
+                (RIM - start) * side * 0.5,
+                light.alpha(0.4),
+                vivid.alpha(0.22),
+            )
+            .inert();
+    }
     let near = (start + 0.07).min(RIM - 0.002);
     el().size(side, side)
         .absolute(0., 0.)
@@ -439,7 +510,7 @@ fn groove_points(center: f32, radius: f32) -> Vec<[f32; 2]> {
         static PROFILE: std::cell::RefCell<Vec<[f32; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     let waves = (radius * TAU / 26.).round().max(1.);
-    let steps = (waves * 16.) as usize;
+    let steps = (waves * GROOVE_SAMPLES) as usize;
     PROFILE.with_borrow_mut(|profile| {
         if profile.len() != steps + 1 {
             profile.clear();
@@ -460,14 +531,18 @@ fn groove_points(center: f32, radius: f32) -> Vec<[f32; 2]> {
     })
 }
 
+// Rune emits a stroke and join per sample during the sheet fade. Eight
+// samples keep both peaks of each 26 dp wave on the Android path.
+const GROOVE_SAMPLES: f32 = if cfg!(target_os = "android") { 8. } else { 16. };
+
 /// The groove under the needle: the seek bar's wave, closed into a circle.
-pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32) -> El {
+pub(super) fn groove(colors: [u32; 3], side: f32, needle: f32, reveal: f32) -> El {
     let ink = Color::srgb(colors[1]).mix(Color::WHITE, 0.72);
     let center = side * 0.5;
     let points = groove_points(center, center * needle);
     el().size(side, side)
         .absolute(0., 0.)
-        .shape(rune::Shape::new().stroke(points, 2., ink))
+        .shape(rune::Shape::new().stroke(points, 2. * reveal, ink))
         .inert()
 }
 
@@ -476,7 +551,7 @@ fn groove_tracks_subpixel_seeks_and_resizes_without_rounding_the_radius() {
     for (center, radius) in [(240., 180.), (240., 179.85), (480., 370.), (240., 180.)] {
         let points = groove_points(center, radius);
         let waves = (radius * TAU / 26.).round();
-        let steps = (waves * 16.) as usize;
+        let steps = (waves * GROOVE_SAMPLES) as usize;
         assert_eq!(points.len(), steps + 1);
         for (i, &point) in points.iter().enumerate() {
             let angle = i as f32 / steps as f32 * TAU;

@@ -28,6 +28,11 @@ pub(super) const TRASH: Icon = Icon {
     view: 24.,
     body: r#"<path d="M4 6.5h16M9.5 6V4h5v2M6.5 7l.8 13h9.4l.8-13M10.2 10.5v6M13.8 10.5v6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>"#,
 };
+const LESS: Icon = Icon {
+    name: "suggest-less",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></g>"#,
+};
 /// Travel before a held finger starts choosing, so a small tremor picks nothing.
 const SLOP: f32 = 12.;
 const PAD: f32 = 6.;
@@ -44,6 +49,8 @@ pub(super) enum Target {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
     Play,
+    Radio,
+    SuggestLess,
     Shuffle,
     Next,
     Enqueue,
@@ -67,7 +74,8 @@ struct Open {
     at: Option<[f32; 2]>,
     /// The finger that opened the menu is still down.
     held: bool,
-    choice: Option<usize>,
+    choice: Option<Choice>,
+    dragging: Option<rune::Live<[f32; 2]>>,
     preview: Option<preview::Preview>,
 }
 
@@ -90,16 +98,18 @@ impl Held {
 const WAKE: WakeKey = WakeKey::new(3);
 const HOLD: Duration = Duration::from_millis(500);
 
+fn pressing(s: &mut State, pressing: bool, tx: &mut Tx) {
+    s.held.pressed = pressing.then(|| tx.clock() + HOLD.as_secs_f64());
+    if let Some(due) = s.held.pressed {
+        tx.wake_at_key(WAKE, due);
+    }
+}
+
 /// Lets `item` open its menu. The item keeps its own tap.
 pub(super) fn holds(item: El, target: Target) -> El {
     item.data(target)
         .long_press_delay(HOLD)
-        .on_pressing_change(|s: &mut State, pressing, tx| {
-            s.held.pressed = pressing.then(|| tx.clock() + HOLD.as_secs_f64());
-            if let Some(due) = s.held.pressed {
-                tx.wake_at_key(WAKE, due);
-            }
-        })
+        .on_pressing_change(pressing)
         .on_long_press_drag(move |s: &mut State, drag: &mut Drag, tx| {
             let [x, y] = drag.window;
             match drag.phase {
@@ -108,22 +118,54 @@ pub(super) fn holds(item: El, target: Target) -> El {
                     s.hold(target, rect, None, tx);
                 }
                 Phase::Move if drag.dx.hypot(drag.dy) > SLOP => {
-                    tx.element_at_in("held-menu", x, y, |s: &mut State, picked, tx| {
-                        let choice = picked.and_then(|p| p.data::<Choice>().map(|c| c.0));
-                        s.choose(choice, tx);
+                    let moving = s
+                        .held
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.dragging.is_some());
+                    if let Some(open) = &mut s.held.open {
+                        open.dragging
+                            .get_or_insert_with(|| rune::Live::new([x, y]))
+                            .snap([x, y]);
+                    }
+                    tx.element_at_in("held", x, y, move |s: &mut State, picked, tx| {
+                        let choice = picked.and_then(|p| p.data::<Choice>().copied());
+                        if moving
+                            && s.held
+                                .open
+                                .as_ref()
+                                .is_some_and(|open| open.choice == choice)
+                        {
+                            tx.live_only();
+                        } else {
+                            s.choose(choice, tx);
+                        }
                     });
                 }
-                Phase::Up => {
+                Phase::Move => {
+                    s.choose(None, tx);
                     if let Some(open) = &mut s.held.open {
-                        open.held = false;
-                        match open.choice.take() {
-                            _ if drag.cancelled() => s.release(true),
-                            Some(choice) => s.pick(choice, tx),
-                            None => {}
-                        }
+                        open.dragging = None;
                     }
                 }
-                _ => {}
+                Phase::Up => {
+                    if drag.cancelled() {
+                        s.release(true);
+                    } else if drag.dx.hypot(drag.dy) > SLOP {
+                        // Recheck the lift position, even if the last move was over a target.
+                        tx.element_at_in("held", x, y, |s: &mut State, picked, tx| {
+                            match picked.and_then(|p| p.data::<Choice>().copied()) {
+                                Some(Choice::Row(at)) => s.pick(at, tx),
+                                Some(position) => s.drop_track(position, tx),
+                                None => s.release(true),
+                            }
+                        });
+                    } else if let Some(open) = &mut s.held.open {
+                        open.held = false;
+                        open.dragging = None;
+                        open.choice = None;
+                    }
+                }
             }
         })
         .on_secondary_press(move |_: &mut State, press, tx| {
@@ -159,8 +201,12 @@ impl Holds for El {
     }
 }
 
-/// A menu row's position, for picking the one under a held finger.
-struct Choice(usize);
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice {
+    Row(usize),
+    Next,
+    Last,
+}
 
 impl Target {
     pub fn of(page: Page) -> Option<Self> {
@@ -262,12 +308,19 @@ impl Target {
         use Action::*;
         let current = matches!(self, Self::Track(i) if s.player.has_session && i == s.selected);
         match self {
-            Self::Track(_) if current => vec![vec![Favorite, AddTo], vec![Album, Artist, Details]],
-            Self::Track(_) => vec![
-                vec![Play, Next, Enqueue],
-                vec![Favorite, AddTo],
-                vec![Album, Artist, Details],
-            ],
+            Self::Track(i) => {
+                let mut groups = Vec::new();
+                if !current {
+                    groups.push(vec![Play, Next, Enqueue]);
+                }
+                let mut actions = vec![Favorite, AddTo, Radio];
+                if !matches!(s.catalog.artist(i).trim(), "" | "—") {
+                    actions.push(SuggestLess);
+                }
+                groups.push(actions);
+                groups.push(vec![Album, Artist, Details]);
+                groups
+            }
             Self::Album(_) => vec![
                 vec![Play, Shuffle, Next, Enqueue],
                 vec![AddTo, Pin, Customize],
@@ -301,6 +354,11 @@ impl Action {
         };
         match self {
             Self::Play => (t.play, &PLAY),
+            Self::Radio => (t.start_radio, &crate::radio::ICON),
+            Self::SuggestLess if matches!(target, Target::Track(i) if !s.suggest(i)) => {
+                (t.suggest_again, &ADD)
+            }
+            Self::SuggestLess => (t.suggest_less, &LESS),
             Self::Shuffle => (t.shuffle, &SHUFFLE),
             Self::Next => (t.next_up, &NEXT_UP),
             Self::Enqueue => (t.enqueue, &LIST),
@@ -340,11 +398,12 @@ impl State {
             at,
             held: true,
             choice: None,
+            dragging: None,
             preview,
         });
     }
 
-    fn choose(&mut self, choice: Option<usize>, tx: &mut Tx) {
+    fn choose(&mut self, choice: Option<Choice>, tx: &mut Tx) {
         if let Some(open) = &mut self.held.open
             && open.choice != choice
         {
@@ -352,6 +411,19 @@ impl State {
             if choice.is_some() {
                 tx.haptic(Haptic::Selection);
             }
+        }
+    }
+
+    fn drop_track(&mut self, position: Choice, tx: &mut Tx) {
+        let target = self.held.open.as_ref().map(|open| open.target);
+        self.release(true);
+        if let Some(Target::Track(i)) = target
+            && self.player.has_session
+            && i != self.selected
+            && i < self.catalog.tracks().len()
+        {
+            self.place_in_queue(&[i], position == Choice::Last);
+            tx.haptic(Haptic::Impact(ImpactStrength::Light));
         }
     }
 
@@ -372,25 +444,36 @@ impl State {
             return;
         };
         let ids = target.tracks(self);
-        self.release(!matches!(action, Action::Play | Action::Shuffle) || ids.is_empty());
+        self.release(
+            !matches!(action, Action::Play | Action::Shuffle | Action::Radio) || ids.is_empty(),
+        );
         if self.settings.open
             && !matches!(
                 action,
-                Action::Favorite | Action::Pin | Action::Next | Action::Enqueue
+                Action::Favorite
+                    | Action::Pin
+                    | Action::Next
+                    | Action::Enqueue
+                    | Action::SuggestLess
             )
         {
             self.close_settings();
         }
         match action {
-            Action::Play => {
-                if let Target::Track(i) = target {
+            Action::Radio => self.start_radio(ids[0]),
+            Action::SuggestLess => self.toggle_suggestions(ids[0], tx),
+            Action::Play | Action::Shuffle => {
+                if action == Action::Play
+                    && let Target::Track(i) = target
+                {
                     self.request(i, true);
-                } else {
-                    self.play_collection(ids, false);
+                } else if self.play_collection(ids, action == Action::Shuffle) {
+                    // A context menu can start a different playlist from the one on screen.
+                    self.player.queue_playlist = match target {
+                        Target::List(i) => Some(self.pages.lists[i].name.clone()),
+                        _ => None,
+                    };
                 }
-            }
-            Action::Shuffle => {
-                self.play_collection(ids, true);
             }
             Action::Next if self.player.has_session => self.insert_next(&ids),
             Action::Next | Action::Enqueue => self.enqueue(&ids),
@@ -496,7 +579,8 @@ pub(super) fn layer(
     let [top, right, bottom, left] = crate::safe_area(cx);
     let reduced = cx.is_reduced_motion();
     let dock = DockLayout::new(cx, l, window[0], &s.settings);
-    let width = (252. * l.scale).min(window[0] - 32.);
+    let track = matches!(open.target, Target::Track(_));
+    let width = (if track { 322. } else { 252. } * l.scale).min(window[0] - left - right - 24.);
     let (menu, height) = menu(s, open, dock, t, width, reduced);
     let dismiss = |s: &mut State| s.release(true);
     let scrim = enters(el(), reduced, Transition::opacity())
@@ -520,6 +604,11 @@ pub(super) fn layer(
         // Taking focus ends a press in progress, so wait for the finger to lift.
         layer = layer.modal(false, dismiss);
     }
+    let can_drop = open.held
+        && s.player.has_session
+        && matches!(open.target, Target::Track(i) if i != s.selected);
+    let drop_height = 64. * l.scale.max(1.);
+    let reserve = if can_drop { drop_height + 24. } else { 0. };
     let room = window[1] - top - bottom;
     layer = if let Some(preview) = &open.preview {
         let gap = 12.;
@@ -575,10 +664,10 @@ pub(super) fn layer(
             .child(place(menu, spot, [0., 0.], reduced))
     } else {
         let [x, y, w, h] = open.rect;
-        let below = y + h + 10. + height <= window[1] - bottom - 8.;
+        let below = y + h + 10. + height <= window[1] - bottom - reserve - 8.;
         let above = y - 10. - height >= top + 8.;
         let highest = top + 8.;
-        let lowest = (window[1] - bottom - 8. - height).max(highest);
+        let lowest = (window[1] - bottom - reserve - 8. - height).max(highest);
         let edge = (window[0] - right - 8. - width).max(left + 8.);
         let (spot, origin) = match open.at {
             Some([px, py]) => (
@@ -604,6 +693,54 @@ pub(super) fn layer(
             .child(lifted(s, open, l, t, reduced))
             .child(place(menu, spot, origin, reduced))
     };
+    if can_drop {
+        let width = (window[0] - left - right - 24.).min(480.);
+        let x = left + (window[0] - left - right - width) * 0.5;
+        let y = window[1] - bottom - drop_height - 12.;
+        let targets = row().size(width, drop_height).padding(5.).gap(6.).children(
+            [
+                (Choice::Next, "drop-next", t.next_up, &NEXT_UP),
+                (Choice::Last, "drop-last", t.queue_last, &LIST),
+            ]
+            .map(|(choice, key, label, symbol)| {
+                let active = open.choice == Some(choice);
+                let ink = if active { l.accent } else { l.primary };
+                col()
+                    .key(key)
+                    .data(choice)
+                    .label(label)
+                    .center()
+                    .gap(3.)
+                    .w((width - 16.) * 0.5)
+                    .min_w(0.)
+                    .h_full()
+                    .radius(18.)
+                    .fill(if active {
+                        l.accent.alpha(0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .child(icon(symbol, 19.).color(ink))
+                    .child(l.home_label(label, 14., 620., ink).truncate())
+            }),
+        );
+        layer = layer.child(dock.menu_surface(targets, 23.).absolute(x, y));
+        if !reduced
+            && let Some(offset) = &open.dragging
+            && let Some(cover) = open.target.cover(s)
+        {
+            layer = layer.child(
+                el().key("drag-cover")
+                    .absolute(-22., -66.)
+                    .size(44., 44.)
+                    .radius(8.)
+                    .pixels(cover)
+                    .shadow(5., 12., Color::BLACK.alpha(0.32))
+                    .live_offset(offset)
+                    .inert(),
+            );
+        }
+    }
     root.child(layer)
 }
 
@@ -721,7 +858,7 @@ fn menu(
             y += DIVIDER;
         }
         for action in group {
-            if open.choice == Some(at) {
+            if open.choice == Some(Choice::Row(at)) {
                 chosen = Some(y);
             }
             let (name, symbol) = action.label(s, open.target, t);
@@ -733,25 +870,33 @@ fn menu(
             rows = rows.child(
                 row()
                     .key(action.key())
-                    .data(Choice(at))
+                    .data(Choice::Row(at))
                     .w_full()
                     .h(line)
                     .px(14.)
                     .gap(14.)
                     .center_y()
                     .role("menuitem")
+                    .press_on_return()
                     .focusable(true)
                     .label(name)
                     .focus_highlight(Color::TRANSPARENT)
                     .no_focus_ring()
                     .on_focus_change(move |s: &mut State, focused, tx| {
                         if focused {
-                            s.choose(Some(at), tx);
+                            s.choose(Some(Choice::Row(at)), tx);
                         }
                     })
                     .on_press(move |s: &mut State, tx: &mut Tx| s.pick(at, tx))
                     .child(icon(symbol, 20.).color(ink))
-                    .child(l.home_label(name, 16., 500., ink).truncate()),
+                    .child(if action == Action::SuggestLess {
+                        l.home_label(name, 15., 500., ink)
+                            .min_w(0.)
+                            .grow(1.)
+                            .max_lines(2)
+                    } else {
+                        l.home_label(name, 16., 500., ink).truncate()
+                    }),
             );
             y += line;
             at += 1;
@@ -809,7 +954,8 @@ pub(super) fn preview(s: &mut State, target: &str) {
         rect,
         at: None,
         held: false,
-        choice: Some(1),
+        choice: Some(Choice::Row(1)),
+        dragging: None,
         preview,
     });
 }
@@ -842,6 +988,133 @@ mod tests {
     }
 
     #[test]
+    fn desktop_radio_and_artist_feedback_work_by_mouse_and_keyboard() {
+        use rune::{Key, KeyEvent, Mods};
+        let press = |rt: &mut rune::Runtime<State>, key: Key| {
+            let mods = Mods {
+                shift: key == Key::Function(10),
+                ..Default::default()
+            };
+            rt.key(KeyEvent { key, mods });
+            rt.frame(0.016);
+            rt.frame(0.016);
+        };
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = crate::tests::album_runtime(1440., 1000., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.tab = crate::Tab::Home;
+                s.query = Default::default();
+                s.recently_played = vec![0, 1, 3, 6];
+                s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+            });
+            rt.frame(0.016);
+            assert!(rt.find("desktop-duration-2").is_some());
+            let (x, y) = rt.find("rediscover-6").unwrap();
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(0.016);
+            rt.frame(0.016);
+            tap(&mut rt, "held-suggestless");
+            assert!(rt.find("rediscover-3").is_some(), "{style:?}");
+            assert!(rt.find("rediscover-6").is_none());
+            assert_eq!(rt.state.recently_played, [0, 1, 3, 6]);
+            assert_eq!(rt.state.library_ids().count(), 8);
+            press(&mut rt, Key::Enter);
+            assert!(rt.find("rediscover-6").is_some(), "undo {style:?}");
+            rt.update(|_, tx| tx.focus("rediscover-6", true));
+            rt.frame(0.016);
+            press(&mut rt, Key::Function(10));
+            assert!(rt.find("held-radio").is_some());
+            for _ in 0..6 {
+                press(&mut rt, Key::Down);
+            }
+            press(&mut rt, Key::Enter);
+            assert_eq!(rt.state.selected, 6);
+            assert_eq!(rt.state.queue[0], 6);
+            assert_eq!(rt.state.queue.len(), 8);
+            let order = rt.state.queue.clone();
+            rt.update(|s, _| {
+                s.sync_playback(s.queue[2], crate::Status::Paused, 0);
+                s.set_queue(vec![0, 1]);
+                s.sync_playback(0, crate::Status::Paused, 0);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "resume-radio");
+            assert_eq!(rt.state.queue, order);
+            assert_eq!(rt.state.selected, order[2]);
+        }
+    }
+
+    #[test]
+    fn phone_radio_and_artist_feedback_refresh_the_memoized_picks() {
+        let mut rt = album_runtime(390., 844., 1.);
+        rt.update(|s, _| {
+            s.style = Style::Liquid;
+            s.tab = crate::Tab::Home;
+            s.query = Default::default();
+            s.recently_played = vec![0, 1, 3, 6];
+            s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+        });
+        rt.frame(0.016);
+        let (x, y) = hold(&mut rt, "recent-6");
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        tap(&mut rt, "held-suggestless");
+        assert_eq!(
+            rt.find("recent-3").unwrap().1,
+            rt.find("recent-0").unwrap().1
+        );
+        tap(&mut rt, "undo-artist");
+        assert_eq!(
+            rt.find("recent-6").unwrap().1,
+            rt.find("recent-0").unwrap().1
+        );
+        let (x, y) = hold(&mut rt, "recent-6");
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        tap(&mut rt, "held-radio");
+        assert_eq!(rt.state.selected, 6);
+        assert!(rt.find("resume-radio").is_some());
+    }
+
+    #[test]
+    fn dragging_a_track_chooses_an_explicit_queue_position_or_cancels() {
+        for (destination, expected) in [
+            ("drop-next", vec![1, 2, 4, 3]),
+            ("drop-last", vec![1, 4, 3, 2]),
+            ("outside", vec![1, 4, 2, 3]),
+        ] {
+            let mut rt = songs();
+            rt.set_system_reduced_motion(false);
+            rt.update(|s, _| {
+                s.set_queue(vec![1, 4, 2, 3]);
+                s.settings.queue_start = 2;
+            });
+            rt.frame(0.016);
+            let key = rt.state.catalog.tracks()[2].key.clone();
+            hold(&mut rt, &key);
+            let (x, y) = rt.find("drop-next").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            assert_eq!(
+                rt.state.held.open.as_ref().unwrap().choice,
+                Some(Choice::Next)
+            );
+            assert_eq!(rt.state.queue, [1, 4, 2, 3]);
+            let (x, y) = rt.find(destination).unwrap_or((4., 4.));
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+            assert_eq!(rt.state.queue, expected);
+            assert_eq!(rt.state.selected, 1);
+            assert!(rt.state.held.open.is_none());
+            assert!(rt.find("drop-next").is_none());
+        }
+    }
+
+    #[test]
     fn a_held_finger_slides_onto_an_action_and_lifting_runs_it() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = songs();
@@ -855,7 +1128,7 @@ mod tests {
             rt.frame(0.016);
             rt.frame(0.016);
             let open = rt.state.held.open.as_ref().unwrap();
-            assert_eq!(open.choice, Some(3));
+            assert_eq!(open.choice, Some(Choice::Row(3)));
             rt.pointer_up(x, y);
             rt.frame(0.016);
             assert!(rt.state.favorites[2]);
@@ -916,6 +1189,7 @@ mod tests {
                     at: None,
                     held: false,
                     choice: None,
+                    dragging: None,
                     preview,
                 });
             });
@@ -984,9 +1258,9 @@ mod tests {
             rt.frame(0.016);
             assert_eq!(choice(&rt), None);
             press(&mut rt, rune::Key::Down);
-            assert_eq!(choice(&rt), Some(0));
+            assert_eq!(choice(&rt), Some(Choice::Row(0)));
             press(&mut rt, rune::Key::Down);
-            assert_eq!(choice(&rt), Some(1));
+            assert_eq!(choice(&rt), Some(Choice::Row(1)));
             press(&mut rt, rune::Key::Escape);
             assert!(rt.state.held.open.is_none());
         }

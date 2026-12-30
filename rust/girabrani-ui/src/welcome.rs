@@ -56,7 +56,7 @@ impl Frame {
         if self.wide {
             (self.width * 0.34).clamp(320., 420.)
         } else {
-            self.column() - 2. * Self::MARGIN
+            self.column() - 2. * Self::MARGIN.min(self.column() * 0.06)
         }
     }
 
@@ -93,6 +93,7 @@ fn navigate(s: &mut State, tx: &mut Tx, step: Step) {
         s.turntable = Default::default();
     }
     s.welcome = Some(step);
+    s.welcome_gallery.take();
     s.welcome_pull = 0.;
     tx.blur();
     tx.scroll_to_instant("welcome-scroll", 0., 0.);
@@ -104,6 +105,7 @@ pub(super) fn finish(s: &mut State, tx: &mut Tx) {
         s.turntable = Default::default();
     }
     s.welcome = None;
+    s.welcome_gallery.take();
     s.welcome_turn = None;
     s.welcome_pull = 0.;
     s.welcome_track = None;
@@ -268,8 +270,8 @@ fn wheel_size(f: Frame, l: Layout) -> [f32; 3] {
         return [f.height, f.height * 0.5, side];
     }
     let words = f.column() * 0.33 + 30. * l.scale + 60. + 70.;
-    let height = (f.height - words).max(230.);
-    let side = (height * 0.53).min(f.column() * 0.78);
+    let height = (f.height - words).max(200.);
+    let side = (height * 0.58).min(f.column() * 0.78);
     [height, height * 0.52, side]
 }
 
@@ -320,7 +322,7 @@ fn intro(s: &State, l: Layout, t: &Strings, f: Frame) -> El {
                 .w(f.text_width())
                 .self_center()
                 .child(words)
-                .child(el().h(22.))
+                .child(el().h(20.))
                 .child(start),
         )
 }
@@ -405,7 +407,8 @@ pub(super) fn skip_music(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> O
 fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> El {
     let intro = step == Step::Intro;
     let replay = s.pages.current() == Some(Route::About);
-    // On phones the header sits over artwork that can be any color.
+    // Only the style preview puts the header over full-bleed artwork.
+    // The turntable and the import progress screen use the page background.
     let over = !f.wide && step == Step::Style;
     let ink = if intro || over {
         Color::WHITE
@@ -429,7 +432,7 @@ fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> 
         .px(if f.wide { 48. } else { 16. })
         .justify_between()
         .child(back)
-        .children((!intro).then(|| {
+        .children((!intro || !f.wide && f.width >= 320.).then(|| {
             el().absolute(0., 0.)
                 .w_full()
                 .h_full()
@@ -437,7 +440,15 @@ fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> 
                 .child(progress(step, l, t))
         }));
     if step != Step::Music {
-        line = line.child(skip_button(l, if replay { t.close } else { t.skip }).on_press(finish));
+        let skip = skip_button(l, if replay { t.close } else { t.skip });
+        let skip = if f.wide {
+            skip
+        } else {
+            skip.px(16.)
+                .fill(Color::BLACK.alpha(0.22))
+                .border(1., Color::WHITE.alpha(0.16))
+        };
+        line = line.child(skip.on_press(finish));
     } else if !replay && !importing(s) {
         let title = if f.width >= 380. * l.scale {
             t.skip_music
@@ -483,12 +494,12 @@ fn preview(s: &State, l: Layout, t: &Strings, f: Frame, room: f32) -> El {
     };
     let step = if full { w } else { w * 0.86 };
     let count = cover_count(s);
-    let motion = if s.welcome_pull == 0. {
+    let motion = if full || s.welcome_pull == 0. {
         rune::Spring::new(0.46, 0.06)
     } else {
         rune::Spring::NONE
     };
-    let pull = if count == 1 {
+    let pull = if full || count == 1 {
         0.
     } else {
         (s.welcome_pull / step).clamp(-1., 1.)
@@ -532,7 +543,9 @@ fn preview(s: &State, l: Layout, t: &Strings, f: Frame, room: f32) -> El {
             .motion(motion)
             .frame_motion(motion);
         players = players.child(if full {
-            card.transition(Transition::none())
+            let offset = s.welcome_gallery.get_or_init(|| rune::Live::new([0.; 2]));
+            card.live_offset(offset.smooth(motion))
+                .transition(Transition::none())
         } else {
             card.scale(1. - away * 0.09)
                 .scale_motion(motion)
@@ -547,15 +560,28 @@ fn preview(s: &State, l: Layout, t: &Strings, f: Frame, room: f32) -> El {
     players
 }
 
-fn preview_controls(s: &State, t: &Strings, width: f32, height: f32) -> El {
+fn preview_controls(s: &State, t: &Strings, f: Frame, height: f32) -> El {
+    let width = f.art_width();
     let [title, artist] = credits(s, t, track(s));
     let mut gallery = el()
         .size(width, height)
         .key("welcome-gallery")
         .label(format!("{title}, {artist}"))
         .touch_drag_axis(true)
-        .on_drag(|s: &mut State, drag, tx| {
-            s.welcome_pull = pulled(drag);
+        .on_drag(move |s: &mut State, drag, tx| {
+            if f.wide {
+                s.welcome_pull = pulled(drag);
+            } else if let Some(offset) = s.welcome_gallery.get() {
+                // All three cards move together. Only the release changes the track.
+                if drag.phase != rune::Phase::Up {
+                    if cover_count(s) > 1 {
+                        offset.snap([drag.dx.clamp(-width, width), 0.]);
+                    }
+                    tx.live_only();
+                    return;
+                }
+                offset.set([0.; 2]);
+            }
             if drag.phase == rune::Phase::Up {
                 tx.animated();
                 if swiped(drag) {
@@ -591,7 +617,7 @@ fn compact_styles(l: Layout, f: Frame) -> bool {
 
 fn styles(l: Layout, t: &Strings, f: Frame) -> El {
     let compact = compact_styles(l, f);
-    let beside = f.text_width() >= 316. * l.scale;
+    let beside = f.text_width() >= 380. * l.scale;
     let mut choices = if compact {
         l.welcome_tray()
     } else {
@@ -621,9 +647,15 @@ struct Deck {
 }
 
 impl Deck {
+    const PLATTER_DEPTH: f32 = 1.06;
+
     fn new(f: Frame, room: f32) -> Self {
+        Self::fit(f, room * 0.86)
+    }
+
+    fn fit(f: Frame, max_side: f32) -> Self {
         let width = f.art_width();
-        let side = (room * 0.86).min(width * if f.wide { 0.72 } else { 0.8 });
+        let side = max_side.min(width * if f.wide { 0.72 } else { 0.8 });
         // The arm's base reaches 14% past the record. Both stay on screen.
         let left = (width - side * 1.14) * 0.5;
         Self { side, left, width }
@@ -653,7 +685,11 @@ impl Deck {
         let Self { side, left, width } = *self;
         let [x, y] = self.pivot();
         let [base, length] = [self.base(), self.arm()];
-        let depth = if sleeve.is_some() { 1.18 } else { 1.06 };
+        let depth = if sleeve.is_some() {
+            1.18
+        } else {
+            Self::PLATTER_DEPTH
+        };
         el().size(width, side * depth)
             .child(
                 el().size(side, side)
@@ -679,8 +715,7 @@ impl Deck {
 }
 
 /// An empty turntable while there is no music. Its ring and label count the files.
-fn waiting(s: &State, l: Layout, _t: &Strings, f: Frame, room: f32) -> El {
-    let deck = Deck::new(f, room);
+fn waiting(s: &State, l: Layout, _t: &Strings, deck: Deck) -> El {
     let side = deck.side;
     if !s.catalog.tracks().is_empty() {
         let id = s.cover_id(track(s));
@@ -1068,6 +1103,14 @@ fn stage_room(f: Frame, l: Layout) -> f32 {
     (f.height - STAGE_TOP - SHEET * l.scale - 20.).max(f.height * 0.3)
 }
 
+// The Android sources can wrap onto several lines. Size the bare platter
+// from the actual sheet, leaving a little artwork even on very short screens.
+fn source_deck(s: &State, f: Frame, l: Layout, bottom: f32) -> Deck {
+    let sheet = s.welcome_sources_height.unwrap_or(SHEET * l.scale + bottom);
+    let room = f.height + bottom - STAGE_TOP - sheet - 16.;
+    Deck::fit(f, room.max(104.) / Deck::PLATTER_DEPTH)
+}
+
 pub(super) fn empty(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
     scene(Step::Music, s, cx, l, t, None).children(skip_music(s, cx, l, t))
 }
@@ -1138,21 +1181,25 @@ pub(super) fn first_import(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) ->
     Some(screen)
 }
 
-fn heading(title: &str, hint: &str, l: Layout) -> El {
+fn heading(title: &str, hint: &str, l: Layout, f: Frame) -> El {
     col()
         .w_full()
-        .gap(5.)
-        .child(l.welcome_title(title))
+        .gap(6.)
+        .child(l.welcome_title(title, f.text_width()))
         .children((!hint.is_empty()).then(|| l.preference_label(hint, 16., 450., l.secondary)))
 }
 
 fn style_height(l: Layout, f: Frame) -> f32 {
     let choices = if compact_styles(l, f) {
-        84.
+        if f.text_width() >= 380. * l.scale {
+            74.
+        } else {
+            100.
+        }
     } else {
         230. * l.scale
     };
-    let sheet = 26. + 70. * l.scale + choices + 60. + 18. * 3.;
+    let sheet = 24. + 70. * l.scale + choices + 60. + 16. * 3.;
     // The player always keeps part of the screen, and the sheet scrolls over it.
     (f.height - sheet).max(f.height * 0.43)
 }
@@ -1164,10 +1211,10 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -
             .iter()
             .position(|style| *style == l.style)
             .map_or("", |i| t.style_descriptions[i]);
-        (heading(t.choose_style, hint, l), styles(l, t, f))
+        (heading(t.choose_style, hint, l, f), styles(l, t, f))
     } else {
         let (hint, picker) = music_picker(s, l, t, f.text_width());
-        (heading(t.music_source, hint, l), source(s, l, t, picker))
+        (heading(t.music_source, hint, l, f), source(s, l, t, picker))
     };
     let next = style.then(|| {
         primary("welcome-next", t.continue_setup, l, Tone::Accent)
@@ -1179,9 +1226,9 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -
         let art = if style {
             el().w(width)
                 .child(preview(s, l, t, f, room).absolute(0., 0.))
-                .child(preview_controls(s, t, width, room + 48.))
+                .child(preview_controls(s, t, f, room + 48.))
         } else {
-            waiting(s, l, t, f, room * 0.92)
+            waiting(s, l, t, Deck::new(f, room * 0.92))
         };
         let words = col()
             .child(words)
@@ -1190,19 +1237,29 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -
             .children(next.map(|next| el().w_full().pt(20.).child(next)));
         return f.split(words, art).pb(40.);
     }
-    let sheet = l.welcome_sheet(
+    let mut sheet = l.welcome_sheet(
         bottom,
         f.text_width(),
         vec![words, controls].into_iter().chain(next).collect(),
     );
     let stage = if style {
         // The players are painted behind the page, up to the top of the window.
-        preview_controls(s, t, f.width, style_height(l, f) - HEADER)
+        preview_controls(s, t, f, style_height(l, f) - HEADER)
+    } else if s.catalog.tracks().is_empty() {
+        sheet = sheet.on_layout_tx(|s: &mut State, [_, _, _, height], tx| {
+            if s.welcome_sources_height == Some(height) {
+                tx.live_only();
+            } else {
+                s.welcome_sources_height = Some(height);
+            }
+        });
+        let deck = source_deck(s, f, l, bottom);
+        el().h(STAGE_TOP - HEADER + deck.side * Deck::PLATTER_DEPTH + 16.)
     } else {
         col()
             .w_full()
             .child(el().h(STAGE_TOP - HEADER))
-            .child(waiting(s, l, t, f, stage_room(f, l)))
+            .child(waiting(s, l, t, Deck::new(f, stage_room(f, l))))
             .child(el().h(20.))
     };
     col()
@@ -1287,7 +1344,11 @@ fn scene(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
         .h_full()
         .inert()
         .child(design::stage_paint(artwork(s, track(s)), base, 0.34));
-    if step == Step::Style && !f.wide {
+    if step == Step::Music && !f.wide && s.catalog.tracks().is_empty() {
+        // The sheet scrolls over the turntable, as it does over the style preview.
+        let deck = source_deck(s, f, l, bottom);
+        backdrop = backdrop.child(waiting(s, l, t, deck).absolute(left, top + STAGE_TOP));
+    } else if step == Step::Style && !f.wide {
         let height = style_height(l, f) + top + 38.;
         let x = left + (cx.window_width() - left - right - f.width) * 0.5;
         backdrop = backdrop.child(

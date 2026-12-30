@@ -88,7 +88,7 @@ pub(crate) fn setup_turntable(side: f32, progress: f32, spinning: bool, reduced:
     let deck = Turntable::new(radius, [radius, radius]);
     let needle = deck.groove(progress);
     let angle = deck.arm(progress) - FRAC_PI_2;
-    let mut line = visuals::groove(colors, side, OUTER)
+    let mut line = visuals::groove(colors, side, OUTER, 1.)
         .scale(needle / OUTER)
         .scale_motion(if reduced {
             rune::Spring::NONE
@@ -158,8 +158,14 @@ impl Stage {
         let art = if centered {
             Art::None
         } else if deck || view == PlayerView::Vinyl {
-            let radius = (room * 0.64).min(width * 0.30);
-            let center = [left + width - radius * 0.58, bar + room * 0.64];
+            let clearance = if deck {
+                (room - 380.).min(width - 820.).clamp(0., 80.)
+            } else {
+                0.
+            };
+            let reach = (room - clearance) * 0.64;
+            let radius = reach.min(width * 0.30);
+            let center = [left + width - radius * 0.58, bar + clearance + reach];
             Art::Record(Turntable::new(radius, center))
         } else {
             Art::Cover {
@@ -218,17 +224,25 @@ impl Stage {
         if actions::stacked_transport(layout, room) {
             controls += 56.;
         }
-        if s.player.rating_open || s.player.timer_open {
+        if s.player.timer_open {
+            controls += actions::timer_height(s, layout, room) + 8.;
+        } else if s.player.rating_open {
             controls += STAR_SIZE + 44.;
         }
         let radius = ((height - controls) / 1.86).min(width * 0.62).min(420.);
         if radius < 120. {
             return None;
         }
-        let center = [
-            left + width * 0.5 + radius * 0.16,
-            top + 52. + radius * 0.957,
-        ];
+        let center_y = top + 52. + radius * 0.957;
+        // Fit between the rating and the original bottom edge above the title.
+        let (radius, center_y) = if s.centered_record_rating() {
+            let start = top + 48. + RECORD_GAP;
+            let radius = (center_y + radius - start) * 0.5;
+            (radius, start + radius)
+        } else {
+            (radius, center_y)
+        };
+        let center = [left + width * 0.5 + radius * 0.16, center_y];
         Some(Self {
             art: Art::Record(Turntable::new(radius, center)),
             x: (width - room) / 2.,
@@ -256,6 +270,7 @@ impl Stage {
         t: &Strings,
         [reduced, hidden]: [bool; 2],
         shown: f32,
+        groove_reveal: f32,
     ) -> Vec<El> {
         let mut parts = Vec::with_capacity(4);
         let now = progress(s);
@@ -266,6 +281,7 @@ impl Stage {
                 t,
                 radius * 2.,
                 deck.groove(now.fraction),
+                groove_reveal,
                 reduced,
                 hidden,
             )
@@ -343,7 +359,8 @@ impl Stage {
         } else {
             (self.width * 0.085).clamp(12., 72.)
         };
-        let width = (self.width - inset).min(520.);
+        let spacious = !self.tall && self.height >= 390. && self.width >= 520.;
+        let width = (self.width - inset).min(if spacious { 480. } else { 520. });
         let size = if self.tall {
             30.
         } else if compact {
@@ -361,7 +378,7 @@ impl Stage {
         let song = crate::look::arriving(col(), "stage-song", s.selected)
             .w(0.)
             .grow(1.)
-            .gap(4.)
+            .gap(if spacious { 8. } else { 4. })
             .child(
                 Layout::player_text(title, size * self.scale, 720., layout.primary)
                     .max_lines(2)
@@ -389,7 +406,13 @@ impl Stage {
             }
             column = column.child(times.mt(12.));
         } else {
-            column = column.child(timeline(s, layout, t, width, "deck-timeline-seek").mt(10.));
+            column = column.child(
+                timeline(s, layout, t, width, "deck-timeline-seek").mt(if spacious {
+                    20.
+                } else {
+                    10.
+                }),
+            );
             if !s.settings.hide_format {
                 column = column
                     .child(quality_badge(s, layout, t, |value| clock(layout, value)).self_center());
@@ -398,7 +421,7 @@ impl Stage {
         if s.player.rating_open {
             column = column.child(rating_picker(s, s.selected, layout, t, true).mt(8.));
         } else if s.player.timer_open {
-            column = column.child(actions::timer_choices(layout, t).mt(8.));
+            column = column.child(actions::timer_choices(s, layout, t, width).mt(8.));
         }
         let body = col().w_full().h(self.height).pl(self.x + inset);
         if compact {
@@ -537,8 +560,7 @@ fn timeline(s: &State, layout: Layout, t: &Strings, width: f32, key: &'static st
         .gap(8.)
         .child(row().w(side).child(clock(layout, &now.times[0])))
         .child(
-            seek_slider(t, now.value, now.total)
-                .key(key)
+            seek_slider(key, t, now.value, now.total)
                 .w(span)
                 .h(SEEK)
                 .center()
@@ -562,7 +584,7 @@ fn arm(s: &State, layout: Layout, t: &Strings, deck: Turntable, now: &Progress) 
     let top = deck.pivot[1] + deck.reach * 0.42;
     let origin = [start[0] - TOUCH, top];
     let size = [end[0] - start[0] + 2. * TOUCH, start[1] + TOUCH - top];
-    let slider = seek_slider(t, now.value, total)
+    let slider = seek_control(t, now.value, total)
         .key("seek")
         .on_drag(move |s: &mut State, drag, tx| {
             let at = [origin[0] + drag.x, origin[1] + drag.y];
@@ -777,6 +799,21 @@ mod tests {
         state.settings.player_view = PlayerView::Turntable;
         restored.restore(&state.snapshot());
         assert!(restored.settings.player_view == PlayerView::Turntable);
+    }
+
+    #[test]
+    fn needle_and_seek_are_inverses_across_turntable_sizes() {
+        for radius in [48., 96., 155.5, 212., 512.] {
+            let deck = Turntable::new(radius, [12. + radius, 90. + radius]);
+            let mut previous = OUTER;
+            for tick in 0..=1024 {
+                let fraction = tick as f32 / 1024.;
+                let groove = deck.groove(fraction);
+                assert!(groove <= previous + 1e-6 && groove >= INNER - 1e-6);
+                assert!((deck.fraction(deck.needle(fraction)) - fraction).abs() < 2e-6);
+                previous = groove;
+            }
+        }
     }
 
     #[test]

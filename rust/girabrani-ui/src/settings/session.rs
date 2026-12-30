@@ -56,6 +56,8 @@ fn shared(key: &str) -> bool {
             | "page-designs-v1"
             | SESSION
             | "queue-playlist"
+            | "last-radio-v1"
+            | "suggest-less-v1"
             | "lyrics-v1"
             | "positions-v1"
             | "listening-v1"
@@ -159,6 +161,11 @@ pub(super) struct Save {
 impl Save {
     pub(super) fn new(s: &State) -> Self {
         let mut data = s.snapshot();
+        if let Some(station) = &s.radio.station {
+            data.insert("last-radio-v1".into(), station.to_prefs_value().unwrap());
+        }
+        let less: Vec<_> = s.radio.less.iter().cloned().collect();
+        data.insert("suggest-less-v1".into(), less.to_prefs_value().unwrap());
         if s.pages.artwork.saved.iter().any(Option::is_some) {
             data.insert(
                 "cover-cache".into(),
@@ -258,6 +265,16 @@ impl Save {
 
 impl State {
     pub(super) fn restore_session(&mut self, data: &Snapshot) {
+        self.radio = crate::radio::Radio {
+            less: data
+                .get("suggest-less-v1")
+                .and_then(Vec::<String>::from_prefs_value)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            revision: girabrani_library::next_revision(),
+            ..Default::default()
+        };
         if let Some((gains, offset)) = data
             .get(TUNING)
             .and_then(<([i8; 10], i32)>::from_prefs_value)
@@ -277,9 +294,10 @@ impl State {
                     .iter()
                     .all(|&id| id < girabrani_library::track_count() && seen.insert(id))
         };
-        let queued: std::collections::HashSet<_> = order.iter().copied().collect();
+        let mut queued: std::collections::HashSet<_> = order.iter().copied().collect();
         if counts.len() != girabrani_library::track_count()
-            || !valid(&order)
+            || queued.len() != order.len()
+            || queued.iter().any(|&i| i >= counts.len())
             || !valid(&recent)
             || original.as_ref().is_some_and(|ids| {
                 !valid(ids) || ids.len() != order.len() || ids.iter().any(|id| !queued.contains(id))
@@ -288,6 +306,12 @@ impl State {
             return;
         }
         self.recently_played = recent;
+        self.radio.station = data
+            .get("last-radio-v1")
+            .and_then(<(Vec<usize>, usize)>::from_prefs_value)
+            .filter(|(tracks, current)| {
+                tracks.len() <= crate::radio::LIMIT && valid(tracks) && tracks.contains(current)
+            });
         self.play_counts.items = counts;
         if let Some(days) = data
             .get("listening-v1")
@@ -311,7 +335,8 @@ impl State {
             output.set_repeat(self.repeat);
         }
         let (index, ms) = current.unwrap_or((self.selected, 0));
-        if index >= girabrani_library::track_count() || !order.is_empty() && !order.contains(&index)
+        if index >= girabrani_library::track_count()
+            || !order.is_empty() && !queued.contains(&index)
         {
             return;
         }
@@ -319,13 +344,18 @@ impl State {
         self.player.playing_addition = current.is_some()
             && (!live || self.selected == index)
             && data.get("playing-addition") == Some(&Value::Bool(true));
-        if !live || order.contains(&self.selected) {
+        if !live || queued.contains(&self.selected) {
             self.before_shuffle = original;
             self.player.queue_playlist = match data.get("queue-playlist") {
                 Some(Value::String(name)) if !order.is_empty() => Some(name.clone()),
                 _ => None,
             };
-            self.queue = order;
+            self.replace_queue(order);
+        } else {
+            // Playback started before restore. Validate additions against the
+            // queue that actually survived, not the saved order.
+            queued.clear();
+            queued.extend(self.queue.iter().copied());
         }
         if let Some((positions, additions)) = data
             .get("positions-v1")
@@ -345,7 +375,7 @@ impl State {
                 .collect();
             if valid(&additions)
                 && additions.iter().all(|id| {
-                    self.queue.contains(id) && *id != if live { self.selected } else { index }
+                    queued.contains(id) && *id != if live { self.selected } else { index }
                 })
             {
                 self.additions = additions;
@@ -364,6 +394,56 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radio_restores_only_valid_stations_and_keeps_older_sessions_readable() {
+        let mut saved = State::default();
+        saved.radio.station = Some((vec![3, 1, 4], 1));
+        saved.radio.less.insert("Luce".to_owned());
+        let mut data = Save::new(&saved).into_snapshot();
+        let mut restored = State::default();
+        restored.restore_session(&data);
+        assert_eq!(restored.radio.station, saved.radio.station);
+        assert_eq!(restored.radio.less, saved.radio.less);
+        for tracks in [vec![3usize, 1, 1], vec![3, 1, 99], vec![3, 4]] {
+            data.insert(
+                "last-radio-v1".into(),
+                (tracks, 1usize).to_prefs_value().unwrap(),
+            );
+            restored.restore_session(&data);
+            assert!(restored.radio.station.is_none());
+        }
+        data.remove("last-radio-v1");
+        data.remove("suggest-less-v1");
+        restored.restore_session(&data);
+        assert!(restored.radio.station.is_none() && restored.radio.less.is_empty());
+    }
+
+    #[test]
+    fn restore_checks_additions_against_the_surviving_queue() {
+        for live in [false, true] {
+            for additions in [vec![1], vec![3], vec![1, 1], vec![99], vec![0, 2]] {
+                let mut saved = State::default();
+                saved.player.has_session = true;
+                saved.queue = vec![0, 1];
+                saved.additions = additions.clone();
+                let mut restored = State::default();
+                restored.selected = if live { 2 } else { 0 };
+                restored.player.has_session = live;
+                restored.queue = vec![2, 3];
+                restored.restore_session(&Save::new(&saved).into_snapshot());
+                let valid = if live { 3 } else { 1 };
+                assert_eq!(
+                    restored.additions,
+                    if additions == [valid] {
+                        additions
+                    } else {
+                        vec![]
+                    }
+                );
+            }
+        }
+    }
 
     #[test]
     fn playback_checkpoint_does_not_reset_another_windows_preferences() {

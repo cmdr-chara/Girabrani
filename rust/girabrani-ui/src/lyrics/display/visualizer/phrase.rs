@@ -36,6 +36,21 @@ pub(super) struct Phrase<'a> {
 }
 
 impl<'a> Phrase<'a> {
+    /// The beam must arrive on the onset, even if the incoming word is
+    /// very short. Budget the travel from the outgoing word alone.
+    pub fn spotlight(&self) -> (usize, f32) {
+        let i = self
+            .words
+            .partition_point(|word| word.start <= self.now)
+            .saturating_sub(1);
+        let Some(next) = self.words.get(i + 1) else {
+            return (i, 0.);
+        };
+        let travel = (self.words[i].duration() * 0.4).min(240.);
+        let remaining = next.start.saturating_sub(self.now) as f32;
+        (i, ease(1. - remaining / travel))
+    }
+
     pub fn new(cue: &Cue<'a>, now: i64) -> Option<Self> {
         let line = cue.line;
         // Keep contextual shaping and bidirectional order in a single run.

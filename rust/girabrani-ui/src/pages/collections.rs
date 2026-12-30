@@ -3,24 +3,42 @@ use super::*;
 mod editor;
 mod smart;
 
-fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32) -> El {
+pub(super) enum Playback {
+    Collection,
+    Playlist,
+    DesktopPlaylist,
+}
+
+pub(super) fn playback(ids: &[usize], l: Layout, t: &Strings, width: f32, mode: Playback) -> El {
+    let desktop = matches!(mode, Playback::DesktopPlaylist);
     let button = |key: &str, shuffle| {
         let tracks = ids.to_vec();
         row().key(key).on_press(move |s: &mut State| {
-            if s.play_collection(tracks.clone(), shuffle) {
+            if s.play_collection(tracks.clone(), shuffle) && !desktop {
                 s.pages.clear();
                 s.player.expand();
             }
         })
     };
-    let actions = l.collection_actions(
-        t,
-        button("play-list", false),
-        button("shuffle-list", true),
-        Some(width - 56.),
-        false,
-    );
-    library::with_selection(actions, ids, l, t)
+    let (play, shuffle) = if desktop {
+        ("play-album", "shuffle-album")
+    } else {
+        ("play-list", "shuffle-list")
+    };
+    let play = button(play, false);
+    let shuffle = button(shuffle, true);
+    let width = if desktop {
+        width.min(344. * l.scale.max(1.))
+    } else {
+        width
+    };
+    let actions = if l.style == crate::Style::Liquid && !matches!(mode, Playback::Collection) {
+        l.playlist_buttons(t, play, shuffle, width - 56.)
+    } else {
+        l.collection_actions(t, play, shuffle, Some(width - 56.), false)
+    };
+    let actions = library::with_selection(actions, ids, l, t);
+    if desktop { actions.w(width) } else { actions }
 }
 
 pub(super) fn track_selection(s: &State, l: Layout, t: &Strings) -> El {
@@ -285,7 +303,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
         Route::LocalTracks => {
             let ids: Vec<_> = (0..girabrani_library::local_count()).collect();
             body = body
-                .child(playback(&ids, l, t, width))
+                .child(playback(&ids, l, t, width, Playback::Collection))
                 .child(library::track_list(s, l, t, ids.into(), false, 0.));
         }
         Route::Ratings => {
@@ -294,7 +312,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
                 return note(t.no_votes, l);
             }
             rated.sort_by_key(|&i| std::cmp::Reverse(s.ratings[i]));
-            body = body.child(playback(&rated, l, t, width));
+            body = body.child(playback(&rated, l, t, width, Playback::Collection));
             for ids in rated.chunk_by(|&a, &b| s.ratings[a] == s.ratings[b]) {
                 let n = s.ratings[ids[0]];
                 let stars = t.stars[usize::from(n != 1)];
@@ -435,7 +453,7 @@ pub(super) fn browser(s: &State, r: Route, l: Layout, t: &'static Strings, width
             );
             body = body
                 .child(heading)
-                .child(playback(&ids, l, t, width))
+                .child(playback(&ids, l, t, width, Playback::Collection))
                 .child(library::track_list(s, l, t, ids.into(), false, 0.));
             if let Route::Release(index) = r {
                 body = body.child(library::related(s, l, t, width, index));
@@ -488,6 +506,9 @@ pub(super) fn confirmation(s: &State, route: Route, l: Layout, t: &Strings) -> O
                 list.name = s.pages.name.text.trim().into();
                 list.rule = rule;
                 if let Some(i) = index {
+                    if s.player.queue_playlist.as_ref() == Some(&s.pages.lists[i].name) {
+                        s.player.queue_playlist = Some(list.name.clone());
+                    }
                     s.pages.lists[i] = list;
                 } else {
                     s.pages.lists.push(list);
@@ -681,6 +702,12 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
         Route::List(i) => {
             let list = &s.pages.lists[i];
             let ids = s.playlist_ids(list);
+            // The full-bleed page insets the controls below the artwork.
+            let width = if l.style == crate::Style::Liquid && r.cover(s).is_some() {
+                width - 40.
+            } else {
+                width
+            };
             let edit = row()
                 .key("edit-list")
                 .role("button")
@@ -691,24 +718,57 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             if !ids.is_empty() && ids.iter().all(|&id| id < girabrani_library::local_count()) {
                 actions = actions.child(playlists::playlist_action(s, l, t, Some(i)));
             }
-            let heading = l.album_heading(
-                t.playlist,
-                &design::heading(s, r, &list.name),
-                None,
-                &library::collection_meta(&ids, t),
-                actions.child(l.collection_edit(edit)),
-            );
+            let title = design::heading(s, r, &list.name);
+            let meta = library::collection_meta(&ids, t);
+            let actions = actions.child(l.collection_edit(edit));
+            let inline = l.style == crate::Style::Liquid
+                && width >= 500. * l.scale.max(1.)
+                && !title.is_custom();
+            let heading = if inline {
+                let mut line = row()
+                    .w_full()
+                    .center_y()
+                    .gap(12.)
+                    .child(
+                        col()
+                            .w(0.)
+                            .grow(1.)
+                            .min_w(0.)
+                            .gap(2.)
+                            .child(l.home_label(title.name, 22., 700., l.primary).truncate())
+                            .child(l.home_label(&meta, 14., 450., l.secondary).truncate()),
+                    )
+                    .child(actions);
+                if !ids.is_empty() {
+                    let controls = (width * 0.42).clamp(196., 280.);
+                    line = line.child(
+                        playback(&ids, l, t, controls, Playback::Playlist)
+                            .w(controls)
+                            .key("playlist-playback"),
+                    );
+                }
+                line
+            } else {
+                l.album_heading(t.playlist, &title, None, &meta, actions)
+            };
             body = body.child(heading.key("playlist-heading"));
             if ids.is_empty() {
                 body = body.child(note(t.empty, l).key("empty-playlist"));
             } else {
-                body = body.child(playback(&ids, l, t, width).key("playlist-playback"));
+                if !inline {
+                    body = body.child(
+                        playback(&ids, l, t, width, Playback::Playlist).key("playlist-playback"),
+                    );
+                }
                 if let Some(message) = s.pages.playlist_transfer.message(t) {
                     body = body.child(note(&message, l).key("playlist-transfer"));
                 }
-                body = body.child(
-                    library::track_list(s, l, t, ids.into(), false, 0.).key("playlist-tracks"),
-                );
+                let tracks = if l.style == crate::Style::Liquid {
+                    library::playlist_rows(s, l, t, ids.into(), width)
+                } else {
+                    library::track_list(s, l, t, ids.into(), false, 0.)
+                };
+                body = body.child(tracks.key("playlist-tracks"));
             }
             let delete = link(Route::Delete(i), l, t).key("delete-list");
             body = body.child(commands(vec![delete], l));
@@ -723,7 +783,11 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             body = body.child(section(&s.pages.lists[i].name, l)).child(
                 action("confirm-delete", t.confirm, confirm).on_press(
                     move |s: &mut State, tx: &mut Tx| {
-                        s.pages.lists.remove(i);
+                        let removed = s.pages.lists.remove(i);
+                        s.forward.clear();
+                        if s.player.queue_playlist.as_ref() == Some(&removed.name) {
+                            s.player.queue_playlist = None;
+                        }
                         s.pages.motion.remove_list(i, s.pages.lists.len());
                         s.pages.designs.remove_list(i, s.pages.lists.len());
                         s.leave(tx);
@@ -795,7 +859,34 @@ pub(super) fn loop_step(s: &State, t: &Strings) -> (&'static str, String) {
 }
 
 pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> El {
-    let mut body = col().w_full().gap(10.).child(note(t.local_tags, l));
+    let mut body = col().w_full().gap(12.);
+    if let Some(i) = index {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(12.)
+                .center_y()
+                .px(4.)
+                .child(
+                    el().size(52., 52.)
+                        .radius(13.)
+                        .pixels(art::sleeve(s.cover_id(i))),
+                )
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(3.)
+                        .child(
+                            l.preference_label(s.catalog.artist(i), 16., 620., l.primary)
+                                .truncate(),
+                        )
+                        .child(l.preference_label(t.local_tags, 13., 450., l.secondary)),
+                ),
+        );
+    } else {
+        body = body.child(note(t.local_tags, l).py(4.));
+    }
     if index.is_some() {
         body = body.child(field("tag-title", t.title, &s.pages.name, l, |s| {
             &mut s.pages.name
@@ -830,27 +921,36 @@ pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> E
     } else {
         t.review_tags
     };
-    body = body.child(action("apply-tags", label, l).disabled(!valid).on_press(
-        move |s: &mut State, tx: &mut Tx| {
-            if let Some(i) = index {
-                s.catalog.rename(i, s.pages.name.text.trim().to_owned());
-                s.pages.composers[i] = s.pages.composer.text.trim().into();
-                s.pages.years[i] = s.pages.year.text.trim().into();
-                s.save_settings();
-                s.leave(tx);
-            } else {
-                s.show(Route::ReviewTags, tx);
-            }
-        },
-    ));
+    body = body.child(
+        action("apply-tags", label, l)
+            .w_full()
+            .min_h(48.)
+            .disabled(!valid)
+            .opacity(if valid { 1. } else { 0.55 })
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(i) = index {
+                    s.catalog.rename(i, s.pages.name.text.trim().to_owned());
+                    s.pages.composers[i] = s.pages.composer.text.trim().into();
+                    s.pages.years[i] = s.pages.year.text.trim().into();
+                    s.save_settings();
+                    s.leave(tx);
+                } else {
+                    s.show(Route::ReviewTags, tx);
+                }
+            }),
+    );
     if index.is_none() {
-        let all = s.pages.selection.len() == s.pages.tag_scope.len();
+        let count = s.pages.selection.len();
+        let total = s.pages.tag_scope.len();
+        let all = count == total;
         body = body.child(
             entry(
                 "select-all",
                 if all { t.select_none } else { t.select_all },
                 l,
             )
+            .min_h(48.)
+            .child(l.preference_label(&format!("{count}/{total}"), 15., 550., l.secondary))
             .on_press(move |s: &mut State| {
                 s.pages.selection = if all {
                     vec![]
@@ -859,37 +959,71 @@ pub(super) fn tags(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> E
                 };
             }),
         );
-        for &i in &s.pages.tag_scope {
-            let track = &s.catalog.tracks()[i];
-            body = body.child(
-                choice(
-                    &format!("tag-{i}"),
-                    &track.title,
-                    l,
-                    s.pages.selection.contains(&i),
-                )
-                .on_press(move |s: &mut State| toggle_id(&mut s.pages.selection, i)),
-            );
-        }
+        let selected: std::collections::HashSet<_> = s.pages.selection.iter().copied().collect();
+        let songs = library::track_rows(
+            s,
+            l.song_group(),
+            s.pages.tag_scope.as_slice().into(),
+            l.height,
+            move |rows, s, at, ids| {
+                let i = ids[at];
+                let track = track_choice(s, l, i, selected.contains(&i))
+                    .key(format!("tag-{i}"))
+                    .on_press(move |s: &mut State| toggle_id(&mut s.pages.selection, i));
+                l.append_song(rows, at, track)
+            },
+        );
+        body = body.child(songs);
     }
     body
 }
 
-pub(super) fn review_tags(s: &State, l: Layout, t: &Strings) -> El {
-    let mut rows = col().w_full().gap(12.);
-    let mut changed = 0;
-    for &i in &s.pages.selection {
-        let mut items = vec![section(&s.catalog.tracks()[i].title, l).px(12.).py(10.)];
-        for (key, label, original, edited) in [
-            (
-                "composer",
-                t.composer,
-                &s.pages.composers[i],
-                s.pages.composer.text.trim(),
-            ),
-            ("year", t.year, &s.pages.years[i], s.pages.year.text.trim()),
-        ] {
-            if !edited.is_empty() && edited != original {
+fn tag_changes<'a>(
+    s: &'a State,
+    i: usize,
+    t: &'static Strings,
+) -> impl Iterator<Item = (&'static str, &'static str, &'a str, &'a str)> {
+    [
+        (
+            "composer",
+            t.composer,
+            s.pages.composers[i].as_str(),
+            s.pages.composer.text.trim(),
+        ),
+        (
+            "year",
+            t.year,
+            s.pages.years[i].as_str(),
+            s.pages.year.text.trim(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, _, original, edited)| !edited.is_empty() && original != edited)
+}
+
+pub(super) fn review_tags(s: &State, l: Layout, t: &'static Strings) -> El {
+    let changed = s
+        .pages
+        .selection
+        .iter()
+        .filter(|&&i| tag_changes(s, i, t).next().is_some())
+        .count();
+    let rows = library::track_rows(
+        s,
+        col().w_full().gap(12.),
+        s.pages.selection.as_slice().into(),
+        l.row_height() * 2.,
+        move |rows, s, at, ids| {
+            let i = ids[at];
+            let heading = col()
+                .w_full()
+                .px(16.)
+                .py(10.)
+                .gap(2.)
+                .child(l.preference_label(&s.catalog.tracks()[i].title, 17., 620., l.primary))
+                .child(l.preference_label(&s.track_credit(i), 15., 400., l.secondary));
+            let mut items = vec![heading];
+            for (key, label, original, edited) in tag_changes(s, i, t) {
                 let before = if original.is_empty() {
                     t.unknown
                 } else {
@@ -900,14 +1034,12 @@ pub(super) fn review_tags(s: &State, l: Layout, t: &Strings) -> El {
                         .key(format!("change-{i}-{key}")),
                 );
             }
-        }
-        if items.len() == 1 {
-            items.push(note(t.unchanged, l).key(format!("unchanged-{i}")));
-        } else {
-            changed += 1;
-        }
-        rows = rows.child(l.settings_group(items, 12.));
-    }
+            if items.len() == 1 {
+                items.push(note(t.unchanged, l).key(format!("unchanged-{i}")));
+            }
+            rows.child(l.settings_group(items, 12.))
+        },
+    );
     let label = format!("{} · {changed}/{}", t.save, s.pages.selection.len());
     col()
         .w_full()
@@ -915,7 +1047,9 @@ pub(super) fn review_tags(s: &State, l: Layout, t: &Strings) -> El {
         .child(note(t.local_tags, l))
         .child(
             action("confirm-tags", &label, l)
+                .w_full()
                 .disabled(changed == 0)
+                .opacity(if changed == 0 { 0.55 } else { 1. })
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     let composer = s.pages.composer.text.trim();
                     let year = s.pages.year.text.trim();
@@ -969,10 +1103,13 @@ pub(super) fn artwork(s: &State, index: Option<usize>, l: Layout, t: &Strings, w
                 .child(l.radio(true)),
         );
     }
-    let side = ((width - 56.) / 2.).clamp(48., 180.);
-    for pair in (0..girabrani_library::track_count()).step_by(2) {
-        let mut line = row().gap(12.).self_center();
-        for i in pair..(pair + 2).min(girabrani_library::track_count()) {
+    let gap = 10.;
+    let columns = (((width + gap) / (132. + gap)) as usize).clamp(2, 5);
+    let side = ((width + gap) / columns as f32 - gap).max(48.);
+    let total = girabrani_library::track_count();
+    for start in (0..total).step_by(columns) {
+        let mut line = row().w_full().gap(gap);
+        for i in start..(start + columns).min(total) {
             let selected = index.map_or_else(
                 || s.pages.covers.iter().all(|&v| v == Some(i)),
                 |id| s.cover_id(id) == i,
@@ -989,6 +1126,7 @@ pub(super) fn artwork(s: &State, index: Option<usize>, l: Layout, t: &Strings, w
                 .label(&s.catalog.tracks()[i].title)
                 .role("radio")
                 .focusable(true)
+                .press_on_return()
                 .checked(selected)
                 .on_press(move |s: &mut State| {
                     s.pages.artwork.clear(index);
@@ -1002,7 +1140,7 @@ pub(super) fn artwork(s: &State, index: Option<usize>, l: Layout, t: &Strings, w
                     s.save_settings();
                 });
             if selected {
-                item = item.child(
+                item = item.border(3., l.accent).child(
                     el().absolute(side - 40., 8.)
                         .size(32., 32.)
                         .radius(16.)

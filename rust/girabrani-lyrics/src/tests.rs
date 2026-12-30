@@ -5,6 +5,41 @@ fn parse(input: &str) -> Vec<Line> {
 }
 
 #[test]
+fn arbitrary_seeks_find_the_same_cues_as_a_linear_scan() {
+    let verse = ["  luce  blu", "", "caffè\t東京", "a b c d"];
+    for count in 0..=verse.len() {
+        for duration in 0..=32 {
+            let lines = by_bar(&verse[..count], duration);
+            for ms in (0..=duration + 1).rev() {
+                let now = i64::from(ms);
+                let current = lines.iter().rposition(|line| line.start_ms.unwrap() <= now);
+                assert_eq!(active(&lines, ms), current);
+                let mut next = lines
+                    .iter()
+                    .filter_map(|line| line.start_ms)
+                    .find(|&t| t > now);
+                if let Some(i) = current {
+                    let line = &lines[i];
+                    let word = line
+                        .words
+                        .iter()
+                        .find(|w| w.start_ms <= now && now < w.end_ms.unwrap());
+                    assert_eq!(line.word_at(ms).map(|w| &w.bytes), word.map(|w| &w.bytes));
+                    next = line
+                        .words
+                        .iter()
+                        .flat_map(|w| [w.start_ms, w.end_ms.unwrap()])
+                        .filter(|&t| t > now)
+                        .chain(next)
+                        .min();
+                }
+                assert_eq!(next_change(&lines, ms), next);
+            }
+        }
+    }
+}
+
+#[test]
 fn boundaries_and_reverse_seeks() {
     let lines = parse("[00:00.25]A\n[00:03.2]B");
     assert_eq!(active(&[], 100), None);

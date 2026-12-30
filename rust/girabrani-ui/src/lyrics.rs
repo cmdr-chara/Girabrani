@@ -12,9 +12,7 @@ mod online;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) mod streaming;
 pub(crate) use offline::OfflineLyrics;
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod words;
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub(crate) use words::WordSync;
 
 const OPEN: Icon = Icon {
@@ -72,7 +70,6 @@ pub(super) struct TrackLyrics {
     online: online::Found,
     embedded_pending: bool,
     /// The lyrics as they were before their words were found in the audio.
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     unsynced: Vec<Vec<Line>>,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     sidecar_requested: bool,
@@ -84,6 +81,14 @@ pub(super) struct TrackLyrics {
 }
 
 impl TrackLyrics {
+    fn local_pending(&self) -> bool {
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+        if self.sidecar_pending {
+            return true;
+        }
+        self.embedded_pending
+    }
+
     pub(super) fn release_embedded(&mut self) {
         let online = self.online.release();
         if self.embedded.take().is_some() || online {
@@ -197,11 +202,6 @@ impl State {
                             }
                         }
                         s.load_online_lyrics();
-                        #[cfg(not(any(
-                            target_os = "ios",
-                            target_os = "android",
-                            target_env = "ohos"
-                        )))]
                         s.load_synced_words();
                     }
                 });
@@ -318,11 +318,6 @@ impl State {
                     if let Some(lines) = lines {
                         track.replace(Some(lines));
                         s.save_settings();
-                        #[cfg(not(any(
-                            target_os = "ios",
-                            target_os = "android",
-                            target_env = "ohos"
-                        )))]
                         if s.selected == index {
                             s.load_synced_words();
                         }
@@ -360,55 +355,64 @@ pub(super) fn romaji(s: &State, t: &Strings) -> Option<(El, bool)> {
     Some((button, shown))
 }
 
-pub(super) fn actions(s: &State, layout: Layout, strings: &Strings, railed: bool) -> El {
-    let button = |key: &str, name: &str, symbol: &'static Icon| {
-        let action = el().key(key).role("button").focusable(true).label(name);
-        layout.player_header_action(action, symbol)
+pub(super) fn actions(
+    s: &State,
+    layout: Layout,
+    strings: &Strings,
+    railed: bool,
+    available: f32,
+    expand: (El, El),
+) -> El {
+    let button = |key: &str, name: &str| {
+        el().key(key)
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(name)
+            .help(name)
     };
-    let track = &s.lyrics[s.selected];
-    let title = strings.open_lyrics;
-    let open = button("open-lyrics", title, &OPEN)
-        .disabled(track.loading)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title));
-    let name = format!(
-        "{}, {}",
-        strings.lyric_view, strings.lyric_views[s.settings.lyric_view as usize]
-    );
-    let arrange =
-        button("lyric-view", &name, &VIEW).on_press(|s: &mut State| s.settings.choose_lyric_view());
-    let reading = romaji(s, strings).map(|(button, shown)| {
-        let ink = if shown { layout.accent } else { layout.primary };
-        layout.player_header_face(
-            button,
-            text("あA").font(TextStyle::new(14., 700.)).color(ink),
-        )
-    });
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    let sync = words::action(s, strings).map(|(button, synced)| {
-        let ink = if synced {
+    let symbol = |mark: &'static Icon, active: bool| {
+        icon(mark, 22.).color(if active {
             layout.accent
         } else {
             layout.primary
-        };
-        layout.player_header_face(button, icon(&words::SYNC, 22.).color(ink))
-    });
-    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-    let sync: Option<El> = None;
-    let mut actions = row()
-        .gap(6.0)
-        .children(sync)
-        .children((!railed).then_some(reading).flatten())
-        .children((!railed).then_some(arrange))
-        .child(open);
-    if track.imported.is_some() || track.loading {
-        actions = actions.child(
-            button("restore-lyrics", strings.restore_lyrics, &RESTORE).on_press(|s: &mut State| {
-                s.lyrics[s.selected].replace(None);
-                s.save_settings();
-            }),
+        })
+    };
+    let mut actions = vec![expand];
+    let track = &s.lyrics[s.selected];
+    if !s.lines().is_empty() || track.local_pending() {
+        if let Some((sync, synced)) = words::action(s, strings) {
+            actions.push((sync, symbol(&words::SYNC, synced)));
+        }
+        if !railed && let Some((reading, shown)) = romaji(s, strings) {
+            let ink = if shown { layout.accent } else { layout.primary };
+            actions.push((
+                reading,
+                text("あA").font(TextStyle::new(14., 700.)).color(ink),
+            ));
+        }
+        let name = format!(
+            "{}, {}",
+            strings.lyric_view, strings.lyric_views[s.settings.lyric_view as usize]
         );
+        let arrange =
+            button("lyric-view", &name).on_press(|s: &mut State| s.settings.choose_lyric_view());
+        actions.push((arrange, symbol(&VIEW, false)));
+        let title = strings.open_lyrics;
+        let open = button("open-lyrics", title)
+            .disabled(track.loading)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.pick_lyrics(tx, title));
+        actions.push((open, symbol(&OPEN, false)));
+        if track.imported.is_some() || track.loading {
+            let restore =
+                button("restore-lyrics", strings.restore_lyrics).on_press(|s: &mut State| {
+                    s.lyrics[s.selected].replace(None);
+                    s.save_settings();
+                });
+            actions.push((restore, symbol(&RESTORE, false)));
+        }
     }
-    actions
+    layout.lyric_buttons(actions, available)
 }
 
 // Both the one-line preview and full lyrics keep completed words lit during pauses.
@@ -500,10 +504,12 @@ pub(super) fn current(
     if s.lines().first().is_none_or(|line| line.start_ms.is_none()) {
         return panel(s, layout, strings, width, height, position, effects);
     }
-    layout.scale *= s.settings.lyric_scale();
-    layout.center_lyrics = true;
-    let position = position.saturating_add_signed(-s.settings.offset_ms);
-    single(s, layout, [width, height], position, effects)
+    with_notice(s, layout, strings, width, height, |room| {
+        layout.scale *= s.settings.lyric_scale();
+        layout.center_lyrics = true;
+        let position = position.saturating_add_signed(-s.settings.offset_ms);
+        single(s, layout, [width, room], position, effects)
+    })
 }
 
 pub(crate) fn single(
@@ -551,6 +557,16 @@ pub(crate) fn single(
         )
 }
 
+fn sync_prompt(notice: El, width: f32, height: f32) -> El {
+    col()
+        .key("sync-prompt")
+        .size(width, height)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(col().w_full().min_h(height).center().child(notice))
+}
+
 pub(super) fn panel(
     s: &State,
     layout: Layout,
@@ -560,16 +576,39 @@ pub(super) fn panel(
     position: u32,
     effects: bool,
 ) -> El {
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    if let Some(notice) = words::notice(s, layout, strings) {
-        const NOTICE: f32 = 80.;
-        let room = (height - NOTICE).max(0.);
-        return col()
-            .size(width, height)
-            .child(row().w_full().h(NOTICE).center_y().child(notice))
-            .child(verses(s, layout, strings, width, room, position, effects));
+    with_notice(s, layout, strings, width, height, |room| {
+        verses(s, layout, strings, width, room, position, effects)
+    })
+}
+
+fn with_notice(
+    s: &State,
+    layout: Layout,
+    strings: &Strings,
+    width: f32,
+    height: f32,
+    content: impl FnOnce(f32) -> El,
+) -> El {
+    let Some(notice) = words::notice(s, layout, strings) else {
+        return content(height);
+    };
+    let preferred = if s.word_sync.busy() {
+        56.
+    } else if width < 460. {
+        136.
+    } else {
+        96.
+    };
+    let reserved = (preferred * layout.scale).min(height - 48.).max(48.);
+    let mut panel = col().size(width, height);
+    if height < 96. {
+        panel = panel.scroll(ScrollSpec {
+            stick_bottom: false,
+        });
     }
-    verses(s, layout, strings, width, height, position, effects)
+    panel
+        .child(sync_prompt(notice, width, reserved))
+        .child(content((height - reserved).max(48.)))
 }
 
 fn displayed_lyrics(s: &State) -> (&TrackLyrics, &[Line], usize) {
@@ -594,10 +633,32 @@ pub(crate) fn verses(
     if lines.is_empty() && s.youtube_active() {
         return streaming::empty(s, track, layout, strings, width, height);
     }
+    let position = position.saturating_add_signed(-s.settings.offset_ms);
+    let current = girabrani_lyrics::active(lines, position);
+    let waiting = lines.is_empty() && !track.failed && !track.loading && track.local_pending();
+    if s.settings.lyric_view.animated()
+        && (s.player.open || s.youtube_active())
+        && (lines.first().is_some_and(|line| line.start_ms.is_some())
+            || (waiting && s.settings.lyric_view == LyricView::Grooves))
+    {
+        return display::stage(
+            s,
+            layout,
+            [width, height],
+            position,
+            effects,
+            lines,
+            current,
+        );
+    }
+    if waiting {
+        return el().size(width, height);
+    }
     if lines.is_empty() && !track.failed && !track.loading {
         let title = strings.open_lyrics;
         let online = online::offer(s, layout, strings, width);
         let body = col()
+            .key("lyrics-empty")
             .w_full()
             .min_h(height)
             .center()
@@ -643,22 +704,6 @@ pub(crate) fn verses(
                 stick_bottom: false,
             })
             .child(body);
-    }
-    let position = position.saturating_add_signed(-s.settings.offset_ms);
-    let current = girabrani_lyrics::active(lines, position);
-    if s.settings.lyric_view.animated()
-        && (s.player.open || s.youtube_active())
-        && lines.first().is_some_and(|line| line.start_ms.is_some())
-    {
-        return display::stage(
-            s,
-            layout,
-            [width, height],
-            position,
-            effects,
-            lines,
-            current,
-        );
     }
     let countdown = current.and_then(|i| interlude(lines, i, position));
     let show_countdown = countdown.is_some();
@@ -939,6 +984,53 @@ fn lyric_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grooves_keep_the_record_in_place_while_skipping_between_local_tracks() {
+        use girabrani_platform::Status;
+
+        let mut state = State {
+            library_ready: true,
+            ..State::default()
+        };
+        state.lyrics_scene(crate::Style::Liquid);
+        state.settings.lyric_view = LyricView::Grooves;
+        let mut rt = rune::Runtime::new(state, crate::view, (1920., 1080.), rune::Env::default());
+        for _ in 0..15 {
+            rt.frame(0.08);
+        }
+        let disc = rt.presented("lyrics-disc").unwrap().0;
+        let label = rt.presented("lyrics-record-label").unwrap().0;
+        assert_eq!(disc[2], disc[3]);
+        for id in 1..=5 {
+            rt.update(move |s, _| {
+                s.sync_playback(id, Status::Buffering, 0);
+                // Hide the built-in demo verses until the tag reader completes.
+                s.lyrics[id].embedded = Some(vec![]);
+                s.lyrics[id].embedded_pending = true;
+            });
+            for frame in 0..24 {
+                if frame == 9 {
+                    rt.update(move |s, _| {
+                        let track = &mut s.lyrics[id];
+                        track.embedded_pending = false;
+                        track.embedded = girabrani_lyrics::read(b"[00:00]Next verse".as_slice());
+                        s.sync_playback(id, Status::Playing, 0);
+                    });
+                }
+                rt.frame(1. / 60.);
+                assert_eq!(rt.presented("lyrics-disc").unwrap().0, disc);
+                assert_eq!(rt.presented("lyrics-record-label").unwrap().0, label);
+                assert!(rt.find("lyrics-empty").is_none());
+                assert!(rt.find("lyric-view").is_some());
+                assert_eq!(rt.find("lyrics-waiting").is_some(), frame < 9);
+            }
+        }
+        rt.update(|s, _| s.lyrics[s.selected].embedded = Some(vec![]));
+        rt.frame(1. / 60.);
+        assert!(rt.find("lyrics-empty").is_some());
+        assert!(rt.find("open-lyrics").is_some());
+    }
 
     #[test]
     fn manual_lyrics_override_embedded_until_restored() {

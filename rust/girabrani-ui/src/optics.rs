@@ -300,15 +300,15 @@ impl Material {
     }
 }
 
-/// Phones hold the switches and buttons of iOS, computers those of macOS.
+/// Platform default for controls outside Liquid Glass.
 pub(super) const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
 /// The table of `bubble.wgsl`: how the lens of a held switch or slider bends and lights the
 /// page, by depth in points.
 #[expect(clippy::approx_constant, reason = "a measured width, not pi")]
-pub(super) fn bubble(slider: bool) -> Table {
+pub(super) fn bubble(slider: bool, phone: bool) -> Table {
     let mut table = [[0.; 4]; 88];
-    let (depths, push, shine, rest) = if PHONE {
+    let (depths, push, shine, rest) = if phone {
         phone_bubble(slider)
     } else if slider {
         (

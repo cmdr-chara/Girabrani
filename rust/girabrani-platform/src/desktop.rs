@@ -218,9 +218,12 @@ impl Output {
             let mut playing = false;
             let mut paused_seek = None;
             let mut current_device = OutputConfig::default();
+            let mut pending = None;
             loop {
                 // Sleep indefinitely when paused. Only the worker observes end of stream.
-                let request = if let Some(active) = stream.as_mut().filter(|_| playing) {
+                let request = if let Some(cmd) = pending.take() {
+                    cmd
+                } else if let Some(active) = stream.as_mut().filter(|_| playing) {
                     if let Some(position) = active.accept_transition() {
                         notify(active.index, Status::Playing, position);
                     }
@@ -272,6 +275,10 @@ impl Output {
                                 let (next, play) = playback_order.after(active.index);
                                 (next, play, Some(0))
                             } else {
+                                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+                                if let Some(position) = active.clock_correction() {
+                                    notify(active.index, Status::Playing, position);
+                                }
                                 continue;
                             }
                         }
@@ -281,7 +288,16 @@ impl Output {
                 } else {
                     break;
                 };
-                let (index, play, seek) = request;
+                // A burst of skips may arrive while the device or decoder opens.
+                // Keep a seek followed by pause/resume on the same track.
+                let (mut index, mut play, mut seek) = request;
+                while let Ok((next, active, position)) = commands.try_recv() {
+                    if next != index || position.is_some() {
+                        seek = position;
+                    }
+                    index = next;
+                    play = active;
+                }
                 if let Some(active) = stream.as_mut() {
                     active.accept_transition();
                 }
@@ -323,13 +339,38 @@ impl Output {
                     // The callback publishes the change when the first mixed frame is played.
                     continue;
                 }
-                match apply(&mut stream, index, play, seek, settings, &current_device) {
+                // A fresh output flushes samples already submitted to the OS.
+                // Reuse the prepared decoder only with the same device and tempo.
+                let prepared = if play && !replace {
+                    stream
+                        .as_mut()
+                        .filter(|s| s.index != index)
+                        .and_then(|s| s.file.take_for_restart(index, seek.unwrap_or(0)))
+                } else {
+                    None
+                };
+                let result = apply(
+                    &mut stream,
+                    index,
+                    play,
+                    seek,
+                    settings,
+                    &current_device,
+                    prepared,
+                );
+                // Opening an output may block. Avoid publishing the old song
+                // over the user's newer selection in the mini player and queue.
+                pending = commands.try_recv().ok();
+                match result {
                     Ok(position) => {
                         *route.lock().unwrap_or_else(|e| e.into_inner()) =
                             stream.as_ref().and_then(|s| s.route.clone());
                         playing = play;
                         if !play {
                             paused_seek = seek.map(|ms| (index, ms));
+                        }
+                        if pending.is_some() {
+                            continue;
                         }
                         notify(
                             index,
@@ -348,7 +389,9 @@ impl Output {
                         playing = false;
                         let position = position.unwrap_or_default();
                         paused_seek = Some((index, position));
-                        notify(index, Status::Failed, position);
+                        if pending.is_none() {
+                            notify(index, Status::Failed, position);
+                        }
                     }
                 }
             }
@@ -437,6 +480,8 @@ impl Output {
 }
 
 struct TrackStream {
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    anchor: (Instant, u32),
     route: Option<String>,
     tempo_delta: i8,
     updates: dsp::Updates,
@@ -450,6 +495,36 @@ struct TrackStream {
 }
 
 impl TrackStream {
+    fn reported_position(&mut self, seek: Option<u32>) -> u32 {
+        let position = seek.unwrap_or_else(|| self.position.load(Ordering::Acquire));
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        {
+            self.anchor = (Instant::now(), position);
+        }
+        position
+    }
+
+    // The UI and MPRIS extrapolate between notifications. A stalled device
+    // consumes fewer samples than that clock predicts. Allow for normal
+    // callback jitter and correct larger gaps before the next pause.
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn clock_correction(&mut self) -> Option<u32> {
+        let position = self.position.load(Ordering::Acquire);
+        if self.transition.load(Ordering::Acquire) != usize::MAX {
+            return None;
+        }
+        let (at, start) = self.anchor;
+        let playback = crate::now_playing::Playback {
+            active: true,
+            position_ms: start,
+            speed: (100 + i16::from(self.tempo_delta)) as u32,
+        };
+        if !playback.drifted(at.elapsed(), position) {
+            return None;
+        }
+        Some(self.reported_position(Some(position)))
+    }
+
     fn accept_transition(&mut self) -> Option<u32> {
         let index = self.transition.swap(usize::MAX, Ordering::AcqRel);
         if index == usize::MAX {
@@ -457,7 +532,7 @@ impl TrackStream {
         }
         self.index = index;
         self.file.acknowledge();
-        Some(self.position.load(Ordering::Acquire))
+        Some(self.reported_position(None))
     }
 
     fn tune(&mut self, mut settings: Effects) {
@@ -475,13 +550,14 @@ fn apply(
     seek: Option<u32>,
     settings: Effects,
     device: &OutputConfig,
+    prepared: Option<(file::Deck, u32)>,
 ) -> Result<u32, Box<dyn std::error::Error>> {
     // Replace the consumer too, so pre-seek samples can never leak through.
     if seek.is_some() || stream.as_ref().is_some_and(|s| s.index != index) {
         *stream = None;
     }
     if play && stream.is_none() {
-        *stream = Some(open(index, seek.unwrap_or(0), settings, device)?);
+        *stream = Some(open(index, seek.unwrap_or(0), settings, device, prepared)?);
     }
     if let Some(active) = stream {
         active.tune(settings);
@@ -490,7 +566,7 @@ fn apply(
         } else {
             active.output.pause()?;
         }
-        return Ok(seek.unwrap_or_else(|| active.position.load(Ordering::Acquire)));
+        return Ok(active.reported_position(seek));
     }
     Ok(seek.unwrap_or(0))
 }
@@ -500,6 +576,7 @@ fn open(
     start_ms: u32,
     settings: Effects,
     requested: &OutputConfig,
+    prepared: Option<(file::Deck, u32)>,
 ) -> Result<TrackStream, Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if !prepare_wasapi() {
@@ -518,11 +595,28 @@ fn open(
     let config = device.default_output_config()?;
     let ranges = device.supported_output_configs();
     let mut configs = supported_rates(&config, ranges.into_iter().flatten());
-    let mut source = decode(index, start_ms)?;
     let follows = requested.rate.is_none().then(|| Rates {
         offered: configs.keys().copied().collect(),
         fallback: config.sample_rate().0,
     });
+    if let Some((deck, rate)) = prepared
+        && let Some(format) = configs.get(&rate)
+        && follows
+            .as_ref()
+            .map_or(requested.rate == Some(rate), |rates| {
+                rates.pick(deck.sample_rate()) == rate
+            })
+    {
+        #[cfg(target_os = "macos")]
+        if rate != config.sample_rate().0 {
+            nominal::set(requested.name.as_deref(), rate);
+        }
+        if let Ok(mut stream) = file::start(&device, format.clone(), deck, settings) {
+            stream.file.follow(follows);
+            return Ok(stream);
+        }
+    }
+    let mut source = decode(index, start_ms)?;
     let wanted = match &follows {
         Some(rates) => rates.pick(source.sample_rate()),
         None => requested.rate.unwrap_or_default(),

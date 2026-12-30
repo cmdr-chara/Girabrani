@@ -144,8 +144,7 @@ impl Session {
         let value = s.player.preview.unwrap_or(self.progress.elapsed).min(total);
         let fraction = value as f32 / total.max(1) as f32;
         let rail_width = if short { (width - 112.).max(1.) } else { width };
-        let slider = seek_slider(t, value, total)
-            .key("seek")
+        let slider = seek_slider("seek", t, value, total)
             .tab_always(true)
             .h(44.)
             .center()

@@ -83,18 +83,30 @@ fn install(s: &mut State, _: &mut Tx) {
     });
 }
 
+const UPDATE: rune::Icon = rune::Icon {
+    name: "check-updates",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 10a8 8 0 0 0-14-3L4 10m0-5v5h5m-5 4a8 8 0 0 0 14 3l2-3m0 5v-5h-5"/>"#,
+};
+
 pub(crate) fn panel(s: &State, l: Layout, t: &Strings) -> El {
     let messages = t.updates;
+    let update = |key: &str, label: &str| {
+        if l.style == crate::Style::Liquid {
+            l.primary_action(key, &UPDATE, label)
+        } else {
+            action(key, label, l)
+        }
+    };
     let status_text = |message: &str| note(message, l).align(rune::Align::Center);
     match &s.update {
         Status::Checking => status_text(messages[1]),
         Status::Available(release) => {
             #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
             if release.package.is_some() {
-                return action(
+                return update(
                     "install-update",
                     &format!("{} {}", messages[3], release.version),
-                    l,
                 )
                 .on_press(install);
             }
@@ -119,7 +131,7 @@ pub(crate) fn panel(s: &State, l: Layout, t: &Strings) -> El {
                     .child(status_text(messages[7]))
                     .child(action("release-page", "GitHub Releases", l).href(updates::RELEASES));
             }
-            body.child(action("check-updates", messages[0], l).on_press(check))
+            body.child(update("check-updates", messages[0]).on_press(check))
         }
     }
 }

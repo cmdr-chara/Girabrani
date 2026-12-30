@@ -30,6 +30,7 @@ mod now_playing;
 mod optics;
 mod pages;
 mod player;
+mod radio;
 mod search;
 mod settings;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -123,6 +124,7 @@ struct State {
     home_drag: Option<home_order::Section>,
     home_rows: std::cell::RefCell<Option<navigation::HomeRows>>,
     queue: Vec<usize>,
+    queue_revision: u64,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
     before_shuffle: Option<Vec<usize>>,
@@ -145,14 +147,21 @@ struct State {
     tab: Tab,
     scroll_positions: [f32; 3],
     dock_preview: Option<navigation::DockDrag>,
+    dock_lens: navigation::DockLens,
+    sidebar: desktop::profile::Sidebar,
+    button_lens: Option<knob::ButtonLens>,
     metal_motion: look::metal::Motion,
-    swipe_offset: f32,
+    mini_swipe: Option<controls::MiniSwipe>,
     benchmark: bool,
     style: Style,
     settings: settings::Settings,
     #[cfg(not(target_os = "ios"))]
     bar_scheme: rune::ColorScheme,
     welcome: Option<welcome::Step>,
+    /// Measured source sheet, including the gesture inset.
+    welcome_sources_height: Option<f32>,
+    /// Shared by the phone's three player previews during a swipe.
+    welcome_gallery: std::sync::OnceLock<rune::Live<[f32; 2]>>,
     /// When the wheel of sleeves turns on its own next.
     welcome_turn: Option<f64>,
     /// The view reports Reduce Motion here, so the wheel waits for a tap instead.
@@ -183,7 +192,6 @@ struct State {
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
     lyric_reader: Option<track_reader::TrackReader>,
     dictionary: readings::Dictionary,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     word_sync: lyrics::WordSync,
     waveform_reader: Option<track_reader::TrackReader>,
     handle: Option<rune::AppHandle<State>>,
@@ -201,8 +209,10 @@ struct State {
     desktop_move: Option<desktop::Move>,
     desktop_verse: Option<lyrics::ScrollPosition>,
     history: Vec<library::Visit>,
+    forward: Vec<desktop::history::Next>,
     order: girabrani_library::Sort,
     recently_played: Vec<usize>,
+    radio: radio::Radio,
     play_counts: crate::PerTrack<u32>,
     listening: listening::Listening,
 }
@@ -213,6 +223,8 @@ const MONO: &str = "ui-monospace";
 
 #[derive(Clone, Copy)]
 struct Layout {
+    /// Decorative discs beside covers, independent of the full player view.
+    show_vinyl: bool,
     center_lyrics: bool,
     lyric_style: usize,
     /// The chosen lyrics font, for the app or for the playing release.
@@ -227,8 +239,12 @@ struct Layout {
     dynamic: bool,
     style: Style,
     background: Color,
-    player_glass: bool,
-    /// Paint tinted controls in the main pass, without sampling the backdrop.
+    player_blur: f32,
+    /// Draw a lens only on the pressed control, sharing the dock backdrop.
+    inline_controls: bool,
+    button_lens: Option<(u64, f32, f32)>,
+    reduced_motion: bool,
+    /// High blur still allows multipass backgrounds behind the controls.
     inline_glass: bool,
     /// Buttons over artwork are glass.
     glass: bool,
@@ -373,6 +389,7 @@ fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bo
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Only the visible player can opt into continuous redraws in schedule_progress.
     s.player.scene_moving.set(false);
+    s.player.fluid.active.set(false);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     cx.keyboard_focus_only();
     if s.settings.reduce_motion {
@@ -380,7 +397,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     #[cfg(feature = "capture")]
     capture::apply_motion_preference(cx);
-    s.metal_motion.provide(s, cx)
+    #[cfg(target_os = "android")]
+    let was_dark = s.player.dark_header.replace(false);
+    let root = s.metal_motion.provide(s, cx);
+    #[cfg(target_os = "android")]
+    if was_dark != s.player.dark_header.get() {
+        // Poll once more to update the icons even if the finger stops here.
+        cx.wake_at_wall_time(cx.wall_time());
+    }
+    root
 }
 
 // Keep the window controls outside every page, including full-window sheets.
@@ -395,18 +420,32 @@ impl State {
         !self.library_ready && self.catalog.tracks().is_empty()
     }
 
-    /// Material takes the app's color from the song in the player.
-    fn song_theme(&self) -> Option<girabrani_themes::Seed> {
-        if self.style != Style::Material
-            || !self.player.has_session
-            || self.catalog.tracks().is_empty()
-        {
+    fn cover_seed(&self, style: Style) -> girabrani_themes::Seed {
+        let palette = art::palette(self.cover_id(self.selected));
+        if style == Style::Liquid {
+            palette.dominant_seed()
+        } else {
+            girabrani_themes::seed(palette.vinyl_colors()[0])
+        }
+    }
+
+    /// The theme editor can preview a different style from the active one.
+    fn song_theme(&self, style: Style) -> Option<girabrani_themes::Seed> {
+        if style == Style::Miuix || !self.player.has_session || self.catalog.tracks().is_empty() {
             return None;
         }
-        let color = art::palette(self.cover_id(self.selected)).vinyl_colors()[0];
-        let [hue, saturation] = girabrani_themes::seed(color);
+        let [hue, saturation] = self.cover_seed(style);
         // Strong covers would turn every surface into the cover.
-        Some([hue, saturation.min(58)])
+        let limit = if style == Style::Liquid { 84 } else { 58 };
+        Some([hue, saturation.min(limit)])
+    }
+
+    fn app_theme(&self) -> Option<girabrani_themes::Seed> {
+        // Liquid uses each page's own artwork wash outside Settings.
+        if self.style == Style::Liquid && !self.settings.open {
+            return self.settings.theme;
+        }
+        self.settings.theme.or_else(|| self.song_theme(self.style))
     }
 }
 
@@ -420,9 +459,11 @@ impl Layout {
 fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) {
     let dark = s.settings.dark.unwrap_or_else(|| cx.system_dark());
     let scale = s.settings.scale(cx.system_text_scale());
-    let song = s.song_theme();
-    let theme = s.settings.theme.or(song);
-    let tokens = s.style.themed(dark, theme);
+    let theme = s.app_theme();
+    let dynamic = s.settings.theme.is_none() && theme.is_some();
+    let tokens = s.style.palette(dark, theme, dynamic);
+    let inline_controls = cfg!(target_os = "android")
+        || (s.style == Style::Liquid && !cfg!(any(target_os = "ios", target_env = "ohos")));
     let italian = match s.settings.language {
         1 => true,
         2 => false,
@@ -430,20 +471,22 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
     };
     let strings = if italian { &strings::IT } else { &strings::EN };
     let layout = Layout {
+        show_vinyl: !s.settings.hide_vinyl,
         center_lyrics: s.settings.center_lyrics,
         lyric_style: s.settings.lyric_style,
         lyric_font: pages::design::lyric_font(s),
         custom_font: s.pages.fonts.app.is_some(),
         tint: None,
         theme,
-        dynamic: s.settings.theme.is_none() && song.is_some(),
+        dynamic,
         style: s.style,
         background: Color::srgb(tokens.background),
-        player_glass: false,
-        // High blur explicitly opts back into the multi-pass renderer on Android.
-        inline_glass: cfg!(target_os = "android") && s.settings.blur_scale() <= 1.,
+        player_blur: 0.,
+        inline_controls,
+        button_lens: s.button_lens.map(|lens| lens.shape()),
+        reduced_motion: cx.is_reduced_motion(),
+        inline_glass: inline_controls && s.settings.blur_scale() <= 1.,
         glass: s.style == Style::Liquid
-            && !s.settings.metal
             && tokens.blur * s.settings.blur_scale() > 0.
             && navigation::translucent(cx, &s.settings),
         tonal: s.style == Style::Material
@@ -495,29 +538,30 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         cx.titlebar_height(desktop::COMPACT_BAR);
     }
     let (layout, strings) = appearance(s, cx);
-    let mut player_bar = None;
+    let mut bar = desktop::WindowBar::default();
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {
         let layout = session.palette(layout);
         let body = session.sheet(s, cx, layout, strings);
-        return desktop::window(s, cx, layout, strings, body, None);
+        return desktop::window(s, cx, layout, strings, body, Default::default())
+            .children(s.player.seek_hint(layout));
     }
     if s.library_ready
         && s.catalog.tracks().is_empty()
         && let Some(screen) = welcome::first_import(s, cx, layout, strings)
     {
-        return desktop::window(s, cx, layout, strings, screen, None);
+        return desktop::window(s, cx, layout, strings, screen, Default::default());
     }
-    let body = page(s, cx, layout, strings, &mut player_bar);
+    let body = page(s, cx, layout, strings, &mut bar);
     // The incoming snapshot can replace State. Mount Home immediately, but
     // don't dispatch clicks or file drops to a catalog that's about to change.
     if s.restoring_library() {
-        return desktop::window(s, cx, layout, strings, body.inert(), None);
+        return desktop::window(s, cx, layout, strings, body.inert(), Default::default());
     }
-    let root = desktop::window(s, cx, layout, strings, body, player_bar);
+    let root = desktop::window(s, cx, layout, strings, body, bar);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let root = dropped::layer(root, s, layout, strings);
-    root
+    root.children(s.player.seek_hint(layout))
 }
 
 fn page(
@@ -525,7 +569,7 @@ fn page(
     cx: &mut Cx<State>,
     layout: Layout,
     strings: &'static strings::Strings,
-    player_bar: &mut Option<player::SheetHeader>,
+    window_bar: &mut desktop::WindowBar,
 ) -> El {
     let [top, right, bottom, left] = safe_area(cx);
     let scale = layout.scale;
@@ -629,7 +673,11 @@ fn page(
     let (margin, queue_width) = if desktop {
         let unit = scale.max(1.);
         (
-            (available * 0.17).clamp(196. * unit, 254. * unit),
+            if desktop::profile::Sidebar::compact(s) {
+                desktop::profile::RAIL
+            } else {
+                (available * 0.17).clamp(196. * unit, 254. * unit)
+            },
             (available * 0.225).clamp(264. * unit, 338. * unit),
         )
     } else {
@@ -648,22 +696,30 @@ fn page(
     } else {
         queue_width
     };
+    let page_top = if mobile_album { 0. } else { top + 12. };
     let mut page = col()
         .w_full()
         .h_full()
-        .pt(if mobile_album { 0. } else { top + 12.0 })
+        .pt(page_top)
         .pb(bottom + 12.0)
         .pl(left + margin)
         .pr(right + trailing);
-    // On Android the root already paints this exact color under Home. Keep
-    // the cover gradient and the entrance animation, skip a full-screen fill.
-    if !cfg!(target_os = "android") || !local_home || desktop {
+    let root_home_wash = !s.settings.open
+        && !empty
+        && landing
+        && !youtube_home
+        && !(desktop && s.pages.current().is_some())
+        && home_layout.style == Style::Liquid
+        && home_layout.theme.is_none();
+    // Keep the page's opaque background on root when switching tabs so the
+    // foreground entrance fade never flashes the bare window underneath.
+    if !root_home_wash && (!cfg!(target_os = "android") || !local_home || desktop) {
         page = page.fill(background);
     }
     if !s.settings.open && !empty {
         if desktop && album && !mobile_album {
             page = page_layout.album_wash(page, s.album_cover());
-        } else if landing && !youtube_home {
+        } else if landing && !youtube_home && !root_home_wash {
             page = home_layout.home_wash(page, s.cover_id(s.selected));
         }
     }
@@ -687,13 +743,17 @@ fn page(
     let switch = if desktop && !nested {
         el().inert()
     } else if !s.benchmark && !nested {
-        toolbar.settings_button(
-            el().key("settings")
-                .role("button")
-                .focusable(true)
-                .label(strings.settings)
-                .on_press(settings::show_overview),
-        )
+        let settings = el()
+            .key("settings")
+            .role("button")
+            .focusable(true)
+            .label(strings.settings)
+            .on_press(settings::show_overview);
+        if landing {
+            home_layout.home_action(settings, &navigation::SETTINGS)
+        } else {
+            toolbar.action(settings, &navigation::SETTINGS)
+        }
     } else {
         let switch = row()
             .key("style")
@@ -762,21 +822,60 @@ fn page(
             cx.window_height() - top - bottom,
         ))
     } else if s.tab == Tab::Home {
-        let height = cx.window_height() - top - bottom;
+        let extra = navigation::DockLayout::extra_row(width, cx.window_height(), scale);
+        let height = cx.window_height() - top - bottom - extra;
         let feed = || navigation::home(s, home_layout, strings, [width, height]);
-        // Keep the shelves still behind the player or Settings. Build from live
-        // state again as soon as Home is interactive, including on cancellation.
-        Some(if !desktop && (progress > 0. || s.settings.open) {
+        // Memoize the mobile Home feed so dock folding and 1-second playback
+        // clock ticks never rebuild the Home tree mid-scroll.
+        Some(if !desktop {
             let pose = (
-                s.settings.open,
-                progress == 1.,
-                s.selected,
-                s.catalog.revision(),
-                count,
-                tokens.name,
-                layout.dark,
-                width.to_bits(),
-                height.to_bits(),
+                (
+                    s.queue_revision,
+                    s.radio.revision,
+                    s.player.has_session,
+                    s.selected,
+                    s.status as u8,
+                    s.catalog.revision(),
+                    count,
+                    s.ratings.revision(),
+                    s.favorites.revision(),
+                    s.play_counts.revision(),
+                ),
+                (
+                    s.recently_played.len(),
+                    s.recently_played.first().copied(),
+                    s.pages.pulled,
+                    s.pages.pinned_collections.len(),
+                    s.pages.covers.revision(),
+                    s.pages.artwork.saved.revision(),
+                    art::home_revision(),
+                    (
+                        s.settings.filter.minimum_rating,
+                        s.settings.filter.minimum_seconds,
+                    ),
+                    s.settings.language,
+                    s.settings.artwork as u8,
+                    layout.show_vinyl,
+                    s.settings.hide_recent,
+                ),
+                (
+                    s.settings.hide_saved,
+                    s.settings.hide_discover,
+                    s.settings.hide_frequent,
+                    s.settings.hide_lists,
+                    s.settings.home.sections().map(|sec| sec as u8),
+                    s.settings.home.sections().map(|sec| s.hides_home(sec)),
+                    (
+                        tokens.name,
+                        layout.dark,
+                        layout.theme,
+                        layout.scale.to_bits(),
+                        layout.pixel_scale.to_bits(),
+                        &s.pages.fonts.app,
+                    ),
+                    width.to_bits(),
+                    height.to_bits(),
+                ),
             );
             rune::memo("home-feed", pose, feed)
         } else {
@@ -914,7 +1013,7 @@ fn page(
                 .focusable(true)
                 .label(strings.shuffle_all)
                 .on_press(State::shuffle_library);
-            actions = actions.child(home_layout.action(shuffle, &look::SHUFFLE));
+            actions = actions.child(home_layout.home_action(shuffle, &look::SHUFFLE));
         }
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if home && s.pages.sources.includes_local() && !empty {
@@ -924,7 +1023,7 @@ fn page(
                 .focusable(true)
                 .label(strings.open_music)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(pages::Route::ImportMusic, tx));
-            actions = actions.child(home_layout.action(open, &pages::FOLDER));
+            actions = actions.child(home_layout.home_action(open, &pages::FOLDER));
         }
         (
             home_layout.home_heading(heading, actions.child(switch), width),
@@ -1078,8 +1177,14 @@ fn page(
     } else {
         page_layout
     };
+    let sidebar_layout = if desktop {
+        desktop::profile::palette(s, dock_layout)
+    } else {
+        dock_layout
+    };
     let mut dock = navigation::DockLayout::new(cx, dock_layout, width, &s.settings);
     if desktop {
+        dock.layout.accent = sidebar_layout.accent;
         dock.tab_height = 0.;
         let theme = dock.mini_theme();
         dock.mini_height = theme.art_size.max(35. * scale + 18.) + 2. * theme.art_inset;
@@ -1099,19 +1204,16 @@ fn page(
     let idle_home = home && !desktop && !s.player.has_session && !s.player.open && !resume;
     if resume {
         dock.mini_height = (40. * scale + 20.).max(64.);
-    } else if empty || hide_local {
+    } else if empty || hide_local || idle_home {
         dock.mini_height = 0.;
-    } else if idle_home {
-        dock.mini_height = 0.;
-        // Fade into the glass, but let the last action scroll clear of the dock.
-        viewport = viewport.scroll_edge_fade(52.);
-        list = list.pb(40.);
-    } else if desktop || overview || spotlight.is_some() || searching {
-        viewport = viewport.scroll_edge_fade(16.);
-    } else if home {
-        let fade = if local_home { 8. } else { 28. };
-        viewport = viewport.scroll_edge_fade(fade);
     }
+    viewport = viewport.scroll_edge_fade(if desktop {
+        16.
+    } else if cfg!(target_os = "android") {
+        0.
+    } else {
+        8.
+    });
     let clearance =
         if short_youtube || bottom > 0.0 || ((mobile_album || browser.is_some()) && dock.stacked) {
             8.0
@@ -1120,17 +1222,22 @@ fn page(
         } else {
             28.0
         };
-    // Pages keep the room of the full dock, so shrinking it never moves what is being read.
-    let reserved = dock.height() + clearance;
-    // A playlist ends above the dock instead of running under it.
+    // Keep the viewport stable as the tab row folds.
+    let full_reserved = dock.height() + clearance;
     let under = !matches!(browser, Some(pages::Route::List(_)));
     if under && !resume && dock.shrinks() && s.dock_scroll.small {
-        dock.shrink();
+        dock.shrink(s.settings.fold_to_cover);
     }
+    let reserved = dock.height() + clearance;
+    let profile = (desktop && !s.player.open && progress == 0.)
+        .then(|| desktop::profile::Reveal::new(s, dock, margin));
+    let shift = profile.as_ref().map_or(0., |menu| menu.shift);
+    let mut mini = dock;
+    mini.width -= shift;
     s.schedule_progress(
         cx,
         show_queue && s.desktop_lyrics && !s.player.open,
-        desktop.then(|| dock.wave_width()),
+        (dock.mini_height > 0.).then(|| mini.wave_width()),
     );
     let travel = (cx.window_height() - bottom - clearance - dock.height()).max(1.0);
     if layout.metal || s.settings.previews_metal() {
@@ -1149,17 +1256,25 @@ fn page(
     let bar = if (empty || hide_local) && desktop && !resume {
         el().inert()
     } else {
-        dock.draw(s, strings, travel, progress, resume)
+        mini.draw(s, strings, travel, progress, resume)
     }
-    .pin(Some(left + margin), None, None, Some(bottom + clearance));
+    .pin(
+        Some(left + margin + shift),
+        None,
+        None,
+        Some(bottom + clearance),
+    );
+    // The profile reveal already interpolates both edges on one clock.
+    // An inherited layout spring would lag behind the menu.
+    let bar = if desktop {
+        bar.key("desktop-dock").motion(rune::Spring::NONE)
+    } else {
+        bar
+    };
     // The sheet's frame driver appears before the dock while settling. Keep
     // Rune from mounting a second dock and crossfading the two full layers.
     #[cfg(target_os = "android")]
     let bar = bar.key("player-dock");
-    // Let the lens sample the scrolling page. Keep the same end position so
-    // the final row can still scroll fully above the floating controls.
-    // With two rows of transport controls, keep enlarged track labels
-    // entirely inside the scroll viewport above the player.
     let keyboard = if searching && !s.settings.open && s.pages.current().is_none() {
         cx.keyboard_inset()
     } else {
@@ -1169,19 +1284,25 @@ fn page(
         // The native host draws edge to edge, including behind the IME.
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - bottom + 8.
-    } else if youtube_browse
-        || (local_home && !nested && !dock.floats() && !dock.frosted())
-        || ((mobile_album || mobile_library) && dock.stacked)
+    } else if !youtube_browse
+        && !((mobile_album || mobile_library) && dock.stacked)
+        && (dock.floats() || dock.frosted())
     {
-        reserved + 8.
-    } else if dock.floats() || dock.frosted() {
-        list = list.pb(reserved + 16.);
-        // Start the blur just above the mini-player so the next row's
-        // timestamps do not compete with the transport buttons.
-        viewport = dock.fade_under_dock(viewport, reserved);
+        // Only the trailing spacer changes. At the end of the Library
+        // the last shortcut sits just above the visible row.
+        let padding = if overview && mobile_library {
+            reserved + 12.
+        } else {
+            full_reserved + 16.
+        };
+        list = list.pb(padding);
+        // Let the page flow behind the floating dock so the glass has content
+        // underneath and folding the dock never reflows the list.
+        viewport = dock.fade_under_dock(viewport, full_reserved);
         0.
     } else {
-        reserved + if idle_home { -24. } else { 8. }
+        list = list.pb(8. + dock.folded_space());
+        reserved + 8.
     };
     if mobile_album && !mobile_artist {
         let threshold = page_layout.banner_threshold(width, cx.window_height(), false);
@@ -1195,8 +1316,8 @@ fn page(
                 s.scroll_positions[Tab::Search as usize] = pos.offset[1];
                 tx.live_only();
             });
-    } else if dock.shrinks() {
-        viewport = viewport.on_scroll_offset_state(crate::navigation::DockScroll::follow);
+    } else {
+        viewport = dock.watch_scroll(viewport);
     }
     // Swap the header and rows as one surface. Only the matched sleeve should
     // survive the route change, never the outgoing search results.
@@ -1221,41 +1342,64 @@ fn page(
     let content = viewport.child(list);
     #[cfg(target_os = "android")]
     let content = if local_home && !empty {
-        let widths = if dock.floats() || dock.frosted() {
-            [16., reserved * 0.5]
-        } else if idle_home {
-            [52.; 2]
-        } else {
-            [8.; 2]
-        };
         let edges = s
             .home_edges
             .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
-        home_layout.fade_home_edges(content, s.cover_id(s.selected), widths, edges.clone())
+        let bottom_fade = if inset > 0. {
+            8.
+        } else if dock.liquid_glass() {
+            dock.height() + 16.
+        } else {
+            0.
+        };
+        home_layout.fade_home_edges(
+            content,
+            s.cover_id(s.selected),
+            [8., bottom_fade],
+            dock.refracting_tabs(),
+            edges.clone(),
+        )
     } else {
         content
     };
-    let page = look::entering(
-        el().key(format!("surface-{surface}"))
-            .w_full()
-            .h_full()
-            .child(page.child(content)),
-        [0., 10.],
-    );
-    let page = page.hidden(s.settings.open || browser.is_some());
+    let page = el()
+        .key(format!("surface-{surface}"))
+        .w_full()
+        .h_full()
+        .child(page.child(content));
+    // During a Liquid tab switch the lens animates over the destination.
+    // Fading in a full-screen layer would cache the empty first frame as
+    // the strip's backdrop until the lens finishes contracting.
+    let page = if !desktop && dock.refracting_tabs() && s.dock_lens.switching() && !album && !nested
+    {
+        page.transition(rune::Transition::none())
+    } else {
+        look::entering(page, [0., 10.])
+    };
+    let revealing_album =
+        matches!(browser, Some(pages::Route::Release(_))) && !desktop && s.pages.revealing_album();
+    let page = page.hidden(s.settings.open || (browser.is_some() && !revealing_album));
     // Clip the paint, not the scroll viewport. Resizing the viewport would
     // move rows under the user's finger when a swipe reverses.
     let page = if desktop {
         page
     } else {
         let height = cx.window_height();
-        let visible = if progress == 1. {
+        let sheet_edge = travel * (1. - progress) + dock.sheet_radius(progress);
+        // On Liquid Home the root paints the wash above the toolbar. Once
+        // even the rounded corners cover the toolbar we can skip all rows.
+        let home_covered = cfg!(target_os = "android")
+            && local_home
+            && root_home_wash
+            && player::motion::lift(progress) == 1.
+            && sheet_edge <= page_top;
+        let visible = if progress == 1. || home_covered {
             0.
         } else if !cfg!(target_os = "android")
             && player::motion::lift(progress) == 1.
             && available < player::WIDE
         {
-            travel * (1. - progress) + dock.sheet_radius(progress)
+            sheet_edge
         } else {
             // On Android a moving clip resizes offscreen targets for the
             // tilted sleeves every frame. Keep them stable until covered.
@@ -1272,12 +1416,20 @@ fn page(
         .w_full()
         .h_full()
         .children((!covered_search).then_some(page));
+    // Rune still fades colors under Reduce Motion unless the spring is disabled.
+    if layout.style == Style::Liquid && layout.dynamic && layout.reduced_motion {
+        root = root.motion(rune::Spring::NONE);
+    }
     // The page fades in over its own color, never over a bare window.
-    root = root.fill(if desktop_collection {
-        dock_layout.background
+    root = if root_home_wash {
+        home_layout.home_wash(root, s.cover_id(s.selected))
     } else {
-        background
-    });
+        root.fill(if desktop_collection {
+            dock_layout.background
+        } else {
+            background
+        })
+    };
     if let Some(driver) = s.player.frame_driver(progress) {
         root = root.child(driver);
     }
@@ -1321,16 +1473,21 @@ fn page(
     }
     if desktop {
         root = root.child(
-            desktop::sidebar(s, dock_layout, strings, desktop::bar_height(cx) == 0.)
-                .w(margin)
-                .pin(Some(left), Some(top), None, Some(bottom)),
+            desktop::sidebar(
+                s,
+                sidebar_layout,
+                strings,
+                (desktop::bar_height(cx) > 0.).then_some(window_bar),
+            )
+            .w(margin)
+            .pin(Some(left), Some(top), None, Some(bottom)),
         );
     }
     if show_queue {
         root = root.child(
             desktop::panel(
                 s,
-                dock_layout,
+                dock,
                 strings,
                 queue_width,
                 cx.window_height() - top - bottom,
@@ -1371,10 +1528,10 @@ fn page(
                 available - margin
             },
         ];
-        let prefs = settings::desktop(s, cx, layout, strings, area, reserved);
+        let prefs = settings::desktop(s, cx, layout, strings, area, dock, reserved);
         root = root.child(prefs).child(bar);
     } else if s.settings.open {
-        let prefs = settings::page(s, cx, layout, strings, width, reserved, dock);
+        let prefs = settings::page(s, cx, layout, strings, width, full_reserved, dock);
         root = if let Some(route) = settings_page {
             let palette = route.palette(s, layout);
             let page = pages::page(
@@ -1392,6 +1549,16 @@ fn page(
         };
     } else {
         root = root.child(bar);
+    }
+    if desktop {
+        root = root.child(desktop::content_edge(
+            layout,
+            left + margin,
+            top,
+            right,
+            bottom,
+            show_queue.then_some(queue_width),
+        ));
     }
     let cover = |cx: &mut Cx<State>, route: pages::Route| {
         pages::page(
@@ -1425,7 +1592,7 @@ fn page(
             || desktop::in_settings(s, cx)
             || desktop::behind_player(s)
         {
-            *player_bar = Some(header);
+            window_bar.player = Some(header);
         }
         root.child(sheet.hidden(over.is_some()))
     } else if desktop_collection {
@@ -1446,8 +1613,15 @@ fn page(
     } else {
         root.children(over.map(|route| cover(cx, route)))
     };
+    let root = root
+        .children(profile.and_then(|menu| menu.menu(s, sidebar_layout, strings, cx, clearance)));
     let root = settings::with_picker(root, s, cx, layout, strings, width);
     let root = root.children(pages::tools::queue_menu(s, cx, layout, strings));
+    let toast_width = (width - 32.).min(420.);
+    let root = root.children(
+        radio::undo(s, layout, strings, toast_width)
+            .map(|button| button.absolute(left + margin + (width - toast_width) / 2., top + 12.)),
+    );
     held::layer(root, s, cx, layout, strings)
 }
 
@@ -1476,9 +1650,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
             // Liquid's video sheet always uses a dark palette.
             s.style == Style::Liquid
         } else {
-            s.player.open
-                && (s.pages.current().is_none() || desktop::behind_player(s))
-                && s.player.dark_header.get()
+            s.player.dark_header.get()
         };
         #[cfg(not(target_os = "android"))]
         let immersive = false;
@@ -1502,14 +1674,21 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if s.following_lyrics() {
         tx.animated();
     }
-    let redraw = s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
+    let redraw = s.pages.finish_album_back(now)
+        | controls::finish_swipe(s, now)
+        | s.dock_scroll.poll(tx, s.settings.reduce_dock_motion)
+        | s.dock_lens.poll(tx, &s.dock_scroll)
+        | s.sidebar.poll(tx)
+        | knob::ButtonLens::poll(s, tx)
         | s.player.scene_moving.get()
         | s.player.poll_record()
         | s.poll_lyric_search()
         | player::video::poll(s, now, tx)
         | held::poll(s, now, tx)
+        | s.expire_undo(now)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
+    player::fluid::poll(s, now, tx);
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     let redraw = player::youtube::poll(s, now, tx) | redraw;
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -1538,8 +1717,9 @@ pub fn start() {
     let started = std::time::Instant::now();
     let spec = AppSpec::<State> {
         setup: Some(|s, waker| {
-            s.player.pressing =
-                rune::Latest::new(waker).debounce(std::time::Duration::from_millis(60));
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+            s.player.fullscreen.reader.set_waker(waker.clone());
+            s.player.pressing.set_waker(waker);
         }),
         poll: Some(poll),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -1635,7 +1815,7 @@ pub fn start() {
         .effect_compositor(lens::Glass::default())
         // The player draws these first. Compile them before it opens, not during its opening.
         .prewarm_effects(PREWARMED)
-        .prewarm_shaders([look::metal::shader()])
+        .prewarm_shaders([look::metal::shader(), player::fluid::shader()])
         .chrome(rune::Chrome {
             full_size_content: false,
             ..rune::Chrome::DEFAULT
@@ -1659,6 +1839,8 @@ pub fn start() {
         boot::start(handle.clone(), true, false);
     }
     app.on_ready(move |_| {
+        #[cfg(target_os = "android")]
+        art::warm_player_parts();
         let worker = handle.clone();
         handle.update(move |state, tx| {
             state.handle = Some(worker.clone());
@@ -1724,6 +1906,8 @@ fn initial_state() -> State {
         baseline: std::env::var_os("GIRABRANI_BASELINE").is_some(),
         ..State::default()
     };
+    // Early restoration may already request a pressing before AppSpec::setup.
+    state.player.pressing = rune::Latest::default().debounce(std::time::Duration::from_millis(60));
     state.populate_tags(0);
     if let Some(boot) = boot::early() {
         boot.apply(&mut state);
@@ -1733,6 +1917,21 @@ fn initial_state() -> State {
 }
 
 impl State {
+    fn fresh_library_state(&mut self) -> State {
+        // Keep the window's wake callback across a late restore or import.
+        // A pressing for the previous library must not land in the new one.
+        self.player.pressing.cancel();
+        let mut state = initial_state();
+        state.handle = self.handle.take();
+        state.player.pressing = std::mem::take(&mut self.player.pressing);
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        {
+            self.player.fullscreen.reader.cancel();
+            state.player.fullscreen.reader = std::mem::take(&mut self.player.fullscreen.reader);
+        }
+        state
+    }
+
     fn populate_tags(&mut self, start: usize) {
         // A library read at launch can arrive after these slots were sized.
         let slots = self.pages.years.len().min(self.pages.composers.len());
@@ -1889,6 +2088,13 @@ mod tests {
         rt.set_system_reduced_motion(true);
         rt.frame(0.0);
         rt
+    }
+
+    pub(crate) fn open_settings(rt: &mut rune::Runtime<State>) {
+        if rt.find("desktop-profile").is_some() {
+            tap(rt, "desktop-profile");
+        }
+        tap(rt, "settings");
     }
 
     pub(super) fn tap(rt: &mut rune::Runtime<State>, key: &str) {
@@ -2072,6 +2278,55 @@ mod tests {
         rt.update(|s, _| s.sync_playback(1, Status::Paused, 8500));
         rt.frame(0.016);
         assert!(rt.find("expand").is_some());
+    }
+
+    #[test]
+    fn upcoming_keeps_the_pulled_cover_visible_after_a_track_change() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(390., 844., 1.);
+            rt.update(move |s, _| {
+                s.style = style;
+                s.tab = Tab::Home;
+                s.sync_playback(0, Status::Playing, 0);
+                s.pages.pulled = Some(7);
+            });
+            rt.frame(0.016);
+            rt.update(|s, _| s.sync_playback(1, Status::Playing, 0));
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            let [left, _, width, _] = rt.presented("home-next").unwrap().0;
+            let [x, _, w, _] = rt.presented("next-7").unwrap().0;
+            assert!(
+                x >= left - 1. && x + w <= left + width + 1.,
+                "{style:?} cover {x} + {w}, shelf {left} + {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn hiding_vinyl_reflows_the_cached_shelf_and_mini_player() {
+        let mut rt = album_runtime(390., 840., 1.);
+        rt.update(|s, _| {
+            s.tab = Tab::Home;
+            s.query = rune::TextEdit::default();
+            s.sync_playback(0, Status::Paused, 0);
+        });
+        rt.frame(0.016);
+        let front = |rt: &rune::Runtime<State>| rt.presented("next-1").unwrap().0;
+        let original = front(&rt);
+        assert!(original[2] > original[3]);
+        assert!(rt.find("mini-vinyl").is_some());
+        rt.update(|s, _| s.settings.hide_vinyl = true);
+        rt.frame(0.016);
+        let square = front(&rt);
+        assert_eq!(square[2], square[3]);
+        assert!(rt.find("mini-art").is_some());
+        assert!(rt.find("mini-vinyl").is_none());
+        rt.update(|s, _| s.settings.hide_vinyl = false);
+        rt.frame(0.016);
+        assert_eq!(front(&rt)[2], original[2]);
+        assert!(rt.find("mini-vinyl").is_some());
     }
 
     #[test]
@@ -2265,6 +2520,7 @@ mod tests {
 
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = album_runtime(360.0, 800.0, 1.0);
+            rt.poll = Some(poll);
             rt.update(move |s, _| {
                 s.style = style;
                 s.sync_playback(1, Status::Paused, 8500);
@@ -2303,7 +2559,15 @@ mod tests {
                 if reduced {
                     assert_eq!(edge, end);
                 } else {
-                    assert!(edge > end && edge <= end + 4.);
+                    for _ in 0..32 {
+                        rt.frame(0.016);
+                    }
+                    let edge = rt.find("selection").unwrap().0;
+                    let bound = rt.find("tab-search").unwrap().0;
+                    assert!(
+                        edge > bound && edge <= bound + 4. * lens::TAB_SHELL_SCALE,
+                        "{style:?} {edge} {end} {bound}"
+                    );
                 }
                 rt.touch(1, TouchPhase::Cancelled, end + 28., y, t + 0.2);
                 rt.frame(0.016);
@@ -2320,31 +2584,685 @@ mod tests {
     }
 
     #[test]
-    fn inline_glass_keeps_the_dock_and_player_in_the_main_pass() {
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    fn liquid_record_header_centers_rating_between_touch_targets() {
+        for (width, height) in [(320., 640.), (374., 800.), (412., 915.), (430., 840.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.set_safe_area([48., 0., 24., 0.]);
+            for view in [settings::PlayerView::Turntable, settings::PlayerView::Vinyl] {
+                rt.update(|s, _| {
+                    s.style = Style::Liquid;
+                    s.settings.player_view = view;
+                });
+                rt.frame(0.);
+                tap(&mut rt, "expand");
+                let [left, score, right] = ["collapse", "rating", "player-output"]
+                    .map(|key| rt.presented(key).expect(key).0);
+                for [_, y, w, h] in [left, score, right] {
+                    assert!(w >= 48. && h >= 48. && y == score[1]);
+                }
+                assert!(
+                    (score[0] + score[2] * 0.5 - width * 0.5).abs() <= 0.5,
+                    "{score:?}"
+                );
+                assert!(left[0] + left[2] <= score[0] && score[0] + score[2] <= right[0]);
+                assert!((left[0] - (width - right[0] - right[2])).abs() <= 0.5);
+                let rim_top = if let Some((art, _)) = rt.presented("stage-art") {
+                    art[1]
+                } else {
+                    // The progress arc extends beyond the vinyl itself.
+                    rt.presented("vinyl").unwrap().0[1] - 8.5
+                };
+                let gap = rim_top - (score[1] + score[3]);
+                assert!(gap >= 7.5, "record gap at {width}×{height}: {gap}");
+                if height == 640. {
+                    tap(&mut rt, "rating");
+                    let body = rt.presented("player-body").unwrap().0;
+                    let vinyl = rt.presented("vinyl").unwrap().0;
+                    let tools = rt.presented("utilities").unwrap().0;
+                    assert!(vinyl[1] - 8.5 >= body[1], "{vinyl:?} in {body:?}");
+                    assert!(
+                        tools[1] + tools[3] <= body[1] + body[3],
+                        "{tools:?} in {body:?}"
+                    );
+                    tap(&mut rt, "rating");
+                }
+                tap(&mut rt, "collapse");
+            }
+        }
+    }
+
+    fn inline_phone(style: Style) -> rune::Runtime<State> {
         fn phone(s: &State, cx: &mut Cx<State>) -> El {
             let (mut layout, strings) = appearance(s, cx);
-            layout.inline_glass = true;
-            page(s, cx, layout, strings, &mut None)
+            layout.inline_controls = true;
+            layout.inline_glass = s.settings.blur_scale() <= 1.;
+            page(s, cx, layout, strings, &mut Default::default())
         }
+        let mut state = State {
+            style,
+            tab: Tab::Home,
+            catalog: Catalog::album(),
+            selected: 1,
+            ..State::default()
+        };
+        state.settings.player_view = settings::PlayerView::Classic;
+        state.sync_playback(1, Status::Paused, 8500);
+        rune::Runtime::new(state, phone, (390., 866.), rune::Env::default())
+    }
 
-        for style in [Style::Liquid, Style::Material, Style::Miuix] {
-            let mut state = State {
-                style,
-                tab: Tab::Home,
-                catalog: Catalog::album(),
-                selected: 1,
-                ..State::default()
+    fn folding_phone() -> rune::Runtime<State> {
+        let mut rt = inline_phone(Style::Liquid);
+        rt.state.settings.detached_search = true;
+        rt.poll = Some(poll);
+        rt.core_mut().enable_motion_needs_cause();
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.);
+        rt
+    }
+
+    #[test]
+    fn liquid_buttons_refract_only_on_press_and_rebound_without_resizing_icons() {
+        use rune::TouchPhase;
+        let mut rt = inline_phone(Style::Liquid);
+        rt.poll = Some(poll);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.);
+        let bubble = |rt: &rune::Runtime<State>| {
+            rt.effect_slots()
+                .find(|s| s.mark == lens::BUBBLE)
+                .map(|s| (s.data[2], s.data[3], s.backdrop, s.rect))
+        };
+        for key in ["settings", "play"] {
+            let (x, y) = rt.find(key).unwrap();
+            let bounds = rt.presented(key).unwrap().0;
+            assert!(bubble(&rt).is_none());
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            let (lift, flex, backdrop, rect) = bubble(&rt).expect(key);
+            assert!(lift > 0. && flex > 0. && backdrop, "{key}: {lift} {flex}");
+            assert_eq!(bounds, rect);
+            assert_eq!(bounds, rt.presented(key).unwrap().0);
+            for _ in 0..16 {
+                rt.frame(0.016);
+            }
+            assert!(bubble(&rt).unwrap().0 > 0.95);
+            rt.touch(1, TouchPhase::Cancelled, x, y, 0.32);
+            for _ in 0..3 {
+                rt.frame(0.016);
+            }
+            assert!(bubble(&rt).unwrap().1 < 0.);
+            rt.frame(0.4);
+            assert!(bubble(&rt).is_none());
+        }
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.);
+        let (x, y) = rt.find("play").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 1.);
+        rt.frame(0.08);
+        assert!(bubble(&rt).is_none());
+    }
+
+    #[test]
+    fn liquid_button_groups_keep_independent_targets() {
+        for width in [320., 374., 430.] {
+            let mut rt = inline_phone(Style::Liquid);
+            rt.state.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+            rt.state.set_queue(vec![1, 2]);
+            rt.set_viewport((width, 800.), 1.);
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.);
+            let check = |rt: &rune::Runtime<State>, keys: &[&str]| {
+                let mut edge = 0.;
+                for key in keys {
+                    let ([x, _, w, h], _) = rt.presented(key).unwrap();
+                    assert!(x >= edge && w >= 48. && h >= 48., "{width}: {key}");
+                    edge = x + w;
+                }
+                assert!(edge <= width);
             };
-            state.settings.player_view = settings::PlayerView::Classic;
-            state.sync_playback(1, Status::Paused, 8500);
-            let mut rt = rune::Runtime::new(state, phone, (390., 866.), rune::Env::default());
+            check(&rt, &["play", "next"]);
+            tap(&mut rt, "expand");
+            check(
+                &rt,
+                &[
+                    "player-shuffle",
+                    "player-previous",
+                    "player-play",
+                    "player-next",
+                    "player-repeat",
+                ],
+            );
+            tap(&mut rt, "player-next");
+            assert_eq!(rt.state.selected, 2);
+            tap(&mut rt, "player-previous");
+            assert_eq!(rt.state.selected, 1);
+        }
+    }
+
+    #[test]
+    fn folded_cover_keeps_the_three_tabs_and_opens_the_player() {
+        for (width, height, detached) in
+            [(390., 866., false), (390., 866., true), (340., 720., true)]
+        {
+            let mut rt = folding_phone();
+            rt.set_viewport((width, height), 1.);
+            rt.update(|s, _| {
+                s.settings.fold_to_cover = true;
+                s.settings.detached_search = detached;
+            });
+            rt.frame(0.016);
+            let expanded_y = rt.presented("dock").unwrap().0[1];
+            let scroll = |rt: &mut rune::Runtime<State>, dy, frames| {
+                rt.wheel(196., 370., dy);
+                for _ in 0..frames {
+                    rt.frame(0.016);
+                    let ([x, y, w, h], _) = rt.presented("dock").unwrap();
+                    assert!(y >= expanded_y - 1., "dock overshot {expanded_y} at {y}");
+                    let ([left, top, width, _], _) = rt.presented("tab-search").unwrap();
+                    assert!(
+                        left + width <= x + 1. || y + h <= top + 1.,
+                        "Search overlaps dock: {x} {y} {w} {h} vs {left} {top} {width}"
+                    );
+                    if let Some(([left, _, width, _], opacity)) = rt.presented("mini-actions") {
+                        assert!(
+                            opacity == 0. || left + width <= x + w + 1.,
+                            "actions {left} + {width} at {opacity}, dock {x} + {w}"
+                        );
+                    }
+                }
+            };
+            let start = rt.presented("mini-art").unwrap().0;
+            scroll(&mut rt, -160., 22);
+            assert!(rt.find("mini-actions").is_none());
+            assert!(rt.find("mini-vinyl").is_none());
+            let [x, y, w, h] = rt.presented("dock").unwrap().0;
+            assert!((w - h).abs() < 1. && x > width - 90. && y > start[1]);
+            for key in ["tab-home", "tab-library", "tab-search"] {
+                let [left, top, width, height] = rt.presented(key).unwrap().0;
+                assert!(left >= 0. && left + width <= x && top >= y && top + height <= y + h + 1.);
+            }
+            assert_shared_frost(&rt);
+            scroll(&mut rt, 160., 22);
+            assert_eq!(rt.presented("mini-art").unwrap().0, start);
+            assert_eq!(rt.presented("mini-actions").unwrap().1, 1.);
+            for _ in 0..3 {
+                scroll(&mut rt, -160., 5);
+                scroll(&mut rt, 160., 4);
+            }
+            scroll(&mut rt, -160., 22);
+            tap(&mut rt, "mini-art");
+            assert!(rt.state.player.open);
+        }
+    }
+
+    #[test]
+    fn reversing_a_fold_keeps_tabs_above_the_gesture_area() {
+        let mut rt = folding_phone();
+        let row = rt.find("tab-home").unwrap().1;
+        rt.touch(1, rune::TouchPhase::Started, 196., 400., 0.);
+        for step in 1..=52 {
+            let phase = if step < 32 {
+                rune::TouchPhase::Moved
+            } else {
+                rune::TouchPhase::Ended
+            };
+            if step <= 32 {
+                let distance = step.min(32 - step) as f32 * 6.;
+                rt.touch(1, phase, 196., 400. - distance, step as f64 / 100.);
+            }
+            rt.frame(0.01);
+            let ([left, _, width, _], _) = rt.presented("dock").unwrap();
+            let ([buttons, _, span, _], _) = rt.presented("mini-actions").unwrap();
+            assert!(
+                buttons + span <= left + width + 1.,
+                "step {step}: {} vs {}",
+                buttons + span,
+                left + width
+            );
+            if step == 16 {
+                assert!(rt.find("dock-tabs").is_some());
+            }
+            if let Some((_, home)) = rt.find("tab-home") {
+                assert!((home - row).abs() < 1.);
+                let ([x, _, width, _], _) = rt.presented("dock").unwrap();
+                let ([next, _, side, _], opacity) = rt.presented("next").unwrap();
+                assert!(opacity == 0. || next + side <= x + width + 1.);
+            }
+        }
+        assert_eq!(rt.presented("tab-home").unwrap().1, 1.);
+        assert_eq!(rt.presented("next").unwrap().1, 1.);
+    }
+
+    #[test]
+    fn detached_search_stays_round_and_clear_of_the_player() {
+        use rune::TouchPhase;
+        for folded in [false, true] {
+            let mut rt = folding_phone();
+            if folded {
+                rt.touch(1, TouchPhase::Started, 196., 400., 0.);
+                rt.touch(1, TouchPhase::Moved, 196., 250., 0.1);
+                rt.touch(1, TouchPhase::Ended, 196., 250., 0.2);
+                for _ in 0..40 {
+                    rt.frame(0.016);
+                }
+            }
+            assert_eq!(rt.find("dock-tabs").is_some(), folded);
+            let (x, y) = rt.find("tab-search").unwrap();
+            let [left, top, width, height] = rt.presented("dock").unwrap().0;
+            rt.touch(2, TouchPhase::Started, x, y, 1.);
+            for frame in 0..24 {
+                rt.frame(0.016);
+                assert!(rt.effect_slots().all(|slot| slot.mark != lens::BUBBLE));
+                let [sx, sy, w, h] = rt
+                    .effect_slots()
+                    .find(|slot| {
+                        slot.mark == lens::TABS && slot.data[1] == 1. && slot.rect[0] > x - 50.
+                    })
+                    .unwrap()
+                    .rect;
+                assert!((w - h).abs() <= 1. && w <= 70., "frame {frame}: {w} x {h}");
+                if folded {
+                    assert!(sx >= left + width + 4.);
+                } else {
+                    assert!(sy >= top + height + 4.);
+                }
+            }
+            rt.touch(2, TouchPhase::Ended, x, y, 1.4);
+            rt.frame(0.016);
+            assert!(rt.state.tab == Tab::Search);
+        }
+    }
+
+    #[test]
+    fn library_shortcuts_end_just_above_the_visible_dock() {
+        for folded in [true, false] {
+            let mut rt = folding_phone();
+            rt.update(move |s, tx| {
+                s.tab = Tab::Library;
+                s.collection = library::Page::Overview;
+                s.query = rune::TextEdit::default();
+                tx.scroll_to_instant("viewport", 0., 10000.);
+            });
+            rt.frame(0.016);
+            if folded {
+                rt.update(|s, tx| {
+                    let mut pos = rune::ScrollPos::default();
+                    pos.max[1] = 1000.;
+                    pos.offset[1] = 1000.;
+                    pos.source = rune::ScrollSource::Direct;
+                    navigation::DockScroll::follow(s, pos, tx);
+                });
+            }
+            for _ in 0..32 {
+                rt.frame(0.016);
+            }
+            assert_eq!(rt.find("dock-tabs").is_some(), folded);
+            let [_, y, _, h] = rt.presented("library-more").unwrap().0;
+            let gap = rt.presented("dock").unwrap().0[1] - y - h;
+            assert!((8.0..=16.0).contains(&gap), "folded {folded}, gap {gap}");
+            tap(&mut rt, "library-more");
+            assert!(rt.find("shortcut-Marks").is_some());
+        }
+    }
+
+    #[test]
+    fn folded_buttons_follow_the_lower_row() {
+        let mut rt = folding_phone();
+        let row = rt.find("tab-home").unwrap().1;
+        rt.touch(1, rune::TouchPhase::Started, 196., 400., 0.);
+        for step in 1..=40 {
+            let y = 400. - 4. * step as f32;
+            rt.touch(1, rune::TouchPhase::Moved, 196., y, step as f64 / 100.);
+            rt.frame(0.01);
+            if let Some((_, left)) = rt.find("dock-tabs") {
+                let right = rt.find("tab-search").unwrap().1;
+                assert!((left - right).abs() < 1.);
+                assert!((left - row).abs() <= 4., "button {left}, tab row {row}");
+            }
+        }
+        assert!(rt.find("dock-tabs").is_some());
+        assert_shared_frost(&rt);
+        assert_eq!(
+            rt.effect_slots()
+                .filter(|slot| slot.mark == lens::TABS && !slot.backdrop)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn settings_dock_keeps_the_page_visible_when_returning_to_library() {
+        use rune::TouchPhase;
+        let mut rt = folding_phone();
+        for key in ["settings", "tab-library"] {
+            tap(&mut rt, key);
+            for _ in 0..40 {
+                for element in ["dock", "nav-bar", "tab-search"] {
+                    let (_, opacity) = rt.presented(element).unwrap();
+                    assert_eq!(opacity, 1., "{element} after {key}");
+                }
+                rt.frame(0.016);
+            }
+        }
+        assert!(rt.state.tab == Tab::Library && !rt.state.settings.open);
+        let (x, y) = rt.find("tab-library").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 2.);
+        let [_, top, _, height] = rt.presented("dock").unwrap().0;
+        for _ in 0..24 {
+            rt.frame(0.016);
+            let [_, edge, _, h] = rt.presented("tab-lens").unwrap().0;
+            assert!(
+                edge >= top + height + 3.,
+                "lens at {edge}, player ends at {}",
+                top + height
+            );
+            assert!(h <= 72.);
+        }
+        rt.touch(1, TouchPhase::Ended, x, y, 2.4);
+    }
+
+    #[test]
+    fn liquid_lens_travels_on_tap_and_contracts_before_retiring() {
+        use rune::TouchPhase;
+        let mut rt = inline_phone(Style::Liquid);
+        rt.state.settings.detached_search = false;
+        rt.set_system_reduced_motion(false);
+        rt.poll = Some(poll);
+        rt.core_mut().enable_motion_needs_cause();
+        rt.frame(0.);
+        let lens_rect = |rt: &rune::Runtime<State>| {
+            rt.effect_slots()
+                .find(|slot| slot.mark == lens::TAB_LENS)
+                .map(|slot| slot.rect)
+        };
+        let (home, y) = rt.find("tab-home").unwrap();
+        let (library, _) = rt.find("tab-library").unwrap();
+        assert!(lens_rect(&rt).is_none());
+        rt.touch(1, TouchPhase::Started, library, y, 0.);
+        rt.frame(0.016);
+        assert!(lens_rect(&rt).is_some());
+        rt.touch(1, TouchPhase::Ended, library, y, 0.02);
+        rt.frame(0.016);
+        assert!(rt.state.tab == Tab::Library);
+        // The arriving page must be frosted even on the first tap frame.
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::FROST && s.backdrop)
+        );
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        let center = x + width / 2.;
+        assert!(home < center && center < library);
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::FROST && !s.backdrop)
+        );
+        // The travelling lens stretches horizontally as it accelerates.
+        assert!(
+            (56.0..=65.0).contains(&height) && width / height > 1.5,
+            "rect {width} x {height} at {center} ({home} -> {library})"
+        );
+        let lift = |rt: &rune::Runtime<State>| {
+            let slot = rt
+                .effect_slots()
+                .find(|s| s.mark == lens::TAB_LENS)
+                .unwrap();
+            lens::tab_lift(slot.scale, 1.)
+        };
+        let rising = lift(&rt);
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        let peak = lift(&rt);
+        assert!(peak > 0.9 && rising < peak, "rising {rising}, peak {peak}");
+        for _ in 0..8 {
+            rt.frame(0.016);
+        }
+        let [x, _, width, settling] = lens_rect(&rt).unwrap();
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::FROST && !s.backdrop)
+        );
+        assert!((x + width / 2. - library).abs() < 2.);
+        assert!(settling > 56. && settling < 70., "settling {settling}");
+        assert!((0.1..peak).contains(&lift(&rt)), "settling {}", lift(&rt));
+        rt.frame(0.3);
+        assert!(lens_rect(&rt).is_none());
+
+        // The hand-off from a live drag must not restart at the old tab.
+        rt.touch(2, TouchPhase::Started, library, y, 0.6);
+        rt.touch(2, TouchPhase::Moved, home, y, 0.7);
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        let center = x + width / 2.;
+        assert!(home < center && center < library, "center {center}");
+        assert!(width / height > 1.5, "returning {width} x {height}");
+        for _ in 0..13 {
+            rt.frame(0.016);
+        }
+        rt.touch(2, TouchPhase::Ended, home, y, 0.82);
+        rt.frame(0.016);
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::FROST && s.backdrop)
+        );
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        assert!(
+            (x + width / 2. - home).abs() < 8.,
+            "{x} + {width}/2 vs {home}"
+        );
+        assert!(height > 70.);
+        // After the first spring crossing only the selection needs to
+        // animate. The strip can still use the destination's cached frost.
+        rt.frame(0.24);
+        assert!(lens_rect(&rt).is_none());
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::FROST && !s.backdrop)
+        );
+        rt.frame(0.32);
+        assert!(
+            rt.effect_slots()
+                .any(|s| s.mark == lens::FROST && s.backdrop)
+        );
+
+        // Releasing off-centre should finish the slide before shrinking.
+        let between = home + 0.6 * (library - home);
+        rt.touch(3, TouchPhase::Started, home, y, 1.4);
+        rt.touch(3, TouchPhase::Moved, between, y, 1.5);
+        for _ in 0..16 {
+            rt.frame(0.016);
+        }
+        rt.touch(3, TouchPhase::Ended, between, y, 1.8);
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        assert!(rt.state.tab == Tab::Library);
+        let [x, _, width, height] = lens_rect(&rt).unwrap();
+        assert!(
+            height > 64. && height < 72. && lift(&rt) > 0.95,
+            "height {height}"
+        );
+        assert!((x + width / 2. - library).abs() < (library - home) * 0.25);
+    }
+
+    #[test]
+    fn liquid_tabs_keep_the_same_glass_when_dragged_at_default_and_high_blur() {
+        use rune::TouchPhase;
+        for (level, scale) in [(2, 1.), (3, 1.5)] {
+            let mut rt = inline_phone(Style::Liquid);
+            rt.state
+                .restore(&[("blur".into(), rune::rune_json::Value::Int(level))].into());
+            rt.state.settings.detached_search = false;
+            rt.set_system_reduced_motion(false);
+            rt.poll = Some(poll);
+            rt.frame(0.);
+            let marks = |rt: &rune::Runtime<State>| {
+                rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
+            };
+            let dock = [lens::FROST, lens::TABS, lens::TABS];
+            let dragging = [lens::FROST, lens::TABS, lens::TAB_LENS, lens::TABS];
+            assert_eq!(marks(&rt), dock);
+            let slot = rt.effect_slots().nth(1).unwrap();
+            assert_eq!(slot.data[2..], [0.4, scale]);
+            assert_eq!(slot.rect[3], 64.);
+            let [left, top, w, h] = slot.rect;
+            let (x, y) = rt.find("tab-home").unwrap();
+            let target = rt.find("tab-library").unwrap().0;
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            rt.touch(1, TouchPhase::Moved, target, y, 0.1);
+            rt.frame(0.016);
+            assert_eq!(marks(&rt), dragging);
+            let held = rt.effect_slots().nth(1).unwrap();
+            let [x0, y0, width, height] = held.rect;
+            assert!((x0 + width / 2. - (left + w / 2.)).abs() <= 1.);
+            assert!((y0 + height / 2. - (top + h / 2.)).abs() <= 1.);
+            assert!((width / held.scale - w).abs() <= 1.);
+            assert!((height / held.scale - h).abs() <= 1.);
+            assert_eq!(
+                rt.effect_slots().map(|s| s.backdrop).collect::<Vec<_>>(),
+                [false, false, true, false]
+            );
+            rt.update(|s, tx| {
+                let mut pos = rune::ScrollPos::default();
+                pos.source = rune::ScrollSource::Momentum;
+                navigation::DockScroll::follow(s, pos, tx);
+            });
+            rt.frame(0.016);
+            assert_eq!(marks(&rt), dragging);
+            assert_eq!(
+                rt.effect_slots().map(|s| s.backdrop).collect::<Vec<_>>(),
+                [true, false, true, false]
+            );
+            rt.touch(1, TouchPhase::Ended, target, y, 0.2);
+            rt.frame(0.016);
+            assert!(rt.state.tab == Tab::Library);
+            rt.update(|s, tx| {
+                let mut pos = rune::ScrollPos::default();
+                pos.source = rune::ScrollSource::Momentum;
+                navigation::DockScroll::follow(s, pos, tx);
+            });
+            rt.frame(0.016);
+            assert_eq!(marks(&rt), dock);
+            assert_shared_frost(&rt);
+            rt.frame(0.2);
+            assert_eq!(marks(&rt), dock);
+        }
+    }
+
+    fn assert_shared_frost(rt: &rune::Runtime<State>) {
+        let mut slots = rt.effect_slots();
+        let capture = slots.next().unwrap();
+        assert_eq!(capture.mark, lens::FROST);
+        assert!(capture.backdrop);
+        let [left, top, width, height] = capture.rect;
+        for slot in slots {
+            assert_eq!(slot.mark, lens::TABS);
+            assert!(!slot.backdrop);
+            let [x, y, w, h] = slot.rect;
+            assert!(x >= left - 1. && x + w <= left + width + 1.);
+            assert!(y >= top - 1. && y + h <= top + height + 1.);
+        }
+    }
+
+    #[test]
+    fn lifting_and_reversing_the_mini_player_share_one_live_backdrop() {
+        use rune::TouchPhase;
+        let mut rt = inline_phone(Style::Liquid);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.);
+        let (x, y) = rt.find("expand").unwrap();
+        rt.touch(1, TouchPhase::Started, x, y, 0.);
+        let mut reach = None;
+        for (step, distance) in [40., 110., 64.].into_iter().enumerate() {
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x,
+                y - distance,
+                (step + 1) as f64 * 0.08,
+            );
+            rt.frame(0.016);
+            let mut slots = rt.effect_slots();
+            let frost = slots.next().unwrap();
+            assert_eq!(frost.mark, lens::FROST);
+            assert!(frost.backdrop);
+            assert_eq!(*reach.get_or_insert(frost.bleed), frost.bleed);
+            let mut strips = 0;
+            for slot in slots.filter(|s| s.mark == lens::TABS) {
+                assert!(!slot.backdrop);
+                assert!(slot.rect[1] - slot.bleed >= frost.rect[1] - frost.bleed - 1.);
+                strips += 1;
+            }
+            assert!(strips >= 2);
+        }
+        rt.touch(1, TouchPhase::Cancelled, x, y, 0.3);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.016);
+        assert_shared_frost(&rt);
+    }
+
+    #[test]
+    fn liquid_dock_keeps_sampling_during_scroll_and_momentum() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = inline_phone(style);
             rt.set_system_reduced_motion(true);
             rt.frame(0.);
             assert!(rt.find("tab-library").is_some());
-            assert_eq!(rt.effect_slots().count(), 0, "{style:?} dock");
+            let marks = |rt: &rune::Runtime<State>| {
+                rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>()
+            };
+            if style == Style::Liquid {
+                assert_eq!(marks(&rt), [lens::FROST, lens::TABS, lens::TABS]);
+                rt.update(|s, _| s.settings.detached_search = true);
+                rt.frame(0.016);
+                let surfaces = [lens::FROST, lens::TABS, lens::TABS, lens::TABS];
+                assert_eq!(marks(&rt), surfaces);
+                rt.poll = Some(poll);
+                let scroll = |rt: &mut rune::Runtime<State>, source| {
+                    rt.update(|s, tx| {
+                        let mut pos = rune::ScrollPos::default();
+                        pos.source = source;
+                        navigation::DockScroll::follow(s, pos, tx);
+                    });
+                    rt.frame(0.016);
+                };
+                scroll(&mut rt, rune::ScrollSource::Direct);
+                assert_eq!(marks(&rt), surfaces);
+                assert_shared_frost(&rt);
+                rt.frame(0.12);
+                scroll(&mut rt, rune::ScrollSource::Momentum);
+                rt.frame(0.1);
+                assert_eq!(marks(&rt), surfaces);
+                assert_shared_frost(&rt);
+                rt.frame(0.1);
+                assert_eq!(marks(&rt), surfaces);
+                rt.update(|s, _| {
+                    s.restore(&[("blur".into(), rune::rune_json::Value::Int(1))].into())
+                });
+                rt.frame(0.016);
+                assert!(marks(&rt).is_empty());
+                rt.update(|s, _| {
+                    s.restore(&[("blur".into(), rune::rune_json::Value::Int(2))].into())
+                });
+                rt.frame(0.016);
+            } else {
+                assert!(marks(&rt).is_empty(), "{style:?} dock");
+            }
             tap(&mut rt, "expand");
             assert!(rt.find("collapse").is_some());
-            assert_eq!(rt.effect_slots().count(), 0, "{style:?} player");
+            if style == Style::Liquid {
+                assert_eq!(marks(&rt), [lens::BUBBLE; 3]);
+            } else {
+                assert!(marks(&rt).is_empty(), "{style:?} player");
+            }
         }
     }
 
@@ -2353,17 +3271,17 @@ mod tests {
         let mut rt = album_runtime(390., 800., 1.);
         let surface = |rt: &rune::Runtime<State>| {
             rt.effect_slots()
-                .find(|slot| slot.mark == lens::SURFACE)
-                .map(|slot| (slot.data[2], slot.data[3]))
+                .find(|slot| slot.mark == lens::TABS && slot.data[1] > 1.)
+                .map(|slot| slot.data[2])
         };
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((0., 1.)));
+        assert_eq!(surface(&rt), Some(0.4));
         rt.update(|s, _| s.settings.glass = Some(0));
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((0., 0.4)));
+        assert_eq!(surface(&rt), Some(0.4 * 0.4));
         rt.set_viewport((320., 800.), 1.);
         rt.frame(0.016);
-        assert_eq!(surface(&rt), Some((1., 1.)));
+        assert_eq!(surface(&rt), Some(0.4));
         rt.update(|s, _| s.settings.glass = Some(100));
         rt.frame(0.016);
         assert_eq!(surface(&rt), None);
@@ -2373,11 +3291,13 @@ mod tests {
     fn dock_lens_tracks_the_drag_and_respects_accessibility() {
         use rune::TouchPhase;
         let mut rt = album_runtime(360., 800., 1.);
+        rt.poll = Some(poll);
         rt.set_system_reduced_motion(false);
         rt.frame(0.016);
         let marks =
             |rt: &rune::Runtime<State>| rt.effect_slots().map(|slot| slot.mark).collect::<Vec<_>>();
-        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE]);
+        let resting = [lens::FROST, lens::TABS, lens::TABS];
+        assert_eq!(marks(&rt), resting);
         let (x, y) = rt.find("tab-library").unwrap();
         let search = rt.find("tab-search").unwrap().0;
         rt.touch(1, TouchPhase::Started, x, y, 0.);
@@ -2386,13 +3306,17 @@ mod tests {
             let target = search + offset;
             rt.touch(1, TouchPhase::Moved, target, y, 0.1 * (i + 1) as f64);
             rt.frame(0.016);
+            for _ in 0..18 {
+                rt.frame(0.016);
+            }
             let slot = rt
                 .effect_slots()
-                .find(|slot| slot.mark == lens::DOCK)
+                .find(|slot| slot.mark == lens::TAB_LENS)
                 .unwrap();
             assert!(slot.backdrop);
             let [left, _, width, _] = slot.rect;
-            assert!((left + width * 0.5 - target).abs() < 1.);
+            let edge = rt.find("tab-search").unwrap().0;
+            assert!((left + width * 0.5 - edge - offset * lens::TAB_SHELL_SCALE).abs() < 1.);
         }
         use rune::gpu::{AdapterInfo, Backend, DeviceType};
         let mut gpu = AdapterInfo::new(DeviceType::VirtualGpu, Backend::Vulkan);
@@ -2403,7 +3327,10 @@ mod tests {
         gpu.name = "Hardware-backed virtual GPU".into();
         rt.core_mut().set_gpu_adapter_info(Some(gpu.into()));
         rt.frame(0.016);
-        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE, lens::DOCK]);
+        assert_eq!(
+            marks(&rt),
+            [lens::FROST, lens::TABS, lens::TAB_LENS, lens::TABS]
+        );
         rt.set_system_increased_contrast(true);
         rt.frame(0.016);
         assert_eq!(rt.effect_slots().count(), 0);
@@ -2414,7 +3341,7 @@ mod tests {
         rt.set_system_reduced_transparency(false);
         rt.set_system_reduced_motion(true);
         rt.frame(0.016);
-        assert_eq!(marks(&rt), [lens::SURFACE, lens::SURFACE]);
+        assert_eq!(marks(&rt), resting);
         rt.touch(1, TouchPhase::Ended, search, y, 0.4);
         rt.frame(0.016);
         assert!(rt.state.tab == Tab::Search);
@@ -2637,23 +3564,43 @@ mod tests {
     fn swiping_the_mini_player_skips_without_opening_it() {
         use rune::TouchPhase;
         // No output is attached. Only a committed skip should attempt playback.
-        for (dx, expected) in [
-            (-110.0, Status::Failed),
-            (110.0, Status::Failed),
-            (28.0, Status::Paused),
+        for (dx, phase, expected) in [
+            (-110.0, TouchPhase::Ended, Status::Failed),
+            (110.0, TouchPhase::Ended, Status::Failed),
+            (28.0, TouchPhase::Ended, Status::Paused),
+            (-110.0, TouchPhase::Cancelled, Status::Paused),
         ] {
             let mut rt = album_runtime(360.0, 684.0, 1.0);
+            rt.update(|s, _| s.set_queue(vec![4, 1, 3]));
             rt.set_system_reduced_motion(false);
             rt.frame(0.016);
             let (x, y) = rt.find("expand").unwrap();
             rt.touch(1, TouchPhase::Started, x, y, 0.0);
+            rt.touch(1, TouchPhase::Moved, x + dx * 0.5, y, 0.05);
+            rt.frame(0.016);
+            let commits = rt.stats.commits;
             rt.touch(1, TouchPhase::Moved, x + dx, y, 0.1);
             rt.frame(0.016);
-            assert_eq!(rt.state.swipe_offset.signum(), dx.signum());
-            rt.touch(1, TouchPhase::Ended, x + dx, y, 0.2);
+            assert_eq!(rt.stats.commits, commits);
+            let swipe = rt.state.mini_swipe.as_ref().unwrap();
+            assert_eq!(swipe.neighbors, [Some(4), Some(3)]);
+            assert_eq!(swipe.offset.get(), [dx * 1.5, 0.]);
+            let [left, _, width, _] = rt.presented("expand").unwrap().0;
+            let key = if dx < 0. {
+                "mini-next"
+            } else {
+                "mini-previous"
+            };
+            let [x0, _, w, h] = rt.presented(key).unwrap().0;
+            assert!(
+                x0 < left + width && x0 + w > left && h >= 32.,
+                "{key} {x0} {w} {h}"
+            );
+            assert_eq!(rt.state.selected, 1);
+            rt.touch(1, phase, x + dx, y, 0.2);
             rt.frame(0.016);
             assert!(!rt.state.player.open);
-            assert_eq!(rt.state.swipe_offset, 0.0);
+            assert_eq!(rt.state.mini_swipe.as_ref().unwrap().offset.get(), [0.; 2]);
             assert_eq!(rt.state.status, expected);
         }
     }
@@ -2677,6 +3624,39 @@ mod tests {
         rt.frame(0.016);
         assert_eq!(rt.state.pages.current(), Some(pages::Route::OpenMusic));
         assert!(!rt.state.player.open);
+    }
+
+    #[test]
+    fn swiping_the_style_preview_only_commits_on_release() {
+        let mut rt = album_runtime(374., 832., 1.);
+        rt.update(|s, _| {
+            s.catalog = Catalog::default();
+            s.library_ready = true;
+            s.welcome = Some(welcome::Step::Style);
+        });
+        rt.frame(0.016);
+        let (x, y) = rt.find("welcome-gallery").unwrap();
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.);
+        rt.touch(1, rune::TouchPhase::Moved, x - 30., y, 0.05);
+        rt.frame(0.016);
+        let commits = rt.stats.commits;
+        for i in 1..=6 {
+            let dx = 30. + 10. * i as f32;
+            rt.touch(
+                1,
+                rune::TouchPhase::Moved,
+                x - dx,
+                y,
+                0.05 + 0.01 * i as f64,
+            );
+            rt.frame(0.01);
+        }
+        assert_eq!(rt.stats.commits, commits);
+        assert_eq!(rt.state.welcome_gallery.get().unwrap().get(), [-90., 0.]);
+        rt.touch(1, rune::TouchPhase::Ended, x - 90., y, 0.12);
+        rt.frame(0.016);
+        assert_eq!(rt.state.welcome_track, Some(2));
+        assert_eq!(rt.state.welcome_gallery.get().unwrap().get(), [0.; 2]);
     }
 
     #[test]
@@ -2878,6 +3858,31 @@ mod tests {
     }
 
     #[test]
+    fn compact_lyric_card_keeps_the_timer_and_verse_inside_the_artwork_edges() {
+        let mut rt = album_runtime(960., 540., 1.);
+        rt.update(|s, _| {
+            s.lyrics_scene(Style::Liquid);
+            s.settings.lyric_view = settings::LyricView::Card;
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "timer");
+        assert!(rt.find("timer-0").is_none());
+        let [_, top, _, height] = rt.presented("player-art").unwrap().0;
+        for key in ["favorite", "timer-15", "timer-end", "seek", "lyrics-panel"] {
+            let [_, y, _, h] = rt.presented(key).expect(key).0;
+            assert!(
+                y >= top && y + h <= top + height,
+                "{key}: {y} + {h} in {top} + {height}"
+            );
+        }
+        tap(&mut rt, "timer-end");
+        tap(&mut rt, "timer");
+        tap(&mut rt, "timer-0");
+        tap(&mut rt, "timer");
+        assert!(rt.find("timer-0").is_none());
+    }
+
+    #[test]
     fn player_modes_preserve_the_paused_track_and_respect_queue_boundaries() {
         use girabrani_core::Step;
         let mut rt = album_runtime(360., 684., 1.);
@@ -3040,6 +4045,8 @@ mod tests {
     #[test]
     fn a_playing_record_turns_without_rebuilding() {
         let mut rt = album_runtime(390., 844., 1.);
+        // Measure 100 ms of simulated playback even on a slow debug build.
+        rt.set_wall_time(std::time::SystemTime::now());
         rt.set_system_reduced_motion(false);
         rt.update(|s, _| {
             s.settings.player_view = settings::PlayerView::Vinyl;
@@ -3137,17 +4144,54 @@ mod tests {
             s.sync_playback(1, Status::Paused, 0);
         });
         rt.frame(0.016);
-        let blue = rt.state.song_theme().unwrap();
+        let blue = rt.state.app_theme().unwrap();
         rt.update(|s, _| s.sync_playback(0, Status::Paused, 0));
-        assert_ne!(rt.state.song_theme().unwrap()[0], blue[0]);
+        assert_ne!(rt.state.app_theme().unwrap()[0], blue[0]);
         rt.update(|s, _| s.style = Style::Liquid);
-        assert!(rt.state.song_theme().is_none());
+        assert!(rt.state.app_theme().is_none());
         // An empty library has no cover to take a color from.
         rt.update(|s, _| {
             s.style = Style::Material;
             s.catalog = girabrani_library::Catalog::default();
         });
-        assert!(rt.state.song_theme().is_none());
+        assert!(rt.state.app_theme().is_none());
+    }
+
+    #[test]
+    fn liquid_settings_follow_playback_until_a_custom_color_is_chosen() {
+        for width in [390., 1360.] {
+            let mut rt = album_runtime(width, 860., 1.);
+            rt.update(|s, tx| {
+                s.style = Style::Liquid;
+                settings::show_overview(s, tx);
+            });
+            assert!(rt.state.app_theme().is_none());
+            rt.update(|s, _| s.sync_playback(1, Status::Paused, 0));
+            rt.frame(0.016);
+            let blue = rt.state.app_theme().unwrap();
+            rt.update(|s, _| s.sync_playback(0, Status::Playing, 0));
+            rt.frame(0.016);
+            let [red, _] = rt.state.app_theme().unwrap();
+            assert!(!(15..=345).contains(&red), "Apertura hue: {red}");
+            assert!((205..=230).contains(&blue[0]), "Blue Hour hue: {}", blue[0]);
+            assert!(rt.state.settings.theme.is_none());
+            rt.update(|s, _| {
+                s.settings.theme = Some([140, 64]);
+                s.sync_playback(1, Status::Paused, 0);
+            });
+            rt.frame(0.016);
+            assert_eq!(rt.state.app_theme(), Some([140, 64]));
+            rt.update(|s, _| s.settings.theme = None);
+            assert_eq!(rt.state.app_theme(), Some(blue));
+            rt.update(|s, _| s.style = Style::Miuix);
+            assert!(rt.state.app_theme().is_none());
+            rt.update(|s, _| {
+                s.style = Style::Liquid;
+                s.close_settings();
+            });
+            assert!(rt.state.app_theme().is_none());
+            assert_eq!(rt.state.song_theme(Style::Liquid), Some(blue));
+        }
     }
 
     #[test]
@@ -3223,19 +4267,20 @@ mod tests {
     #[test]
     fn desktop_settings_keep_the_sidebar() {
         let mut rt = album_runtime(1280., 820., 1.);
-        tap(&mut rt, "settings");
+        open_settings(&mut rt);
         assert!(rt.find("preferences").is_some() && rt.find("desktop-queue").is_some());
         tap(&mut rt, "desktop-favorites");
         assert!(!rt.state.settings.open);
         assert!(rt.state.collection == library::Page::Favorites);
-        tap(&mut rt, "settings");
+        open_settings(&mut rt);
         tap(&mut rt, "tab-home");
         assert!(!rt.state.settings.open && rt.state.tab == Tab::Home);
         for key in ["open-music", "desktop-lists"] {
-            tap(&mut rt, "settings");
+            open_settings(&mut rt);
             tap(&mut rt, key);
             assert!(!rt.state.settings.open && rt.state.pages.current().is_some());
             rt.update(|s, tx| s.leave(tx));
+            rt.frame(0.016);
             assert!(rt.state.pages.current().is_none() && !rt.state.settings.open);
         }
     }
@@ -3432,9 +4477,12 @@ mod tests {
         rt.touch(1, TouchPhase::Started, x - 50.0, y, 0.0);
         rt.touch(1, TouchPhase::Moved, x, y, 0.1);
         rt.frame(0.016);
+        let [left, top, w, h] = rt.presented("seek-hint").unwrap().0;
+        assert!((left + w / 2. - x).abs() < 2. && top + h < y - 44.);
         assert!(rx.try_recv().is_err());
         rt.touch(1, TouchPhase::Ended, x, y, 0.2);
         rt.frame(0.016);
+        assert!(rt.find("seek-hint").is_none());
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)),
             Ok((1, Status::Paused, 8500))
@@ -3543,6 +4591,7 @@ mod tests {
         let mut rt = app.headless_runtime(size, rune::Env::default());
         rt.state.handle = Some(handle);
         rt.state.catalog = Catalog::album();
+        rt.state.sync_playback(0, Status::Paused, 0);
         rt.set_system_reduced_motion(true);
         rt.frame(0.0);
         tap(&mut rt, "expand");

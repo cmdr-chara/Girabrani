@@ -2,51 +2,46 @@ use super::*;
 use crate::knob::Press;
 
 impl Layout {
-    pub fn desktop_panel(self, panel: El) -> El {
-        let panel = panel.px(12.).py(16.);
-        if self.style != Style::Liquid || self.theme.is_some() {
-            let plain = Self { tint: None, ..self };
-            return panel.fill(match self.style {
-                Style::Miuix => plain.home_surface(),
-                _ => plain.surface(),
-            });
+    pub(crate) fn desktop_frame(self) -> Color {
+        let plain = Self { tint: None, ..self };
+        match self.style {
+            Style::Material => plain.surface(),
+            Style::Miuix => plain.home_surface(),
+            Style::Liquid if self.own_color() => Color::srgb(self.tokens().background),
+            Style::Liquid => Color::srgb(if self.dark { 0x18181a } else { 0xeeeeef }),
         }
-        // The page background spans the whole window. Let its color show
-        // through both panels, with a quieter tint near the bottom.
-        let background = Color::srgb(if self.dark { 0x121216 } else { 0xf3f3f7 });
-        panel.gradient(background.alpha(0.56), background.alpha(0.82))
+    }
+
+    pub fn desktop_panel(self, panel: El, settings: &crate::settings::Settings) -> El {
+        let panel = panel.px(12.).py(16.);
+        let frame = self.desktop_frame();
+        if !self.glass || settings.glass() == 100 {
+            return panel.fill(frame);
+        }
+        let density = f32::from(settings.glass()) / 100.;
+        let bottom = frame.alpha(0.76 + 0.24 * density * density);
+        crate::lens::shifting(panel, self.dark, settings.blur_scale()).child(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .gradient(frame, bottom)
+                .paint_order(-1)
+                .inert(),
+        )
     }
 
     pub fn home_wash(self, page: El, cover: usize) -> El {
         if self.style != Style::Liquid || self.theme.is_some() {
             return page;
         }
-        self.aura(page, cover, self.home_background())
+        let [top, bottom] = self.home_colors(cover);
+        page.gradient(top, bottom)
     }
 
-    /// The cover's color over a page and the panels beside it.
-    pub fn aura(self, page: El, cover: usize, bg: Color) -> El {
-        if self.style != Style::Liquid || self.theme.is_some() {
-            return page;
-        }
-        let at = self.aura_colors(cover, bg);
-        // Eased stops: a straight ramp shows where it ends.
-        page.linear_gradient(
-            std::f32::consts::PI,
-            [
-                (0., at(1.)),
-                (0.18, at(0.88)),
-                (0.38, at(0.72)),
-                (0.60, at(0.58)),
-                (0.82, at(0.51)),
-                (1., at(0.5)),
-            ],
-        )
-    }
-
-    pub(super) fn aura_colors(self, cover: usize, bg: Color) -> impl Fn(f32) -> Color {
+    pub(crate) fn home_colors(self, cover: usize) -> [Color; 2] {
+        let bg = self.home_background();
         let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
-        move |share: f32| bg.mix(tint, share * if self.dark { 0.11 } else { 0.12 })
+        [bg.mix(tint, if self.dark { 0.009 } else { 0.045 }), bg]
     }
 
     pub fn album_palette(mut self, id: usize) -> Self {
@@ -170,6 +165,31 @@ impl Layout {
             .child(labels)
     }
 
+    pub fn primary_action(self, key: &str, symbol: &'static Icon, label: &str) -> El {
+        let ink = self.on_accent();
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .press_on_return()
+            .w_full()
+            .min_h(52.)
+            .py(10.)
+            .center()
+            .gap(8.)
+            .radius(self.tokens().group_radius.min(26.))
+            .fill(self.accent)
+            .hover_fill(ink.alpha(0.08))
+            .press_fill(ink.alpha(0.14))
+            .child(icon(symbol, 22.).color(ink))
+            .child(
+                self.preference_label(label, 17., 650., ink)
+                    .shrink()
+                    .min_w(0.),
+            )
+    }
+
     /// A command as wide as its name.
     pub fn pill(self, key: &str, name: &str) -> El {
         row()
@@ -252,20 +272,34 @@ impl Layout {
         page.gradient(top, bg.mix(top, 0.58))
     }
 
-    pub fn desktop_link(self, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, true)
+    pub fn desktop_link(self, key: &str, title: &str, symbol: &'static Icon, active: bool) -> El {
+        self.sidebar_button(title, symbol, active, true, true)
+            .key(key)
     }
 
-    // Search and Settings sit outside the scrolling list. The highlight
-    // should never sweep across the whole window to reach either of them.
-    pub fn desktop_shortcut(self, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, false)
+    // Fixed shortcuts stay outside the scrolling selection animation.
+    pub fn desktop_shortcut(
+        self,
+        key: &str,
+        title: &str,
+        symbol: &'static Icon,
+        active: bool,
+    ) -> El {
+        self.sidebar_button(title, symbol, active, false, true)
+            .key(key)
     }
 
-    fn sidebar_button(self, title: &str, symbol: &'static Icon, active: bool, slides: bool) -> El {
+    pub(crate) fn sidebar_button(
+        self,
+        title: &str,
+        symbol: &'static Icon,
+        active: bool,
+        slides: bool,
+        compact: bool,
+    ) -> El {
         let tint = if active { self.accent } else { self.primary };
         let (radius, weight) = match self.style {
-            Style::Liquid => (10., 510.),
+            Style::Liquid => (10., 620.),
             Style::Material => (24., 530.),
             Style::Miuix => (12., 430.),
         };
@@ -278,6 +312,7 @@ impl Layout {
             .role("button")
             .label(title)
             .focusable(true)
+            .press_on_return()
             .a11y_selected(active)
             .radius(radius)
             .hover_fill(if active {
@@ -289,35 +324,45 @@ impl Layout {
                 self.accent.alpha(0.24)
             } else {
                 self.primary.alpha(0.11)
-            });
-        let button = if !active {
-            button
-        } else if slides {
-            button.child(
-                el().key("sidebar-selection")
-                    .absolute(0., 0.)
-                    .w_full()
-                    .h_full()
-                    .radius(radius)
-                    .fill(self.accent.alpha(0.15))
-                    .matched("sidebar-selection")
-                    .matched_in_place()
-                    .matched_motion(super::PANEL_SWITCH)
-                    .inert(),
-            )
+            })
+            .children(compact.then(|| {
+                icon(symbol, 19.).color(if active {
+                    tint
+                } else {
+                    self.primary.alpha(0.82)
+                })
+            }));
+        let button = if compact {
+            button.px(0.).center().help(title)
         } else {
-            button.fill(self.accent.alpha(0.15))
-        };
-        button
-            .child(icon(symbol, 19.).color(if active {
-                tint
-            } else {
-                self.primary.alpha(0.82)
-            }))
-            .child(
+            button.child(
                 self.home_label(title, 14.5, if active { 660. } else { weight }, tint)
                     .grow(1.)
                     .min_w(0.),
             )
+        };
+        if !active {
+            button
+        } else if slides {
+            // Append the highlight so the icon and label keep their child slots.
+            let face = el()
+                .absolute(0., 0.)
+                .paint_order(-1)
+                .w_full()
+                .h_full()
+                .radius(radius)
+                .fill(self.accent.alpha(if self.glass { 0.12 } else { 0.15 }))
+                .key("sidebar-selection")
+                .matched("sidebar-selection")
+                .matched_in_place()
+                .inert();
+            button.child(if self.glass {
+                face.matched_motion(crate::navigation::DockLens::slide())
+            } else {
+                face.matched_motion(super::PANEL_SWITCH)
+            })
+        } else {
+            button.fill(self.accent.alpha(0.15))
+        }
     }
 }

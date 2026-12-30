@@ -132,8 +132,22 @@ pub(super) fn sort_album(ids: &mut [usize]) {
 
 impl State {
     pub(super) fn open_album(&mut self, index: usize, tx: &mut Tx) {
+        self.open_album_from(index, false, tx);
+    }
+
+    pub(super) fn open_album_from(&mut self, index: usize, featured: bool, tx: &mut Tx) {
         if girabrani_library::local_count() > 0 {
             self.show(super::pages::Route::Release(index), tx);
+            if self.pages.stack.len() == 1 {
+                let key = if featured {
+                    "featured-art".into()
+                } else {
+                    format!("sleeve-{index}")
+                };
+                tx.read_layout(key, |s: &mut State, rect, tx| {
+                    s.pages.start_album(rect, tx);
+                });
+            }
         } else {
             Page::Album.open(self, tx);
         }
@@ -212,14 +226,22 @@ fn release_tiles(
                 l.media_row(
                     key.title,
                     Some(credit),
-                    el().size(48., 48.).radius(8.).pixels(art::sleeve(cover)),
+                    l.release_source(
+                        el().size(48., 48.).radius(8.).pixels(art::sleeve(cover)),
+                        Some(first),
+                    ),
                 )
             } else {
                 let image = el()
                     .size(side, side)
                     .radius(l.tokens().cover_radius)
                     .pixels(art::tile(cover));
-                l.shelf_tile(key.title, Some(credit), image, side)
+                l.shelf_tile(
+                    key.title,
+                    Some(credit),
+                    l.release_source(image, Some(first)),
+                    side,
+                )
             };
             line = line.child(
                 tile.key(format!("release-{first}"))
@@ -274,7 +296,7 @@ pub(super) fn track_summary(ids: &[usize], strings: &Strings) -> String {
     format!(
         "{} · {}",
         song_count(ids.len(), strings),
-        player::time(seconds as u32)
+        player::total_time(seconds as u32)
     )
 }
 
@@ -328,10 +350,43 @@ pub(super) struct Visit {
     tab: Tab,
     query: rune::TextEdit,
     favorites_only: bool,
-    offset: f32,
+    pub(super) offset: f32,
     library_offset: f32,
     pub(super) pages: Vec<(super::pages::Route, f32)>,
     player_returns: Vec<usize>,
+}
+
+impl Visit {
+    pub(super) fn take(s: &mut State) -> Self {
+        Self {
+            page: s.collection,
+            tab: s.tab,
+            query: std::mem::take(&mut s.query),
+            favorites_only: s.favorites_only,
+            offset: s.scroll_positions[s.tab as usize],
+            library_offset: s.scroll_positions[Tab::Library as usize],
+            pages: std::mem::take(&mut s.pages.stack),
+            player_returns: std::mem::take(&mut s.pages.player_returns),
+        }
+    }
+
+    pub(super) fn restore(self, s: &mut State, tx: &mut Tx) {
+        s.tab = self.tab;
+        s.collection = self.page;
+        super::pages::sources::load_artist(s);
+        s.query = self.query;
+        s.favorites_only = self.favorites_only;
+        s.pages.stack = self.pages;
+        s.pages.player_returns = self.player_returns;
+        if let Some((_, offset)) = s.pages.stack.last() {
+            tx.scroll_to_instant("page-body", 0., *offset);
+        }
+        if self.tab != Tab::Library {
+            s.scroll_positions[Tab::Library as usize] = self.library_offset;
+        }
+        tx.blur();
+        tx.scroll_to_instant("viewport", 0.0, self.offset);
+    }
 }
 
 impl Page {
@@ -374,16 +429,21 @@ impl Page {
         if from != Tab::Library && s.history.last().is_some_and(|v| v.tab == from) {
             Self::back(s, tx);
         }
-        s.history.push(Visit {
-            page: s.collection,
-            tab: from,
-            query: std::mem::take(&mut s.query),
-            favorites_only: s.favorites_only,
-            offset: 0.0,
-            library_offset: s.scroll_positions[Tab::Library as usize],
-            pages: std::mem::take(&mut s.pages.stack),
-            player_returns: std::mem::take(&mut s.pages.player_returns),
-        });
+        s.forward.clear();
+        Self::remember(s, tx);
+        s.tab = Tab::Library;
+        s.collection = self;
+        super::pages::sources::load_artist(s);
+        s.album_scrolled = false;
+        s.favorites_only = false;
+        tx.blur();
+        tx.scroll_to_instant("viewport", 0.0, 0.0);
+    }
+
+    pub(super) fn remember(s: &mut State, tx: &mut Tx) {
+        let from = s.tab;
+        let visit = Visit::take(s);
+        s.history.push(visit);
         if s.history.last().is_some_and(|v| !v.pages.is_empty()) {
             tx.read_scroll_offset("page-body", |s: &mut State, pos, _| {
                 if let (Some(pos), Some(entry)) =
@@ -401,32 +461,12 @@ impl Page {
                 s.scroll_positions[from as usize] = visit.offset;
             }
         });
-        s.tab = Tab::Library;
-        s.collection = self;
-        super::pages::sources::load_artist(s);
-        s.album_scrolled = false;
-        s.favorites_only = false;
-        tx.blur();
-        tx.scroll_to_instant("viewport", 0.0, 0.0);
     }
 
     pub fn back(s: &mut State, tx: &mut Tx) {
         if let Some(visit) = s.history.pop() {
-            s.tab = visit.tab;
-            s.collection = visit.page;
-            super::pages::sources::load_artist(s);
-            s.query = visit.query;
-            s.favorites_only = visit.favorites_only;
-            s.pages.stack = visit.pages;
-            s.pages.player_returns = visit.player_returns;
-            if let Some((_, offset)) = s.pages.stack.last() {
-                tx.scroll_to_instant("page-body", 0., *offset);
-            }
-            if visit.tab != Tab::Library {
-                s.scroll_positions[Tab::Library as usize] = visit.library_offset;
-            }
-            tx.blur();
-            tx.scroll_to_instant("viewport", 0.0, visit.offset);
+            s.forward.clear();
+            visit.restore(s, tx);
         }
     }
 }
@@ -559,6 +599,7 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
     let sleeve = |at: usize| {
         let (i, [title, credit]) = entries[at];
         super::look::Sleeve {
+            release: (shelf == Shelf::Albums).then_some(i),
             cover: if shelf == Shelf::Songs {
                 s.cover_id(i)
             } else {
@@ -573,6 +614,16 @@ fn library_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
             },
         }
     };
+    #[cfg(any(target_os = "android", test))]
+    art::request_shelf(
+        [
+            Some(front),
+            (front + 1 < count).then_some(front + 1),
+            front.checked_sub(1),
+        ]
+        .map(|at| at.map(|at| sleeve(at).cover)),
+        s.handle.clone(),
+    );
     let records = (0..count)
         .map(|at| {
             let i = entries[at].0;
@@ -907,16 +958,14 @@ pub(super) fn artist_tools(s: &State, l: Layout, t: &Strings) -> El {
         return el().inert();
     }
     let shuffle = l
-        .cover_action(&super::look::SHUFFLE, t.shuffle)
-        .key("shuffle-artist")
+        .cover_action("shuffle-artist", &super::look::SHUFFLE, t.shuffle)
         .on_press(|s: &mut State| {
             if s.play_collection(s.artist_tracks().to_vec(), true) {
                 s.player.expand();
             }
         });
     let tags = l
-        .cover_action(&player::LYRICS, t.bulk)
-        .key("collection-tags")
+        .cover_action("collection-tags", &player::LYRICS, t.bulk)
         .on_press(move |s: &mut State, tx: &mut Tx| s.edit_collection_tags(&ids, tx));
     row()
         .gap(4.)
@@ -1112,7 +1161,7 @@ pub(super) fn collection_meta(ids: &[usize], t: &Strings) -> String {
 
 pub(super) fn watch_banner(scroll: El, secondary: bool, threshold: f32) -> El {
     scroll.on_scroll_offset_state(move |s: &mut State, pos, tx| {
-        s.dock_scroll.track(pos, tx);
+        crate::navigation::DockScroll::track(s, pos, tx);
         let collapsed = pos.offset[1] > threshold;
         let flag = if secondary {
             &mut s.pages.album_scrolled
@@ -1159,8 +1208,7 @@ pub(super) fn compact_header(
         .child(
             // The compact header is opaque, so glass would have nothing to bend.
             Layout { glass: false, ..l }
-                .cover_action(symbol, label)
-                .key("collection-transport")
+                .cover_action("collection-transport", symbol, label)
                 .disabled(tracks.is_empty())
                 .on_press(move |s: &mut State| {
                     if s.player.has_session && tracks.contains(&s.selected) {
@@ -1236,6 +1284,17 @@ pub(super) fn track_rows(
     height: f32,
     append: impl Fn(El, &State, usize, &Arc<[usize]>) -> El + 'static,
 ) -> El {
+    track_rows_versioned(s, group, ids.clone(), height, ids, append)
+}
+
+pub(super) fn track_rows_versioned(
+    s: &State,
+    group: El,
+    ids: Arc<[usize]>,
+    height: f32,
+    version: impl std::hash::Hash,
+    append: impl Fn(El, &State, usize, &Arc<[usize]>) -> El + 'static,
+) -> El {
     if ids.len() <= 24 {
         return (0..ids.len()).fold(group, |rows, at| append(rows, s, at, &ids));
     }
@@ -1245,7 +1304,7 @@ pub(super) fn track_rows(
             .key("track-rows")
             .w_full()
             .growth(rune::GrowthSpec::default())
-            .virtual_rows_version(&ids)
+            .virtual_rows_version(version)
             .virtual_rows(
                 ids.len(),
                 height,
@@ -1254,6 +1313,75 @@ pub(super) fn track_rows(
             )
             .virtual_overscan(0.5, 0.25),
     )
+}
+
+fn track_button(s: &State, i: usize, ids: &Arc<[usize]>) -> El {
+    let track = &s.catalog.tracks()[i];
+    let tracks = ids.clone();
+    row()
+        .key(if s.pages.current().is_some() {
+            format!("detail-{i}")
+        } else {
+            track.key.clone()
+        })
+        .role("button")
+        .focusable(true)
+        .label(format!("{}, {}", track.title, s.track_credit(i)))
+        .on_press(move |s: &mut State| s.select_track(i, Some(tracks.to_vec())))
+        .holds(Some(Target::Track(i)))
+}
+
+pub(super) fn playlist_rows(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    ids: Arc<[usize]>,
+    width: f32,
+) -> El {
+    let more = t.more;
+    let height = 56. * l.scale.max(1.);
+    track_rows(s, l.song_group(), ids, height, move |songs, s, at, ids| {
+        let i = ids[at];
+        let selected = s.player.has_session && i == s.selected;
+        let ink = if selected { l.accent } else { l.primary };
+        let caption = col()
+            .min_w(0.)
+            .grow(1.)
+            .gap(2.)
+            .child(
+                l.home_label(&s.catalog.tracks()[i].title, 16., 600., ink)
+                    .truncate(),
+            )
+            .child(
+                l.home_label(&s.track_credit(i), 14., 440., l.secondary)
+                    .truncate(),
+            );
+        let song = track_button(s, i, ids)
+            .press_on_return()
+            .a11y_selected(selected)
+            .grow(1.)
+            .min_w(0.)
+            .min_h(height)
+            .center_y()
+            .gap(10.)
+            .pl(8.)
+            .press_fill(l.primary.alpha(0.10))
+            .child(l.heard_record(s.cover_id(i), 40.))
+            .child(caption)
+            .children((width >= 270. * l.scale).then(|| {
+                l.home_label(&player::time(duration_ms(i) / 1000), 13., 480., l.secondary)
+                    .shrink_by(0.)
+            }));
+        songs.child(
+            row()
+                .w_full()
+                .center_y()
+                .radius(10.)
+                .fill(l.playlist_row_color(at, selected))
+                .child(song)
+                .child(super::pages::more_button(i, l, more)),
+        )
+    })
 }
 
 pub(super) fn track_list(
@@ -1272,22 +1400,7 @@ pub(super) fn track_list(
         layout.height,
         move |songs, s, position, ids| {
             let i = ids[position];
-            let track = &s.catalog.tracks()[i];
-            let artist = s.track_credit(i);
-            let tracks = ids.clone();
-            let tap = row()
-                .key(if s.pages.current().is_some() {
-                    format!("detail-{i}")
-                } else {
-                    track.key.clone()
-                })
-                .role("button")
-                .focusable(true)
-                .label(format!("{}, {artist}", track.title))
-                .on_press(move |s: &mut State| {
-                    s.select_track(i, Some(tracks.to_vec()));
-                })
-                .holds(Some(Target::Track(i)));
+            let tap = track_button(s, i, ids);
             let cover = (!numbered).then(|| s.cover_id(i));
             let song = layout.collection_row(tap, s, i, cover);
             let line = row()

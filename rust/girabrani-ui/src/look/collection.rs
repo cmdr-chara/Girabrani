@@ -250,6 +250,10 @@ impl Layout {
             return self.album_image(image, art::large(cover));
         }
         let image = image.pixels_fit(art::tile(cover), rune::SurfaceFit::Fill);
+        Self::match_release(image, source)
+    }
+
+    fn match_release(image: El, source: Option<usize>) -> El {
         if let Some(index) = source {
             image
                 .matched(format!("release-art-{index}"))
@@ -257,6 +261,13 @@ impl Layout {
         } else {
             image
         }
+    }
+
+    /// The collection stays mounted under the album, so its sleeve never
+    /// unmounts for a matched flight. Capture its actual scrolled bounds instead.
+    pub(crate) fn release_source(self, image: El, source: Option<usize>) -> El {
+        let Some(index) = source else { return image };
+        image.key(format!("sleeve-{index}"))
     }
 
     pub fn album_image(self, image: El, cover: &rune::Pixels) -> El {
@@ -277,7 +288,7 @@ impl Layout {
         let colors = art::hero_palette(id).collection_colors(self.dark);
         let background = Color::srgb(colors.base);
         let strength = match self.style {
-            Style::Liquid => 1.,
+            Style::Liquid => 0.14,
             Style::Material => 0.55,
             Style::Miuix => 0.3,
         };
@@ -315,15 +326,24 @@ impl Layout {
         } else {
             &ARROW
         };
-        self.cover_action(symbol, t.back).key("back")
+        self.cover_action("back", symbol, t.back)
     }
 
-    pub fn cover_action(self, symbol: &'static Icon, name: &str) -> El {
-        el().role("button")
+    pub fn cover_action(self, key: &'static str, symbol: &'static Icon, name: &str) -> El {
+        let button = el()
+            .key(key)
+            .role("button")
             .focusable(true)
             .label(name)
             .size(48., 48.)
-            .center()
+            .center();
+        if self.inline_lenses() {
+            return self.press_lens(button).child(
+                self.cover_face(40.)
+                    .child(icon(symbol, 22.).color(self.primary)),
+            );
+        }
+        button
             .press_scale(if self.glass {
                 self.glass_press(40.)
             } else {
@@ -339,6 +359,14 @@ impl Layout {
     /// A round button face that lets the artwork below bend through it.
     pub fn cover_face(self, side: f32) -> El {
         let face = el().size(side, side).center();
+        if self.inline_lenses() {
+            let glass = self.button_face(face, side / 2.);
+            return if self.metal {
+                super::metal::rim(glass, side / 2.)
+            } else {
+                glass
+            };
+        }
         if self.glass {
             // Artwork can call for light symbols in the light theme too.
             let dark = self.primary.luminance() > 0.4;
@@ -382,11 +410,14 @@ impl Layout {
 
     /// How far a page scrolls before its artwork has passed under the header.
     pub fn banner_threshold(self, width: f32, viewport: f32, playlist: bool) -> f32 {
+        self.artwork_height(width, viewport, playlist) - 24.
+    }
+
+    fn artwork_height(self, width: f32, viewport: f32, playlist: bool) -> f32 {
         let ratio = self.banner_ratio(viewport, playlist);
         self.banner_limit(width, viewport, playlist)
             .min(viewport * ratio)
             / self.scale.max(1.)
-            - 24.
     }
 
     fn banner_limit(self, width: f32, viewport: f32, playlist: bool) -> f32 {
@@ -407,7 +438,7 @@ impl Layout {
     fn banner_ratio(self, viewport: f32, playlist: bool) -> f32 {
         match (self.style, playlist) {
             (_, false) if self.tall_artwork(viewport, false) => 0.55,
-            (_, true) if self.tall_artwork(viewport, true) => 0.44,
+            (Style::Liquid, true) if self.tall_artwork(viewport, true) => 0.36,
             (_, true) => 0.25,
             (Style::Liquid, _) => 0.445,
             (Style::Material, _) => 0.405,
@@ -473,40 +504,50 @@ impl Layout {
         playlist: bool,
         video: El,
     ) -> El {
+        let artwork = |image: El| {
+            #[cfg(target_os = "android")]
+            if release.is_some() && girabrani_library::local_count() > 0 {
+                let image = image.pixels_fit(&art::player_image(cover), rune::SurfaceFit::Fill);
+                return Self::match_release(image, release).key("banner-art");
+            }
+            self.release_image(image, cover, release).key("banner-art")
+        };
         if style == ArtworkStyle::Square {
             let mut side = (width * 0.72).min(248.) / self.scale.max(1.);
             if playlist {
                 side = side.min((viewport * 0.25 - top - 52.).max(64.));
             }
-            return el().w_full().pt(top + 52.).center().child(
-                self.release_image(
-                    el().size(side, side)
-                        .clip_rounded(self.tokens().player.radius)
-                        .child(video)
-                        .radius(self.tokens().player.radius),
-                    cover,
-                    release,
-                ),
-            );
+            return el().w_full().pt(top + 52.).center().child(artwork(
+                el().size(side, side)
+                    .clip_rounded(self.tokens().player.radius)
+                    .child(video)
+                    .radius(self.tokens().player.radius),
+            ));
         }
         let (image, fade, height) = self.banner_frame(width, viewport, top, playlist);
-        let banner = self
-            .release_image(image, cover, release)
-            .child(video)
-            .child(fade);
+        let banner = artwork(image).child(video).child(fade);
         self.lift_heading(banner, width, height)
     }
 
+    pub(crate) fn banner_height(self, width: f32, viewport: f32, top: f32, playlist: bool) -> f32 {
+        // The Liquid heading overlaps 44 px of artwork. Keep its first line
+        // below the floating back and artwork controls in landscape.
+        let minimum = if playlist && self.style == Style::Liquid {
+            100.
+        } else {
+            64.
+        };
+        self.artwork_height(width, viewport, playlist)
+            .max(top + minimum)
+    }
+
     fn banner_frame(self, width: f32, viewport: f32, top: f32, playlist: bool) -> (El, El, f32) {
-        let scale = self.scale.max(1.);
         let corners = match self.style {
             Style::Liquid => [0.; 4],
             Style::Material => [0., 0., 64., 24.],
             Style::Miuix => [0., 0., 22., 22.],
         };
-        let ratio = self.banner_ratio(viewport, playlist);
-        let limit = self.banner_limit(width, viewport, playlist);
-        let height = (limit.min(viewport * ratio) / scale).max(top + 64.);
+        let height = self.banner_height(width, viewport, top, playlist);
         let image = el()
             .size(width, height)
             .corners(corners)
@@ -635,6 +676,17 @@ impl Layout {
                     rune::Align::Start
                 })
         };
+        if self.style == Style::Liquid && !centered && subtitle.is_none() {
+            let labels = col()
+                .w(0.)
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(heading(kind, 13., 550., self.secondary))
+                .child(self.masthead(title, TextStyle::new(29. * self.scale, 700.)))
+                .child(heading(meta, 14., 450., self.secondary));
+            return row().w_full().gap(8.).center_y().child(labels).child(pin);
+        }
         let kind = self
             .preference_label(kind, 13., 400., self.secondary)
             .min_w(0.)
@@ -676,7 +728,9 @@ impl Layout {
             el().size(48., 48.).radius(6.).pixels(art::sleeve(id))
         } else {
             self.preference_label(&(index + 1).to_string(), 17., 400., self.secondary)
-                .w(24. * self.scale)
+                .w((self.number_width(s.catalog.tracks().len()) * 17. / 13.).ceil())
+                .max_lines(1)
+                .shrink_by(0.)
                 .align(rune::Align::End)
         };
         let duration = crate::player::time(girabrani_library::duration_ms(index) / 1000);
@@ -802,6 +856,47 @@ impl Layout {
         self
     }
 
+    pub(crate) fn playlist_row_color(self, at: usize, selected: bool) -> Color {
+        if selected {
+            self.accent.alpha(0.14)
+        } else if at % 2 == 0 {
+            self.primary.alpha(0.045)
+        } else {
+            self.accent.alpha(0.)
+        }
+    }
+
+    pub(crate) fn playlist_buttons(self, t: &Strings, play: El, shuffle: El, width: f32) -> El {
+        let button = |base: El, symbol, label: &str, ink: Color| {
+            let mut button = base
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(label)
+                .w(0.)
+                .grow(1.)
+                .min_h(44.)
+                .radius(22.)
+                .center()
+                .gap(8.)
+                .pressed(self, 0.96)
+                .press_scale_snap_reduced_motion(true)
+                .child(icon(symbol, 18.).color(ink));
+            if width >= 224. * self.scale.max(1.) {
+                button = button.child(self.home_label(label, 15., 620., ink));
+            }
+            button
+        };
+        let play = button(play, &crate::controls::PLAYER_PLAY, t.play, self.background)
+            .fill(self.primary)
+            .hover_fill(self.primary.alpha(0.88));
+        let shuffle = button(shuffle, &home::SHUFFLE, t.shuffle_short, self.primary)
+            .fill(self.primary.alpha(0.06))
+            .border(1., self.primary.alpha(0.16))
+            .hover_fill(self.primary.alpha(0.12));
+        row().w_full().gap(10.).child(play).child(shuffle)
+    }
+
     pub fn collection_actions(
         self,
         t: &Strings,
@@ -841,7 +936,7 @@ impl Layout {
                     .radius(corner)
                     .gap(8.)
                     .child(icon(symbol, 19.).color(color));
-                if width >= 64. + 230. * self.scale.max(1.) {
+                if width >= 224. * self.scale.max(1.) {
                     action = action.child(self.preference_label(label, 17., 500., color));
                 }
                 action

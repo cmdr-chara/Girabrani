@@ -10,9 +10,9 @@ struct Glass {
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
-    extra: vec4f,    // target origin, density, unused
-    lens: vec4f,     // push and reach in points, how wide the corners turn, how much of a pill
-    body: vec4f,     // share of big glass, unused, extra shade, sharp view radius
+    extra: vec4f,    // target origin, density, blur scale (negative if cache lost)
+    lens: vec4f,     // push, reach, corner room, pill (held tabs carry accent RGB and lift)
+    body: vec4f,     // share of big glass, unused, extra shade, sharp view radius (tab lens: row origin, pitch, flex)
     edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
 };
 @group(0) @binding(0) var<uniform> u: Glass;
@@ -166,6 +166,117 @@ fn finish(color: vec3f, alpha: f32) -> vec4f {
     if (u.viewport.w > 0.5) { return vec4f(color, alpha); }
     let c = clamp(color / max(alpha, 0.0001), vec3f(0.0), vec3f(1.0));
     return vec4f(decode(c) * alpha, alpha);
+}
+
+// The small copy is already diffused by the downsample pass.
+fn tab_frost(at: vec2f, depth: f32) -> vec3f {
+    let page = textureSampleLevel(close, smp, within(at), 0.0).rgb;
+    let vivid = clamp(mix(vec3f(luma(page)), page, 1.5), vec3f(0.0), vec3f(1.0));
+    let ground = select(0.14, 1.0, u.finish.z > 0.0);
+    // Let the reflected artwork show through the bevel. Keep the full
+    // requested density under the icons and at the opaque end of the dial.
+    let bevel = 1.0 - smoothstep(1.0, 6.0, depth);
+    let density = u.extra.z * (1.0 - 0.85 * bevel * (1.0 - u.extra.z));
+    return mix(vivid, vec3f(ground), density);
+}
+
+fn tab_glass(pos: vec4f, held: bool) -> vec4f {
+    let at = pos.xy;
+    let half_size = u.rect.zw * 0.5;
+    let window = at + u.extra.xy;
+    let p = window - u.rect.xy - half_size;
+    let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
+    let scale = u.viewport.z;
+    let radius = min(half_size.x, half_size.y);
+    let spine = half_size - radius;
+    let radial = p - clamp(p, -spine, spine);
+    let r = length(radial);
+    let depth = (radius - r) / scale;
+    let coverage = clamp(depth * scale + 0.5, 0.0, 1.0);
+    let light = u.finish.z > 0.0;
+    // As the lens settles, compress the reflection against its outline
+    // and let the neutral selection underneath show through.
+    let lift = u.lens.w;
+    let opacity = visible * select(1.0, smoothstep(0.0, 0.32, lift), held);
+    let shadow = select(select(0.16, 0.09, light), 0.04 * lift, held)
+        * smoothstep(-u.shape.z, 0.0, depth * scale);
+    if (coverage <= 0.0) { return vec4f(0.0, 0.0, 0.0, shadow * opacity); }
+
+    let normal = radial / max(r, 0.001);
+    let flex = u.body.z;
+    var rgb: vec3f;
+    var shine = 0.0;
+    if (held) {
+        // Return to the original sample at the outline so the moving rim
+        // cannot skip a letter stroke or the stem of the music note.
+        let lip = 1.0 - smoothstep(0.0, 10.0 * lift + 0.01, depth);
+        let inside = smoothstep(0.0, 9.0, depth);
+        // Magnify around each destination instead of pulling the adjacent
+        // icons apart when the lens straddles a tab boundary.
+        let pitch = max(u.body.y, 1.0);
+        let column = fract((at.x + u.extra.x - u.body.x) / pitch) - 0.5;
+        // Both sides of a tab boundary must sample the same background.
+        let taper = 1.0 - smoothstep(0.30, 0.50, abs(column));
+        let local_x = select(p.x, column * pitch * taper, u.body.y > 0.0);
+        let zoom = vec2f(local_x, p.y) * (0.08 * lift / (1.0 + 0.08 * lift));
+        // Bow the ink towards the nearest curved edge. Ramp up from zero
+        // on both sides of the bevel to keep strokes connected across it.
+        let bevel = normal * (scale * lift * lip * 1.2);
+        // Fold the frosted strip over the top and bottom of the raised lens.
+        let fold = smoothstep(0.76, 1.0, abs(p.y) / half_size.y);
+        let center = at - inside * (zoom + bevel) - vec2f(0.0, p.y * fold * lift * 0.20);
+        let sample = sharp_at(center);
+        // Only ink inside the moving lens takes on the accent. The rest of
+        // each symbol retains the page's foreground as the rim passes it.
+        let contrast = select(luma(sample), 1.0 - luma(sample), light);
+        let ink = smoothstep(0.40, 0.81, contrast);
+        // The highlight follows the outline. Sampling a strip of sharp
+        // artwork here would turn bright covers into saturated bars.
+        let vertical = p.y / half_size.y;
+        let edge = 1.0 - smoothstep(0.25, 1.15, depth);
+        let rim = select(select(0.62, 0.85, light), select(0.42, 0.56, light), vertical > 0.0);
+        let shoulder = smoothstep(0.36, 1.0, abs(vertical + flex * normal.x));
+        let shade = (1.0 - shoulder) * edge * select(0.18, 0.06, light);
+        let glass = mix(sample, vec3f(1.0), select(0.05, 0.12, light) * lift);
+        rgb = mix(glass, u.lens.rgb, ink * smoothstep(0.0, 0.55, lift)) * (1.0 - shade * lift);
+        shine = lift * edge * shoulder * rim;
+    } else {
+        // A broad, curved shoulder bends the page into the resting strip.
+        let shoulder = clamp(depth, 0.0, 24.0);
+        let bend = 24.0 - sqrt(shoulder * (48.0 - shoulder));
+        if (u.extra.w < 0.0) {
+            let alpha = coverage * u.extra.z * opacity;
+            let ground = vec3f(select(0.14, 1.0, light));
+            return finish(ground * alpha, alpha);
+        }
+        rgb = tab_frost(at - normal * (scale * bend), depth);
+
+        // Tilt the normal along the flat part of the pill so the two
+        // highlights roll off towards opposite ends of the strip.
+        if (depth < 2.4) {
+            let facing = normalize(normal + 0.38 * p / half_size);
+            let glint = dot(facing, vec2f(0.50, 0.866));
+            let peak = glint * glint;
+            let edge = 1.0 - smoothstep(0.15, 1.05, depth);
+            let bloom = 1.0 - smoothstep(0.0, 2.4, depth);
+            let source = select(0.62, 1.0, glint < 0.0);
+            shine = select(0.46, 0.95, light) * (0.10 * edge
+                + source * peak * peak * (0.82 * edge + 0.38 * bloom));
+        }
+    }
+    rgb = mix(rgb, vec3f(1.0), min(1.0, shine));
+    let alpha = coverage + (1.0 - coverage) * shadow;
+    return finish(rgb * coverage * opacity, alpha * opacity);
+}
+
+@fragment
+fn strip(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return tab_glass(pos, false);
+}
+
+@fragment
+fn lens(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return tab_glass(pos, true);
 }
 
 @fragment

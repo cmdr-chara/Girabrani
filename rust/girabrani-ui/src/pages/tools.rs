@@ -574,6 +574,7 @@ impl State {
         let i = self.selected;
         let needs_file = (self.settings.wave_seek
             || self.settings.skip_silence
+            || self.settings.player_view == crate::settings::PlayerView::Fluid
             || self.player.visualizer.is_some())
             && girabrani_library::local_track(i).is_some();
         if (!needs_file && self.pages.current() != Some(Route::Visual))
@@ -760,9 +761,7 @@ fn analysis_graph(s: &State, l: Layout, t: &Strings, elapsed: u32) -> El {
         );
     }
     el().w_full().px(8.).radius(16.).fill(l.surface()).child(
-        player::seek_slider(t, elapsed, duration_ms(s.selected))
-            .key("analysis-seek")
-            .child(graph),
+        player::seek_slider("analysis-seek", t, elapsed, duration_ms(s.selected)).child(graph),
     )
 }
 
@@ -1021,16 +1020,6 @@ fn queue_actions(s: &State, l: Layout, t: &Strings) -> El {
     items
 }
 
-fn move_track(ids: &mut Vec<usize>, id: usize, to: usize) {
-    if let Some(from) = ids.iter().position(|&i| i == id)
-        && from != to
-        && to < ids.len()
-    {
-        ids.remove(from);
-        ids.insert(to, id);
-    }
-}
-
 fn remove_track(s: &mut State, id: usize) {
     s.pages.queue_gesture = QueueGesture::Idle;
     s.pages.queue_menu = QueueMenu::Closed;
@@ -1040,7 +1029,11 @@ fn remove_track(s: &mut State, id: usize) {
     if let Some(original) = &mut s.before_shuffle {
         original.retain(|&i| i != id);
     }
-    s.edit_queue(|ids| ids.retain(|&i| i != id));
+    s.additions.retain(|&i| i != id);
+    let mut order = s.queue_order();
+    order.retain(|&i| i != id);
+    s.set_queue(order);
+    s.save_settings();
 }
 
 fn track_actions(s: &State, l: Layout, t: &Strings, id: usize, filtered: bool) -> El {
@@ -1059,7 +1052,7 @@ fn track_actions(s: &State, l: Layout, t: &Strings, id: usize, filtered: bool) -
                 if let Some(to) = at.checked_add_signed(delta).filter(|&p| p < order.len()) {
                     items = items.child(entry(key, name, l).min_h(44.).on_press(
                         move |s: &mut State| {
-                            s.edit_queue(|ids| move_track(ids, id, to));
+                            s.reorder_queue(|ids| crate::controls::move_track(ids, id, to));
                             s.pages.queue_menu = QueueMenu::Closed;
                         },
                     ));
@@ -1154,14 +1147,14 @@ pub(crate) fn queue_menu(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings
 
 const WAITING: f32 = 56.;
 
-/// The playing sleeve fills the row beside its handle.
-fn playing_side(width: f32) -> f32 {
-    ((width - 96.) / crate::look::PLAYING_REACH).clamp(120., 260.)
-}
+const SECTION_HEIGHT: f32 = 30.;
 
-/// A row of the queue: small once heard, tall while it plays.
+/// Use the same pitch for drag landing and the virtual list.
 fn queue_row(l: Layout, side: f32, at: usize, now: Option<usize>) -> f32 {
     let words = 48. * l.scale.max(1.);
+    if l.style == crate::Style::Liquid {
+        return words + 4.;
+    }
     let gap = if l.style == crate::Style::Material {
         3.
     } else {
@@ -1184,10 +1177,22 @@ fn drag_track(s: &mut State, l: Layout, side: f32, id: usize, at: usize, drag: &
         Phase::Move => {
             let ids = s.queue_order();
             let now = ids.iter().position(|&i| i == s.selected);
+            let from = drag.data as usize;
+            // Include the heading between neighboring row centers in either direction.
             let heights: Vec<_> = (0..ids.len())
-                .map(|at| queue_row(l, side, at, now))
+                .map(|at| {
+                    let boundary = if at < from { at + 1 } else { at };
+                    let mut height = queue_row(l, side, at, now);
+                    if l.style == crate::Style::Liquid
+                        && !s.pages.queue_search
+                        && now.is_some_and(|i| boundary == i || boundary == i + 1)
+                    {
+                        height += SECTION_HEIGHT * l.scale;
+                    }
+                    height
+                })
                 .collect();
-            let to = crate::desktop::landing(&heights, drag.data as usize, drag.dy);
+            let to = crate::desktop::landing(&heights, from, drag.dy);
             s.pages.queue_gesture = QueueGesture::Moving { id, to };
         }
         Phase::Up => {
@@ -1196,7 +1201,7 @@ fn drag_track(s: &mut State, l: Layout, side: f32, id: usize, at: usize, drag: &
                 && !drag.cancelled()
                 && to != drag.data as usize
             {
-                s.edit_queue(|ids| move_track(ids, id, to));
+                s.reorder_queue(|ids| crate::controls::move_track(ids, id, to));
             }
             s.pages.queue_gesture = QueueGesture::Idle;
         }
@@ -1221,19 +1226,26 @@ fn swipe_track(s: &mut State, id: usize, drag: &rune::Drag) {
     };
 }
 
+fn queue_summary(ids: &[usize]) -> String {
+    let duration = ids.iter().map(|&i| u64::from(duration_ms(i))).sum::<u64>();
+    format!(
+        "{} · {}",
+        ids.len(),
+        player::total_time((duration / 1000) as u32)
+    )
+}
+
 fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let mut ids = s.queue_order();
     let upcoming = upcoming_tracks(&ids, s.selected);
-    let duration = upcoming
-        .iter()
-        .map(|&i| u64::from(duration_ms(i)))
-        .sum::<u64>();
-    let summary = format!(
-        "{} · {}",
-        upcoming.len(),
-        player::time((duration / 1000) as u32)
-    );
     let searching = s.pages.queue_search;
+    let compact = l.style == crate::Style::Liquid;
+    let sections = compact && !searching && ids.contains(&s.selected);
+    let summary = if sections {
+        library::track_summary(&ids, t)
+    } else {
+        queue_summary(upcoming)
+    };
     let tools = searching.then(|| queue_search(s, l, t, width));
     let command = |key: &str, name: &str, symbol| {
         l.queue_action(key.into(), symbol)
@@ -1310,10 +1322,15 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let empty = ids.is_empty();
     // Preview the order during the drag. Only publish it to playback on release.
     if let QueueGesture::Moving { id, to } = s.pages.queue_gesture {
-        move_track(&mut ids, id, to);
+        crate::controls::move_track(&mut ids, id, to);
     }
     let now = ids.iter().position(|&i| i == s.selected);
-    let side = playing_side(width);
+    let (earlier, current, next) = (t.earlier, t.now_playing, t.upcoming);
+    let side = if compact {
+        40.
+    } else {
+        ((width - 96.) / l.playing_reach()).clamp(120., 260.)
+    };
     let height = queue_row(l, side, 0, None);
     let songs = super::library::track_rows(
         s,
@@ -1326,22 +1343,56 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             let cover = s.cover_id(i);
             let playing = i == s.selected;
             let heard = now.is_some_and(|now| at < now);
+            let heading = if !sections {
+                None
+            } else if playing {
+                Some(("queue-now", current))
+            } else if at == 0 {
+                Some(("queue-earlier", earlier))
+            } else if now == Some(at - 1) {
+                Some(("queue-upcoming", next))
+            } else {
+                None
+            };
+            let songs =
+                songs.children(heading.map(|(key, title)| {
+                    row()
+                        .key(key)
+                        .w_full()
+                        .h(SECTION_HEIGHT * l.scale)
+                        .px(8.)
+                        .center_y()
+                        .child(l.home_label(title, 16., 680., l.primary).grow(1.).min_w(0.))
+                        .children((now.is_some_and(|i| at == i + 1)).then(|| {
+                            l.home_label(&queue_summary(&ids[at..]), 13., 500., l.secondary)
+                        }))
+                }));
             let art = if playing {
-                let disc = side * crate::look::PLAYING_DISC;
-                let disc = crate::player::stage_record(s, disc, false, true);
-                l.playing_record(cover, side, disc)
+                l.playing_record(cover, side, |size| {
+                    crate::player::stage_record(s, size, false, true)
+                })
+            } else if compact {
+                el().size(side * l.playing_reach(), side)
+                    .child(l.heard_record(cover, side))
             } else if heard {
                 l.heard_record(cover, 48.)
             } else {
                 l.waiting_record(cover, WAITING)
             };
-            let song = if playing { col() } else { row().center_y() };
-            let words = if playing { col() } else { col().grow(1.) };
+            let stacked = playing && !compact;
+            let song = if stacked { col() } else { row().center_y() };
+            let words = if stacked { col() } else { col().grow(1.) };
             let song = song
                 .min_h(48.)
                 .grow(1.)
                 .min_w(0.)
-                .gap(if playing { 14. } else { 12. })
+                .gap(if compact {
+                    8.
+                } else if stacked {
+                    14.
+                } else {
+                    12.
+                })
                 .key(format!("queue-entry-{i}"))
                 .role("button")
                 .focusable(true)
@@ -1349,6 +1400,10 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .label(format!("{title} · {more}"))
                 .a11y_selected(i == s.selected)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
+                .children(
+                    (compact && !filtering && width >= 251. * l.scale + l.number_width(ids.len()))
+                        .then(|| l.queue_number(at + 1, ids.len())),
+                )
                 .child(art)
                 .child(
                     words
@@ -1357,7 +1412,7 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         .child(
                             l.preference_label(
                                 title,
-                                if playing { 21. } else { 16. },
+                                if stacked { 21. } else { 16. },
                                 if playing { 740. } else { 620. },
                                 if playing { l.accent } else { l.primary },
                             )
@@ -1381,13 +1436,13 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 .touch_drag_axis(true)
                 .on_drag(move |s: &mut State, drag, _| swipe_track(s, i, drag))
                 .child(song.offset(offset, 0.));
-            let mut line = if playing {
+            let mut line = if stacked {
                 row().items_end()
             } else {
                 row().center_y()
             }
             .child(song);
-            if !playing && width >= 300. * l.scale {
+            if !stacked && width >= (if compact { 275. } else { 300. }) * l.scale {
                 let length = crate::player::time(duration_ms(i) / 1000);
                 line = line.child(
                     l.preference_label(&length, 14., 480., l.secondary)
@@ -1436,21 +1491,20 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                 }
                 line = line.child(grip);
             }
-            let line = line
-                .w_full()
-                .gap(8.)
-                .px(10.)
-                .py(if playing { 14. } else { 7. });
-            if l.style == crate::Style::Liquid {
-                songs.child(line)
+            let line = line.key(format!("queue-row-{i}")).w_full().gap(8.);
+            if compact {
+                songs.child(
+                    l.queue_row(line.px(4.).py(2.).min_h(height), playing)
+                        .radius(10.),
+                )
             } else {
-                l.append_song(songs, at, line)
+                l.append_song(songs, at, line.px(10.).py(if stacked { 14. } else { 7. }))
             }
         },
     );
     col()
         .w_full()
-        .gap(12.)
+        .gap(if sections { 6. } else { 12. })
         .child(
             row()
                 .w_full()
@@ -1460,7 +1514,10 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
                         .pl(8.)
                         .grow(1.)
                         .min_w(0.)
-                        .child(l.preference_label(t.upcoming, 16., 620., l.primary))
+                        .children(
+                            (!sections)
+                                .then(|| l.preference_label(t.upcoming, 16., 620., l.primary)),
+                        )
                         .child(l.preference_label(&summary, 14., 480., l.secondary)),
                 )
                 .child(toggle)
@@ -1470,6 +1527,11 @@ fn queue(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         )
         .children(restore)
         .children(tools)
+        .children(if sections {
+            player::queue_origin(s, l, t, "manage-queue-origin")
+        } else {
+            None
+        })
         .children(empty.then(|| note(t.queue_no_match, l)))
         .child(songs)
 }
@@ -1697,6 +1759,61 @@ fn show_welcome(s: &mut State, tx: &mut Tx) {
     s.welcome = Some(crate::welcome::Step::Intro);
 }
 
+const CODE: rune::Icon = rune::Icon {
+    name: "repository-code",
+    view: 24.,
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>"#,
+};
+
+fn about_header(l: Layout, width: f32) -> El {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    if l.style != crate::Style::Liquid {
+        return col()
+            .w_full()
+            .center()
+            .gap(8.)
+            .pt(12.)
+            .child(crate::branded_record(
+                if width < 400. { 104. } else { 144. },
+                false,
+            ))
+            .child(l.preference_label("Girabrani", 30., 800., l.primary))
+            .child(l.preference_label(version, 15., 560., l.secondary));
+    }
+
+    let side = (width * 0.62).min(316.);
+    let height = (side * 0.68).clamp(128., 196.);
+    let size = (width * 0.095 / l.scale).min(46.);
+    let mut sleeve = col()
+        .key("about-sleeve")
+        .w_full()
+        .min_h(height)
+        .clip_rounded(l.tokens().group_radius)
+        .continuous_corners()
+        .gradient(
+            l.background.mix(l.accent, 0.19),
+            l.background.mix(l.accent, 0.06),
+        )
+        .border_gradient(1., l.primary.alpha(0.16), l.primary.alpha(0.04));
+    if width >= 260. {
+        sleeve =
+            sleeve.child(blank_record(side, l).absolute(width - side * 0.72, (height - side) / 2.));
+    }
+    sleeve.child(
+        col()
+            .w_full()
+            .min_h(height)
+            .center()
+            .px(20.)
+            .gap(4.)
+            .child(
+                l.preference_label("Girabrani", size, 790., l.primary)
+                    .w_full(),
+            )
+            .child(l.preference_label(version, 16., 560., l.secondary).w_full()),
+    )
+}
+
 fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let expanded = s.pages.licenses_open;
     let chevron = || rune::icon(&library::CHEVRON, 16.).color(l.secondary);
@@ -1711,7 +1828,7 @@ fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         row()
             .key("repository")
             .href("https://github.com/cmdr-chara/Girabrani"),
-        &FOLDER,
+        &CODE,
         "GitHub",
         l,
     )
@@ -1731,30 +1848,20 @@ fn about(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     } else {
         0.
     }));
+    let liquid = l.style == crate::Style::Liquid;
+    let limit = if liquid { 584. } else { 500. };
+    let updates = super::updates::panel(s, l, t);
     let mut body = col()
         .w_full()
-        .max_w(500.)
+        .max_w(limit)
         .self_center()
-        .gap(20.)
-        .child(
-            col()
-                .w_full()
-                .center()
-                .gap(8.)
-                .pt(12.)
-                .child(crate::branded_record(
-                    if width < 400. { 104. } else { 144. },
-                    false,
-                ))
-                .child(l.preference_label("Girabrani", 30., 800., l.primary))
-                .child(l.preference_label(
-                    concat!("v", env!("CARGO_PKG_VERSION")),
-                    15.,
-                    560.,
-                    l.secondary,
-                )),
-        )
-        .child(super::updates::panel(s, l, t).max_w(320.).self_center())
+        .gap(if liquid { 14. } else { 20. })
+        .child(about_header(l, width.min(limit)))
+        .child(if liquid {
+            updates.w_full()
+        } else {
+            updates.max_w(320.).self_center()
+        })
         .child(l.settings_group(vec![welcome, github, licenses], 51.));
     if expanded {
         body = body
@@ -1924,7 +2031,7 @@ pub(super) fn content(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -
             body.child(routes(l, t, &[Eq]))
         }
         About => about(s, l, t, width),
-        Online(index) => covers::page(s, index, l, t),
+        Online(index) => covers::page(s, index, l, t, width),
         _ => unreachable!(),
     }
 }

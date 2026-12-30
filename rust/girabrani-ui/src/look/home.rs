@@ -1,6 +1,10 @@
 use super::*;
 use crate::knob::Press;
-use crate::{art, library::CHEVRON, navigation::SETTINGS, pages::STATS};
+use crate::{art, library::CHEVRON, pages::STATS};
+
+// A horizontal fade isolates every shelf into another render pass during
+// vertical scrolling. On Android clip the sides and fade the page edges once.
+pub(super) const SHELF_FADE: f32 = if cfg!(target_os = "android") { 0. } else { 20. };
 
 pub(crate) const SHUFFLE: Icon = Icon {
     name: "home-shuffle",
@@ -27,12 +31,12 @@ impl Layout {
         viewport: El,
         cover: usize,
         [top, bottom]: [f32; 2],
+        glass_tabs: bool,
         [start, end]: [rune::Live<f32>; 2],
     ) -> El {
         let bg = self.home_background();
         let [above, below] = if self.style == Style::Liquid && self.theme.is_none() {
-            let at = self.aura_colors(cover, bg);
-            [at(0.9), at(0.5)]
+            self.home_colors(cover)
         } else {
             [bg; 2]
         };
@@ -42,24 +46,39 @@ impl Layout {
             .gradient(above, above.alpha(0.))
             .live_opacity(&start)
             .inert();
-        let footer = el()
-            .pin(Some(0.), None, Some(0.), Some(0.))
-            .h(bottom)
-            .gradient(below.alpha(0.), below)
-            .live_opacity(&end)
-            .inert();
+        let footer = (bottom > 0.).then(|| {
+            // Let the cover color show through the floating glass without
+            // letting shelf labels compete with the transport and tab labels.
+            let edge = bottom.min(24.);
+            let tint = below.alpha(if bottom > edge { 0.92 } else { 1. });
+            // Keep the mini player legible, but leave colour for the tabs
+            // to diffuse at the bottom of the viewport.
+            let floor = if glass_tabs { below.alpha(0.42) } else { below };
+            col()
+                .pin(Some(0.), None, Some(0.), Some(0.))
+                .h(bottom)
+                .child(el().w_full().h(edge).gradient(below.alpha(0.), tint))
+                .child(el().w_full().grow(1.).gradient(tint, floor))
+                .live_opacity(&end)
+                .inert()
+        });
         // Match ScrollFade::strength, including the hard edge at rest.
         let viewport = viewport.scroll_edge_fade(0.).on_scroll_offset(move |pos| {
             start.set((pos.offset[1] / 15.).clamp(0., 1.));
-            end.set(((pos.max[1] - pos.offset[1]) / 15.).clamp(0., 1.));
+            if bottom > 0. {
+                end.set(((pos.max[1] - pos.offset[1]) / 15.).clamp(0., 1.));
+            }
         });
-        col()
+        let mut stack = col()
             .w_full()
             .grow(1.)
             .min_h(0.)
             .child(viewport)
-            .child(header)
-            .child(footer)
+            .child(header);
+        if let Some(footer) = footer {
+            stack = stack.child(footer);
+        }
+        stack
     }
 
     pub fn home_page_title(self, name: &str) -> El {
@@ -120,10 +139,12 @@ impl Layout {
     }
 
     pub fn home_background(self) -> Color {
-        if self.style == Style::Miuix && self.dark && self.theme.is_none() {
-            Color::srgb(0x101010)
-        } else {
-            self.media_background()
+        match self.style {
+            Style::Liquid if self.dark && self.theme.is_none() && self.tint.is_none() => {
+                self.background
+            }
+            Style::Miuix if self.dark && self.theme.is_none() => Color::srgb(0x101010),
+            _ => self.media_background(),
         }
     }
 
@@ -135,8 +156,20 @@ impl Layout {
         }
     }
 
-    pub fn settings_button(self, button: El) -> El {
-        self.action(button, &SETTINGS)
+    pub fn home_action(self, button: El, symbol: &'static Icon) -> El {
+        if !self.glass || self.metal {
+            return self.action(button, symbol);
+        }
+        let button = button
+            .size(48., 48.)
+            .center()
+            .radius(24.)
+            .fill(Color::TRANSPARENT)
+            .press_fill(self.primary.alpha(0.10))
+            .press_scale(0.92)
+            .press_scale_snap_reduced_motion(true)
+            .child(icon(symbol, 24.).color(self.primary));
+        self.press_lens(button)
     }
 
     pub fn home_heading(self, title: El, actions: El, width: f32) -> El {
@@ -267,7 +300,7 @@ impl Layout {
 
     pub fn home_title(self, name: &str) -> El {
         let (size, weight) = match self.style {
-            Style::Liquid => (22., 700.),
+            Style::Liquid => (20., 680.),
             Style::Material => (24., 600.),
             Style::Miuix => (17., 620.),
         };
@@ -283,11 +316,16 @@ impl Layout {
     }
 
     pub fn shelf(self, items: El) -> El {
+        let items = if self.inline_glass && self.style == Style::Liquid {
+            items.on_scroll_offset_state(crate::navigation::DockScroll::follow_motion)
+        } else {
+            items
+        };
         items
             .w_full()
             .gap(12.)
             .scroll_x()
-            .scroll_edge_fade(20.)
+            .scroll_edge_fade(SHELF_FADE)
             .scroll_mouse_drag(true)
     }
 
@@ -301,6 +339,48 @@ impl Layout {
         symbol: &'static Icon,
     ) -> El {
         let side = ((width - 32.) * 0.54).clamp(132., 220.);
+        let (card, primary, secondary) = self.tall_art(cover, side, symbol);
+        card.child(el().grow(1.)).child(
+            col()
+                .w_full()
+                .padding(14.)
+                .gap(2.)
+                .child(self.home_label(name, 20., 700., primary).max_lines(2))
+                .child(self.home_label(detail, 14., 450., secondary)),
+        )
+    }
+
+    pub fn listening_pick(
+        self,
+        [title, artist, context]: [&str; 3],
+        cover: usize,
+        side: f32,
+        symbol: &'static Icon,
+    ) -> El {
+        let art = (art::home_tile(cover), art::palette(cover));
+        let (card, primary, secondary) = self.tall_art(Some(art), side, symbol);
+        let label = |text: &str, size, weight, color| {
+            self.home_label(text, size, weight, color)
+                .w_full()
+                .truncate()
+        };
+        card.child(el().grow(1.)).child(
+            col()
+                .w_full()
+                .padding(12.)
+                .gap(2.)
+                .child(label(context, 12., 550., secondary))
+                .child(label(title, 18., 700., primary))
+                .child(label(artist, 14., 450., secondary)),
+        )
+    }
+
+    fn tall_art(
+        self,
+        cover: Option<(&rune::Pixels, girabrani_themes::Artwork)>,
+        side: f32,
+        symbol: &'static Icon,
+    ) -> (El, Color, Color) {
         let height = side * 1.34;
         let card = col()
             .size(side, height)
@@ -310,25 +390,41 @@ impl Layout {
             .focusable(true)
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true);
-        let (card, primary, secondary) = if let Some((pixels, palette)) = cover {
+        if let Some((pixels, palette)) = cover {
             let colors = palette.collection_colors(self.dark);
             let base = Color::srgb(colors.base);
-            let melt = el()
-                .absolute(0., 0.)
-                .w_full()
-                .h_full()
-                .linear_gradient(
-                    std::f32::consts::PI,
-                    [
-                        (0., base.alpha(0.)),
-                        (0.42, base.alpha(0.)),
-                        (0.60, base.alpha(0.52)),
-                        (0.72, base.alpha(0.92)),
-                        (0.8, base),
-                        (1., base),
-                    ],
-                )
-                .inert();
+            let melt = if cfg!(target_os = "android") {
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .inert()
+                    .child(
+                        el().absolute(0., height * 0.44)
+                            .size(side, height * 0.30)
+                            .gradient(base.alpha(0.), base),
+                    )
+                    .child(
+                        el().absolute(0., height * 0.74)
+                            .size(side, height * 0.26)
+                            .fill(base),
+                    )
+            } else {
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .linear_gradient(
+                        std::f32::consts::PI,
+                        [
+                            (0., base.alpha(0.)),
+                            (0.42, base.alpha(0.)),
+                            (0.60, base.alpha(0.52)),
+                            (0.72, base.alpha(0.92)),
+                            (0.8, base),
+                            (1., base),
+                        ],
+                    )
+                    .inert()
+            };
             let image = el()
                 .absolute(0., 0.)
                 .size(side, height * 0.8)
@@ -351,21 +447,20 @@ impl Layout {
                 self.primary,
                 self.secondary,
             )
-        };
-        card.child(el().grow(1.)).child(
-            col()
-                .w_full()
-                .padding(14.)
-                .gap(2.)
-                .child(self.home_label(name, 20., 700., primary).max_lines(2))
-                .child(self.home_label(detail, 14., 450., secondary)),
-        )
+        }
     }
 
-    pub fn home_cover(self, id: usize, side: f32, title: &str, credit: &str) -> El {
+    pub fn home_cover(
+        self,
+        id: usize,
+        side: f32,
+        title: &str,
+        credit: &str,
+        release: Option<usize>,
+    ) -> El {
         let radius = self.tokens().cover_radius.min(side * 0.14);
         let base = el().size(side, side);
-        let image = el().size(side, side).absolute(0., 0.);
+        let image = self.release_source(el().size(side, side).absolute(0., 0.), release);
         let art = if cfg!(target_os = "android") {
             base.child(
                 image
@@ -464,12 +559,13 @@ impl Layout {
         let surface = Color::srgb(tone.top);
         let art = |side: f32| {
             el().pixels_fit(
-                art::featured(cover, side * self.pixel_scale),
+                &art::featured(cover, side * self.pixel_scale),
                 rune::SurfaceFit::Fill,
             )
             .inert()
         };
-        let base = col()
+        let horizontal = height == Self::SHORT_FEATURE_HEIGHT;
+        let base = if horizontal { row() } else { col() }
             .w(width)
             .min_h(height)
             .pressed(self, 0.98)
@@ -485,6 +581,40 @@ impl Layout {
             self.home_label(name, if compact { 20. } else { size }, weight, tint)
                 .max_lines(2)
         };
+        if horizontal {
+            let material = self.style == Style::Material;
+            let (bg, title, detail) = if material {
+                (surface, ink, quiet)
+            } else {
+                (self.home_surface(), self.primary, self.secondary)
+            };
+            let side = height - 24.;
+            let image = if material {
+                self.cookie(art(side), side, surface)
+            } else {
+                art(side).size(side, side).radius(14.)
+            };
+            let words = col()
+                .w(0.)
+                .grow(1.)
+                .gap(4.)
+                .child(self.home_label(context, 13., 530., detail).truncate())
+                .child(label(20., 660., title))
+                .child(self.home_label(artist, 14., 460., detail).truncate());
+            let cover =
+                el().size(side, side).center().child(image).child(
+                    play(44., 22., title, bg).absolute((side - 44.) / 2., (side - 44.) / 2.),
+                );
+            let card = base.center_y().padding(12.).gap(16.).fill(bg);
+            return if material {
+                card.radius(32.).pl(20.).child(words).child(cover)
+            } else {
+                card.radius(20.)
+                    .continuous_corners()
+                    .child(cover)
+                    .child(words)
+            };
+        }
         match self.style {
             Style::Liquid => {
                 let shade = Color::srgb(0x08080d).mix(Color::srgb(tone.base), 0.24);
@@ -542,13 +672,13 @@ impl Layout {
             }
             Style::Material => {
                 // Narrow phones drop the glyph, so the label never reaches the artwork.
-                let narrow = width < 320. * self.scale;
+                let narrow = width < 340. * self.scale;
                 let share = if narrow { 0.38 } else { 0.44 };
                 let side = (height - 40.).min(width * share).max(96.);
                 let words = col()
                     .gap(4.)
                     .child(self.home_label(context, 14., 600., quiet))
-                    .child(label(30., 640., ink))
+                    .child(label(if narrow { 24. } else { 30. }, 640., ink))
                     .child(self.home_label(artist, 16., 460., quiet).max_lines(1));
                 let button = row()
                     .min_h(56.)
@@ -587,15 +717,19 @@ impl Layout {
             Style::Miuix => {
                 let card = self.home_surface();
                 let side = width - 20.;
+                let caption_height = if compact { 86. } else { 112. };
                 base.radius(20.)
                     .continuous_corners()
                     .fill(card)
                     .padding(10.)
-                    .gap(10.)
+                    .gap(if compact { 10. } else { 14. })
                     .child(
                         el().child(
                             art(side)
-                                .size(side, (height - 86. * self.scale).clamp(84., side))
+                                .size(
+                                    side,
+                                    (height - caption_height * self.scale).clamp(84., side),
+                                )
                                 .radius(14.),
                         )
                         .child(
@@ -611,8 +745,13 @@ impl Layout {
                         col()
                             .px(4.)
                             .pb(2.)
-                            .gap(1.)
-                            .child(label(17., 560., self.primary).max_lines(1))
+                            .gap(if compact { 4. } else { 6. })
+                            .children((!compact).then(|| {
+                                self.home_label(context, 13., 500., self.secondary)
+                                    .truncate()
+                                    .mb(2.)
+                            }))
+                            .child(label(19., 580., self.primary).max_lines(1))
                             .child(
                                 self.home_label(artist, 14., 400., self.secondary)
                                     .max_lines(1),
@@ -622,18 +761,57 @@ impl Layout {
         }
     }
 
-    /// The record label is the action. Keep its full diameter outside the sleeve.
+    fn listening_controls(
+        self,
+        face: El,
+        verb: &str,
+        elapsed: Option<u32>,
+        total: u32,
+        width: f32,
+    ) -> El {
+        let controls = row().center_y().gap(12.).pt(10.).child(face).inert();
+        let duration = crate::player::time(total);
+        let Some(position) = elapsed.filter(|_| total > 0) else {
+            return controls
+                .child(self.home_label(verb, 15., 620., self.primary))
+                .children(
+                    (total > 0).then(|| self.home_label(&duration, 14., 480., self.secondary)),
+                );
+        };
+        let position = position.min(total);
+        let stamp = format!("{} / {duration}", crate::player::time(position));
+        // Reserve the action, both gaps and space for two long timestamps.
+        let wave = (width - 44. - 24. - 114. * self.scale).clamp(48., 188.);
+        controls
+            .child(crate::player::progress_wave(
+                self,
+                wave,
+                position as f32 / total as f32,
+                0.45,
+            ))
+            .child(
+                self.home_label(&stamp, 13., 550., self.primary)
+                    .key("listening-time")
+                    .max_lines(1),
+            )
+    }
+
+    /// Keep the wide card's controls beside the title, clear of the artwork.
     pub fn home_hero(
         self,
         [name, artist, context]: [&str; 3],
         cover: usize,
         [width, height]: [f32; 2],
-        action: &'static Icon,
-        duration: &str,
+        (action, verb): (&'static Icon, &str),
+        elapsed: Option<u32>,
+        total: u32,
     ) -> El {
-        let compact = height < 570. && width < 490. && self.scale <= 1.1;
+        let wide = self.wide_home(width + 32.);
+        let compact = self.short_home(width + 32., height);
         let stacked = !compact && width < 490. * self.scale.max(1.);
-        let inset = if compact {
+        let inset = if wide {
+            0.
+        } else if compact {
             12.
         } else if stacked {
             14.
@@ -641,46 +819,47 @@ impl Layout {
             20.
         };
         let side = if compact {
-            (width * 0.42).min(148.)
+            // The sleeve includes the exposed record. Leave room for the title beside it.
+            ((width - inset * 2. - 10.) * 0.34).min(128.)
         } else if stacked {
             ((width - inset * 2.) / 1.76).min((height * 0.2).clamp(132., 176.))
         } else {
             (width * 0.26).min((height * 0.22).clamp(140., 230.))
         };
-        let [vivid, light, dark] = art::palette(cover).vinyl_colors().map(Color::srgb);
-        let ink = Color::srgb(0x090c16);
-        let shade = ink.mix(dark, 0.12);
         let disc = side * 0.97;
-        let label = (disc * 0.36).max(44.);
-        let record = el()
-            .absolute(side * 0.78, (side - disc) * 0.5)
-            .size(disc, disc)
-            .radius(disc * 0.5)
-            .shadow(6., 16., Color::BLACK.alpha(0.35))
+        let label = if wide { 44. } else { (disc * 0.36).max(44.) };
+        let face = el().size(label, label);
+        let face = if wide {
+            face.radius(22.).fill(self.primary)
+        } else if self.inline_buttons() {
+            crate::lens::button(face, label * 0.5, false)
+        } else {
+            face.radius(label * 0.5)
+                .fill(Color::WHITE)
+                .border(3., Color::WHITE.alpha(0.6))
+        };
+        let ink = if wide {
+            self.home_background()
+        } else {
+            Color::srgb(0x090c16)
+        };
+        let face = face
             .center()
-            .child(
-                el().absolute(0., 0.)
-                    .size(disc, disc)
-                    .pixels(&art::small_record(art::palette(cover).vinyl_colors())),
-            )
-            .child(
-                el().size(label, label)
-                    .radius(label * 0.5)
-                    .fill(Color::WHITE.mix(light, 0.16))
-                    .border(3., Color::WHITE.alpha(0.6))
-                    .center()
-                    .group_scale(1.08)
-                    .group_motion(HOVER, HOVER)
-                    .child(icon(action, label * 0.5).color(ink)),
-            );
+            .group_scale(1.08)
+            .group_motion(HOVER, HOVER)
+            .child(icon(action, label * 0.5).color(ink));
         let jacket = el()
             .absolute(0., 0.)
             .size(side, side)
             .clip_rounded(8.)
             .continuous_corners()
-            .shadow(6., 16., Color::BLACK.alpha(0.35))
+            .shadow(
+                if cfg!(target_os = "android") { 3. } else { 6. },
+                if cfg!(target_os = "android") { 8. } else { 16. },
+                Color::BLACK.alpha(0.35),
+            )
             .pixels_fit(
-                art::featured(cover, side * self.pixel_scale),
+                &art::featured(cover, side * self.pixel_scale),
                 rune::SurfaceFit::Fill,
             )
             .child(el().absolute(0., 0.).size(side, side).linear_gradient(
@@ -693,15 +872,46 @@ impl Layout {
                     (0.46, Color::WHITE.alpha(0.)),
                 ],
             ));
-        let sleeve = el()
-            .size(side * 1.75, side)
-            .child(record)
-            .child(jacket)
-            .inert();
+        let sleeve_width = if !self.show_vinyl {
+            side
+        } else if wide {
+            side * 1.44
+        } else {
+            side * 1.75
+        };
+        let sleeve = if self.show_vinyl {
+            let record = el()
+                .absolute(sleeve_width - disc, (side - disc) * 0.5)
+                .size(disc, disc)
+                .radius(disc * 0.5)
+                .shadow(
+                    if cfg!(target_os = "android") { 3. } else { 6. },
+                    if cfg!(target_os = "android") { 8. } else { 16. },
+                    Color::BLACK.alpha(0.35),
+                )
+                .center()
+                .child(
+                    el().absolute(0., 0.)
+                        .size(disc, disc)
+                        .pixels(&art::sleeve_record(cover)),
+                )
+                .children((!wide).then(|| face.clone()));
+            el().size(sleeve_width, side).child(record).child(jacket)
+        } else {
+            let inset = (side * 0.07).min(12.);
+            el().size(side, side)
+                .child(jacket)
+                .children((!wide).then(|| face.clone().pin(None, None, Some(inset), Some(inset))))
+        }
+        .inert();
         // Reuse the two shadowed images while scrolling the phone layout.
         // Keep the text outside the texture so glyphs stay pixel-aligned.
         #[cfg(target_os = "android")]
-        let sleeve = if stacked { sleeve.cache() } else { sleeve };
+        let sleeve = if stacked || compact {
+            sleeve.cache()
+        } else {
+            sleeve
+        };
         let title_size = if compact {
             21.
         } else if stacked {
@@ -711,29 +921,32 @@ impl Layout {
         } else {
             42.
         };
-        let meta = if compact && !duration.is_empty() {
-            duration.to_owned()
-        } else if duration.is_empty() {
+        let meta = if wide || compact || total == 0 {
             context.to_owned()
         } else {
-            format!("{context}  ·  {duration}")
+            format!("{context}  ·  {}", crate::player::time(total))
         };
         let (name, artist) = crate::player::song_credit(name, artist);
-        let words = col()
+        let mut words = col()
             .min_w(0.)
             .gap(5.)
             .child(
-                self.home_label(&meta, 14., 590., Color::WHITE.alpha(0.94))
+                self.home_label(&meta, if compact { 13. } else { 14. }, 560., self.secondary)
                     .max_lines(2),
             )
             .child(
-                self.home_label(name, title_size, 760., Color::WHITE)
+                self.home_label(name, title_size, 760., self.primary)
                     .max_lines(2),
             )
             .child(
-                self.home_label(&artist, 16., 490., Color::WHITE.alpha(0.88))
+                self.home_label(&artist, 16., 490., self.secondary)
                     .max_lines(1),
             );
+        let gap = if compact || stacked { 10. } else { 16. };
+        if wide {
+            let available = width - 2. * inset - gap - sleeve_width;
+            words = words.child(self.listening_controls(face, verb, elapsed, total, available));
+        }
         let layout = if stacked {
             col().center().child(sleeve).child(words.w_full())
         } else {
@@ -741,33 +954,12 @@ impl Layout {
         };
         layout
             .w(width)
-            .gap(if compact || stacked { 10. } else { 16. })
-            .padding(inset)
-            .clip_rounded(24.)
-            .continuous_corners()
+            .gap(gap)
+            .px(inset)
+            .py(if wide { 8. } else { inset })
             .hover_group()
             .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
-            .linear_gradient(
-                if stacked {
-                    std::f32::consts::PI
-                } else {
-                    std::f32::consts::FRAC_PI_2
-                },
-                if stacked {
-                    [
-                        (0., vivid.mix(ink, 0.45)),
-                        (0.58, shade.mix(vivid, 0.04)),
-                        (1., shade),
-                    ]
-                } else {
-                    [
-                        (0., shade),
-                        (0.52, shade.mix(vivid, 0.045)),
-                        (1., vivid.mix(ink, 0.35)),
-                    ]
-                },
-            )
     }
 
     /// HyperOS places shelves inside cards on a gray page. The others sit on the page.
@@ -889,7 +1081,16 @@ impl Layout {
             .hover_group()
             .pressed(self, 0.985)
             .press_scale_snap_reduced_motion(true)
-            .child(
+            .child(if cfg!(target_os = "android") {
+                el().size(side, side)
+                    .child(
+                        el().size(side, side)
+                            .absolute(0., 0.)
+                            .radius(radius)
+                            .pixels(art::home_tile(id)),
+                    )
+                    .child(overlay.radius(radius))
+            } else {
                 el().size(side, side)
                     .clip_rounded(radius)
                     .child(
@@ -897,8 +1098,8 @@ impl Layout {
                             .absolute(0., 0.)
                             .pixels(art::home_tile(id)),
                     )
-                    .child(overlay),
-            )
+                    .child(overlay)
+            })
             .child(
                 col()
                     .grow(1.)
@@ -961,7 +1162,7 @@ impl Layout {
             .min_h(side + 2. * inset)
             .role("button")
             .focusable(true)
-            .clip_rounded(corner)
+            .radius(corner)
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true)
             .child(image)
@@ -981,6 +1182,12 @@ impl Layout {
 
     pub fn wide_home(self, width: f32) -> bool {
         width >= 600. * self.scale.max(1.)
+    }
+
+    pub const SHORT_FEATURE_HEIGHT: f32 = 112.;
+
+    pub fn short_home(self, width: f32, height: f32) -> bool {
+        width < 522. && height < 720. && self.scale <= 1.1
     }
 
     pub fn section_link(self, title: &str) -> El {
@@ -1065,12 +1272,19 @@ impl Layout {
         artist: bool,
         width: f32,
     ) -> El {
+        let artwork = |photo: El| {
+            if artist {
+                photo
+            } else {
+                photo.key("featured-art")
+            }
+        };
         if self.wide_home(width) {
             let photo = el()
                 .size(48., 48.)
                 .radius(if artist { 24. } else { 10. })
                 .pixels(image);
-            return self.highlight_link(photo, name, kind);
+            return self.highlight_link(artwork(photo), name, kind);
         }
         let side = if self.style == Style::Material {
             64.
@@ -1088,7 +1302,7 @@ impl Layout {
             .py(12.)
             .radius(20.)
             .press_fill(self.accent.alpha(0.12))
-            .child(photo)
+            .child(artwork(photo))
             .child(self.home_labels(name, kind))
             .child(icon(&CHEVRON, 16.).color(self.secondary));
         match self.style {

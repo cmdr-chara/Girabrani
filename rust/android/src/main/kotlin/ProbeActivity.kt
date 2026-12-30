@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -242,6 +243,11 @@ object AudioHost : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
     private var binding: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    // Media3 timelines are immutable. Cache only an order verified against
+    // the controller, since the service can reject or replace submitted items.
+    private var verifiedTimeline: Timeline? = null
+    private var verifiedOrder: IntArray? = null
+    private var verifiedLocal = false
     private data class Command(
         val index: Int, val play: Boolean, val seekMs: Int, val order: IntArray, val restore: Boolean,
         val local: Boolean,
@@ -329,6 +335,8 @@ object AudioHost : Player.Listener {
         binding?.let(MediaController::releaseFuture)
         binding = null
         controller = null
+        verifiedTimeline = null
+        verifiedOrder = null
     }
 
     private fun Command.after(earlier: Command?): Command {
@@ -363,6 +371,21 @@ object AudioHost : Player.Listener {
         }
     }
 
+    private fun sameOrder(player: Player, command: Command): Boolean {
+        val timeline = player.currentTimeline
+        if (timeline === verifiedTimeline && command.local == verifiedLocal) {
+            return command.order.contentEquals(verifiedOrder)
+        }
+        if (command.order.size != player.mediaItemCount) return false
+        for (slot in command.order.indices) {
+            if (player.getMediaItemAt(slot).mediaId != command.mediaId(command.order[slot])) return false
+        }
+        verifiedTimeline = timeline
+        verifiedLocal = command.local
+        verifiedOrder = command.order
+        return true
+    }
+
     private fun applyCommand(player: Player, request: Command) {
         // On a cold launch the paused session is already visible in Rune.
         // Resolve the playlist in Media3 when playback is actually requested.
@@ -386,10 +409,7 @@ object AudioHost : Player.Listener {
             changed(-1, 2, 0, command.local)
             return
         }
-        val sameOrder = command.order.size == player.mediaItemCount && command.order.indices.all {
-            player.getMediaItemAt(it).mediaId == command.mediaId(command.order[it])
-        }
-        if (!sameOrder) {
+        if (!sameOrder(player, command)) {
             val items = command.order.map { MediaItem.Builder().setMediaId(command.mediaId(it)).build() }
             val position = when {
                 command.seekMs >= 0 -> command.seekMs.toLong()

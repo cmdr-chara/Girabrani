@@ -6,6 +6,7 @@ use girabrani_themes::Style;
 use rune::{Color, El, Icon, Spring, Tx, col, el, icon, row};
 use std::sync::Arc;
 
+mod picks;
 mod releases;
 
 const RECENT_ROWS: usize = 4;
@@ -29,6 +30,9 @@ impl Tab {
     }
 
     pub(super) fn select(self, state: &mut State, tx: &mut Tx) {
+        if self != state.tab || state.pages.current().is_some() {
+            state.forward.clear();
+        }
         state.pages.sources.close_picker();
         if state
             .pages
@@ -78,6 +82,7 @@ pub(super) fn section(title: &str, layout: Layout) -> El {
 #[derive(PartialEq)]
 struct HomeStamp {
     catalog: u64,
+    suggestions: u64,
     ratings: u64,
     filter: girabrani_library::LibraryFilter,
     favorites: Option<u64>,
@@ -88,11 +93,14 @@ struct HomeStamp {
 
 pub(super) struct HomeRows {
     stamp: HomeStamp,
-    visible: Vec<usize>,
+    has_visible: bool,
+    suggested: Vec<usize>,
     saved: Arc<[usize]>,
     frequent: Vec<usize>,
     artists: Vec<usize>,
     recent: Vec<usize>,
+    oldest: Option<usize>,
+    related: Vec<usize>,
     pins: Vec<crate::library::Page>,
     from_artists: Vec<usize>,
     releases: Vec<usize>,
@@ -102,6 +110,7 @@ impl State {
     fn home_rows(&self) -> std::cell::Ref<'_, HomeRows> {
         let stamp = HomeStamp {
             catalog: self.catalog.revision(),
+            suggestions: self.radio.revision,
             ratings: self.ratings.revision(),
             filter: self.settings.filter,
             favorites: (!self.settings.hide_saved).then(|| self.favorites.revision()),
@@ -153,25 +162,54 @@ impl State {
                 .take(12)
                 .collect();
             // A filter can hide a long stretch of history. Resolve it only on a change.
-            let recent = self
+            let mut history = self
                 .recently_played
                 .iter()
                 .copied()
-                .filter(|&i| i < self.catalog.tracks().len() && self.visible_in_library(i))
-                .take(if stamp.recent.is_some() {
-                    RECENT_LIMIT
-                } else {
-                    0
-                })
-                .collect();
-            let (releases, from_artists) = releases::latest(self, &visible, &stamp, pins);
+                .filter(|&i| i < self.catalog.tracks().len() && self.visible_in_library(i));
+            let mut recent = Vec::new();
+            let mut oldest = None;
+            let mut related = Vec::new();
+            if stamp.recent.is_some() {
+                recent.extend(history.by_ref().take(RECENT_LIMIT));
+                oldest = history
+                    .rev()
+                    .chain(recent.iter().copied().rev())
+                    .find(|&i| self.suggest(i) && Some(&i) != recent.first());
+                if let Some(&first) = recent.first()
+                    && self.suggest(first)
+                    && !self.catalog.artist(first).trim().is_empty()
+                {
+                    let artist = self.catalog.artist_index(first);
+                    related.extend(
+                        visible
+                            .iter()
+                            .copied()
+                            .filter(|&i| {
+                                self.catalog.artist_index(i) == artist
+                                    && !recent.contains(&i)
+                                    && Some(i) != oldest
+                            })
+                            .take(12),
+                    );
+                }
+            }
+            let has_visible = !visible.is_empty();
+            let mut suggested = visible;
+            if !self.radio.less.is_empty() {
+                suggested.retain(|&i| self.suggest(i));
+            }
+            let (releases, from_artists) = releases::latest(self, &suggested, &stamp, pins);
             self.home_rows.replace(Some(HomeRows {
                 stamp,
-                visible,
+                has_visible,
+                suggested,
                 saved: saved.into(),
                 frequent,
                 artists,
                 recent,
+                oldest,
+                related,
                 pins: pins.to_vec(),
                 from_artists,
                 releases,
@@ -196,7 +234,7 @@ fn home_rows_follow_filters_ratings_play_counts_and_replaced_catalogs() {
     s.play_counts[0] = 7;
     assert_eq!(s.home_rows().frequent, [4, 0, 2]);
     s.settings.filter.minimum_rating = 3;
-    assert!(s.home_rows().visible.is_empty());
+    assert!(!s.home_rows().has_visible);
     s.ratings[2] = 4;
     assert_eq!(s.home_rows().artists, [2]);
     assert_eq!(&*s.home_rows().saved, &[2]);
@@ -205,14 +243,14 @@ fn home_rows_follow_filters_ratings_play_counts_and_replaced_catalogs() {
     s.favorites[2] = false;
     assert!(s.home_rows().saved.is_empty());
     s.catalog = crate::Catalog::default();
-    assert!(s.home_rows().visible.is_empty());
+    assert!(!s.home_rows().has_visible);
 }
 
 #[test]
 fn compact_recents_keep_four_per_column_and_follow_the_current_track() {
     use crate::tests::{album_runtime, tap};
     use girabrani_platform::Status;
-    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+    for style in [Style::Material, Style::Miuix] {
         let mut rt = album_runtime(390., 1060., 1.);
         rt.update(move |s, _| {
             s.style = style;
@@ -251,6 +289,49 @@ fn compact_recents_keep_four_per_column_and_follow_the_current_track() {
         assert!(rt.state.home_rows().recent.is_empty());
         assert!(rt.panic_report().is_none());
     }
+}
+
+#[test]
+fn wide_liquid_home_follows_the_playhead_and_saved_resume_point() {
+    use girabrani_platform::Status;
+    let mut rt = crate::tests::album_runtime(1360., 820., 1.);
+    rt.update(|s, _| {
+        s.style = Style::Liquid;
+        s.tab = Tab::Home;
+        s.query = Default::default();
+        s.sync_playback(1, Status::Paused, 8500);
+        s.recently_played = vec![1, 2, 3];
+        s.settings.resume_track = true;
+    });
+    let stamp = |rt: &rune::Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("listening-time"))
+            .and_then(|e| e.text)
+    };
+    rt.frame(0.016);
+    assert_eq!(stamp(&rt).as_deref(), Some("0:08 / 0:17"));
+    rt.update(|s, _| s.player.preview = Some(12000));
+    rt.frame(0.016);
+    assert_eq!(stamp(&rt).as_deref(), Some("0:12 / 0:17"));
+    rt.update(|s, _| {
+        s.settings.hide_vinyl = true;
+        s.sync_playback(2, Status::Paused, 3000);
+    });
+    rt.frame(0.016);
+    assert_eq!(stamp(&rt).as_deref(), Some("0:08 / 0:17"));
+    rt.update(|s, _| s.settings.resume_track = false);
+    rt.frame(0.016);
+    assert!(stamp(&rt).is_none());
+    rt.update(|s, _| {
+        s.settings.resume_track = true;
+        s.settings.track_action = 2;
+    });
+    rt.frame(0.016);
+    assert!(stamp(&rt).is_none());
+    crate::tests::tap(&mut rt, "recent-1");
+    assert_eq!(rt.state.additions, [1]);
+    assert_eq!(rt.state.selected, 2);
 }
 
 #[test]
@@ -307,6 +388,38 @@ fn smart_shortcuts_follow_history_order_rule_changes_and_library_filters() {
 }
 
 #[test]
+fn short_home_keeps_the_upcoming_credit_above_the_dock() {
+    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+        let mut rt = crate::tests::album_runtime(320., 640., 1.);
+        rt.update(move |s, _| {
+            s.style = style;
+            s.tab = Tab::Home;
+            s.query = Default::default();
+            s.sync_playback(0, girabrani_platform::Status::Paused, 0);
+        });
+        rt.set_safe_area([40., 0., 16., 0.]);
+        for size in [
+            (320., 640.),
+            (320., 800.),
+            (360., 800.),
+            (374., 832.),
+            (412., 812.),
+        ] {
+            rt.set_viewport(size, 1.);
+            rt.frame(0.016);
+            let [_, top, _, height] = rt.presented("next-shelf").unwrap().0;
+            let [_, dock, _, _] = rt.presented("dock").unwrap().0;
+            assert!(
+                top + height <= dock,
+                "{style:?} at {size:?}, shelf ends at {}, dock at {}",
+                top + height,
+                dock
+            );
+        }
+    }
+}
+
+#[test]
 fn upcoming_shelf_refreshes_after_a_same_length_queue_edit() {
     let mut rt = crate::tests::album_runtime(390., 866., 1.);
     rt.update(|s, _| {
@@ -316,10 +429,16 @@ fn upcoming_shelf_refreshes_after_a_same_length_queue_edit() {
     rt.frame(1. / 120.);
     rt.frame(1. / 120.);
     assert!(rt.find("next-2").is_some());
-    rt.update(|s, _| s.set_queue(vec![1, 4, 3]));
-    rt.frame(1. / 120.);
-    assert!(rt.find("next-2").is_none());
-    assert!(rt.find("next-4").is_some());
+    for replacement in [0, 4, 5, 6, 7, 2, 4] {
+        rt.update(move |s, _| s.set_queue(vec![1, replacement, 3]));
+        rt.frame(1. / 120.);
+        for id in 0..8 {
+            assert_eq!(
+                rt.find(&format!("next-{id}")).is_some(),
+                id == replacement || id == 3
+            );
+        }
+    }
     rt.update(|s, _| {
         s.settings.filter.minimum_rating = 4;
         s.ratings[3] = 5;
@@ -336,7 +455,7 @@ fn memo_shelf(
     l: Layout,
     t: &Strings,
     width: f32,
-    key: &'static str,
+    key: &str,
     content: impl std::hash::Hash,
     build: impl FnOnce() -> El,
 ) -> El {
@@ -347,6 +466,7 @@ fn memo_shelf(
             l.dark,
             l.theme,
             l.scale.to_bits(),
+            l.pixel_scale.to_bits(),
             width.to_bits(),
             &s.pages.fonts.app,
             std::ptr::from_ref(t),
@@ -456,7 +576,24 @@ fn artist_shelf(
 }
 
 fn featured_song(s: &State, l: Layout, t: &Strings, size: [f32; 2], i: usize, context: &str) -> El {
-    featured(s, l, t, size, i, context, false)
+    featured(s, l, t, size, i, context, Feature::Track)
+}
+
+enum Feature {
+    Track,
+    Hero { elapsed: Option<u32> },
+    Pick,
+}
+
+// Use the same seek preview and per-track resume policy as playback. Only
+// whole seconds belong in the shelf cache, even during a continuous drag.
+fn listening_seconds(s: &State, i: usize) -> Option<u32> {
+    if s.player.has_session && s.selected == i {
+        let (ms, _) = crate::controls::mini_position(s, girabrani_library::duration_ms(i));
+        return Some(ms / 1000);
+    }
+    let saved = s.resume_at(i);
+    (saved > 0 && s.settings.track_action != 2).then_some(saved / 1000)
 }
 
 fn featured(
@@ -466,7 +603,7 @@ fn featured(
     size: [f32; 2],
     i: usize,
     context: &str,
-    spotlight: bool,
+    feature: Feature,
 ) -> El {
     let title = &s.catalog.tracks()[i].title;
     let artist = s.playback_credit(i);
@@ -479,16 +616,23 @@ fn featured(
         _ => (t.play, &super::controls::PLAY),
     };
     let words = [title, artist, context];
-    let card = if spotlight {
-        let seconds = girabrani_library::duration_ms(i) / 1000;
-        let duration = if seconds > 0 {
-            crate::player::time(seconds)
-        } else {
-            String::new()
-        };
-        l.home_hero(words, s.cover_id(i), size, symbol, &duration)
-    } else {
-        l.featured_track(words, s.cover_id(i), size, symbol, action)
+    let spotlight = !matches!(feature, Feature::Track);
+    let cover = s.cover_id(i);
+    let card = match feature {
+        Feature::Pick => l.listening_pick(words, cover, size[0], symbol),
+        Feature::Hero { .. } if size[1] < 460. => l
+            .quick_pick(cover, title, artist, None, 48.)
+            .child(l.home_label(context, 14., 500., l.secondary).truncate())
+            .child(
+                el().size(48., 48.)
+                    .center()
+                    .child(icon(symbol, 22.).color(l.accent)),
+            ),
+        Feature::Hero { elapsed } => {
+            let total = girabrani_library::duration_ms(i) / 1000;
+            l.home_hero(words, cover, size, (symbol, action), elapsed, total)
+        }
+        Feature::Track => l.featured_track(words, cover, size, symbol, action),
     };
     card.role("button")
         .a11y_selected(s.player.has_session && s.selected == i)
@@ -533,7 +677,7 @@ impl ForYou {
                 if let Some(artist) = artist {
                     super::library::Page::Artist(artist).open(s, tx);
                 } else {
-                    s.open_album(index, tx);
+                    s.open_album_from(index, true, tx);
                 }
             })
             .holds(Some(artist.map_or(Target::Album(index), Target::Artist)))
@@ -559,9 +703,9 @@ fn for_you(s: &State, t: &Strings, index: usize) -> [ForYou; 2] {
     ]
 }
 
-/// The selected song, unless the library filters hide it.
+/// The selected song when it is eligible for recommendations.
 fn current_song(s: &State, ids: &[usize]) -> usize {
-    if s.visible_in_library(s.selected) {
+    if s.visible_in_library(s.selected) && s.suggest(s.selected) {
         s.selected
     } else {
         ids[0]
@@ -577,7 +721,7 @@ fn widgets(s: &State, l: Layout, t: &Strings, index: usize) -> El {
 
 /// Whether the page opens with a featured song, and so with its widgets.
 fn top_has_feature(s: &State, rows: &HomeRows) -> bool {
-    !s.settings.hide_discover && !rows.visible.is_empty() || !rows.recent.is_empty()
+    !s.settings.hide_discover && !rows.suggested.is_empty() || !rows.recent.is_empty()
 }
 
 /// A shelf with its title. A window adds arrows when the covers run past the edge.
@@ -643,7 +787,7 @@ fn arrows(l: Layout, t: &Strings, shelf: &'static str, stride: f32) -> El {
 
 /// What opens Home, then the new albums and the songs to explore.
 /// What plays next, standing on a shelf. A touch pulls a record out, another plays it.
-fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
+fn upcoming_shelf(s: &State, l: Layout, t: &Strings, [width, height]: [f32; 2]) -> Option<El> {
     let visible = |&i: &usize| s.visible_in_library(i);
     let next: Vec<_> = if s.queue.is_empty() {
         (s.selected + 1..s.catalog.tracks().len())
@@ -668,8 +812,8 @@ fn upcoming_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> Option<El> {
         t,
         width,
         "next-shelf",
-        (&next, front),
-        || upcoming_records(s, l, t, width, &next, front),
+        (&next, front, height.to_bits(), l.show_vinyl),
+        || upcoming_records(s, l, t, [width, height], &next, front),
     ))
 }
 
@@ -677,13 +821,14 @@ fn upcoming_records(
     s: &State,
     l: Layout,
     t: &Strings,
-    width: f32,
+    [width, height]: [f32; 2],
     next: &[usize],
     front: usize,
 ) -> El {
     let count = next.len();
-    let size = super::look::Crate::new(l, width - 40., l.wide_home(width));
+    let size = super::look::Crate::upcoming(l, width, height);
     let sleeve = |i: usize| super::look::Sleeve {
+        release: None,
         cover: s.cover_id(i),
         title: &s.catalog.tracks()[i].title,
         credit: s.playback_credit(i),
@@ -708,15 +853,21 @@ fn upcoming_records(
         })
         .collect();
     let order = next.to_vec();
-    let crate_of = l.records(
-        "home-next",
-        records,
-        front,
-        &sleeve(next[front]),
-        move |s, at| {
-            s.pages.pulled = order.get(at).copied();
-        },
-    );
+    // Playback can remount the shelf (for example when Recent appears).
+    // Restore the pulled record before drawing, without interrupting a drag.
+    let offset = size.offset(front, count);
+    let crate_of = l
+        .records(
+            "home-next",
+            records,
+            front,
+            &sleeve(next[front]),
+            move |s, at| {
+                s.pages.pulled = order.get(at).copied();
+            },
+        )
+        .key(format!("upcoming-{}-{count}-{}", next[0], l.show_vinyl))
+        .on_mount_any(move |tx| tx.scroll_to_instant("home-next", offset, 0.));
     let shelf = col()
         .w_full()
         .child(l.home_title(t.upcoming))
@@ -731,7 +882,7 @@ fn listening_shelves(
     [width, height]: [f32; 2],
     rows: &HomeRows,
 ) -> [Vec<El>; 3] {
-    let ids = &rows.visible;
+    let ids = &rows.suggested;
     let mut opening = Vec::new();
     let history = !rows.recent.is_empty();
     // Wide Material and HyperOS keep a single column beside the featured card.
@@ -767,6 +918,7 @@ fn listening_shelves(
             side,
             &s.catalog.tracks()[i].title,
             s.playback_credit(i),
+            None,
         )
         .key(format!("{prefix}-{i}"))
         .on_press(move |s: &mut State| s.select_track(i, None))
@@ -781,14 +933,62 @@ fn listening_shelves(
     };
     let prefix = if history { "recent" } else { "tile" };
     let next = (!recent.is_empty())
-        .then(|| upcoming_shelf(s, l, t, width))
+        .then(|| upcoming_shelf(s, l, t, [width, height]))
         .flatten();
-    if let Some((&first, rest)) = recent.split_first() {
+    // On a short, empty-history screen leave the queue controls above the dock.
+    let picks = l.style == Style::Liquid
+        && height >= 460.
+        && !l.wide_home(width)
+        && (history || !l.short_home(width, height));
+    if picks && !recent.is_empty() {
+        opening.extend(picks::shelves(s, l, t, width, rows, &mut recent));
+    } else if let Some((&first, rest)) = recent.split_first() {
         // Before anything was played, the shelf below already holds these songs.
         let rest = if history || next.is_none() { rest } else { &[] };
         let room = width - 32.;
-        let opener =
-            |size| featured_song(s, l, t, size, first, title).key(format!("{prefix}-{first}"));
+        // Turning a record or folding the dock doesn't change the featured
+        // track. Include the action as well as the artwork in its identity.
+        let opener = |size: [f32; 2]| {
+            let key = format!("{prefix}-{first}");
+            let elapsed = if history && l.wide_home(width) {
+                listening_seconds(s, first)
+            } else {
+                None
+            };
+            let state = (
+                title,
+                elapsed,
+                size.map(f32::to_bits),
+                s.selected == first,
+                s.player.has_session,
+                s.status.active(),
+                s.settings.track_action,
+                s.settings.pause_on_select,
+                l.show_vinyl,
+            );
+            memo_shelf(s, l, t, width, &key, state, || {
+                let feature = if l.style == Style::Liquid {
+                    Feature::Hero { elapsed }
+                } else {
+                    Feature::Track
+                };
+                let timed;
+                let context = if l.style != Style::Liquid
+                    && let Some(seconds) = elapsed
+                {
+                    let total = girabrani_library::duration_ms(first) / 1000;
+                    timed = format!(
+                        "{title}  ·  {} / {}",
+                        crate::player::time(seconds),
+                        crate::player::time(total)
+                    );
+                    &timed
+                } else {
+                    title
+                };
+                featured(s, l, t, size, first, context, feature).key(&key)
+            })
+        };
         let quick = |&i: &usize| {
             let title = &s.catalog.tracks()[i].title;
             let current = (history
@@ -817,8 +1017,7 @@ fn listening_shelves(
         };
         let heading = if history { t.recent } else { t.tracks };
         if l.style == Style::Liquid {
-            let first = featured(s, l, t, [room, height], first, title, true)
-                .key(format!("{prefix}-{first}"));
+            let first = opener([room, height]);
             let mut group = col().key("listening-shelf").w_full().gap(16.).child(first);
             if !columns && !rest.is_empty() {
                 let columns = (room / (162. * l.scale))
@@ -840,6 +1039,8 @@ fn listening_shelves(
                 ));
             }
             opening.push(group);
+        } else if l.short_home(width, height) {
+            opening.push(opener([room, Layout::SHORT_FEATURE_HEIGHT]));
         } else if l.wide_home(width) {
             let height = (room * 0.36).clamp(344., 460.);
             let side = (room * 0.38).clamp(220., 340.);
@@ -859,17 +1060,32 @@ fn listening_shelves(
             opening.push(line);
         } else {
             opening.push(match l.style {
-                Style::Miuix if room >= 300. * l.scale && !s.hides_home(Section::ForYou) => {
+                Style::Miuix
+                    if room >= 300. * l.scale
+                        && !ids.is_empty()
+                        && !s.hides_home(Section::ForYou) =>
+                {
                     let half = (room - 12.) * 0.5;
-                    let height = half + 70. * l.scale;
+                    let height = (half + 70. * l.scale).min(height * 0.30);
                     row()
                         .w_full()
                         .gap(12.)
                         .child(opener([half, height]))
-                        .child(widgets(s, l, t, current_song(s, ids)).w(half).h(height))
+                        .child({
+                            let current = current_song(s, ids);
+                            memo_shelf(
+                                s,
+                                l,
+                                t,
+                                width,
+                                "home-widgets",
+                                (current, height.to_bits()),
+                                || widgets(s, l, t, current).w(half).h(height),
+                            )
+                        })
                 }
-                Style::Miuix => opener([room, room]),
-                _ => opener([room, 248.]),
+                Style::Miuix => opener([room, room.min(height * 0.30)]),
+                _ => opener([room, (height * 0.30).clamp(196., 248.)]),
             });
         }
         if columns && !rest.is_empty() {
@@ -886,8 +1102,13 @@ fn listening_shelves(
                     // Reveal the next cover to signal horizontal scrolling.
                     (room - 46.).max((230. * l.scale).min(room))
                 };
+                let per_column = if l.style == Style::Liquid && l.wide_home(width) {
+                    rest.len().div_ceil(count)
+                } else {
+                    RECENT_ROWS
+                };
                 let groups = rest
-                    .chunks(RECENT_ROWS)
+                    .chunks(per_column)
                     .map(|ids| col().w(cell).gap(4.).children(ids.iter().map(quick)))
                     .collect();
                 let title = if l.style == Style::Liquid {
@@ -899,6 +1120,43 @@ fn listening_shelves(
                     .key("recent-columns")
             }));
         }
+    }
+    if !picks
+        && !s.settings.hide_discover
+        && history
+        && !(columns
+            && l.style == Style::Liquid
+            && rows.oldest.is_some_and(|i| recent.contains(&i)))
+        && let Some(i) = rows
+            .oldest
+            .or_else(|| ids.iter().copied().find(|i| !recent.contains(i)))
+    {
+        let caption = if rows.oldest.is_some() {
+            t.rediscover
+        } else {
+            t.explore
+        };
+        let card = l
+            .quick_pick(
+                s.cover_id(i),
+                &s.catalog.tracks()[i].title,
+                s.playback_credit(i),
+                None,
+                52.,
+            )
+            .key(format!("rediscover-{i}"))
+            .tab_always(true)
+            .press_on_return()
+            .on_press(move |s: &mut State| s.select_track(i, None))
+            .holds(Some(Target::Track(i)));
+        opening.push(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(l.home_title(caption))
+                .child(card),
+        );
+        recent.push(i);
     }
     opening.extend(next);
     let releases = &rows.releases;
@@ -944,7 +1202,7 @@ fn listening_shelves(
                     let tracks = art::release_tracks(i);
                     let artist = super::library::album_credit(album, s, &tracks, t);
                     let card = l
-                        .home_cover(s.release_cover(i), side, album.title, artist)
+                        .home_cover(s.release_cover(i), side, album.title, artist, Some(i))
                         .key(format!("new-album-{i}"))
                         .press_on_return()
                         .on_press(move |s: &mut State, tx: &mut Tx| s.open_album(i, tx))
@@ -966,14 +1224,31 @@ fn listening_shelves(
 pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]: [f32; 2]) -> El {
     use super::pages::Route;
     let rows = s.home_rows();
-    let ids = &rows.visible;
-    if ids.is_empty() {
+    if !rows.has_visible {
         return super::library::filtered_library(layout, strings);
     }
-    let [opening, mut albums, explore] =
+    let [mut opening, mut albums, explore] =
         listening_shelves(s, layout, strings, [width, height], &rows);
+    if !s.settings.hide_recent
+        && let Some((station, _)) = &s.radio.station
+        && let Some(&seed) = station
+            .first()
+            .filter(|&&i| i < s.catalog.tracks().len() && s.visible_in_library(i))
+    {
+        let title = &s.catalog.tracks()[seed].title;
+        let credit = format!("{title} · {}", s.playback_credit(seed));
+        let button = layout
+            .quick_pick(s.cover_id(seed), strings.resume_radio, &credit, None, 44.)
+            .key("resume-radio")
+            .tab_always(true)
+            .press_on_return()
+            .child(icon(&crate::radio::ICON, 24.).color(layout.accent))
+            .on_press(State::resume_radio);
+        opening.insert(0, button);
+    }
     if let Some((i, years)) = girabrani_library::release_anniversary()
         && s.visible_in_library(i)
+        && s.suggest(i)
     {
         let age = format!("{years} {}", strings.years_ago[usize::from(years != 1)]);
         let track = featured_song(
@@ -1007,24 +1282,37 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
         );
     }
     let (playlists, artists) = collection_shortcuts(s, layout, strings, width, &rows.artists);
-    let current = current_song(s, ids);
     // HyperOS already shows them as widgets beside the featured song.
     let shown = layout.style == Style::Miuix
         && !layout.wide_home(width)
+        && !layout.short_home(width, height)
         && width - 32. >= 300. * layout.scale
         && top_has_feature(s, &rows);
-    let highlights = (!shown && !s.hides_home(Section::ForYou)).then(|| {
-        let [album, artist] = for_you(s, strings, current).map(|item| {
-            let link = layout.recommendation(item.kind, item.name, item.image, item.round, width);
-            item.open(s, link)
+    let highlights =
+        (!shown && !rows.suggested.is_empty() && !s.hides_home(Section::ForYou)).then(|| {
+            let current = current_song(s, &rows.suggested);
+            memo_shelf(
+                s,
+                layout,
+                strings,
+                width,
+                "home-highlights",
+                current,
+                || {
+                    let [album, artist] = for_you(s, strings, current).map(|item| {
+                        let link = layout
+                            .recommendation(item.kind, item.name, item.image, item.round, width);
+                        item.open(s, link)
+                    });
+                    col()
+                        .key("home-highlights")
+                        .w_full()
+                        .gap(10.)
+                        .child(layout.home_title(strings.for_you))
+                        .child(layout.highlights(album, artist, width))
+                },
+            )
         });
-        col()
-            .key("home-highlights")
-            .w_full()
-            .gap(10.)
-            .child(layout.home_title(strings.for_you))
-            .child(layout.highlights(album, artist, width))
-    });
     let listening = layout
         .listening(strings, width)
         .key("page-Stats")
@@ -1309,20 +1597,219 @@ pub(super) const SETTINGS: Icon = Icon {
     body: r#"<path fill="currentColor" fill-rule="evenodd" d="M10 1h4l.6 2.5 1.5.6 2.2-1.3 2.9 2.9-1.3 2.2.6 1.5L23 10v4l-2.5.6-.6 1.5 1.3 2.2-2.9 2.9-2.2-1.3-1.5.6L14 23h-4l-.6-2.5-1.5-.6-2.2 1.3-2.9-2.9 1.3-2.2-.6-1.5L1 14v-4l2.5-.6.6-1.5-1.3-2.2 2.9-2.9 2.2 1.3 1.5-.6ZM16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0Z"/>"#,
 };
 
+// One spring drives both faces, including while the finger is still down.
+// Retargeting preserves momentum through reversals and the handoff to a tab.
+struct LensMotion {
+    rect: rune::Live<[f32; 4]>,
+    size: [f32; 2],
+    span: f32,
+    x: f32,
+    target: f32,
+    velocity: f32,
+    time: f64,
+}
+
+impl LensMotion {
+    fn new([width, height]: [f32; 2], span: f32, x: f32, time: f64) -> Self {
+        Self {
+            rect: rune::Live::new([4. + x, 4., width, height]),
+            size: [width, height],
+            span,
+            x,
+            target: x,
+            velocity: 0.,
+            time,
+        }
+    }
+
+    fn advance(&mut self, now: f64) -> bool {
+        let dt = (now - self.time).max(0.) as f32;
+        self.time = now;
+        if self.x == self.target && self.velocity == 0. {
+            return false;
+        }
+        if dt == 0. {
+            return true;
+        }
+        (self.x, self.velocity) = DockLens::slide().sample(self.x, self.velocity, self.target, dt);
+        let moving = (self.x - self.target).abs() > 0.02 || self.velocity.abs() > 0.2;
+        if !moving {
+            self.x = self.target;
+            self.velocity = 0.;
+        }
+        // A swipe in either direction stretches the lens along the strip.
+        let [width, height] = self.size;
+        let speed = self.velocity.abs() / (9. * self.span.max(width));
+        let w = width / (1. - (0.65 * speed).min(0.18));
+        let h = height * (1. - (0.24 * speed).min(0.18));
+        self.rect.set([
+            4. + self.x + (width - w) * 0.5,
+            4. + (height - h) * 0.5,
+            w,
+            h,
+        ]);
+        moving
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DockLens {
+    phase: LensPhase,
+    capture_frames: u8,
+    motion: Option<LensMotion>,
+}
+
+#[derive(Default)]
+enum LensPhase {
+    #[default]
+    Rest,
+    Pressed,
+    Travelling(f64),
+    Settling(f64),
+    Rebounding(f64),
+}
+
+impl DockLens {
+    // The lift spring first returns to unit scale after 186 ms. The
+    // selection keeps bouncing, but the lens no longer refracts anything.
+    const SETTLE: f64 = 0.19;
+    const REBOUND: f64 = 0.30;
+
+    pub(super) fn switching(&self) -> bool {
+        matches!(
+            self.phase,
+            LensPhase::Travelling(_) | LensPhase::Settling(_) | LensPhase::Rebounding(_)
+        )
+    }
+
+    pub(super) fn slide() -> Spring {
+        Spring::from_stiffness_damping(900., 2. * 0.94 * 900_f32.sqrt(), 1.)
+    }
+
+    fn lift() -> Spring {
+        Spring::from_stiffness_damping(340., 2. * 0.72 * 340_f32.sqrt(), 1.)
+    }
+
+    fn follow(
+        &mut self,
+        tx: &mut Tx,
+        size: [f32; 2],
+        span: f32,
+        start: f32,
+        target: f32,
+    ) -> &LensMotion {
+        let now = tx.clock();
+        if self
+            .motion
+            .as_ref()
+            .is_some_and(|m| m.size != size || m.span != span)
+        {
+            self.motion = None;
+        }
+        let motion = self
+            .motion
+            .get_or_insert_with(|| LensMotion::new(size, span, start, now));
+        motion.advance(now);
+        motion.target = target;
+        tx.wake_at(now);
+        motion
+    }
+
+    fn capture_page(&mut self, tx: &mut Tx) {
+        // Poll can run before the first paint. Keep sampling through that
+        // frame so a slow page switch cannot reuse the previous page.
+        self.capture_frames = 2;
+        tx.wake_at(tx.clock());
+    }
+
+    fn travel(
+        &mut self,
+        tx: &mut Tx,
+        size: [f32; 2],
+        start: f32,
+        target: f32,
+        span: f32,
+        tap: bool,
+    ) {
+        // Keep the glass raised until the slide is within 3% of the
+        // strip's travel. Even a tap on the current tab needs a press frame.
+        let motion = self.follow(tx, size, span, start, target);
+        let threshold = span * 0.03;
+        if !tap && (motion.x - target).abs() <= threshold && motion.velocity.abs() < threshold * 10.
+        {
+            self.release(tx);
+            return;
+        }
+        let duration =
+            Self::slide().settling_duration_from(motion.x, motion.velocity, target, threshold);
+        let end = tx.clock() + f64::from(duration.max(0.09));
+        self.phase = LensPhase::Travelling(end);
+        tx.wake_at(end);
+    }
+
+    fn release(&mut self, tx: &mut Tx) {
+        let end = tx.clock() + Self::SETTLE;
+        self.phase = LensPhase::Settling(end);
+        tx.wake_at(end);
+    }
+
+    pub fn poll(&mut self, tx: &mut Tx, scroll: &DockScroll) -> bool {
+        if let Some(motion) = &mut self.motion
+            && motion.advance(tx.clock())
+        {
+            tx.wake_at(tx.clock());
+        }
+        let captured = self.capture_frames == 1;
+        self.capture_frames = self.capture_frames.saturating_sub(1);
+        if self.capture_frames > 0 {
+            tx.wake_at(tx.clock());
+        }
+        match self.phase {
+            LensPhase::Rest | LensPhase::Pressed => return captured,
+            LensPhase::Travelling(_) | LensPhase::Settling(_) | LensPhase::Rebounding(_)
+                if scroll.moving && self.capture_frames == 0 =>
+            {
+                self.phase = LensPhase::Rest;
+            }
+            LensPhase::Travelling(end) | LensPhase::Settling(end) | LensPhase::Rebounding(end)
+                if tx.clock() < end =>
+            {
+                tx.wake_at(end);
+                return captured;
+            }
+            LensPhase::Travelling(_) => {
+                self.release(tx);
+                tx.animated();
+            }
+            LensPhase::Settling(end) if tx.clock() < end + Self::REBOUND => {
+                let rest = end + Self::REBOUND;
+                self.phase = LensPhase::Rebounding(rest);
+                tx.wake_at(rest);
+            }
+            LensPhase::Settling(_) | LensPhase::Rebounding(_) => self.phase = LensPhase::Rest,
+        }
+        if matches!(self.phase, LensPhase::Rest) {
+            self.motion = None;
+        }
+        true
+    }
+}
+
 pub(super) struct DockDrag {
     pub index: usize,
     offset: rune::Live<[f32; 2]>,
 }
 
 impl DockDrag {
-    pub fn update(s: &mut State, tx: &mut Tx, index: usize, x: f32) {
+    pub fn update(s: &mut State, tx: &mut Tx, index: usize, x: f32, glass: bool) {
         if let Some(preview) = &mut s.dock_preview {
             preview.offset.set([x, 0.]);
-            if preview.index == index {
+            // The moving lens colors the ink itself. Crossing a tab boundary
+            // only needs a new view when individual tabs draw their highlight.
+            if glass || preview.index == index {
                 tx.live_only();
-            } else {
-                preview.index = index;
             }
+            preview.index = index;
         } else {
             s.dock_preview = Some(Self {
                 index,
@@ -1340,6 +1827,9 @@ pub(super) struct DockLayout {
     pub stacked: bool,
     /// The tabs are folded beside the mini player.
     pub small: bool,
+    pub cover_only: bool,
+    /// Sample the whole dock once, before drawing any of its controls.
+    pub(super) shared_frost: bool,
     pub mini_height: f32,
     pub tab_height: f32,
     pub width: f32,
@@ -1378,28 +1868,80 @@ pub(super) struct DockScroll {
     pub small: bool,
     target: bool,
     anchor: f32,
+    moving: bool,
+    settle_at: f64,
 }
 
 impl DockScroll {
     const TRIP: f32 = 24.;
+    const FOLD_SECONDS: f32 = 0.18;
+
+    fn fold_curve() -> rune::Curve {
+        rune::Curve::tween(Self::FOLD_SECONDS, rune::Easing::EASE_IN_OUT)
+    }
+
+    pub fn after_cover_unfold(element: El) -> El {
+        element
+            .transition(rune::Transition::opacity())
+            .enter_delay(Self::FOLD_SECONDS)
+            .transition_motion(
+                rune::Curve::tween(0.08, rune::Easing::EASE_OUT),
+                rune::Anim::INSTANT,
+            )
+    }
+
+    // The expanded controls need the space vacated by the compact player.
+    pub fn reveal(element: El, start: f32) -> El {
+        let mut transition = rune::Transition::opacity();
+        transition.insertion.opacity_window = (start, 1.);
+        element
+            .transition(transition)
+            .transition_motion(Self::fold_curve(), rune::Anim::INSTANT)
+    }
 
     // Rune delivers scroll offsets after layout. Commit the row change from
     // poll, where animated() applies to the frame that lays out the new dock.
     pub fn poll(&mut self, tx: &mut Tx, reduced: bool) -> bool {
+        let moving = tx.clock() < self.settle_at;
+        let changed = self.moving != moving;
+        self.moving = moving;
+        if moving {
+            tx.wake_at(self.settle_at);
+        }
         if self.small == self.target {
-            return false;
+            return changed;
         }
         self.small = self.target;
         if !reduced {
             tx.animated();
-            tx.motion_curve(rune::Curve::tween(0.18, rune::Easing::EASE_IN_OUT));
+            tx.motion_curve(Self::fold_curve());
         }
         true
     }
 
-    pub fn track(&mut self, pos: rune::ScrollPos, tx: &mut Tx) {
-        if self.update(pos) {
+    pub fn track(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        Self::motion(s, pos, tx);
+        if s.dock_scroll.update(pos) {
             tx.wake_at(0.);
+        }
+    }
+
+    // Scroll reports can stop without a final zero-velocity sample. Only
+    // rebuild the dock on the two edges of a gesture, including its coast.
+    pub fn motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        if s.style == Style::Liquid
+            && s.settings.blur_scale() >= 1.
+            && matches!(
+                pos.source,
+                rune::ScrollSource::Direct
+                    | rune::ScrollSource::Momentum
+                    | rune::ScrollSource::EdgeReturn
+            )
+        {
+            s.dock_scroll.settle_at = tx.clock() + f64::from(Self::FOLD_SECONDS);
+            if !s.dock_scroll.moving {
+                tx.wake_at(0.);
+            }
         }
     }
 
@@ -1434,7 +1976,12 @@ impl DockScroll {
     }
 
     pub fn follow(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
-        s.dock_scroll.track(pos, tx);
+        Self::track(s, pos, tx);
+        tx.live_only();
+    }
+
+    pub fn follow_motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
+        Self::motion(s, pos, tx);
         tx.live_only();
     }
 }
@@ -1450,9 +1997,11 @@ impl DockLayout {
 
     const INSET: f32 = 16.0;
 
-    /// From the window's edge to the mini player.
+    /// Leading edge shared by the mini player and the expanding sheet.
     pub fn inset(self) -> f32 {
-        if self.small {
+        if self.cover_only {
+            self.width - Self::INSET - self.mini_height
+        } else if self.small {
             Self::INSET + self.mini_height + 8.
         } else {
             Self::INSET
@@ -1468,14 +2017,28 @@ impl DockLayout {
             && self.width >= 340.
     }
 
-    pub fn shrink(&mut self) {
+    pub fn shrink(&mut self, cover_only: bool) {
         self.small = true;
+        self.cover_only = cover_only;
+    }
+
+    pub fn watch_scroll(self, viewport: El) -> El {
+        if self.shrinks() {
+            viewport.on_scroll_offset_state(DockScroll::follow)
+        } else if self.refracting_tabs() {
+            viewport.on_scroll_offset_state(DockScroll::follow_motion)
+        } else {
+            viewport
+        }
     }
 
     /// The bar and the expanding sheet must use the same sleeve geometry.
     pub fn mini_theme(self) -> girabrani_themes::Dock {
         let mut theme = self.layout.tokens().dock;
-        if self.tab_height == 0. {
+        if self.cover_only {
+            theme.art_size = self.mini_height - 2. * theme.art_inset;
+            theme.art_corners = [theme.art_size / 2.; 4];
+        } else if self.tab_height == 0. && !self.refracting_tabs() {
             theme.mini_radius = 20.;
             theme.art_inset = 10.;
             theme.art_corners = [10.; 4];
@@ -1484,7 +2047,11 @@ impl DockLayout {
     }
 
     pub fn liquid_glass(self) -> bool {
-        self.layout.style == Style::Liquid && self.blur > 0. && !self.layout.metal
+        // Metal finishes the rim of the mini player. Its centre
+        // still needs the scrolling page underneath for the glass to sample.
+        self.layout.style == Style::Liquid
+            && self.blur > 0.
+            && (!self.layout.metal || self.glass < 1.)
     }
 
     /// The page runs on under the dock, so its glass has something to bend.
@@ -1512,8 +2079,10 @@ impl DockLayout {
     }
 
     pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
-        // The glass needs something to bend, so the page runs under it at full strength and
-        // fades only below the tabs.
+        if cfg!(target_os = "android") || self.layout.style == Style::Liquid {
+            return viewport.scroll_edge_fade(0.).scroll_margin(reserved);
+        }
+        // The desktop glass samples the page until the tabs.
         let edge = rune::ScrollFade::strength(reserved * 0.5);
         viewport
             .scroll_fade(rune::ScrollFade::strength(16.).with_end(edge))
@@ -1554,8 +2123,7 @@ impl DockLayout {
         let opacity = self
             .density(if self.layout.dark { 0.64 } else { 0.42 })
             .max(0.32);
-        if self.layout.inline_glass {
-            // Replace the diffused light below the tint with a contrast floor.
+        if self.layout.inline_controls {
             let density = 0.78 + 0.22 * opacity;
             return super::lens::tinted(base, radius, tint.alpha(density)).continuous_corners();
         }
@@ -1574,6 +2142,16 @@ impl DockLayout {
         )
     }
 
+    pub(super) fn extra_row(width: f32, height: f32, scale: f32) -> f32 {
+        // On short phones allow a narrower credit without the timestamp.
+        let credit = if height < 760. { 88. } else { 135. };
+        if width < 206. + credit * scale {
+            52.
+        } else {
+            0.
+        }
+    }
+
     pub fn new(
         cx: &rune::Cx<State>,
         layout: Layout,
@@ -1582,10 +2160,10 @@ impl DockLayout {
     ) -> Self {
         let tokens = layout.tokens();
         let dock = tokens.dock;
-        let stacked = width < 206.0 + 135.0 * layout.scale;
+        let extra = Self::extra_row(width, cx.window_height(), layout.scale);
+        let stacked = extra > 0.;
         let caption = 40.0 * layout.scale;
-        let mini_height =
-            dock.art_size.max(caption) + 2.0 * dock.art_inset + if stacked { 52.0 } else { 0.0 };
+        let mini_height = dock.art_size.max(caption) + 2.0 * dock.art_inset + extra;
         let blur = if translucent(cx, settings) {
             tokens.blur * settings.blur_scale()
         } else {
@@ -1595,6 +2173,8 @@ impl DockLayout {
             layout,
             stacked,
             small: false,
+            cover_only: false,
+            shared_frost: false,
             mini_height,
             width,
             blur,
@@ -1613,6 +2193,12 @@ impl DockLayout {
         }
     }
 
+    /// Keep the scroll range stable as the viewport grows into the folded
+    /// tab row. Otherwise Rune clamps the offset and can reopen the dock.
+    pub fn folded_space(self) -> f32 {
+        if self.small { self.tab_height + 8. } else { 0. }
+    }
+
     pub fn height(self) -> f32 {
         if self.tab_height == 0. || self.small {
             self.mini_height
@@ -1625,7 +2211,8 @@ impl DockLayout {
 
     pub fn surface(self, base: El, radius: f32) -> El {
         if self.liquid_glass() {
-            return self.glass_surface(base, radius);
+            let surface = self.glass_surface(base, radius);
+            return self.finish_glass(surface, radius);
         }
         let theme = self.layout.tokens();
         let dock = theme.dock;
@@ -1676,13 +2263,93 @@ impl DockLayout {
         }
     }
 
+    pub fn refracting_tabs(self) -> bool {
+        self.liquid_glass()
+            && self.layout.inline_controls
+            && self.glass < 1.
+            && self.blur >= self.layout.tokens().blur
+    }
+
+    fn finish_glass(self, glass: El, radius: f32) -> El {
+        if self.layout.metal {
+            super::look::metal::rim(glass, radius)
+        } else {
+            glass
+        }
+    }
+
+    pub(super) fn mini_surface(self, base: El, radius: f32) -> El {
+        if !self.refracting_tabs() || self.stacked {
+            return self.surface(base, radius);
+        }
+        // Diffuse small lettering behind the waveform more than behind the tabs.
+        let glass = super::lens::strip(
+            base.radius(radius),
+            self.layout.dark,
+            self.density(if self.layout.dark { 0.53 } else { 0.58 })
+                .max(0.38),
+            1.45 * self.blur / self.layout.tokens().blur,
+            0.,
+            self.shared_frost,
+        );
+        self.finish_glass(glass, radius)
+    }
+
+    fn tab_surface(self, base: El, radius: f32, count: f32) -> El {
+        if !self.refracting_tabs() {
+            return self.surface(base, radius);
+        }
+        let glass = super::lens::strip(
+            base.radius(radius),
+            self.layout.dark,
+            self.density(0.4),
+            self.blur / self.layout.tokens().blur,
+            count,
+            self.shared_frost,
+        );
+        self.finish_glass(glass, radius)
+    }
+}
+
+impl Layout {
+    pub(super) fn tab_highlight(self, lens: El) -> El {
+        let neutral = if self.dark {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        // A displaced inset catches the upper curve and tapers out before
+        // the sides. It follows the selection's live bounds on release.
+        let highlight = rune::Shadow {
+            x: 0.55,
+            y: 1.8,
+            spread: -1.,
+            blur: 1.25,
+            color: Color::WHITE.alpha(if self.dark { 0.46 } else { 0.92 }),
+            inset: true,
+        };
+        let mut face = lens.gradient(neutral.alpha(0.08), neutral.alpha(0.115));
+        if !self.dark {
+            // Give the glint contrast even over a white library page.
+            face = face.box_shadow(rune::Shadow {
+                y: 3.4,
+                blur: 3.2,
+                color: Color::BLACK.alpha(0.13),
+                ..highlight
+            });
+        }
+        face.box_shadow(highlight)
+    }
+}
+
+impl DockLayout {
     fn tabs(self, s: &State, strings: &Strings) -> El {
         let layout = self.layout;
         let detached = layout.style.offers_detached_search() && s.settings.detached_search;
         let destinations = [
-            (Tab::Home, "tab-home", strings.home, &HOME),
-            (Tab::Library, "tab-library", strings.library, &LIBRARY_NOTE),
-            (Tab::Search, "tab-search", strings.search_short, &SEARCH),
+            ("tab-home", strings.home, &HOME),
+            ("tab-library", strings.library, &LIBRARY_NOTE),
+            ("tab-search", strings.search_short, &SEARCH),
         ];
         // Only the contiguous slots in the capsule participate in its drag.
         let slots = destinations.len() - usize::from(detached);
@@ -1694,24 +2361,116 @@ impl DockLayout {
         };
         let gap = 10.;
         let accessory = if detached { self.tab_height + gap } else { 0. };
-        let width = ((self.width - margin.max(Self::INSET) * 2.0 - 8.0 - accessory) / count)
-            .clamp(48.0, 76.0 * layout.scale.max(1.));
-        let font_size = (11.5 * layout.scale).min((width - 6.0) / 4.4);
-        let height = self.tab_height - 8.0;
+        let width = if self.cover_only {
+            ((self.width - 8. - accessory) / count).clamp(48., 68.)
+        } else {
+            ((self.width - margin.max(Self::INSET) * 2.0 - 8.0 - accessory) / count)
+                .clamp(48.0, 76.0 * layout.scale.max(1.))
+        };
         // Settings overlays the current page so Back restores its scroll position.
         let selected = s.tab as usize;
-        let drag = s.dock_preview.as_ref();
-        let preview = drag.map_or(selected, |d| d.index);
-        let magnify = drag.is_some() && self.motion != Spring::NONE;
-        let refract = magnify
-            && !self.layout.inline_glass
-            && self.blur > 0.
-            && (layout.style == Style::Liquid || self.floats());
+        let panel = self.tab_strip(
+            s,
+            width,
+            selected,
+            &destinations[..slots],
+            |s, tx, index| {
+                [Tab::Home, Tab::Library, Tab::Search][index].select(s, tx);
+            },
+        );
+        if detached {
+            let preview = s.dock_preview.as_ref().map_or(selected, |d| d.index);
+            row()
+                .role("tablist")
+                .gap(gap)
+                .center_y()
+                .child(panel)
+                .child(self.search_button(strings, selected == slots, preview == slots))
+        } else if layout.style == Style::Material {
+            panel
+                .role("tablist")
+                .shadow(3.0, 10.0, Color::BLACK.alpha(0.12))
+        } else {
+            panel.role("tablist")
+        }
+    }
+
+    pub(super) fn listening_tabs(self, s: &State, width: f32, t: &Strings) -> El {
+        let pitch = (width - 8.) / 2.;
+        let selected = usize::from(s.desktop_lyrics);
+        let preview = s.dock_preview.as_ref();
+        let active = preview.map_or(selected, |drag| drag.index);
+        let select = |s: &mut State, _: &mut Tx, index| s.desktop_lyrics = index == 1;
+        // Move only the underline. Labels stay on the panel at their native size.
+        let line = el()
+            .key("listening-selection")
+            .size(44., 3.)
+            .radius(1.5)
+            .fill(self.layout.accent)
+            .absolute(4. + (pitch - 44.) / 2., 46.)
+            .inert();
+        let line = match preview {
+            Some(drag) => line.live_offset(&drag.offset),
+            None => line
+                .offset(selected as f32 * pitch, 0.)
+                .offset_motion(self.motion),
+        };
+        let mut bar = self
+            .draggable_strip([pitch, 44.], 2, selected, false, select)
+            .key("listening-tabs")
+            .role("tablist")
+            .child(line);
+        for (index, (key, title)) in [
+            ("desktop-show-queue", t.queue),
+            ("desktop-show-lyrics", t.lyrics),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ink = if index == active {
+                self.layout.accent
+            } else {
+                self.layout.secondary
+            };
+            bar = bar.child(
+                el().key(key)
+                    .size(pitch, 44.)
+                    .center()
+                    .radius(10.)
+                    .role("tab")
+                    .a11y_selected(index == selected)
+                    .label(title)
+                    .focusable(true)
+                    .press_on_return()
+                    .hover_fill(self.layout.primary.alpha(0.05))
+                    .press_fill(self.layout.primary.alpha(0.09))
+                    .on_press(move |s: &mut State, tx: &mut Tx| select(s, tx, index))
+                    .child(
+                        self.layout
+                            .home_label(title, 15., 630., ink)
+                            .max_w(pitch - 8.)
+                            .truncate(),
+                    ),
+            );
+        }
+        bar
+    }
+
+    // The listening panel and bottom navigation share drag stops, cancellation
+    // and live offsets. Only the bottom navigation raises a lens over the strip.
+    fn draggable_strip(
+        self,
+        [width, height]: [f32; 2],
+        slots: usize,
+        selected: usize,
+        glass: bool,
+        select: impl Fn(&mut State, &mut Tx, usize) + 'static,
+    ) -> El {
+        let count = slots as f32;
         let elastic = self.motion != Spring::NONE;
-        let mut bar = row()
-            .key("nav-bar")
-            .padding(4.0)
-            .h(self.tab_height)
+        row()
+            .padding(4.)
+            .h(height + 8.)
             .claims_drag_axis(true)
             .touch_drag_axis(true)
             .drag_threshold(6.0)
@@ -1722,8 +2481,28 @@ impl DockLayout {
                 let index = (target / width).round() as usize;
                 if drag.phase == rune::Phase::Up {
                     s.dock_preview = None;
+                    if glass {
+                        // Lift from the last displayed position, including when
+                        // the finger leaves the strip between two tabs.
+                        let stop = if drag.cancelled() {
+                            selected.min(slots - 1)
+                        } else {
+                            index
+                        };
+                        s.dock_lens.travel(
+                            tx,
+                            [width, height],
+                            target,
+                            stop as f32 * width,
+                            width * (count - 1.),
+                            false,
+                        );
+                    }
                     if !drag.cancelled() && (index != selected || s.settings.open) {
-                        destinations[index].0.select(s, tx);
+                        if glass {
+                            s.dock_lens.capture_page(tx);
+                        }
+                        select(s, tx, index);
                     }
                     return;
                 }
@@ -1734,16 +2513,109 @@ impl DockLayout {
                 } else {
                     target
                 };
-                DockDrag::update(s, tx, index, offset);
+                if glass {
+                    s.dock_lens.phase = LensPhase::Pressed;
+                    s.dock_lens.follow(
+                        tx,
+                        [width, height],
+                        width * (count - 1.),
+                        selected.min(slots - 1) as f32 * width,
+                        offset,
+                    );
+                }
+                DockDrag::update(s, tx, index, offset, glass);
+            })
+    }
+
+    fn tab_strip(
+        self,
+        s: &State,
+        width: f32,
+        selected: usize,
+        destinations: &[(&str, &str, &'static Icon)],
+        select: impl Fn(&mut State, &mut Tx, usize) + Copy + 'static,
+    ) -> El {
+        let layout = self.layout;
+        let slots = destinations.len();
+        let count = slots as f32;
+        let label_size = if self.refracting_tabs() { 11. } else { 11.5 };
+        let font_size = (label_size * layout.scale).min((width - 6.0) / 4.4);
+        let height = self.tab_height - 8.0;
+        let drag = s.dock_preview.as_ref();
+        let preview = drag.map_or(selected, |d| d.index);
+        let magnify = drag.is_some() && self.motion != Spring::NONE;
+        let elastic = self.motion != Spring::NONE;
+        let glass = elastic && self.refracting_tabs();
+        let lifted = drag.is_some()
+            || matches!(
+                s.dock_lens.phase,
+                LensPhase::Pressed | LensPhase::Travelling(_)
+            );
+        let active = glass
+            && (drag.is_some()
+                || (selected < slots && !matches!(s.dock_lens.phase, LensPhase::Rest)));
+        let tab_lens = active && (lifted || matches!(s.dock_lens.phase, LensPhase::Settling(_)));
+        let refract = magnify
+            && !tab_lens
+            && !self.layout.inline_glass
+            && self.blur > 0.
+            && (layout.style == Style::Liquid || self.floats());
+        // Grow the shell around its centre while the finger holds the lens.
+        // The layout and the distance between drag stops stay fixed.
+        let mut bar = self
+            .draggable_strip([width, height], slots, selected, glass, select)
+            .key("nav-bar")
+            .scale(if tab_lens && lifted {
+                super::lens::TAB_SHELL_SCALE
+            } else {
+                1.
+            })
+            .scale_motion(if glass {
+                DockLens::slide()
+            } else {
+                self.motion
             });
+        // Both faces of the glass need the same animated bounds. Otherwise
+        // the smaller resting highlight shows through as a second ring.
+        let glass_shape = glass.then(|| {
+            let shape = el()
+                .size(width, height)
+                .absolute(4., 4.)
+                .scale(if tab_lens && lifted {
+                    super::lens::TAB_LENS_SCALE
+                } else {
+                    1.
+                })
+                .scale_motion(DockLens::lift())
+                .inert();
+            if active
+                && let Some(motion) = &s.dock_lens.motion
+                && motion.size == [width, height]
+            {
+                return shape.live_rect(&motion.rect);
+            }
+            match drag {
+                Some(preview) => shape.live_offset(&preview.offset),
+                None => shape
+                    .offset(selected.min(slots - 1) as f32 * width, 0.)
+                    .offset_motion(DockLens::slide()),
+            }
+        });
         if selected < slots || drag.is_some() {
-            bar = bar.child(self.indicator(width, height, selected, drag));
+            let indicator = if let Some(shape) = &glass_shape {
+                let face = shape.clone().key("selection").radius(height / 2.);
+                layout
+                    .tab_highlight(face)
+                    .opacity(if lifted { 0. } else { 1. })
+                    .opacity_motion(DockLens::slide())
+            } else {
+                self.indicator(width, height, selected, drag)
+            };
+            bar = bar.child(indicator);
         }
-        for (index, (destination, key, name, symbol)) in
-            destinations.into_iter().take(slots).enumerate()
-        {
+        for (index, &(key, name, symbol)) in destinations.iter().enumerate() {
             let highlighted = index == preview;
-            let tint = if highlighted {
+            let tint = if highlighted && !(tab_lens && lifted) {
                 self.ink(layout.accent)
             } else {
                 layout.primary
@@ -1751,18 +2623,26 @@ impl DockLayout {
             let stack = col()
                 .center()
                 .gap(1.0)
-                .scale(if highlighted && magnify { 1.12 } else { 1.0 })
+                .scale(if highlighted && magnify && !tab_lens {
+                    1.12
+                } else {
+                    1.0
+                })
                 .scale_motion(self.motion);
             let caption = Layout::player_text(
                 name,
                 font_size,
-                if highlighted { 600.0 } else { 400.0 },
+                if highlighted && !self.refracting_tabs() {
+                    600.0
+                } else {
+                    400.0
+                },
                 tint,
             )
             .truncate()
             .max_w(width - 4.0);
-            // Keep the lettering above the lens when its rim crosses a word.
-            let caption = if refract {
+            // The general-purpose lens bends too strongly for lettering.
+            let caption = if refract && !self.cover_only {
                 let foreground = el()
                     .transition(rune::Transition::none())
                     .size(width, height)
@@ -1781,7 +2661,9 @@ impl DockLayout {
             } else {
                 caption
             };
-            let content = stack.child(icon(symbol, 24.0).color(tint)).child(caption);
+            let content = stack
+                .child(icon(symbol, 24.0).color(tint))
+                .children((!self.cover_only).then_some(caption));
             let tab = el()
                 .key(key)
                 .size(width, height)
@@ -1791,13 +2673,48 @@ impl DockLayout {
                 .a11y_selected(index == selected)
                 .label(name)
                 .focusable(true)
-                .press_scale(if elastic { 1.08 } else { 1. })
+                .press_on_return()
+                .press_scale(if elastic && !glass { 1.08 } else { 1. })
                 .press_scale_snap_reduced_motion(true)
-                .on_press(move |s: &mut State, tx: &mut Tx| destination.select(s, tx))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if glass {
+                        // A quick tap can start and end within one frame.
+                        s.dock_lens.travel(
+                            tx,
+                            [width, height],
+                            selected.min(slots - 1) as f32 * width,
+                            index as f32 * width,
+                            width * (count - 1.),
+                            true,
+                        );
+                        s.dock_lens.capture_page(tx);
+                    }
+                    select(s, tx, index);
+                })
                 .child(content);
+            let tab = if glass {
+                tab.on_pressing_change(|s: &mut State, down, tx| {
+                    if down {
+                        s.dock_lens.phase = LensPhase::Pressed;
+                    } else if matches!(s.dock_lens.phase, LensPhase::Pressed) {
+                        s.dock_lens.release(tx);
+                    }
+                })
+            } else {
+                tab
+            };
             bar = bar.child(tab);
         }
-        if refract && let Some(preview) = drag {
+        if let Some(shape) = glass_shape {
+            // Keep the same transform at rest so a tap travels from the
+            // previous selection, even if no press frame was presented.
+            let overlay = shape.key("tab-lens").paint_order(1);
+            bar = bar.child(if tab_lens {
+                super::lens::tab_lens(overlay, layout.dark, self.ink(layout.accent))
+            } else {
+                overlay
+            });
+        } else if refract && let Some(preview) = drag {
             let overlay = el()
                 .size(width, height)
                 .absolute(4., 4.)
@@ -1807,22 +2724,7 @@ impl DockLayout {
                 .inert();
             bar = bar.child(super::lens::overlay(overlay));
         }
-        let panel = self.surface(bar, self.tab_height / 2.);
-        if detached {
-            let search = self.search_button(strings, selected == slots, preview == slots);
-            row()
-                .role("tablist")
-                .gap(gap)
-                .center_y()
-                .child(panel)
-                .child(search)
-        } else if layout.style == Style::Material {
-            panel
-                .role("tablist")
-                .shadow(3.0, 10.0, Color::BLACK.alpha(0.12))
-        } else {
-            panel.role("tablist")
-        }
+        self.tab_surface(bar, self.tab_height / 2., count)
     }
 
     /// The folded tabs: where you are. Pressing it brings them back.
@@ -1844,21 +2746,23 @@ impl DockLayout {
             .role("button")
             .label(name)
             .focusable(true)
-            .press_scale(self.button_press(size))
-            .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State| s.dock_scroll.target = false)
-            .child(icon(symbol, 26.).color(tint));
-        self.surface(button, size / 2.)
+            .child(icon(symbol, 26.).color(tint).mount_whole());
+        self.round_button(button, size)
     }
 
-    fn button_press(self, size: f32) -> f32 {
-        if self.motion == Spring::NONE {
+    fn round_button(self, button: El, size: f32) -> El {
+        // The round surface is already a lens. Lift it as a single circle
+        // within the gap to the mini player, including in the folded row.
+        let scale = if self.motion == Spring::NONE {
             1.
-        } else if self.liquid_glass() && self.glass < 1. {
-            self.layout.glass_press(size)
         } else {
             1.08
-        }
+        };
+        let button = button
+            .press_scale(scale)
+            .press_scale_snap_reduced_motion(true);
+        self.tab_surface(button, size / 2., 1.)
     }
 
     fn search_button(self, strings: &Strings, selected: bool, highlighted: bool) -> El {
@@ -1872,6 +2776,26 @@ impl DockLayout {
         } else {
             self.layout.primary
         };
+        let symbol = icon(&SEARCH, 27.).color(tint);
+        let wash = if self.refracting_tabs() {
+            if self.layout.dark {
+                Color::WHITE.alpha(0.12)
+            } else {
+                Color::BLACK.alpha(0.085)
+            }
+        } else {
+            tint.alpha(0.13)
+        };
+        let face = el()
+            .size(size - 8., size - 8.)
+            .radius(size / 2.)
+            .center()
+            .fill(if highlighted {
+                wash
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(symbol);
         let button = el()
             .key("tab-search")
             .size(size, size)
@@ -1880,17 +2804,9 @@ impl DockLayout {
             .a11y_selected(selected)
             .label(strings.search_short)
             .focusable(true)
-            .press_scale(self.button_press(size))
-            .press_scale_snap_reduced_motion(true)
             .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx))
-            .child(
-                el().size(size - 8., size - 8.)
-                    .radius(size / 2.)
-                    .fill(tint.alpha(if highlighted { 0.13 } else { 0. }))
-                    .center()
-                    .child(icon(&SEARCH, 27.).color(tint)),
-            );
-        self.surface(button, size / 2.)
+            .child(face.mount_whole());
+        self.round_button(button, size)
     }
 
     fn indicator(self, width: f32, height: f32, selected: usize, drag: Option<&DockDrag>) -> El {
@@ -1921,7 +2837,9 @@ impl DockLayout {
                 .offset(selected as f32 * width, 0.)
                 .offset_motion(self.motion),
         };
-        let indicator = if drag.is_some() && self.floats() && !self.layout.inline_glass {
+        let indicator = if self.refracting_tabs() {
+            layout.tab_highlight(lens)
+        } else if drag.is_some() && self.floats() && !self.layout.inline_glass {
             // The clear lens drawn above supplies its own edge and shadow.
             lens.fill(layout.primary.alpha(0.035))
         } else if drag.is_some() && self.blur > 0.0 && layout.style != Style::Miuix {
@@ -1942,19 +2860,20 @@ impl DockLayout {
     }
 
     pub fn draw(
-        self,
+        mut self,
         s: &State,
         strings: &Strings,
         travel: f32,
         progress: f32,
         resume: bool,
     ) -> El {
+        // A scroll, a page switch and the player sheet all move pixels under
+        // the dock. Keep sampling them even during a simultaneous lens drag.
+        use super::player::motion::LIFT_END;
+        self.shared_frost = self.refracting_tabs() && !self.stacked && progress < LIFT_END;
         if self.mini_height == 0. {
-            return el()
-                .w(self.width)
-                .h(self.tab_height)
-                .center()
-                .child(self.tabs(s, strings));
+            let dock = el().w(self.width).h(self.tab_height).center();
+            return self.backdrop(dock, s, 0.).child(self.tabs(s, strings));
         }
         // Move the mini-player with the sheet, keeping its original drag target
         // in place so reversing the gesture never transfers pointer capture.
@@ -1976,29 +2895,131 @@ impl DockLayout {
                         .offset_motion(Spring::NONE),
                 ))
         };
+        // A newly mounted row inherits any unfinished parent translation on
+        // reversal. Keep the bottom row fixed and move just the player.
+        let artwork_fold = !resume && s.settings.fold_to_cover && self.shrinks();
+        let fixed = artwork_fold || self.refracting_tabs() && self.shrinks();
+        let space = if fixed { self.folded_space() } else { 0. };
+        // The artwork must climb above Search before growing across the
+        // screen. Reverse that path on the way down, keeping the tabs fixed.
+        let transport = if artwork_fold {
+            use rune::AnimExt;
+            let ease = if self.cover_only {
+                rune::Easing::cubic(0.90, 0., 1., 0.04)
+            } else {
+                rune::Easing::cubic(0., 0.96, 0.10, 1.)
+            };
+            // Replace the unfinished lift on reversal. Adding the two
+            // asymmetric curves would carry the cover above the open row.
+            let lift = rune::Curve::tween(DockScroll::FOLD_SECONDS, ease)
+                .merge()
+                .velocity(rune::Velocity::Zero);
+            transport.offset(0., space).offset_motion(lift)
+        } else {
+            transport
+        };
         let dock = col()
             .w(self.width)
-            .h(self.height())
-            .px(self.inset())
+            .h(self.height() + space)
+            .pt(if artwork_fold { 0. } else { space })
+            .pb(if artwork_fold {
+                self.tab_height + 8.
+            } else {
+                0.
+            })
+            .pl(self.inset())
+            .pr(if self.cover_only {
+                Self::INSET
+            } else {
+                self.inset()
+            })
             .gap(8.0)
-            .center()
-            .child(transport);
+            .center();
+        // Cover the entire visible lift with one fixed-size backdrop. Resizing
+        // the texture to the current offset would reallocate it every frame.
+        let extra = if progress > 0. { travel * LIFT_END } else { 0. };
+        let dock = self.backdrop(dock, s, extra).child(if fixed {
+            transport.paint_order(1)
+        } else {
+            transport
+        });
+        if artwork_fold {
+            let (width, layout) = if self.cover_only {
+                let width = self.inset() - Self::INSET - 10.;
+                (
+                    width,
+                    Self {
+                        width,
+                        tab_height: self.mini_height,
+                        ..self
+                    },
+                )
+            } else {
+                (self.width - 2. * Self::INSET, self)
+            };
+            let tabs = el()
+                .key("dock-row")
+                .size(width, layout.tab_height)
+                .pin(Some(Self::INSET), None, None, Some(0.))
+                .center()
+                .child(fade(layout.tabs(s, strings).mount_whole()));
+            return dock.child(tabs);
+        }
         if self.small {
+            let search = s.tab == Tab::Search;
             return dock
                 .child(fade(self.current_tab(s, strings)).pin(
                     Some(Self::INSET),
+                    None,
+                    None,
                     Some(0.),
-                    None,
-                    None,
                 ))
-                .child(
-                    fade(self.search_button(strings, s.tab == Tab::Search, s.tab == Tab::Search))
-                        .pin(None, Some(0.), Some(Self::INSET), None),
-                );
+                .child(fade(self.search_button(strings, search, search)).pin(
+                    None,
+                    None,
+                    Some(Self::INSET),
+                    Some(0.),
+                ));
         }
         if self.tab_height == 0. {
             return dock;
         }
-        dock.child(fade(self.tabs(s, strings)))
+        let tabs = self.tabs(s, strings);
+        // Keep the row mounted when the window switches between stacked
+        // and folding layouts, or transparency is toggled mid-gesture.
+        if fixed || self.layout.inline_controls && self.layout.style == Style::Liquid {
+            let row = el()
+                .key("dock-row")
+                .w_full()
+                .h(self.tab_height)
+                .center()
+                .child(fade(tabs.mount_whole()));
+            return dock.child(if fixed {
+                DockScroll::reveal(row, 0.45)
+            } else {
+                row
+            });
+        }
+        dock.child(fade(tabs))
+    }
+
+    fn backdrop(self, dock: El, s: &State, extra: f32) -> El {
+        if !self.shared_frost {
+            return dock;
+        }
+        let reuse = extra == 0.
+            && self.tab_height > 0.
+            && self.motion != Spring::NONE
+            && !self.small
+            && !s.dock_scroll.moving
+            && s.dock_lens.capture_frames == 0
+            && !matches!(s.dock_lens.phase, LensPhase::Rest);
+        super::lens::dock_frost(
+            dock,
+            self.layout.dark,
+            self.blur / self.layout.tokens().blur,
+            reuse,
+            extra,
+        )
     }
 }

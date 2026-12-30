@@ -25,7 +25,7 @@ const SWATCHES: [Tint; 10] = [
     [240, 8, 14],
 ];
 
-const PALETTE: rune::Icon = rune::Icon {
+pub(super) const PALETTE: rune::Icon = rune::Icon {
     name: "customize-page",
     view: 24.,
     body: r#"<path d="M12 3a9 9 0 1 0 0 18c1.6 0 2.2-1.2 1.6-2.4-.7-1.4.2-2.8 1.8-2.8H18a3 3 0 0 0 3-3C21 7 17 3 12 3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><g fill="currentColor"><circle cx="7.6" cy="11.4" r="1.4"/><circle cx="11" cy="7.4" r="1.4"/><circle cx="16" cy="8.6" r="1.4"/></g>"#,
@@ -238,8 +238,7 @@ fn edit(s: &mut State, change: impl FnOnce(&mut Design)) {
 }
 
 pub(crate) fn button(l: Layout, t: &Strings) -> El {
-    l.cover_action(&PALETTE, t.customize)
-        .key("customize-page")
+    l.cover_action("customize-page", &PALETTE, t.customize)
         .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Design, tx))
 }
 
@@ -375,7 +374,7 @@ pub(super) fn slider_between(
             l.knob(
                 key,
                 [32.; 2],
-                [if crate::optics::PHONE { 58.5 } else { 46. }, 38.],
+                [if l.phone_optics() { 58.5 } else { 46. }, 38.],
                 true,
                 el().radius(16.)
                     .fill(rune::Color::WHITE)

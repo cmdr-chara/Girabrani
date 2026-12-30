@@ -4,12 +4,13 @@ members = ["girabrani-core", "girabrani-library", "girabrani-lyrics", "girabrani
 default-members = ["girabrani-ui"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 license-file = "../LICENSE"
 
 [workspace.dependencies]
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "cd69aad3c697b6241ca3e2bcae12cf91f8bb2939", default-features = false }
 rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "cd69aad3c697b6241ca3e2bcae12cf91f8bb2939", default-features = false }
 girabrani-core = { path = "girabrani-core" }
 rune-time = { git = "https://github.com/anomalyco/rune", rev = "cd69aad3c697b6241ca3e2bcae12cf91f8bb2939" }

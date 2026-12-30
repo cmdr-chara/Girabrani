@@ -805,15 +805,14 @@ impl State {
             *self = State {
                 settings: std::mem::take(&mut self.settings),
                 style: self.style,
-                handle: self.handle.take(),
                 output: self.output.take(),
                 catalog,
                 library_ready: true,
                 tab: crate::Tab::Home,
-                ..crate::initial_state()
+                ..self.fresh_library_state()
             };
             self.pages.artwork.directory = directory;
-            self.queue = (0..local_count()).collect();
+            self.replace_queue((0..local_count()).collect());
             if let Some(output) = &self.output {
                 output.set_repeat(self.repeat);
                 output.set_pause_after(None);
@@ -1279,7 +1278,7 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
         .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, choose, false)),
         button(
             "pick-playlist",
-            if tiled { t.playlist_file } else { playlist },
+            if tiled { t.playlist } else { playlist },
             &crate::player::LIST,
             3,
         )

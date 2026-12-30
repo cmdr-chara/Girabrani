@@ -15,22 +15,46 @@ struct Setting {
 }
 
 impl Setting {
-    fn center(&self, i: usize) -> [f32; 2] {
-        let [x, y, w] = self.words[i.min(self.words.len() - 1)];
-        [x + w * 0.5, y + self.size * 0.52]
+    /// Sweep across long words instead of growing a disc as wide as the line.
+    /// Interpolate the radius too, so it never snaps at a word boundary.
+    fn focus(&self, phrase: &Phrase) -> ([f32; 2], f32) {
+        let at = |i: usize| {
+            let [x, y, width] = self.words[i];
+            let radius = (width * 0.54).clamp(self.size * 0.72, self.size * 1.22);
+            let travel = (width * 0.5 - radius * 0.85).max(0.);
+            let progress = ease(phrase.words[i].progress(phrase.now));
+            let center = x + width * 0.5 + mix(-travel, travel, progress);
+            [center, y + self.size * 0.52, radius]
+        };
+        let (i, t) = phrase.spotlight();
+        let a = at(i);
+        let b = at((i + 1).min(self.words.len() - 1));
+        ([mix(a[0], b[0], t), mix(a[1], b[1], t)], mix(a[2], b[2], t))
     }
+}
 
-    /// The point between two words that the camera is crossing.
-    fn focus(&self, cursor: f32) -> ([f32; 2], f32) {
-        let i = cursor.max(0.) as usize;
-        let t = (cursor - i as f32).clamp(0., 1.);
-        let (a, b) = (self.center(i), self.center(i + 1));
-        let width = |i: usize| self.words[i.min(self.words.len() - 1)][2];
-        (
-            [mix(a[0], b[0], t), mix(a[1], b[1], t)],
-            mix(width(i), width(i + 1), t),
-        )
-    }
+#[test]
+fn spotlight_sweeps_long_words_and_reaches_the_next_row_on_the_beat() {
+    let lines =
+        girabrani_lyrics::read("[00:01]<00:01>longer <00:02>in <00:02.100>in<00:03>".as_bytes())
+            .unwrap();
+    let cue = super::Cue::at(&lines, 0);
+    let setting = Setting {
+        size: 50.,
+        words: vec![[10., 0., 240.], [10., 50., 40.], [60., 50., 40.]],
+    };
+    let focus = |ms| setting.focus(&Phrase::new(&cue, ms).unwrap());
+    let (center, radius) = focus(1500);
+    assert_eq!(center, [130., 26.]);
+    assert!(radius < 65.);
+    assert!(focus(1200).0[0] < center[0] && focus(1700).0[0] > center[0]);
+    let (moving, shrinking) = focus(1900);
+    assert!(moving[1] > center[1] && moving[1] < 76.);
+    assert!(shrinking < radius && shrinking > focus(2000).1);
+    let first = focus(2000);
+    assert_eq!(first.0, [30., 76.]);
+    assert_eq!(focus(2100).0, [80., 76.]);
+    assert_eq!(focus(2000), first);
 }
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
@@ -245,29 +269,53 @@ impl Scene {
         let space = 0.3 * size;
         let mut starts = Vec::with_capacity(act.phrase.words.len());
         let mut at = 0.;
-        for word in &act.phrase.words {
-            let width = self.units(word.text) * size;
-            starts.push((at, width));
-            at += width + space;
-        }
-        // Follow the syllable, not the middle of the word.
         let mut needle = 0.;
-        for (i, (word, &(start, width))) in act.phrase.words.iter().zip(&starts).enumerate() {
-            let next = starts.get(i + 1).map_or(start + width, |next| next.0);
-            needle += (next - start) * word.progress(act.phrase.now);
+        for (i, word) in act.phrase.words.iter().enumerate() {
+            let width = self.units(word.text) * size;
+            starts.push((word.text, at, width, 1.));
+            let advance = if i + 1 == act.phrase.words.len() {
+                width
+            } else {
+                width + space
+            };
+            at += advance;
+            needle += advance * word.progress(act.phrase.now);
         }
-        let turn = (act.enter - act.leave) * 1.5;
+        // At the cue boundary the needle bisects the same two spaces on
+        // both frames. Only the active phrase contributes to its travel.
+        needle += (act.leave - act.enter) * space;
+        if let Some(neighbor) = &act.groove_neighbor {
+            if act.enter > 0. {
+                let mut start = -space;
+                for word in neighbor.words.iter().rev() {
+                    let width = self.units(word.text) * size;
+                    start -= width + space;
+                    starts.push((word.text, start, width, act.enter));
+                    if start < needle - radius * 1.6 {
+                        break;
+                    }
+                }
+            } else {
+                at += 2. * space;
+                for word in &neighbor.words {
+                    if at > needle + radius * 1.6 {
+                        break;
+                    }
+                    let width = self.units(word.text) * size;
+                    starts.push((word.text, at, width, act.leave));
+                    at += width + space;
+                }
+            }
+        }
         let mut layer = self.layer();
         let mut glyphs = Vec::new();
-        for (word, (start, width)) in act.phrase.words.iter().zip(starts) {
-            if (start - needle) / radius + turn > 1.6
-                || (start + width - needle) / radius + turn < -1.6
-            {
+        for (word, start, width, alpha) in starts {
+            if (start - needle) / radius > 1.6 || (start + width - needle) / radius < -1.6 {
                 continue;
             }
             glyphs.clear();
             let mut total = 0.;
-            for glyph in engraving_glyphs(word.text) {
+            for glyph in engraving_glyphs(word) {
                 let advance = self.units(glyph) * size;
                 total += advance;
                 glyphs.push((glyph, advance));
@@ -277,14 +325,15 @@ impl Scene {
             for &(glyph, advance) in &glyphs {
                 let middle = x + advance * fit * 0.5;
                 x += advance * fit;
-                let angle = (middle - needle) / radius + turn;
+                let angle = (middle - needle) / radius;
                 if angle.abs() > 1.6 {
                     continue;
                 }
                 let played = ease((needle - middle) / (size * 0.5) + 0.5);
                 let ink = self
                     .pale
-                    .mix(self.light.mix(Color::WHITE, 0.25), 1. - played);
+                    .mix(self.light.mix(Color::WHITE, 0.25), 1. - played)
+                    .alpha(alpha);
                 let (sin, cos) = angle.sin_cos();
                 let side = size * 1.3;
                 layer = layer.child(
@@ -468,37 +517,53 @@ impl Scene {
         let (w, h) = (self.w, self.h);
         let side = w.min(h);
         let room = self.night.mix(Color::BLACK, 0.5);
-        let mut stage = self.layer().fill(room);
         let Some(act) = act else {
             let center = [
                 w * (0.5 + 0.16 * (self.time * 0.7).sin()),
                 h * (0.5 + 0.06 * (self.time * 1.1).cos()),
             ];
             let radius = side * (0.3 + 0.16 * self.bass);
-            let window = [radius - center[0], radius - center[1], w, h];
-            return stage.child(disc(center, radius).child(self.sleeve(art, window)));
+            return self.sleeve(art, [0., 0., w, h]).child(
+                self.layer()
+                    .fill(room)
+                    .cutout_circle(center, radius, radius),
+            );
         };
         let edge = side * 0.09;
         let area = [edge, edge * 1.4, w - edge * 2., h - edge * 2.8];
         let setting = self.set(&act.phrase, area, h * 0.3);
-        stage = stage.child(self.printing(act, &setting, self.pale, 0.5));
-        let (center, width) = setting.focus(act.phrase.cursor);
-        let radius =
-            (width * 0.56).max(setting.size * 0.72) * (1. + 0.16 * self.bass) * act.presence();
-        if radius < 1. {
-            return stage;
-        }
-        let mut lit = self.layer().fill(self.light.mix(Color::WHITE, 0.3));
+        let (center, radius) = setting.focus(&act.phrase);
+        let radius = radius * (1. + 0.08 * self.bass) * act.presence();
+        let ink = self.light.mix(Color::WHITE, 0.3);
+        let [x, y] = center;
+        // Both prints stay registered on fixed-size layers. Only the aperture
+        // and the falloff move, including when the radius changes on the beat.
+        let mut lit = self.layer().radial_gradient(
+            [(x - radius * 0.28) / w, (y - radius * 0.44) / h],
+            (radius * 1.5).max(1.),
+            [
+                (0., ink.mix(Color::WHITE, 0.25)),
+                (0.72, ink),
+                (1., ink.mix(self.light, 0.18)),
+            ],
+        );
         for (i, word) in act.phrase.words.iter().enumerate() {
             lit = lit.child(self.word(word.text, &setting, i, room));
         }
-        stage.child(
-            disc(center, radius).child(
-                el().absolute(radius - center[0], radius - center[1])
-                    .size(w, h)
-                    .child(lit),
-            ),
-        )
+        let shade = self
+            .layer()
+            .radial_gradient(
+                [x / w, y / h],
+                (radius * 1.35).max(1.),
+                [
+                    (0.74, room.mix(ink, 0.14)),
+                    (0.84, room.mix(ink, 0.05)),
+                    (1., room),
+                ],
+            )
+            .child(self.printing(act, &setting, self.pale, 0.5))
+            .cutout_circle(center, radius, radius);
+        lit.child(shade)
     }
 
     /// The moon crosses the sleeve once per verse. Type changes at its limb.

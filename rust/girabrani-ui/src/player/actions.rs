@@ -48,71 +48,77 @@ fn button(key: &str, name: &str) -> El {
         .center()
 }
 
-pub(super) fn timer_choices(l: Layout, t: &Strings) -> El {
-    let mut choices = row().key("timer-options").w_full().center_y();
-    for minutes in [15, 30, 60, 0] {
-        let caption = if minutes == 0 {
-            "×".to_owned()
-        } else {
-            format!("{minutes} min")
-        };
-        let name = if minutes == 0 {
-            t.sleep_off.to_owned()
-        } else {
-            format!("{}, {caption}", t.sleep)
-        };
-        choices = choices.child(
-            button(&format!("timer-{minutes}"), &name)
-                .w(0.)
-                .grow(1.)
-                .h(48.)
-                .radius(16.)
-                .press_fill(l.accent.alpha(0.2))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let duration = Duration::from_secs(minutes * 60);
-                    if let Some(output) = &s.output {
-                        output.set_sleep_timer(duration);
-                    }
-                    s.player.stop_after_song = false;
-                    s.update_pause_after();
-                    s.player.sleep_until = (minutes != 0).then(|| Instant::now() + duration);
-                    s.player.timer_open = false;
-                    tx.focus(
-                        if s.plain_player() {
-                            "player-actions"
-                        } else {
-                            "timer"
-                        },
-                        tx.focus_visible(),
-                    );
-                })
-                .child(label(&caption, 14. * l.scale.min(1.25), 600., l.accent)),
-        );
+fn timer_active(s: &State) -> bool {
+    s.player.stop_after_song || s.player.sleep_until.is_some_and(|end| end > Instant::now())
+}
+
+pub(super) fn timer_height(s: &State, l: Layout, width: f32) -> f32 {
+    if width >= 368. * l.scale && !timer_active(s) {
+        48.
+    } else {
+        96.
     }
-    let end = button("timer-end", t.sleep_end)
-        .w_full()
-        .min_h(44.)
-        .radius(16.)
-        .press_fill(l.accent.alpha(0.2))
-        .child(label(t.sleep_end, 15. * l.scale, 600., l.accent))
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            if let Some(output) = &s.output {
-                output.set_sleep_timer(Duration::ZERO);
-            }
-            s.player.sleep_until = None;
-            s.player.stop_after_song = true;
-            s.update_pause_after();
-            s.player.timer_open = false;
-            tx.focus(
-                if s.plain_player() {
-                    "player-actions"
-                } else {
-                    "timer"
-                },
-                tx.focus_visible(),
-            );
-        });
-    col().w_full().child(choices).child(end)
+}
+
+pub(super) fn timer_choices(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let choice = |key: &str, name: &str, caption: &str, minutes: Option<u64>| {
+        let end = minutes.is_none();
+        let active = end && s.player.stop_after_song;
+        let ink = if minutes == Some(0) {
+            l.secondary
+        } else {
+            l.primary
+        };
+        button(key, name)
+            .press_on_return()
+            .w(0.)
+            .grow(if end { 1.7 } else { 1. })
+            .min_h(44.)
+            .radius(22.)
+            .fill(l.accent.alpha(if active { 0.24 } else { 0.09 }))
+            .hover_fill(l.accent.alpha(0.16))
+            .press_fill(l.accent.alpha(0.28))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let duration = Duration::from_secs(minutes.unwrap_or_default() * 60);
+                if let Some(output) = &s.output {
+                    output.set_sleep_timer(duration);
+                }
+                s.player.sleep_until = (!duration.is_zero()).then(|| Instant::now() + duration);
+                s.player.stop_after_song = end;
+                s.update_pause_after();
+                s.player.timer_open = false;
+                tx.focus(
+                    if s.plain_player() {
+                        "player-actions"
+                    } else {
+                        "timer"
+                    },
+                    tx.focus_visible(),
+                );
+            })
+            .child(label(caption, 14. * l.scale.min(1.25), 600., ink))
+    };
+    let mut choices = row().key("timer-options").w_full().gap(4.).center_y();
+    for minutes in [15, 30, 60] {
+        let caption = format!("{minutes} min");
+        let name = format!("{}, {caption}", t.sleep);
+        choices = choices.child(choice(
+            &format!("timer-{minutes}"),
+            &name,
+            &caption,
+            Some(minutes),
+        ));
+    }
+    let end = choice("timer-end", t.sleep_end, t.sleep_end, None).checked(s.player.stop_after_song);
+    let panel = col().w_full().pt(4.).gap(4.);
+    if timer_height(s, l, width) == 48. {
+        return panel.child(choices.child(end));
+    }
+    let mut actions = row().w_full().gap(4.).child(end.grow(1.));
+    if timer_active(s) {
+        actions = actions.child(choice("timer-0", t.sleep_off, t.sleep_off, Some(0)));
+    }
+    panel.child(choices).child(actions)
 }
 
 pub(super) fn more(t: &Strings) -> El {
@@ -176,11 +182,9 @@ const VIEWS: Icon = Icon {
 /// The player's tools in a column at the window's edge, where they leave the song alone.
 pub(super) fn rail(s: &State, l: Layout, t: &Strings) -> El {
     let face = |button: El, active: bool| {
-        button
+        l.player_selection(button, active, 23., 0.17)
             .size(46., 46.)
-            .radius(23.)
             .center()
-            .fill(l.primary.alpha(if active { 0.17 } else { 0. }))
             .hover_fill(l.primary.alpha(if active { 0.22 } else { 0.09 }))
             .press_fill(l.accent.alpha(0.24))
             .pressed(l, 0.92)
@@ -188,28 +192,13 @@ pub(super) fn rail(s: &State, l: Layout, t: &Strings) -> El {
     };
     let ink = |active: bool| if active { l.accent } else { l.primary };
     let listening = s.player.panel == Panel::Lyrics;
-    let name = if listening {
-        t.lyric_view
-    } else {
-        t.player_view
-    };
-    let views = button(
-        if listening {
-            "lyric-view"
-        } else {
-            "arrange-player"
-        },
-        name,
-    )
-    .on_press(move |s: &mut State, tx: &mut Tx| {
-        if listening {
-            s.settings.choose_lyric_view();
-        } else {
-            s.settings.choose_player_view(tx);
-        }
-    })
-    .child(icon(&VIEWS, 22.).color(l.primary));
-    let mut tools = vec![face(views, false)];
+    let mut tools = Vec::new();
+    if !listening {
+        let views = button("arrange-player", t.player_view)
+            .on_press(|s: &mut State, tx: &mut Tx| s.settings.choose_player_view(tx))
+            .child(icon(&VIEWS, 22.).color(l.primary));
+        tools.push(face(views, false));
+    }
     if listening && let Some((reading, shown)) = crate::lyrics::romaji(s, t) {
         let reading = reading.child(label("あA", 15., 650., ink(shown)));
         tools.push(face(reading, shown));
@@ -320,11 +309,9 @@ pub(super) fn panel_button(s: &State, l: Layout, t: &Strings, target: super::Pan
     };
     let selected = s.player.panel == target;
     let ink = if selected { l.accent } else { l.primary };
-    button(key, name)
+    l.player_selection(button(key, name), selected, 24., 0.14)
         .size(48., 48.)
-        .radius(24.)
         .checked(selected)
-        .fill(l.primary.alpha(if selected { 0.14 } else { 0. }))
         .press_fill(l.accent.alpha(0.2))
         .on_press(move |s: &mut State| {
             s.player.reset_panel();
@@ -389,7 +376,8 @@ pub(super) fn upcoming(s: &State, l: Layout, t: &Strings) -> Option<El> {
 }
 
 pub(super) fn stacked_transport(layout: Layout, width: f32) -> bool {
-    width < 312. || layout.scale > 1.3
+    // Two 48pt mode buttons and the 172pt Liquid transport fit at 272pt.
+    width < 272. || layout.scale > 1.3
 }
 
 pub(crate) fn playback_modes(s: &State, l: Layout, t: &Strings, prefix: &str) -> (El, El) {
@@ -431,14 +419,18 @@ pub(crate) fn playback_modes(s: &State, l: Layout, t: &Strings, prefix: &str) ->
 }
 
 pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    let (shuffle, repeat) = playback_modes(s, l, t, "player");
-    let controls = |span| controls::buttons(s, l, t, controls::Transport::Player(span));
     if stacked_transport(l, width) {
+        let (shuffle, repeat) = playback_modes(s, l, t, "player");
         return col()
             .w_full()
             .center()
             .gap(8.)
-            .child(controls(width))
+            .child(controls::buttons(
+                s,
+                l,
+                t,
+                controls::Transport::Player(width),
+            ))
             .child(
                 row()
                     .w_full()
@@ -448,13 +440,20 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
             );
     }
     let width = width.min(416.);
-    // Reserve 48 points per mode button plus the two 8-point gaps.
+    // Keep the full transport on narrow phones by reducing the outer gaps.
+    let span = (width - 112.).max(172.);
+    let (shuffle, repeat) = playback_modes(s, l, t, "player");
     row()
         .w(width)
         .self_center()
         .justify_between()
         .center_y()
         .child(shuffle)
-        .child(controls(width - 112.))
+        .child(controls::buttons(
+            s,
+            l,
+            t,
+            controls::Transport::Player(span),
+        ))
         .child(repeat)
 }

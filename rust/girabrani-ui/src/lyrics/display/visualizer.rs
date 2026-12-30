@@ -1,7 +1,7 @@
 //! Full-window lyric compositions. Every frame is rebuilt from the playhead,
 //! so pausing holds it and seeking either way lands on the same picture.
 use self::phrase::{Phrase, ease};
-use super::{Cue, Layout, LyricView, State, artwork, interlude, note};
+use super::{Cue, Layout, LyricView, State, interlude, note};
 
 use crate::{art, controls, pages::tools, player, strings::Strings};
 use rune::{Align, BackGestureEvent, Color, ColorMatrix, Cx, El, Spring, col, el, row, text};
@@ -30,9 +30,10 @@ struct Scene {
     effects: bool,
 }
 
-/// One verse with its way in and out. Two verses never share the stage.
+/// One active verse. On the record, the adjacent verse shares its groove.
 struct Act<'a> {
     phrase: Phrase<'a>,
+    groove_neighbor: Option<Phrase<'a>>,
     start: i64,
     end: i64,
     progress: f32,
@@ -56,8 +57,45 @@ impl Scene {
     }
 }
 
-fn composition(s: &State, scene: &Scene, ms: u32) -> El {
-    let art = artwork(s);
+#[cfg(test)]
+#[test]
+fn groove_keeps_the_word_spacing_across_cues_and_seeks() {
+    let mut state = State::default();
+    state.lyrics_scene(crate::Style::Liquid);
+    state.player.visualizer = Some(LyricView::Grooves);
+    state.player.visualizer_controls = false;
+    state.lyrics[0].replace(girabrani_lyrics::read_document(
+        "[00:00]A\n[00:02]<00:02>B<00:04>\n[00:08]C".as_bytes(),
+    ));
+    let mut rt = rune::Runtime::new(state, crate::view, (1920., 1080.), rune::Env::default());
+    rt.set_system_reduced_motion(false);
+    let mut at = |ms| {
+        rt.update(move |s, _| s.player.preview = Some(ms));
+        rt.frame(1. / 60.);
+        let elements = rt.elements();
+        ["A", "B", "C"].map(|letter| {
+            elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some(letter))
+                .map(|e| e.rect[0])
+        })
+    };
+    let before = at(1999);
+    let after = at(2000);
+    for i in 0..2 {
+        assert!((before[i].unwrap() - after[i].unwrap()).abs() < 1.);
+    }
+    assert!(after[0].unwrap() < after[1].unwrap());
+    assert_eq!(at(4500), [None; 3]);
+    assert!(matches!(at(8001), [None, None, Some(_)]));
+    assert_eq!(at(1999), before);
+    assert!(matches!(at(2290), [Some(_), Some(_), None]));
+    assert!(matches!(at(2370), [None, Some(_), None]));
+}
+
+fn composition(s: &State, scene: &Scene, ms: u32, cx: &Cx<State>) -> El {
+    let image = (!s.youtube_active()).then(|| art::fullscreen(s, cx));
+    let art = image.as_ref().or_else(|| super::artwork(s));
     let lines = s.lines();
     let position = ms.saturating_add_signed(-s.settings.offset_ms);
     let current = girabrani_lyrics::active(lines, position)
@@ -78,19 +116,35 @@ fn composition(s: &State, scene: &Scene, ms: u32) -> El {
             .stage(art, None)
             .child(scene.still(&cue.line.text, aside));
     };
-    // Close before the cut and open after it, from the playhead alone.
+    // A long instrumental break ends the scene at the last sung word.
     let sung = cue.line.words.last().and_then(|word| word.end_ms);
     let end = sung
         .filter(|&end| end > now && interlude(lines, index, end.max(0) as u32 + 1).is_some())
         .unwrap_or(cue.end);
-    let ramp = (end.saturating_sub(cue.start) as f32 * 0.2).clamp(1., 170.);
+    let groove = scene.style == LyricView::Grooves;
+    let ramp =
+        (end.saturating_sub(cue.start) as f32 * 0.2).clamp(1., if groove { 360. } else { 170. });
+    let enter = 1. - ease(now.saturating_sub(cue.start) as f32 / ramp);
+    let leave = 1. - ease(end.saturating_sub(now) as f32 / ramp);
+    let groove_neighbor = if groove
+        && enter > 0.
+        && index > 0
+        && interlude(lines, index - 1, cue.start.saturating_sub(1).max(0) as u32).is_none()
+    {
+        Phrase::new(&Cue::at(lines, index - 1), now)
+    } else if groove && leave > 0. && end == cue.end && index + 1 < lines.len() {
+        Phrase::new(&Cue::at(lines, index + 1), now)
+    } else {
+        None
+    };
     let act = Act {
         phrase,
+        groove_neighbor,
         start: cue.start,
         end,
         progress: cue.fraction(now),
-        enter: 1. - ease(now.saturating_sub(cue.start) as f32 / ramp),
-        leave: 1. - ease(end.saturating_sub(now) as f32 / ramp),
+        enter,
+        leave,
         before: index
             .checked_sub(1)
             .and_then(|i| lines[i].text.split_whitespace().last()),
@@ -165,8 +219,7 @@ fn controls(s: &State, scene: &Scene, cx: &Cx<State>, t: &Strings, ms: u32) -> E
         .child(switch);
     let total = girabrani_library::duration_ms(s.selected);
     let fraction = ms as f32 / total.max(1) as f32;
-    let slider = player::seek_slider(t, ms, total)
-        .key("visualizer-seek")
+    let slider = player::seek_slider("visualizer-seek", t, ms, total)
         .h(44.)
         .center()
         .child(player::rail(scene.layout, w, fraction, &s.player, 0.));
@@ -275,7 +328,7 @@ pub(crate) fn view(
         .clip_rounded(0.)
         .on_press(|s: &mut State| s.player.visualizer_controls ^= true)
         .child(
-            composition(s, &scene, ms)
+            composition(s, &scene, ms, cx)
                 // The playhead already interpolates every value.
                 .motion(Spring::NONE)
                 .instant_changes(),
@@ -288,6 +341,25 @@ pub(crate) fn view(
         .child(stage);
     if s.player.visualizer_controls {
         root = root.child(controls(s, &scene, cx, t, ms));
+    }
+    if let Some(notice) = super::super::words::notice(s, layout, t) {
+        let [top, right, bottom, left] = crate::safe_area(cx);
+        let width = (scene.w - left - right - 32.).min(600.);
+        let height = if s.word_sync.busy() {
+            56.
+        } else {
+            (scene.h - top - bottom - 224.).clamp(56., 128.)
+        };
+        let y = top
+            + if s.player.visualizer_controls {
+                68.
+            } else {
+                12.
+            };
+        root = root.child(
+            super::super::sync_prompt(notice, width, height)
+                .absolute((scene.w - width + left - right) * 0.5, y),
+        );
     }
     root.modal(false, |s: &mut State| s.player.back())
         .focus_return("open-visualizer")

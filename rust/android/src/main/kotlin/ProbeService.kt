@@ -1,5 +1,7 @@
 package dev.cmdrchara.girabrani
 
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -120,13 +122,15 @@ internal object PlaybackOptions : Player.Listener {
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         trackIndex = mediaItem?.trackIndex() ?: 0
         updatePause()
-        // Coalesce skips before encoding images or editing the Media3 timeline.
+        // Coalesce a burst without holding the new title on a blank card
+        // for 150 ms. The covers executor also drops superseded requests.
         artworkRevision++
         main.removeCallbacks(updateArtwork)
-        main.postDelayed(updateArtwork, 150)
+        main.postDelayed(updateArtwork, 32)
     }
 
     fun refreshArtwork() {
+        main.removeCallbacks(updateArtwork)
         val active = player ?: return
         val revision = ++artworkRevision
         val slot = active.currentMediaItemIndex
@@ -191,7 +195,14 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
         return MediaItem.Builder()
             .setMediaId(id)
             .setUri(if (path.startsWith("content://")) Uri.parse(path) else Uri.fromFile(File(path)))
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album).build())
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .build()
+            )
             .build()
     }
 
@@ -211,16 +222,24 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
                 .setAudioProcessors(arrayOf(StudyProcessor()))
                 .build()
         }
+        val music = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
         val player = ExoPlayer.Builder(this, renderers)
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setAudioAttributes(music, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         player.addAnalyticsListener(this)
         PlaybackOptions.bind(player)
         registerReceiver(lockScreen, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        // System media controls, including HyperIsland, should reopen the existing task.
+        val launch = Intent.makeMainActivity(ComponentName(this, ProbeActivity::class.java))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val openApp = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
         // The controller sends stable catalog IDs. Only the service resolves playable URIs.
-        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+        val callback = object : MediaSession.Callback {
             override fun onAddMediaItems(
                 mediaSession: MediaSession,
                 controller: MediaSession.ControllerInfo,
@@ -233,7 +252,11 @@ class ProbeService : MediaSessionService(), AnalyticsListener {
                 }
                 return Futures.immediateFuture(resolved)
             }
-        }).build()
+        }
+        session = MediaSession.Builder(this, player)
+            .setSessionActivity(openApp)
+            .setCallback(callback)
+            .build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session

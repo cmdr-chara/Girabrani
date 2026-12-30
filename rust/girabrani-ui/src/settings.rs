@@ -50,6 +50,8 @@ pub(super) enum PlayerView {
     /// A record larger than the window, with an arm that seeks.
     #[default]
     Turntable,
+    /// The sleeve flows with the music and can fill the window.
+    Fluid,
 }
 
 /// How the open player arranges lyrics.
@@ -135,11 +137,12 @@ pub(super) const LYRIC_VIEWS: &[LyricView] = &[
     LyricView::Sunburst,
 ];
 
-const PLAYER_VIEWS: [PlayerView; 4] = [
+const PLAYER_VIEWS: [PlayerView; 5] = [
     PlayerView::Classic,
     PlayerView::Vinyl,
     PlayerView::Fullscreen,
     PlayerView::Turntable,
+    PlayerView::Fluid,
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,7 +185,9 @@ pub(super) struct Settings {
     pub dark: Option<bool>,
     pub metal: bool,
     pub detached_search: bool,
+    pub fold_to_cover: bool,
     pub artwork: ArtworkStyle,
+    pub hide_vinyl: bool,
     pub player_view: PlayerView,
     pub hide_controls_panel: bool,
     pub solid_player_titlebar: bool,
@@ -423,7 +428,6 @@ pub(super) struct Loaded {
     system_device: Option<String>,
     artwork: crate::pages::covers::Picker,
     dictionary: crate::readings::Dictionary,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     word_sync: crate::lyrics::WordSync,
     designs: crate::pages::design::Designs,
     fonts: crate::pages::fonts::Fonts,
@@ -439,7 +443,6 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
     let key = catalog_key();
     // Saved lyrics get their readings while they are parsed.
     let dictionary = crate::readings::Dictionary::open(prefs.path());
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let word_sync = crate::lyrics::WordSync::open(prefs.path());
     let (data, lyrics) = session::load(&prefs, &key);
     let artwork = crate::pages::covers::Picker::load(&prefs, &data);
@@ -477,7 +480,6 @@ pub(super) fn load(handle: rune::AppHandle<State>, mut prefs: Prefs) -> Loaded {
         system_device: girabrani_platform::Output::default_device(),
         artwork,
         dictionary,
-        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         word_sync,
         designs,
         fonts,
@@ -499,10 +501,7 @@ impl Loaded {
         s.restore(&self.data);
         s.pages.artwork = self.artwork;
         s.dictionary = self.dictionary;
-        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-        {
-            s.word_sync = self.word_sync;
-        }
+        s.word_sync = self.word_sync;
         s.pages.motion.load(&self.data);
         s.player.video.load(&self.data);
         s.pages.designs = self.designs;
@@ -516,7 +515,7 @@ impl Loaded {
         s.publish_artwork();
         s.lyrics = self.lyrics;
         s.restore_session(&self.data);
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
         if s.player.has_session {
             crate::art::promote(s);
         }
@@ -570,6 +569,8 @@ impl State {
                 self.settings.detached_search as usize,
             ),
             ("artwork_style".into(), self.settings.artwork as usize),
+            ("hide_vinyl".into(), self.settings.hide_vinyl as usize),
+            ("fold_to_cover".into(), self.settings.fold_to_cover as usize),
             ("player_view".into(), self.settings.player_view as usize),
             (
                 "solid_player_titlebar".into(),
@@ -759,6 +760,8 @@ impl State {
             self.settings.size = 0;
         }
         self.settings.metal = get("metal") == 1;
+        self.settings.hide_vinyl = get("hide_vinyl") == 1;
+        self.settings.fold_to_cover = get("fold_to_cover") == 1;
         self.settings.detached_search =
             !data.contains_key("detached_search") || get("detached_search") == 1;
         self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
@@ -854,7 +857,10 @@ impl State {
     }
 
     pub(super) fn apply_audio_settings(&mut self) {
-        if self.settings.wave_seek || self.settings.skip_silence {
+        if self.settings.wave_seek
+            || self.settings.skip_silence
+            || self.settings.player_view == PlayerView::Fluid
+        {
             self.prepare_waveform();
         }
         if let Some(output) = &self.output {
@@ -930,7 +936,9 @@ impl State {
                     p.size = 0;
                     p.metal = false;
                     p.detached_search = true;
+                    p.fold_to_cover = false;
                     p.artwork = ArtworkStyle::default();
+                    p.hide_vinyl = false;
                     p.artist_page = ArtistPage::default();
                     p.blur = None;
                     p.opaque = false;
@@ -1345,7 +1353,11 @@ impl Picker {
             Self::Finish => s.settings.metal = i == 1,
             Self::Mode => s.settings.dark = MODES[i],
             Self::Artwork => s.settings.artwork = ARTWORK_STYLES[i],
-            Self::PlayerView => s.settings.player_view = PLAYER_VIEWS[i],
+            Self::PlayerView => {
+                s.player.fluid.expanded = false;
+                s.settings.player_view = PLAYER_VIEWS[i];
+                s.prepare_waveform();
+            }
             Self::LyricStyle => s.settings.lyric_style = i,
             Self::LyricView => s.settings.lyric_view = LYRIC_VIEWS[i],
             Self::Artist => s.settings.artist_page = ARTIST_PAGES[i],
@@ -1375,24 +1387,40 @@ impl Picker {
             Self::Start => ("queue-start", t.added_when.len()),
             _ => return None,
         };
-        let names: Vec<_> = (0..count).map(|i| self.value(i, t)).collect();
-        let letters: usize = names.iter().map(|name| name.chars().count()).sum();
-        let room = letters as f32 * 7.6 * l.scale + count as f32 * 28.;
-        // A phone puts the choices under their name.
-        let name = self.title(t).chars().count() as f32 * 9.6 * l.scale;
-        // The page's margins and the row's own.
+        // Use the same control and row height when switching language in place.
+        // Budget for the widest translation, including the row label.
         let free = width - 68.;
-        let stacked = room + name + 16. > free;
-        if room > free || stacked && width >= 600. {
-            return None;
+        let mut stacked = false;
+        for strings in [&crate::strings::IT, &crate::strings::EN] {
+            let letters: usize = (0..count)
+                .map(|i| self.value(i, strings).chars().count())
+                .sum();
+            let room = letters as f32 * 7.6 * l.scale + count as f32 * 28.;
+            let name = self.title(strings).chars().count() as f32 * 9.6 * l.scale;
+            stacked |= room + name + 16. > free;
+            if room > free || stacked && width >= 600. {
+                return None;
+            }
         }
         let current = self.current(s);
-        let choices = names.into_iter().enumerate().map(|(i, name)| {
-            let choice = l.segment(prefix, name, [i, count], i == current);
+        let choices = (0..count).map(|i| {
+            let choice = l.segment(prefix, self.value(i, t), [i, count], i == current);
             let choice = if matches!(self, Self::ReplayGain) {
                 choice.h(44.).min_w(44.)
             } else {
-                choice
+                // Extend to a 44-point touch target within the row's vertical
+                // padding. Horizontal hit areas stay inside their own segment.
+                let extra = match l.style {
+                    Style::Liquid => 8.,
+                    Style::Material => 2.,
+                    Style::Miuix => 5.,
+                };
+                choice.hit_slop_xy(0., extra)
+            };
+            let choice = match (stacked, count) {
+                (true, 2) => choice.w(0.).grow(1.).px(4.),
+                (true, _) => choice.grow(1.),
+                _ => choice,
             };
             choice
                 .key(format!("{prefix}-{i}"))
@@ -1404,7 +1432,7 @@ impl Picker {
                 .gap(8.)
                 .py(12.)
                 .child(name)
-                .child(row().child(l.segments(choices.collect())))
+                .child(l.segments(choices.collect()).w_full())
         } else {
             row()
                 .min_h(58.)
@@ -1657,19 +1685,23 @@ pub(super) fn with_picker(
         .options(s, layout, t, cx.window_width())
         .map(|(_, item)| inset_focus(item));
     options = if matches!(picker, Picker::PlayerView) {
-        // Keep two pairs together until all four previews fit in one row.
-        let mut pair = || row().gap(12.).children(items.by_ref().take(2));
-        options.child(
-            row()
-                .key("player-previews")
-                .w_full()
-                .flex_wrap()
-                .justify_evenly()
-                .gap(12.)
-                .pb(8.)
-                .child(pair())
-                .child(pair()),
-        )
+        // The widest dialog has 540 dp inside its padding. Fit all five across
+        // there, otherwise wrap in pairs and center the last card separately.
+        let previews = row().key("player-previews").w_full().pb(8.);
+        if width >= 592. {
+            options.child(previews.gap(10.).children(items.map(|item| item.w(100.))))
+        } else {
+            let mut pair = || row().gap(12.).children(items.by_ref().take(2));
+            options.child(
+                previews
+                    .flex_wrap()
+                    .justify_evenly()
+                    .gap(12.)
+                    .child(pair())
+                    .child(pair())
+                    .child(row().w_full().justify_center().children(items)),
+            )
+        }
     } else if matches!(picker, Picker::LyricView) {
         options.child(
             row()
@@ -1726,6 +1758,22 @@ fn transparency(s: &State, t: &Strings, layout: Layout) -> El {
     toggle("opaque", t.less_glass, s.settings.opaque, layout, |p| {
         p.opaque ^= true
     })
+}
+
+fn show_vinyl(t: &Strings, layout: Layout) -> El {
+    toggle("show-vinyl", t.show_vinyl, layout.show_vinyl, layout, |p| {
+        p.hide_vinyl ^= true
+    })
+}
+
+fn fold_to_cover(s: &State, t: &Strings, layout: Layout) -> El {
+    toggle(
+        "fold-to-cover",
+        t.fold_to_cover,
+        s.settings.fold_to_cover,
+        layout,
+        |p| p.fold_to_cover ^= true,
+    )
 }
 
 fn search_in_bar(s: &State, t: &Strings, layout: Layout) -> El {
@@ -1799,6 +1847,7 @@ fn index(s: &State, l: Layout, t: &Strings) -> El {
                     s.settings.confirming_reset = false;
                     s.settings.query = TextEdit::default();
                     s.show(route, tx);
+                    tx.scroll_into_view(format!("settings-{route:?}"));
                 });
             list = list.child(link);
         }
@@ -1895,7 +1944,7 @@ fn sections(
             stick_bottom: false,
         })
         .px(if part == Part::Detail { 0. } else { 18. })
-        .scroll_edge_fade(if part == Part::Detail { 12. } else { 0. })
+        .scroll_edge_fade(12.)
         .gap(if pane.is_none() { 16. } else { 10. })
         .pb(12.);
     if pane.is_none() && part != Part::Detail {
@@ -2017,6 +2066,7 @@ fn sections(
                         .into_iter()
                         .filter(|&p| p != Picker::Finish || layout.style.offers_finish())
                         .map(|picker| picker.field(s, layout, t, width))
+                        .chain([show_vinyl(t, layout)])
                         .collect();
                     layout.settings_group(rows, 16.)
                 } else {
@@ -2029,6 +2079,7 @@ fn sections(
                             .then(|| Picker::Finish.field(s, layout, t, width)),
                         Picker::Artwork.field(s, layout, t, width),
                         Picker::Artist.field(s, layout, t, width),
+                        show_vinyl(t, layout),
                     )
                 };
                 body = body
@@ -2059,7 +2110,10 @@ fn sections(
                         )
                         .child(
                             layout
-                                .settings_group(vec![search_in_bar(s, t, layout)], 16.)
+                                .settings_group(
+                                    vec![search_in_bar(s, t, layout), fold_to_cover(s, t, layout)],
+                                    16.,
+                                )
                                 .key("navigation-options"),
                         );
                 }
@@ -2099,6 +2153,7 @@ fn sections(
                         add(&title, button);
                     }
                 }
+                add(t.show_vinyl, show_vinyl(t, layout));
                 add(t.less_glass, transparency(s, t, layout));
                 add(
                     t.reduce_motion,
@@ -2113,6 +2168,7 @@ fn sections(
                 add(t.dock_motion, dock_motion(s, t, layout));
                 if layout.style.offers_detached_search() {
                     add(t.search_in_bar, search_in_bar(s, t, layout));
+                    add(t.fold_to_cover, fold_to_cover(s, t, layout));
                 }
             }
             Pane::Library => {
@@ -2478,7 +2534,6 @@ fn sections(
                         |p| p.line_only ^= true,
                     ),
                 );
-                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
                 if s.word_sync.models == Status::Ready {
                     add(
                         t.remove_word_models,
@@ -2729,12 +2784,13 @@ pub(super) fn page(
     let title = pane.map_or(t.settings, |p| p.title(t));
     let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
     let mut body = sections(s, layout, t, width, pane, Part::Whole, cx.window_width());
-    let floats = dock.shrinks();
+    let floats = dock.shrinks() && (dock.floats() || dock.frosted());
     if floats {
-        body = dock
-            .fade_under_dock(body.pb(reserved + 16.), reserved)
-            .on_scroll_offset_state(crate::navigation::DockScroll::follow);
+        body = dock.fade_under_dock(body.pb(reserved + 16.), reserved);
+    } else if dock.shrinks() {
+        body = body.pb(12. + dock.folded_space());
     }
+    let body = dock.watch_scroll(body);
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
     let button = layout.back_button(t).key("settings-back").on_press(back);
     // The card below names the section in Liquid.
@@ -2781,6 +2837,7 @@ pub(super) fn desktop(
     layout: Layout,
     t: &'static Strings,
     [x, width]: [f32; 2],
+    dock: navigation::DockLayout,
     reserved: f32,
 ) -> El {
     let [top, _, bottom, _] = crate::safe_area(cx);
@@ -2806,6 +2863,19 @@ pub(super) fn desktop(
     let side = (width * 0.25).clamp(216., 268.) * layout.scale.clamp(1., 1.3);
     let detail = width - side;
     let column = (detail - 56.).min(780.);
+    // Both lists scroll independently under the glass. Reserve space after
+    // their last rows so keyboard focus and the reset actions clear the player.
+    let floats = dock.liquid_glass() && dock.glass < 1. && dock.mini_height > 0.;
+    let viewport = |list: El| {
+        if floats {
+            let edge = rune::ScrollFade::strength(reserved);
+            list.pb(reserved + 24.)
+                .scroll_margin(reserved)
+                .scroll_fade(rune::ScrollFade::strength(12.).with_end(edge))
+        } else {
+            list
+        }
+    };
     let page = super::desktop::settings_page(s, cx).filter(|_| !searching);
     let index = col()
         .w(side)
@@ -2820,10 +2890,9 @@ pub(super) fn desktop(
                 .align_y(rune::Align::Center)
         }))
         .child(search(s, layout, t))
-        .child(index(s, layout, t));
+        .child(viewport(index(s, layout, t)));
     let content = if let Some(route) = page {
-        let nested = s.pages.in_settings > 1 || !super::pages::is_destination(route);
-        super::pages::in_settings(s, route, cx, layout, t, column, nested)
+        super::pages::in_settings(s, route, cx, layout, t, column, viewport)
     } else {
         let title = shown.map_or(t.search_short, |pane| pane.title(t));
         col()
@@ -2839,7 +2908,7 @@ pub(super) fn desktop(
             } else {
                 layout.home_page_title(title)
             }))
-            .child(sections(
+            .child(viewport(sections(
                 s,
                 layout,
                 t,
@@ -2847,7 +2916,7 @@ pub(super) fn desktop(
                 shown,
                 Part::Detail,
                 cx.window_width(),
-            ))
+            )))
     };
     row()
         .key("preferences")
@@ -2855,7 +2924,11 @@ pub(super) fn desktop(
         .absolute(x, 0.)
         .size(width, cx.window_height())
         .pt(top + 12.)
-        .pb(bottom + reserved + 8.)
+        .pb(if floats {
+            bottom
+        } else {
+            bottom + reserved + 8.
+        })
         .on_escape(back)
         .on_back_gesture(move |s: &mut State, event, tx| {
             if event == rune::BackGestureEvent::Committed {
@@ -2920,7 +2993,7 @@ mod tests {
             rt.frame(0.005);
             let before = rt.scroll_offset_f64("viewport").unwrap().1;
             assert!(before > 0.);
-            tap(&mut rt, "settings");
+            crate::tests::open_settings(&mut rt);
             tap(&mut rt, "pane-sound");
             assert!(rt.find("settings-AutoEq").is_some());
             if width < 1080. {
@@ -3040,6 +3113,21 @@ mod tests {
     }
 
     #[test]
+    fn stacked_artwork_buttons_split_the_row_evenly() {
+        for style in STYLES {
+            let mut rt = album_runtime(320., 640., 1.);
+            rt.update(move |s, _| Settings::appearance_scene(s, style));
+            rt.frame(0.016);
+            let [left, _, width, _] = rt.presented("choose-artwork").unwrap().0;
+            let [first, _, a, _] = rt.presented("artwork-style-0").unwrap().0;
+            let [second, _, b, _] = rt.presented("artwork-style-1").unwrap().0;
+            assert!((a - b).abs() < 1.);
+            assert!(((first - left) - (left + width - second - b)).abs() < 1.);
+            assert!(first + a <= second);
+        }
+    }
+
+    #[test]
     fn settings_controls_keep_the_player_and_back_stack_in_sync() {
         for style in STYLES {
             let mut rt = album_runtime(360., 780., 1.);
@@ -3059,6 +3147,11 @@ mod tests {
             tap(&mut rt, "artwork-style-1");
             tap(&mut rt, "choose-artist-page");
             tap(&mut rt, "artist-page-2");
+            assert!(!rt.state.settings.hide_vinyl);
+            rt.update(|_, tx| tx.scroll_center_in("preferences-list", "show-vinyl"));
+            rt.frame(0.016);
+            tap(&mut rt, "show-vinyl");
+            assert!(rt.state.settings.hide_vinyl);
             rt.update(|_, tx| tx.scroll_center_in("preferences-list", "choose-blur"));
             rt.frame(0.016);
             // Four choices do not fit a phone this narrow, so they open as a list.
@@ -3069,17 +3162,23 @@ mod tests {
                 rt.frame(0.016);
                 tap(&mut rt, "search-in-bar");
                 assert!(rt.state.settings.detached_search);
+                assert!(!rt.state.settings.fold_to_cover);
+                rt.update(|_, tx| tx.scroll_center_in("preferences-list", "fold-to-cover"));
+                rt.frame(0.016);
+                tap(&mut rt, "fold-to-cover");
                 assert!(rt.find("tab-search").unwrap().0 > rt.find("tab-library").unwrap().0);
             } else {
                 assert!(rt.find("search-in-bar").is_none());
             }
             let mut restored = State::default();
             restored.restore(&rt.state.snapshot());
+            assert_eq!(restored.settings.fold_to_cover, style == Style::Liquid);
             assert_eq!(
                 restored.settings.detached_search,
                 style.offers_detached_search()
             );
             assert!(restored.settings.artwork == ArtworkStyle::Square);
+            assert!(restored.settings.hide_vinyl);
             assert!(restored.settings.artist_page == ArtistPage::AlbumCover);
             assert_eq!(restored.settings.blur_scale(), 0.5);
             rt.update(|_, tx| tx.scroll_center_in("preferences-list", "opaque"));
@@ -3158,7 +3257,7 @@ mod tests {
                 s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
             });
             rt.frame(0.016);
-            tap(&mut rt, "settings");
+            crate::tests::open_settings(&mut rt);
             for key in ["desktop-sidebar", "pane-sound", "look-0", "play"] {
                 assert!(rt.find(key).is_some(), "{key}");
             }
@@ -3197,11 +3296,43 @@ mod tests {
     }
 
     #[test]
+    fn desktop_settings_scroll_behind_glass_and_end_above_the_player() {
+        for opaque in [false, true] {
+            let mut rt = album_runtime(1360., 680., 1.);
+            rt.update(move |s, _| {
+                s.style = Style::Liquid;
+                s.settings.opaque = opaque;
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+                s.settings.open = true;
+            });
+            rt.frame(0.016);
+            let [_, dock, _, height] = rt.presented("dock").unwrap().0;
+            let check = |rt: &rune::Runtime<State>, key| {
+                let [_, y, _, h] = rt.presented(key).unwrap().0;
+                if opaque {
+                    assert!(y + h <= dock, "{key}");
+                } else {
+                    assert!(y + h >= dock + height, "{key}");
+                }
+            };
+            check(&rt, "preferences-index");
+            check(&rt, "preferences-list");
+            rt.update(|_, tx| tx.scroll_to_instant("preferences-index", 0., 10000.));
+            rt.frame(0.016);
+            let [_, y, _, h] = rt.presented("reset").unwrap().0;
+            assert!(y + h <= dock);
+            rt.update(|s, tx| s.show(crate::pages::Route::About, tx));
+            rt.frame(0.016);
+            check(&rt, "page-body");
+        }
+    }
+
+    #[test]
     fn a_window_opens_every_settings_page_beside_the_index() {
         use crate::pages::{DESTINATIONS, Route};
         let mut rt = album_runtime(1280., 820., 1.);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8500));
-        tap(&mut rt, "settings");
+        crate::tests::open_settings(&mut rt);
         for &(route, ..) in DESTINATIONS.iter().copied().flatten() {
             let key = format!("settings-{route:?}");
             rt.update({
@@ -3434,7 +3565,7 @@ mod tests {
             for _ in 0..30 {
                 rt.frame(0.016);
             }
-            let [classic, vinyl, fullscreen, deck] = [0, 1, 2, 3].map(|i| {
+            let [classic, vinyl, fullscreen, deck, fluid] = [0, 1, 2, 3, 4].map(|i| {
                 let rect = rt.presented(&format!("player-view-{i}")).unwrap().0;
                 let [x, y, w, h] = rect;
                 assert!(x >= 0. && x + w <= width && y >= 0. && y + h <= 844.);
@@ -3446,8 +3577,11 @@ mod tests {
                 assert_eq!(classic[0], fullscreen[0]);
                 assert_eq!(vinyl[0], deck[0]);
                 assert!(fullscreen[1] >= classic[1] + classic[3]);
+                assert!(fluid[1] >= fullscreen[1] + fullscreen[3]);
+                assert!((fluid[0] + fluid[2] / 2. - width / 2.).abs() < 1.);
             } else {
                 assert_eq!(classic[1], deck[1]);
+                assert_eq!(classic[1], fluid[1]);
             }
             tap(&mut rt, "player-view-3");
             assert!(rt.state.settings.player_view == PlayerView::Turntable);
@@ -3542,7 +3676,9 @@ mod tests {
         };
         assert!(rt.find("tab-home").is_some());
         assert!(rt.find("next").is_some());
+        let range = rt.scroll_max_f64("preferences-list").unwrap().1;
         scroll(&mut rt, 200.);
+        assert_eq!(rt.scroll_max_f64("preferences-list").unwrap().1, range);
         assert!(rt.find("tab-home").is_none());
         assert!(rt.find("next").is_none(), "The title needs the room");
         tap(&mut rt, "dock-tabs");

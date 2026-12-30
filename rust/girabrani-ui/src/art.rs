@@ -8,6 +8,8 @@ const TRACKS: usize = girabrani_library::ALBUM.len();
 #[derive(Default)]
 struct Original {
     requested: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "android")]
+    needs_record: std::sync::atomic::AtomicBool,
     thumb: OnceLock<Pixels>,
     full: OnceLock<Pixels>,
     local: OnceLock<()>,
@@ -23,17 +25,14 @@ type Releases = std::collections::BTreeMap<crate::library::AlbumKey, Arc<[usize]
 static RELEASE_TRACKS: RwLock<Releases> = RwLock::new(Releases::new());
 
 // A loaded preview can replace a placeholder with a different Pixels handle.
-// Refresh Android's Home shelves after publishing the image or its album index.
-#[cfg(any(target_os = "android", test))]
+// Refresh the memoized Home feed after publishing the image or its album index.
 static HOME_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(any(target_os = "android", test))]
 pub(super) fn home_revision() -> u64 {
     HOME_REVISION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 fn refresh_home() {
-    #[cfg(any(target_os = "android", test))]
     HOME_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
@@ -97,6 +96,26 @@ mod overrides {
 }
 pub(crate) use overrides::install_cover;
 
+/// Media3 requests artwork on its own worker, even when the activity is
+/// suspended. Never send the temporary landscape returned by pending_preview:
+/// there may be no UI frame to publish a replacement after a background skip.
+#[cfg(target_os = "android")]
+fn session_thumbnail(id: usize) -> Option<Pixels> {
+    if let Some(thumb) = original(id).thumb.get() {
+        return Some(thumb.clone());
+    }
+    let track = girabrani_library::local_track(id)?;
+    if let Some(image) = player_covers::image(id) {
+        return home_thumbnail(&image);
+    }
+    if let Some(cached) = read_disk_cache(id, track) {
+        return Some(cached.image.thumb);
+    }
+    // A long queue can advance beyond both the visible rows and the
+    // player's prefetch window. Decode just the thumbnail in that case.
+    player_covers::load(id, 128)
+}
+
 #[cfg(target_os = "android")]
 impl super::State {
     pub(crate) fn publish_artwork(&self) {
@@ -107,11 +126,11 @@ impl super::State {
         girabrani_platform::session_artwork(Arc::new(move |index, chosen| {
             let id = *sleeves.get(index)?;
             let image = if chosen {
-                &overrides::slot(id.checked_sub(count)?).full
+                overrides::slot(id.checked_sub(count)?).full.clone()
             } else if id >= count {
-                &overrides::slot(id - count).thumb
+                overrides::slot(id - count).thumb.clone()
             } else {
-                sleeve(id)
+                session_thumbnail(id)?
             };
             image.with_rgba(|w, h, rgba| rune::image::encode_png_rgba8(w, h, rgba).ok())?
         }));
@@ -136,8 +155,12 @@ impl super::State {
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 mod desktop;
+#[cfg(any(target_os = "android", test))]
+mod player_covers;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-pub(super) use desktop::{clear_featured, request_carousel};
+pub(super) use desktop::{Fullscreen, clear_featured, request_carousel};
+#[cfg(any(target_os = "android", test))]
+pub(super) use player_covers::request_shelf;
 mod landscape;
 
 /// Share one small sleeve across a synthetic library.
@@ -460,7 +483,16 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
         }
         slot.full.get_or_init(|| cover.image.full);
     }
-    slot.thumb.get_or_init(|| cover.image.thumb);
+    slot.thumb.get_or_init(|| {
+        // Prepare the requested vinyl and its palette together. Until the
+        // thumbnail is published the UI can keep drawing the placeholder.
+        #[cfg(target_os = "android")]
+        if slot.needs_record.load(std::sync::atomic::Ordering::Acquire) {
+            let colors = slot.palette.get_or_init(|| extract(&cover.image.thumb));
+            small_record(colors.vinyl_colors());
+        }
+        cover.image.thumb
+    });
     refresh_home();
 }
 
@@ -554,62 +586,185 @@ pub(super) fn retry_device_previews() {
     }
 }
 
+#[cfg(target_os = "android")]
+fn disk_cache_dir() -> Option<&'static std::path::Path> {
+    static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = rune::android::cache_dir()?.join("art-v1");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    })
+    .as_deref()
+}
+
+#[cfg(target_os = "android")]
+fn disk_cache_path(
+    track: &girabrani_library::LocalTrack,
+    large: bool,
+) -> Option<std::path::PathBuf> {
+    let dir = disk_cache_dir()?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    if let Some(doc) = &track.document {
+        feed(doc.uri.as_bytes());
+    }
+    feed(track.path.to_string_lossy().as_bytes());
+    feed(&track.duration_ms.to_le_bytes());
+    let suffix = if large { "h" } else { "t" };
+    Some(dir.join(format!("{hash:016x}-{suffix}.png")))
+}
+
+#[cfg(target_os = "android")]
+fn read_disk_cache(index: usize, track: &girabrani_library::LocalTrack) -> Option<PreparedCover> {
+    let want_large = index < TRACKS;
+    let path = disk_cache_path(track, want_large)?;
+    let bytes = std::fs::read(&path).ok()?;
+    let decoded = rune::image::png_rgba8(&bytes).ok()?;
+    let side = decoded.width();
+    let pixels = Pixels::from_rgba(side, decoded.height(), decoded.into_raw());
+    if want_large {
+        let thumb = pixels
+            .with_rgba(|w, h, rgba| {
+                let small = rune::downsample_rgba(w, h, rgba, 160, 160).ok()?;
+                Some(Pixels::from_rgba(160, 160, small))
+            })
+            .flatten()
+            .unwrap_or_else(|| pixels.clone());
+        Some(PreparedCover {
+            home: Some(pixels.clone()),
+            image: Cover {
+                thumb,
+                full: pixels,
+            },
+            local: true,
+        })
+    } else {
+        Some(PreparedCover {
+            home: None,
+            image: Cover {
+                thumb: pixels,
+                full: Pixels::default(),
+            },
+            local: true,
+        })
+    }
+}
+
+#[cfg(target_os = "android")]
+fn write_disk_cache(index: usize, track: &girabrani_library::LocalTrack, cover: &PreparedCover) {
+    if !cover.local {
+        return;
+    }
+    let want_large = index < TRACKS;
+    let Some(path) = disk_cache_path(track, want_large) else {
+        return;
+    };
+    let source = if want_large {
+        cover.home.as_ref().unwrap_or(&cover.image.thumb)
+    } else {
+        &cover.image.thumb
+    };
+    let Some(png) = source
+        .with_rgba(|w, h, rgba| rune::image::encode_png_rgba8(w, h, rgba).ok())
+        .flatten()
+    else {
+        return;
+    };
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &png).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
-    let (send, receive) = std::sync::mpsc::sync_channel(48);
+    let (send, receive) = std::sync::mpsc::sync_channel(128);
     *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
     refresh_home();
-    std::thread::spawn(move || {
-        let mut covers = CoverCache::default();
-        while let Ok(i) = receive.recv() {
-            let Some(track) = girabrani_library::local_track(i) else {
-                continue;
-            };
-            if ORIGINALS[i].thumb.get().is_some() {
-                continue;
-            }
-            let file = track.open();
-            #[cfg(target_os = "android")]
-            if file
-                .as_ref()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-                && track
-                    .document
-                    .as_ref()
-                    .is_some_and(|doc| doc.uri.starts_with("content://media/"))
-            {
-                // Retry after a successful permission request. Do not lock
-                // a temporary fallback into the permanent image slot.
-                continue;
-            }
-            let cover = file
-                .ok()
-                .and_then(|file| prepare_file(i, &track.path, file, &mut covers, false).ok())
-                .map(|(_, cover)| cover);
-            // The album cover it may borrow is known once every file has been read.
-            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-            let Some(cover) = cover else {
-                continue;
-            };
-            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
-            let cover = cover.unwrap_or_else(|| PreparedCover {
-                #[cfg(target_os = "android")]
-                home: None,
-                image: landscape::fallback(track, i >= TRACKS),
-                local: false,
-            });
-            install_original(i, cover);
-            handle.update(move |s, tx| {
-                tx.instant();
-                #[cfg(target_os = "android")]
-                if s.player.has_session && s.cover_id(s.selected) == i {
-                    s.prepare_record();
-                    s.publish_artwork();
+    let workers = if cfg!(target_os = "android") { 4 } else { 1 };
+    let receive = Arc::new(Mutex::new(receive));
+    for _ in 0..workers {
+        let receive = Arc::clone(&receive);
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            let mut covers = CoverCache::default();
+            loop {
+                let Ok(i) = receive.lock().unwrap_or_else(|e| e.into_inner()).recv() else {
+                    break;
+                };
+                let Some(track) = girabrani_library::local_track(i) else {
+                    continue;
+                };
+                if ORIGINALS[i].thumb.get().is_some() {
+                    continue;
                 }
+                #[cfg(target_os = "android")]
+                let cached = read_disk_cache(i, track);
                 #[cfg(not(target_os = "android"))]
-                let _ = s;
-            });
-        }
-    });
+                let cached: Option<PreparedCover> = None;
+                let cover = if let Some(hit) = cached {
+                    hit
+                } else {
+                    let file = track.open();
+                    #[cfg(target_os = "android")]
+                    if file
+                        .as_ref()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                        && track
+                            .document
+                            .as_ref()
+                            .is_some_and(|doc| doc.uri.starts_with("content://media/"))
+                    {
+                        // Retry after a successful permission request. Do not lock
+                        // a temporary fallback into the permanent image slot.
+                        continue;
+                    }
+                    let decoded = file
+                        .ok()
+                        .and_then(|file| {
+                            prepare_file(i, &track.path, file, &mut covers, false).ok()
+                        })
+                        .map(|(_, cover)| cover);
+                    // The album cover it may borrow is known once every file has been read.
+                    #[cfg(not(any(
+                        target_os = "android",
+                        target_os = "ios",
+                        target_env = "ohos"
+                    )))]
+                    let Some(cover) = decoded else {
+                        continue;
+                    };
+                    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+                    let cover = decoded.unwrap_or_else(|| PreparedCover {
+                        #[cfg(target_os = "android")]
+                        home: None,
+                        image: landscape::fallback(track, i >= TRACKS),
+                        local: false,
+                    });
+                    #[cfg(target_os = "android")]
+                    write_disk_cache(i, track, &cover);
+                    cover
+                };
+                install_original(i, cover);
+                handle.update(move |s, tx| {
+                    tx.instant();
+                    #[cfg(target_os = "android")]
+                    if s.player.has_session && s.cover_id(s.selected) == i {
+                        s.prepare_record();
+                        s.publish_artwork();
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    let _ = s;
+                });
+            }
+        });
+    }
 }
 
 fn pending_preview(index: usize) -> Option<&'static Pixels> {
@@ -618,9 +773,25 @@ fn pending_preview(index: usize) -> Option<&'static Pixels> {
     if !REREADING.load(Ordering::Acquire) {
         return None;
     }
-    if girabrani_library::local_track(index).is_none() || ORIGINALS[index].thumb.get().is_some() {
+    let Some(track) = girabrani_library::local_track(index) else {
+        return None;
+    };
+    if ORIGINALS[index].thumb.get().is_some() {
         return None;
     }
+    #[cfg(target_os = "android")]
+    {
+        static SYNC_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if !ORIGINALS[index].requested.load(Ordering::Acquire)
+            && SYNC_HITS.load(Ordering::Relaxed) < 24
+            && let Some(hit) = read_disk_cache(index, track)
+        {
+            SYNC_HITS.fetch_add(1, Ordering::Relaxed);
+            install_original(index, hit);
+            return None;
+        }
+    }
+    let _ = track;
     let requested = &ORIGINALS[index].requested;
     if !requested.swap(true, Ordering::AcqRel)
         && !PREVIEWS
@@ -637,17 +808,28 @@ fn pending_preview(index: usize) -> Option<&'static Pixels> {
 
 pub(super) fn home_tile(index: usize) -> &'static Pixels {
     #[cfg(target_os = "android")]
-    if index < girabrani_library::local_count()
-        && let Some(image) = HOME_TILES.get(index).and_then(OnceLock::get)
     {
-        return image;
+        HOME_TILES
+            .get(index)
+            .and_then(OnceLock::get)
+            .unwrap_or_else(|| tile(index))
     }
+    #[cfg(not(target_os = "android"))]
     large(index)
 }
 
 /// Album tiles are much larger than song rows. Upgrade only the visible grid
 /// and its overscan, keeping the pixel handle stable while the image arrives.
 pub(super) fn tile(index: usize) -> &'static Pixels {
+    // The player and record shelf have bounded caches on Android. Reuse the
+    // preview until their original arrives instead of uploading a copy.
+    #[cfg(target_os = "android")]
+    if index >= TRACKS
+        && index < girabrani_library::local_count()
+        && ORIGINALS[index].full.get().is_none()
+    {
+        return sleeve(index);
+    }
     let image = large(index);
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_tile(index);
@@ -656,26 +838,70 @@ pub(super) fn tile(index: usize) -> &'static Pixels {
 
 /// The Home row shares the player's image handles. Request the actual card
 /// size first, ahead of the album and discovery shelves farther down the page.
-pub(super) fn featured(index: usize, _pixels: f32) -> &'static Pixels {
-    let image = large(index);
+pub(super) fn featured(index: usize, _pixels: f32) -> Pixels {
+    let image = player_image(index);
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_featured(index, _pixels);
     image
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-pub(super) fn promote(s: &crate::State) {
-    use girabrani_core::Step;
-    if girabrani_library::local_count() > TRACKS {
-        desktop::request_player(
-            [Some(s.selected), s.step(Step::Next), s.step(Step::Previous)]
-                .map(|id| id.map(|i| s.cover_id(i))),
-        );
+pub(super) fn record_image(index: usize, distance: usize) -> Pixels {
+    #[cfg(any(target_os = "android", test))]
+    if distance <= 1
+        && let Some(image) = player_covers::shelf_image(index)
+    {
+        return image;
+    }
+    if cfg!(target_os = "android") && distance != 0 {
+        home_tile(index).clone()
+    } else {
+        tile(index).clone()
     }
 }
 
-// Keep the smaller, single-cover working set on phones.
-#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+pub(super) fn player_image(index: usize) -> Pixels {
+    #[cfg(target_os = "android")]
+    return player_covers::image(index).unwrap_or_else(|| tile(index).clone());
+    #[cfg(not(target_os = "android"))]
+    large(index).clone()
+}
+
+pub(super) fn fullscreen(s: &crate::State, cx: &rune::Cx<crate::State>) -> Pixels {
+    let id = s.cover_id(s.selected);
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    if s.player.open {
+        let pixels = cx.window_width().max(cx.window_height()) * cx.env().scale;
+        if let Some(image) = s.player.fullscreen.image(s, id, pixels) {
+            return image;
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+    let _ = cx;
+    player_image(id)
+}
+
+#[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+pub(super) fn promote(s: &crate::State) {
+    let minimum = if cfg!(target_os = "android") {
+        0
+    } else {
+        TRACKS
+    };
+    if girabrani_library::local_count() <= minimum {
+        return;
+    }
+    #[cfg(target_os = "android")]
+    player_covers::request(player_covers::window(s), s.handle.clone());
+    #[cfg(not(target_os = "android"))]
+    {
+        use girabrani_core::Step;
+        let ids = [Some(s.selected), s.step(Step::Next), s.step(Step::Previous)]
+            .map(|id| id.map(|i| s.cover_id(i)));
+        desktop::request_player(ids);
+    }
+}
+
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
 pub(super) fn promote(index: usize) {
     use crate::track_reader::TrackReader;
     static WORKER: OnceLock<TrackReader> = OnceLock::new();
@@ -727,7 +953,7 @@ pub(super) fn promote(index: usize) {
     worker.request(index);
 }
 
-#[cfg(any(
+#[cfg(all(
     test,
     not(any(target_os = "ios", target_os = "android", target_env = "ohos"))
 ))]
@@ -751,11 +977,11 @@ fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-fn folder_cover_among(
+fn folder_cover_among<T>(
     track: &std::path::Path,
     images: &[std::path::PathBuf],
-    mut decode: impl FnMut(&[u8]) -> Option<Cover>,
-) -> Option<Cover> {
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<T> {
     use std::io::Read;
     let mut candidates = Vec::new();
     for path in images {
@@ -825,6 +1051,13 @@ fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
         signature(decode_cover(album).unwrap())
     );
     fs::write(folder.join("song.png"), song).unwrap();
+    let source = girabrani_library::LocalTrack {
+        path: track.clone(),
+        ..Default::default()
+    };
+    let fullscreen = desktop::read_original(&source, 2048).unwrap();
+    assert_eq!(fullscreen.len(), 2048 * 2048 * 4);
+    assert_eq!(fullscreen, raster(song, 2048).unwrap());
     assert_eq!(
         signature(folder_cover(&track, false).unwrap()),
         signature(decode_cover(song).unwrap())
@@ -990,26 +1223,35 @@ pub fn record() -> &'static Pixels {
     RECORD.get_or_init(|| press([0x1a1b20, 0xb9c0d0].map(Color::srgb)))
 }
 
-/// The record pressed in the colors of its cover.
-pub fn pressed(colors: [u32; 3]) -> Pixels {
-    const KEPT: usize = 3;
-    type Record = Arc<OnceLock<Pixels>>;
-    static MADE: Mutex<Vec<([u32; 3], Record)>> = Mutex::new(Vec::new());
+type RecordCache = Mutex<Vec<([u32; 3], Arc<OnceLock<Pixels>>)>>;
+
+fn cached_record(
+    cache: &RecordCache,
+    capacity: usize,
+    colors: [u32; 3],
+    make: impl FnOnce() -> Pixels,
+) -> Pixels {
     // Tinting the next disc must not lock out a frame using a cached one.
     let record = {
-        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut made = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
             record.clone()
         } else {
-            if made.len() == KEPT {
+            if made.len() == capacity {
                 made.remove(0);
             }
-            let record = Record::default();
+            let record = Arc::new(OnceLock::new());
             made.push((colors, record.clone()));
             record
         }
     };
-    record.get_or_init(|| press(pressing(colors))).clone()
+    record.get_or_init(make).clone()
+}
+
+/// The record pressed in the colors of its cover.
+pub fn pressed(colors: [u32; 3]) -> Pixels {
+    static MADE: RecordCache = Mutex::new(Vec::new());
+    cached_record(&MADE, 3, colors, || press(pressing(colors)))
 }
 
 fn small_light() -> &'static (u32, u32, Vec<u8>) {
@@ -1017,21 +1259,23 @@ fn small_light() -> &'static (u32, u32, Vec<u8>) {
     LIGHT.get_or_init(|| quarter(record_light()))
 }
 
+pub(super) fn sleeve_record(index: usize) -> Pixels {
+    #[cfg(target_os = "android")]
+    if index < girabrani_library::local_count() && ORIGINALS[index].thumb.get().is_none() {
+        ORIGINALS[index]
+            .needs_record
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    small_record(palette(index).vinyl_colors())
+}
+
 /// A smaller pressing for the crates and lists, where many records stand together.
 pub fn small_record(colors: [u32; 3]) -> Pixels {
-    const KEPT: usize = 48;
-    static MADE: Mutex<Vec<([u32; 3], Pixels)>> = Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, record)) = made.iter().find(|(of, _)| *of == colors) {
-        return record.clone();
-    }
-    let (width, height, light) = small_light();
-    let record = press_from([*width, *height], light, pressing(colors));
-    if made.len() == KEPT {
-        made.remove(0);
-    }
-    made.push((colors, record.clone()));
-    record
+    static MADE: RecordCache = Mutex::new(Vec::new());
+    cached_record(&MADE, 48, colors, || {
+        let (width, height, light) = small_light();
+        press_from([*width, *height], light, pressing(colors))
+    })
 }
 
 /// Averages each block of 4 by 4 pixels, so fine grooves don't shimmer.
@@ -1096,14 +1340,48 @@ fn press_from([width, height]: [u32; 2], light: &[u8], colors: [Color; 2]) -> Pi
     Pixels::from_rgba(width, height, rgba)
 }
 
+const ARM: &[u8] = include_bytes!("../assets/tonearm.png");
+const PIVOT: &[u8] = include_bytes!("../assets/pivot.png");
+
+#[cfg(target_os = "android")]
+fn player_parts() -> &'static [rune::Image; 2] {
+    static PARTS: OnceLock<[rune::Image; 2]> = OnceLock::new();
+    PARTS.get_or_init(|| {
+        static CACHE: OnceLock<rune::ImageCache> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| rune::ImageCache::new(Arc::new(|| {})));
+        [cache.load(ARM), cache.load(PIVOT)]
+    })
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn warm_player_parts() {
+    // Decoding can finish before Rune registers the GPU upload worker.
+    // Retry with the same image handles once the window is ready.
+    for image in player_parts() {
+        if !image.is_resident() {
+            image.warm();
+        }
+    }
+}
+
 pub fn tonearm() -> &'static Pixels {
-    static ARM: OnceLock<Pixels> = OnceLock::new();
-    ARM.get_or_init(|| decode(include_bytes!("../assets/tonearm.png")))
+    #[cfg(target_os = "android")]
+    return player_parts()[0].pixels();
+    #[cfg(not(target_os = "android"))]
+    {
+        static IMAGE: OnceLock<Pixels> = OnceLock::new();
+        IMAGE.get_or_init(|| decode(ARM))
+    }
 }
 
 pub fn pivot() -> &'static Pixels {
-    static PIVOT: OnceLock<Pixels> = OnceLock::new();
-    PIVOT.get_or_init(|| decode(include_bytes!("../assets/pivot.png")))
+    #[cfg(target_os = "android")]
+    return player_parts()[1].pixels();
+    #[cfg(not(target_os = "android"))]
+    {
+        static IMAGE: OnceLock<Pixels> = OnceLock::new();
+        IMAGE.get_or_init(|| decode(PIVOT))
+    }
 }
 
 pub fn portrait(credit: usize) -> &'static Pixels {

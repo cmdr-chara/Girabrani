@@ -252,6 +252,18 @@ fn marker(folder: &Path) -> PathBuf {
     folder.join("Girabrani.version")
 }
 
+fn check_version(old: &str, next: &str, windows: bool) -> io::Result<()> {
+    // Windows preview installers used 1.1.0 before the 0.2.0 release.
+    if windows && old.trim() == "1.1.0" && next == "0.2.0" {
+        return Ok(());
+    }
+    let parse = |s: &str| semver::Version::parse(s.trim()).map_err(|_| io::ErrorKind::InvalidData);
+    if parse(old)? > parse(next)? {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(())
+}
+
 // Keep a recoverable previous installation until the next one is usable.
 fn replace(
     next: &Path,
@@ -294,11 +306,7 @@ fn replace(
     let replacing = target.try_exists()?;
     if replacing {
         let old = fs::read_to_string(marker(target))?;
-        let parse =
-            |s: &str| semver::Version::parse(s.trim()).map_err(|_| io::ErrorKind::InvalidData);
-        if parse(&old)? > parse(version)? {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+        check_version(&old, version, cfg!(windows))?;
         fs::rename(target, &previous)?;
     }
     if let Err(error) = fs::rename(next, target) {
@@ -345,6 +353,15 @@ mod tests {
         build(&next, "0.2.0");
         assert!(replace(&next, &target, "0.2.0", |_| Ok(())).is_err());
         assert!(exe.exists());
+    }
+
+    #[test]
+    fn only_windows_preview_can_move_to_020() {
+        assert!(check_version("1.1.0\r\n", "0.2.0", true).is_ok());
+        assert!(check_version("1.1.0", "0.2.0", false).is_err());
+        assert!(check_version("1.1.1", "0.2.0", true).is_err());
+        assert!(check_version("1.1.0", "0.1.0", true).is_err());
+        assert!(check_version("invalid", "0.2.0", true).is_err());
     }
 
     #[test]

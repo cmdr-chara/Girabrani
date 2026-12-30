@@ -342,32 +342,39 @@ pub(super) fn header(mut bar: El, s: &State, l: Layout, t: &Strings, cx: &Cx<Sta
     }
     let button =
         |key: &str, name: &str, symbol: &'static Icon, selected: bool, text: Option<&str>| {
-            let ink = if selected { l.background } else { l.primary };
-            // Text and the selected state need a fill of their own.
-            if l.glass && !selected && text.is_none() {
+            let liquid = l.style == crate::Style::Liquid;
+            if !liquid && l.glass && !selected && text.is_none() {
                 let button = el().key(key).role("button").focusable(true).label(name);
                 return l.player_header_action(button, symbol).press_on_return();
             }
+            let ink = match (selected, liquid) {
+                (true, true) => l.accent,
+                (true, false) => l.background,
+                _ => l.primary,
+            };
+            let size = if liquid { 40. } else { 36. };
             let face = row()
-                .h(36.)
-                .radius(18.)
+                .h(size)
+                .radius(size / 2.)
                 .center()
-                .fill(if selected {
-                    l.accent
-                } else {
-                    l.primary.alpha(0.10)
-                })
                 .child(icon(symbol, 20.).color(ink));
             let face = if let Some(text) = text {
                 face.px(14.)
                     .gap(8.)
                     .child(crate::label(text, 14. * l.scale, 600., ink))
             } else {
-                face.w(36.)
+                face.w(size)
+            };
+            let face = if liquid {
+                l.header_capsule(face, l.primary.luminance() > 0.4, 1, (0., 0.))
+            } else if selected {
+                face.fill(l.accent)
+            } else {
+                face.fill(l.primary.alpha(0.10))
             };
             el().key(key)
                 .h(48.)
-                .px(6.)
+                .px((48. - size) / 2.)
                 .center()
                 .role("button")
                 .focusable(true)
@@ -595,68 +602,99 @@ fn choices(
     group
 }
 
+pub(crate) fn pick_button(key: &str, label: &str, l: Layout) -> El {
+    l.primary_action(key, &VIDEO, label)
+}
+
 pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
-    let video = &s.player.video;
-    let close = |s: &mut State| s.player.video.editing = false;
-    let pick = t.pick_clip;
-    let caption = |text: &str| {
-        l.preference_label(text, 14., 480., l.secondary)
-            .w_full()
-            .px(14.)
-            .wrap_anywhere()
+    let cover = s.cover_id(s.selected);
+    let l = if l.style == crate::Style::Liquid {
+        l.song_sheet(cover)
+    } else {
+        l
     };
+    let video = &s.player.video;
+    let close = |s: &mut State, tx: &mut Tx| {
+        s.player.video.editing = false;
+        tx.focus("player-video", true);
+    };
+    let path = video.path(s.selected);
+    let reduced = cx.is_reduced_motion() || s.settings.reduce_motion;
+    let caption = |text: &str| l.preference_label(text, 14., 480., l.secondary).w_full();
     let [top, right, bottom, left] = crate::safe_area(cx);
     let height = (cx.window_height() - top - bottom - 40.).max(96.);
     let width = (cx.window_width() - left - right).min(492.);
-    let mut options = col()
+    // Each side has a 16 px margin, 10 px dialog inset and 10 px content inset.
+    let inner = width - 72.;
+    let title = &s.catalog.tracks()[s.selected].title;
+    let credit = format!("{title} · {}", s.catalog.artist(s.selected));
+    let header = row()
         .w_full()
-        .gap(6.)
+        .center_y()
+        .gap(12.)
+        .child(
+            el().key("video-cover")
+                .size(56., 56.)
+                .radius(12.)
+                .pixels(crate::art::sleeve(cover)),
+        )
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .gap(4.)
+                .child(l.preference_label(t.background_video, 20., 680., l.primary))
+                .child(caption(&credit).truncate()),
+        )
+        .child(
+            l.action(el().key("video-close"), &settings::CLOSE)
+                .focusable(true)
+                .press_on_return()
+                .role("button")
+                .label(t.close)
+                .on_press(close),
+        );
+    let pick = t.pick_clip;
+    let label = if video.loading { t.loading } else { pick };
+    let choose_video = pick_button("pick-player-video", label, l)
+        .disabled(video.loading)
+        .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, pick));
+    let compact = path.is_some() && height < 560.;
+    let mut options = col()
+        .key("video-options")
+        .w_full()
+        .padding(10.)
+        .gap(if compact { 8. } else { 16. })
         .max_h(height - 20.)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .pl(14.)
-                .child(
-                    l.preference_label(t.background_video, 20., 680., l.primary)
-                        .grow(1.)
-                        .min_w(0.),
-                )
-                .child(
-                    l.action(el().key("video-close"), &settings::CLOSE)
-                        .focusable(true)
-                        .press_on_return()
-                        .role("button")
-                        .label(t.close)
-                        .on_press(close),
-                ),
-        )
-        .child(caption(&s.catalog.tracks()[s.selected].title))
-        .child(caption(t.video_hint));
-    if video.failed {
-        options = options.child(caption(t.clip_error));
-    }
-    options = options.child(
-        settings::entry(
-            "pick-player-video",
-            if video.loading { t.loading } else { pick },
-            l,
-        )
-        .fill(l.accent.alpha(0.16))
-        .disabled(video.loading)
-        .press_on_return()
-        .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, pick)),
-    );
-    if let Some(path) = video.path(s.selected) {
+        .child(header);
+    let mut source = col().w_full().gap(8.).child(choose_video);
+    if let Some(path) = path {
         let filename = Path::new(path)
             .file_name()
             .unwrap_or_default()
             .to_string_lossy();
+        source = source.child(caption(&filename).align(rune::Align::Center));
+    } else {
+        source = source.child(caption(t.video_hint).align(rune::Align::Center));
+    }
+    if reduced {
+        source = source.child(caption(t.still_video_hint).align(rune::Align::Center));
+    }
+    if video.failed {
+        source = source.child(caption(t.clip_error).align(rune::Align::Center));
+    }
+    options = options.child(source);
+    if path.is_some() {
+        let group = |title: &str| {
+            col()
+                .w_full()
+                .gap(8.)
+                .child(l.preference_label(title, 15., 620., l.primary))
+        };
         options = options
-            .child(caption(&filename))
             .child(
                 settings::toggle(
                     "enable-player-video",
@@ -665,51 +703,53 @@ pub(super) fn editor(s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
                     l,
                     |p| p.hide_video ^= true,
                 )
+                .padding(0.)
+                .min_h(44.)
                 .press_on_return(),
             )
-            .child(caption(t.video_mode))
-            .child(choices(
+            .child(
+                group(t.video_mode)
+                    .child(choices(
+                        l,
+                        inner,
+                        "backdrop-mode",
+                        &t.video_modes,
+                        s.settings.video_mode as usize,
+                        |s, i| s.set_video_mode(VIDEO_MODES[i]),
+                    ))
+                    .child(caption(t.video_mode_hints[s.settings.video_mode as usize])),
+            )
+            .child(group(t.video_blur).child(choices(
                 l,
-                width - 52.,
-                "backdrop-mode",
-                &t.video_modes,
-                s.settings.video_mode as usize,
-                |s, i| s.set_video_mode(VIDEO_MODES[i]),
-            ))
-            .child(caption(t.video_mode_hints[s.settings.video_mode as usize]))
-            .child(caption(t.video_blur).pt(10.))
-            .child(choices(
-                l,
-                width - 52.,
+                inner,
                 "backdrop-blur",
                 &t.blur_levels,
                 s.settings.video_blur,
                 |s, i| s.settings.video_blur = i,
-            ));
+            )));
         options = options.child(
-            settings::entry("unlink-video", t.unlink_video, l)
+            settings::button("unlink-video", t.unlink_video, l, rune::Align::Center)
+                .min_h(44.)
+                .fill(l.primary.alpha(0.06))
+                .hover_fill(l.primary.alpha(0.08))
                 .press_on_return()
-                .on_press(|s: &mut State| {
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     if let Some(song) = track_key(s.selected) {
                         s.player.video.links.remove(song);
                         s.player.video.track_changed();
+                        tx.focus("player-video", true);
                         s.save_settings();
                     }
                 }),
         );
     }
-    l.choice_dialog(
-        options,
-        width,
-        height,
-        cx.is_reduced_motion() || s.settings.reduce_motion,
-    )
-    .pt(top)
-    .pb(bottom)
-    .key("video-editor")
-    .modal(false, close)
-    .focus_return("player-video")
-    .on_background_press(close)
+    l.choice_dialog(options, width, height, reduced)
+        .pt(top)
+        .pb(bottom)
+        .key("video-editor")
+        .modal_tx(false, close)
+        .focus_return("player-video")
+        .on_background_press(close)
 }
 
 #[cfg(test)]
@@ -717,6 +757,85 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use rune::{Key, KeyEvent, Mods, TouchPhase};
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn escape_returns_focus_to_video_after_opening_with_the_mouse() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.sync_playback(1, Status::Paused, 8500);
+            s.player.open = true;
+            s.settings.hide_video = true;
+            s.player
+                .video
+                .links
+                .insert(track_key(1).unwrap().into(), "loop.mp4".into());
+        });
+        rt.frame(0.016);
+        rt.frame(0.5);
+        tap(&mut rt, "player-video");
+        rt.frame(0.016);
+        assert!(rt.state.player.video.editing);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(!rt.state.player.video.editing && rt.state.player.open);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("player-video"))
+        );
+    }
+
+    #[test]
+    fn video_editor_fits_short_and_narrow_windows_and_keeps_actions_reachable() {
+        for (width, height) in [(960., 540.), (390., 844.), (320., 700.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.set_system_reduced_motion(false);
+            rt.update(|s, tx| {
+                tx.instant();
+                s.sync_playback(1, Status::Paused, 8500);
+                s.player.open = true;
+                s.settings.hide_video = true;
+                let video = &mut s.player.video;
+                video.editing = true;
+                video
+                    .links
+                    .insert(track_key(1).unwrap().into(), "loop.mp4".into());
+            });
+            rt.frame(0.016);
+            rt.frame(0.5);
+            let [x, y, w, h] = rt.presented("choice-panel").unwrap().0;
+            assert!(x >= 0. && y >= 0. && x + w <= width && y + h <= height);
+            for key in [
+                "video-close",
+                "pick-player-video",
+                "backdrop-blur-3",
+                "unlink-video",
+            ] {
+                let [left, top, width, height] = rt.presented(key).unwrap().0;
+                assert!(left >= x && left + width <= x + w, "{key}");
+                assert!(top >= y && top + height <= y + h, "{key}");
+            }
+            tap(&mut rt, "backdrop-mode-1");
+            assert_eq!(rt.state.settings.video_mode, VideoMode::Independent);
+            tap(&mut rt, "backdrop-blur-3");
+            assert_eq!(rt.state.settings.video_blur, 3);
+            tap(&mut rt, "unlink-video");
+            assert!(rt.state.player.video.path(1).is_none());
+            assert!(!rt.state.player.video.editing);
+            rt.frame(0.5);
+            rt.update(|s, _| s.player.video.editing = true);
+            rt.frame(0.016);
+            rt.frame(0.5);
+            tap(&mut rt, "video-close");
+            assert!(!rt.state.player.video.editing && rt.state.player.open);
+        }
+    }
 
     #[test]
     fn cinema_uncrops_the_background_without_stretching_the_picture() {

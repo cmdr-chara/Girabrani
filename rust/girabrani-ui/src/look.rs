@@ -60,15 +60,15 @@ pub(super) mod metal;
 mod playback;
 mod records;
 mod search;
-pub(crate) use records::{Crate, PLAYING_DISC, PLAYING_REACH, Sleeve};
+pub(crate) use records::{Crate, Sleeve};
 pub(super) mod welcome;
 
-const BACK: Icon = Icon {
+pub(crate) const BACK: Icon = Icon {
     name: "song-back",
     view: 24.0,
     body: r#"<path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
-const ARROW: Icon = Icon {
+pub(crate) const ARROW: Icon = Icon {
     name: "song-arrow",
     view: 24.0,
     body: r#"<path d="M20 12H4m8-8-8 8 8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -105,7 +105,7 @@ impl Layout {
     }
 
     pub fn tokens(self) -> girabrani_themes::Tokens {
-        self.style.themed(self.dark, self.theme)
+        self.style.palette(self.dark, self.theme, self.dynamic)
     }
 
     pub fn surface(self) -> Color {
@@ -158,6 +158,10 @@ impl Layout {
             .center()
             .press_scale_snap_reduced_motion(true);
         let button = match self.style {
+            Style::Liquid if self.inline_lenses() => self
+                .button_face(button, 24.)
+                .press_scale(0.92)
+                .press_fill(self.primary.alpha(0.08)),
             Style::Liquid => button
                 .radius(24.)
                 .fill(self.surface())
@@ -210,7 +214,11 @@ impl Layout {
     pub fn input_field(self, field: El, search: bool) -> El {
         let base = row().gap(9.).center_y();
         let shell = match self.style {
-            Style::Liquid => base.px(12.).radius(24.).fill(self.secondary.alpha(0.10)),
+            Style::Liquid => base
+                .px(14.)
+                .radius(24.)
+                .fill(self.primary.alpha(0.085))
+                .border_gradient(1., self.primary.alpha(0.18), self.primary.alpha(0.055)),
             Style::Material => base
                 .px(22.)
                 .radius(48.)
@@ -251,6 +259,31 @@ impl Layout {
             .child(el().w_full().h(1.).fill(self.primary.alpha(0.08)))
     }
 
+    fn library_row(self, base: El, symbol: &'static Icon, name: &str, count: Option<&str>) -> El {
+        let mut line = base
+            .w_full()
+            .center_y()
+            .min_h(54.)
+            .px(4.)
+            .gap(14.)
+            .radius(12.)
+            .press_fill(self.primary.alpha(0.07))
+            .child(
+                el().size(30., 30.)
+                    .center()
+                    .child(icon(symbol, 25.).color(self.accent)),
+            )
+            .child(
+                self.home_label(name, 20., 450., self.primary)
+                    .min_w(0.)
+                    .grow(1.),
+            );
+        if let Some(count) = count {
+            line = line.child(self.home_label(count, 16., 430., self.secondary));
+        }
+        line.child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.7)))
+    }
+
     /// Ways into the library. iOS lists them, Pixel builds a connected block with big
     /// numbers, and HyperOS lines up colored icons in one card.
     pub fn category(
@@ -268,26 +301,7 @@ impl Layout {
             Color::srgb(girabrani_themes::mix(color, 0, 0.46))
         };
         match self.style {
-            _ if place.line == 1 => row()
-                .w_full()
-                .center_y()
-                .min_h(54.)
-                .px(4.)
-                .gap(14.)
-                .radius(12.)
-                .press_fill(self.primary.alpha(0.07))
-                .child(
-                    el().size(30., 30.)
-                        .center()
-                        .child(icon(symbol, 25.).color(self.accent)),
-                )
-                .child(
-                    self.home_label(name, 20., 450., self.primary)
-                        .min_w(0.)
-                        .grow(1.),
-                )
-                .child(self.home_label(&count, 16., 430., self.secondary))
-                .child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.7))),
+            _ if place.line == 1 => self.library_row(row(), symbol, name, Some(&count)),
             Style::Material => {
                 let fill = Color::srgb(girabrani_themes::mix(
                     self.tokens().background,
@@ -461,25 +475,7 @@ impl Layout {
         items
             .into_iter()
             .fold(col().w_full(), |list, (symbol, name, item)| {
-                let line = item
-                    .w_full()
-                    .center_y()
-                    .min_h(54.)
-                    .px(4.)
-                    .gap(14.)
-                    .radius(12.)
-                    .press_fill(self.primary.alpha(0.07))
-                    .child(
-                        el().size(30., 30.)
-                            .center()
-                            .child(icon(symbol, 25.).color(self.accent)),
-                    )
-                    .child(
-                        self.home_label(name, 20., 450., self.primary)
-                            .min_w(0.)
-                            .grow(1.),
-                    )
-                    .child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.7)));
+                let line = self.library_row(item, symbol, name, None);
                 list.child(self.divider(48.)).child(line)
             })
     }

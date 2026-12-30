@@ -44,7 +44,7 @@ pub(crate) struct Picker {
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-pub(super) fn read(input: impl Read) -> Option<Vec<u8>> {
+pub(crate) fn read(input: impl Read) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     input.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
@@ -296,7 +296,7 @@ impl State {
     }
 }
 
-pub(super) fn page(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> El {
+pub(super) fn page(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -> El {
     let picker = &s.pages.artwork;
     let search = move |s: &mut State, tx: &mut Tx| s.search_artwork(index, tx);
     let input = rune::text_input(&picker.query, l.search_font())
@@ -307,19 +307,30 @@ pub(super) fn page(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> E
         .color(l.primary)
         .on_edit(|s: &mut State| &mut s.pages.artwork.query)
         .on_submit(search);
-    let mut body = col()
-        .w_full()
-        .gap(10.)
-        .child(l.search_field(input).w_full());
-    if matches!(picker.results, Results::Loading) {
+    let loading = matches!(picker.results, Results::Loading);
+    let query = picker.query.text.trim();
+    let submit = inline_action("search-art", t.search_short, l)
+        .disabled(loading || query.is_empty())
+        .on_press(search);
+    let field = l.search_field(input);
+    let controls = if width >= 330. * l.scale {
+        row()
+            .w_full()
+            .gap(8.)
+            .center_y()
+            .child(field.w(0.).min_w(0.).grow(1.))
+            .child(submit)
+    } else {
+        col()
+            .w_full()
+            .gap(8.)
+            .child(field.w_full())
+            .child(submit.w_full())
+    };
+    let mut body = col().w_full().gap(10.).child(controls);
+    if loading {
         return body.child(note(t.loading, l));
     }
-    let query = picker.query.text.trim();
-    body = body.child(
-        action("search-art", t.search_short, l)
-            .disabled(query.is_empty())
-            .on_press(search),
-    );
     if index.is_none() {
         body = body.child(note(t.art_all, l));
     }
@@ -347,6 +358,8 @@ pub(super) fn page(s: &State, index: Option<usize>, l: Layout, t: &Strings) -> E
                         .key(format!("art-result-{i}"))
                         .role("button")
                         .focusable(true)
+                        .press_on_return()
+                        .hover_fill(l.primary.alpha(0.06))
                         .label(format!("{} · {album}", release.artist))
                         .press_fill(l.accent.alpha(0.14))
                         .child(el().size(84., 84.).radius(10.).pixels(&item.thumb))

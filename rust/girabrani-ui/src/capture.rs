@@ -513,7 +513,13 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
             let step = (drawn.len() - 1) % 120;
             let pos = preview.unwrap_or_else(|| step.abs_diff(60) as f32 / 30.);
             handle.update(move |s, tx| {
-                super::navigation::DockDrag::update(s, tx, pos.round() as usize, pos * width);
+                super::navigation::DockDrag::update(
+                    s,
+                    tx,
+                    pos.round() as usize,
+                    pos * width,
+                    false,
+                );
             });
         } else if drawn.len() <= steps {
             let y = if home {

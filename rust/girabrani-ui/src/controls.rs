@@ -6,6 +6,18 @@ use girabrani_themes::MiniPlay;
 use rune::{Color, El, Icon, col, el, row};
 use std::collections::HashSet;
 
+pub(super) fn move_track(ids: &mut [usize], id: usize, to: usize) {
+    if let Some(from) = ids.iter().position(|&i| i == id)
+        && to < ids.len()
+    {
+        if from < to {
+            ids[from..=to].rotate_left(1);
+        } else if from > to {
+            ids[to..=from].rotate_right(1);
+        }
+    }
+}
+
 const PREVIOUS: Icon = Icon {
     name: "song-previous",
     view: 24.0,
@@ -139,14 +151,23 @@ impl State {
         }
     }
 
-    pub(super) fn displayed_queue(&self) -> Vec<usize> {
+    /// Return the visible order and its starting offset in the playback queue.
+    pub(super) fn displayed_queue(&self) -> (Vec<usize>, usize) {
         let mut ids = self.queue_order();
         if self.settings.current_first
             && let Some(at) = ids.iter().position(|&i| i == self.selected)
         {
             ids.rotate_left(at);
+            return (ids, at);
         }
-        ids
+        (ids, 0)
+    }
+
+    // A collection command or session restore can replace the order without
+    // issuing set_order. Invalidate Home once, without hashing it every frame.
+    pub(super) fn replace_queue(&mut self, ids: Vec<usize>) {
+        self.queue = ids;
+        self.queue_revision = girabrani_library::next_revision();
     }
 
     pub(super) fn set_queue(&mut self, ids: Vec<usize>) {
@@ -156,17 +177,17 @@ impl State {
         if ids.is_empty() {
             self.player.queue_playlist = None;
         }
-        self.queue = ids;
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        self.replace_queue(ids);
+        #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
         if self.player.has_session {
             super::art::promote(self);
         }
     }
 
-    pub(super) fn edit_queue(&mut self, edit: impl FnOnce(&mut Vec<usize>)) {
+    // Reordering preserves membership, including temporary additions.
+    pub(super) fn reorder_queue(&mut self, edit: impl FnOnce(&mut [usize])) {
         let mut ids = self.queue_order();
         edit(&mut ids);
-        self.additions.retain(|id| ids.contains(id));
         self.set_queue(ids);
         self.save_settings();
     }
@@ -276,19 +297,26 @@ impl State {
         self.save_settings();
     }
 
-    fn similar_tracks(&self, order: &[usize]) -> impl Iterator<Item = (usize, u8)> + '_ {
-        let queued: HashSet<_> = order.iter().copied().collect();
-        let seed = self.selected;
+    pub(super) fn affinity(&self, seed: usize) -> impl Fn(usize) -> u8 + '_ {
         let album = girabrani_library::album_key(seed);
         let artist = self.catalog.artist(seed);
         let genre = |i| girabrani_library::local_track(i).and_then(|file| file.genre.as_deref());
         let tag = genre(seed).filter(|g| !g.is_empty());
+        move |i| {
+            4 * u8::from(artist != "—" && self.catalog.artist(i) == artist)
+                + 2 * u8::from(album.title != "—" && girabrani_library::album_key(i) == album)
+                + u8::from(tag.is_some() && genre(i) == tag)
+        }
+    }
+
+    fn similar_tracks(&self, order: &[usize]) -> impl Iterator<Item = (usize, u8)> + '_ {
+        let queued: HashSet<_> = order.iter().copied().collect();
+        let seed = self.selected;
+        let affinity = self.affinity(seed);
         self.library_ids()
             .filter(move |i| !queued.contains(i) && *i != seed)
             .filter_map(move |i| {
-                let score = 4 * u8::from(artist != "—" && self.catalog.artist(i) == artist)
-                    + 2 * u8::from(album.title != "—" && girabrani_library::album_key(i) == album)
-                    + u8::from(tag.is_some() && genre(i) == tag);
+                let score = affinity(i);
                 (score > 0).then_some((i, score))
             })
     }
@@ -352,6 +380,11 @@ impl State {
     }
 
     pub(super) fn insert_next(&mut self, tracks: &[usize]) {
+        self.place_in_queue(tracks, false);
+    }
+
+    // An explicit drop position takes precedence over automatic enqueue preferences.
+    pub(super) fn place_in_queue(&mut self, tracks: &[usize], last: bool) {
         let mut incoming = HashSet::new();
         let mut order = self.queue_order();
         let tracks = tracks
@@ -367,7 +400,8 @@ impl State {
             return;
         };
         self.additions.retain(|id| !incoming.contains(id));
-        order.splice(at + 1..at + 1, tracks);
+        let position = if last { order.len() } else { at + 1 };
+        order.splice(position..position, tracks);
         self.publish_queue_edit(order);
     }
 
@@ -435,7 +469,7 @@ impl State {
         }
     }
 
-    fn resume_at(&self, index: usize) -> u32 {
+    pub(super) fn resume_at(&self, index: usize) -> u32 {
         if self.settings.resume_track && index != self.selected {
             self.resume[index]
         } else {
@@ -475,7 +509,7 @@ impl State {
             Some(super::pages::Route::List(i)) => Some(self.pages.lists[i].name.clone()),
             _ => None,
         };
-        self.queue = tracks;
+        self.replace_queue(tracks);
         self.sync_playback(
             index,
             if play {
@@ -584,12 +618,36 @@ pub(crate) fn mini_position(s: &State, total: u32) -> (u32, f32) {
 }
 
 #[test]
+fn every_queue_move_preserves_membership_and_the_order_of_other_tracks() {
+    for len in 0..=32 {
+        let order: Vec<_> = (0..len).rev().collect();
+        for id in 0..=len {
+            for to in 0..=len {
+                let mut moved = order.clone();
+                move_track(&mut moved, id, to);
+                if to >= len || id >= len {
+                    assert_eq!(moved, order);
+                    continue;
+                }
+                assert_eq!(moved.remove(to), id);
+                assert!(moved.iter().eq(order.iter().filter(|&&i| i != id)));
+            }
+        }
+    }
+}
+
+#[test]
 fn mini_position_follows_seek_preview_and_handles_unknown_duration() {
     let mut s = State::default();
-    s.player.preview = Some(15_000);
-    assert_eq!(mini_position(&s, 60_000), (15_000, 0.25));
-    assert_eq!(mini_position(&s, 12_000), (12_000, 1.));
-    assert_eq!(mini_position(&s, 0), (0, 0.));
+    for total in [0, 1, 12_000, 60_000, u32::MAX] {
+        for preview in [0, 1, 15_000, total, total.saturating_add(1), u32::MAX] {
+            s.player.preview = Some(preview);
+            let (position, fraction) = mini_position(&s, total);
+            assert_eq!(position, preview.min(total));
+            assert!((0.0..=1.0).contains(&fraction));
+            assert!((fraction as f64 - position as f64 / total.max(1) as f64).abs() < 1e-7);
+        }
+    }
     s.player.preview = None;
     assert_eq!(mini_position(&s, 60_000), (0, 0.));
 }
@@ -644,10 +702,16 @@ pub(super) enum Transport {
 impl DockLayout {
     /// How far the record stands out of the mini-player's sleeve.
     fn peek(self) -> f32 {
+        if self.cover_only || !self.layout.show_vinyl {
+            return 0.;
+        }
         (self.mini_theme().art_size * 0.24).round()
     }
 
     pub(super) fn wave_width(self) -> f32 {
+        if self.cover_only {
+            return 1.;
+        }
         let theme = self.mini_theme();
         let actions = match self.transport() {
             _ if self.stacked => 16., // Extra padding around the stacked title.
@@ -715,6 +779,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         Transport::Expanded => (full.side_size, full.play_width, 20.),
         _ => (48., 48., 0.),
     };
+    let bare = layout.inline_buttons();
     // Material keys give way to the one under the finger, and Play changes shape with the music.
     let shifts = layout.style == girabrani_themes::Style::Material
         && matches!(transport, Transport::Player(_) | Transport::Fullscreen(_));
@@ -739,7 +804,11 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         let mut control = el().size(48.0, 48.0).radius(24.0).key(key);
         let glyph = if expanded {
             control = control.key(format!("player-{key}"));
-            control = if plain {
+            control = if bare {
+                let width = if primary { play_width } else { side };
+                let height = if plain { 64. } else { width };
+                control.size(width, height).radius(height / 2.)
+            } else if plain {
                 layout.fullscreen_button(control, if primary { play_width } else { side }, primary)
             } else if primary {
                 control
@@ -749,7 +818,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 control.size(side, side).radius(side / 2.0)
             };
             let filled = primary && (plain || full.play_fill);
-            if !plain {
+            if !bare && !plain {
                 if full.immersive && primary {
                     control = control.size(play_width, play_width);
                 }
@@ -820,6 +889,8 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             }
             look::swapped(symbol, size).color(if let Some(ink) = tone {
                 ink
+            } else if bare || (full.immersive && layout.player_blur > 0.) {
+                layout.primary
             } else if primary && plain {
                 Color::BLACK
             } else if filled || (primary && full.immersive && !layout.metal) {
@@ -827,45 +898,32 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 layout.primary
             })
-        } else if transport == Transport::Desktop
-            && (tokens.dock.play == MiniPlay::Plain || s.youtube_active())
+        } else if tokens.dock.play == MiniPlay::Plain
+            || (transport == Transport::Desktop && s.youtube_active())
         {
-            if primary {
-                el().size(42., 42.)
-                    .radius(21.)
-                    .center()
-                    .fill(layout.primary)
-                    .child(
-                        look::swapped(if playing { &PLAYER_PAUSE } else { &PLAYER_PLAY }, 25.)
-                            .color(layout.background),
-                    )
-            } else {
-                look::swapped(
-                    if step == Some(Step::Previous) {
-                        &SKIP_BACK
-                    } else {
-                        &SKIP_FORWARD
-                    },
-                    23.,
-                )
-                .color(layout.primary)
-            }
-        } else if compact && tokens.dock.play == MiniPlay::Plain {
-            let symbol = if !primary {
-                &SKIP_FORWARD
-            } else if playing {
-                &PLAYER_PAUSE
-            } else {
-                &PLAYER_PLAY
+            let symbol = match step {
+                Some(Step::Previous) => &SKIP_BACK,
+                Some(Step::Next | Step::Ended) => &SKIP_FORWARD,
+                None if playing => &PLAYER_PAUSE,
+                None => &PLAYER_PLAY,
             };
-            if primary {
-                el().size(38., 38.)
-                    .radius(19.)
+            if primary && !bare {
+                let (size, icon) = if compact { (38., 22.) } else { (42., 25.) };
+                let face = el()
+                    .size(size, size)
+                    .radius(size / 2.)
                     .center()
-                    .fill(layout.primary)
-                    .child(look::swapped(symbol, 22.).color(layout.background))
+                    .fill(layout.primary);
+                face.child(look::swapped(symbol, icon).color(layout.background))
             } else {
-                look::swapped(symbol, 22.).color(layout.primary)
+                let size = if primary {
+                    25.
+                } else if compact {
+                    22.
+                } else {
+                    23.
+                };
+                look::swapped(symbol, size).color(layout.primary)
             }
         } else if primary {
             mini_play(s, layout, symbol)
@@ -884,7 +942,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 }
             });
         }
-        control
+        let control = control
             .center()
             .role("button")
             .label(name)
@@ -903,7 +961,8 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             .press_scale_snap_reduced_motion(true)
             .mount_whole()
             .on_press(move |s: &mut State| s.transport_press(step))
-            .child(glyph)
+            .child(glyph);
+        layout.press_lens(control)
     };
     let mut actions = row().gap(gap).center_y();
     if !compact {
@@ -921,7 +980,18 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
         None,
     ));
     if transport != Transport::Small {
-        actions = actions.child(button("next", strings.next, &NEXT, Some(Step::Next)));
+        let next = button("next", strings.next, &NEXT, Some(Step::Next));
+        actions = actions.child(
+            if transport == Transport::Compact && layout.inline_buttons() {
+                // Next fits only once the right end of the player has expanded.
+                crate::navigation::DockScroll::reveal(
+                    el().key("next-slot").size(side, side).child(next),
+                    0.90,
+                )
+            } else {
+                next
+            },
+        );
     }
     if transport != Transport::Desktop || s.youtube_active() {
         return actions;
@@ -931,7 +1001,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
     let hover = layout.primary.alpha(0.09);
     row()
         .center_y()
-        .child(favorite.hover_fill(hover))
+        .child(layout.press_lens(favorite.hover_fill(hover)))
         .child(shuffle.hover_fill(hover))
         .child(actions)
         .child(repeat.hover_fill(hover))
@@ -942,7 +1012,10 @@ fn dock_buttons(s: &State, dock: DockLayout, strings: &Strings) -> El {
     if dock.transport() != Transport::Desktop || s.youtube_active() {
         return actions;
     }
-    actions.child(crate::desktop::toggle(s, dock.layout, strings))
+    actions.child(
+        dock.layout
+            .press_lens(crate::desktop::toggle(s, dock.layout, strings)),
+    )
 }
 
 fn caption<'a>(s: &'a State, strings: &'a Strings) -> &'a str {
@@ -963,6 +1036,14 @@ pub(crate) fn current_credit<'a>(
         (title, strings.failed.into())
     } else {
         (title, artist)
+    }
+}
+
+fn mini_tint(layout: Layout, cover: usize) -> Color {
+    if layout.own_color() {
+        layout.accent
+    } else {
+        Color::srgb(super::art::palette(cover).vinyl_colors()[0])
     }
 }
 
@@ -996,19 +1077,12 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
         .child(Layout::player_text(&artist, 13. * layout.scale, 480., ink).truncate());
     if desktop {
         let stamp = format!("{} / {}", stamp, player::time(total / 1000));
-        let labels = row()
-            .w_full()
-            .gap(8.)
-            .center_y()
-            .child(meta)
-            .child(Layout::player_text(
-                &stamp,
-                12. * layout.scale,
-                490.,
-                dock.ink(layout.secondary),
-            ));
-        let seek = player::seek_slider(strings, value, total)
-            .key("mini-seek")
+        let labels = row().w_full().gap(8.).center_y().child(meta).children(
+            (dock.wave_width() >= 172. * layout.scale).then(|| {
+                Layout::player_text(&stamp, 12. * layout.scale, 490., dock.ink(layout.secondary))
+            }),
+        );
+        let seek = player::seek_slider("mini-seek", strings, value, total)
             .disabled(total == 0)
             .claims_drag_axis(true)
             .h(20.)
@@ -1079,28 +1153,163 @@ pub(super) fn lifted_transport(
     panel.h(dock.mini_height).pr(theme.art_inset).inert()
 }
 
+pub(super) struct MiniSwipe {
+    song: usize,
+    width: f32,
+    pub(super) neighbors: [Option<usize>; 2],
+    pub(super) offset: rune::Live<[f32; 2]>,
+    settle: Option<f64>,
+}
+
+impl MiniSwipe {
+    fn start(s: &State, width: f32) -> Self {
+        let neighbors = [Step::Previous, Step::Next].map(|step| {
+            s.step(step)
+                .filter(|&i| i != s.selected && i < s.catalog.tracks().len())
+        });
+        Self {
+            song: s.selected,
+            width: width.max(1.),
+            neighbors,
+            offset: rune::Live::new([0.; 2]),
+            settle: None,
+        }
+    }
+
+    fn follow(&self, dx: f32) {
+        let x = if self.neighbors[usize::from(dx < 0.)].is_some() {
+            (dx * 1.5).clamp(-self.width, self.width)
+        } else {
+            (dx * 0.32).clamp(-40., 40.)
+        };
+        self.offset.snap([x, 0.]);
+    }
+
+    fn bind(&self, mut strip: El, s: &State, dock: DockLayout) -> El {
+        let l = dock.layout;
+        let theme = dock.mini_theme();
+        for (neighbor, direction, key) in [
+            (self.neighbors[0], -1., "mini-previous"),
+            (self.neighbors[1], 1., "mini-next"),
+        ] {
+            let Some(i) = neighbor else { continue };
+            let Some(track) = s.catalog.tracks().get(i) else {
+                continue;
+            };
+            let cover = s.cover_id(i);
+            let art = el()
+                .size(theme.art_size, theme.art_size)
+                .corners(theme.art_corners)
+                .pixels(super::art::sleeve(cover));
+            if dock.cover_only {
+                strip = strip.child(art.key(key).absolute(direction * self.width, 0.).inert());
+                continue;
+            }
+            let (title, credit) = player::song_credit(&track.title, s.playback_credit(i));
+            let labels = col()
+                .min_w(0.)
+                .grow(1.)
+                .gap(1.)
+                .child(Layout::player_text(title, 15. * l.scale, 680., l.primary).truncate())
+                .child(
+                    Layout::player_text(&credit, 13. * l.scale, 480., dock.ink(l.secondary))
+                        .truncate(),
+                );
+            let mut preview = row()
+                .key(key)
+                .absolute(direction * self.width, 0.)
+                .w(self.width)
+                .h_full()
+                .center_y()
+                .gap(10.)
+                .inert();
+            if dock.liquid_glass() {
+                let tint = mini_tint(l, cover);
+                preview = preview
+                    .radius(theme.art_size * 0.2)
+                    .gradient(tint.alpha(0.18), tint.alpha(0.04));
+            }
+            strip = strip.child(preview.child(art).child(labels));
+        }
+        strip.live_offset(self.offset.smooth(dock.motion))
+    }
+}
+
+pub(super) fn finish_swipe(s: &mut State, now: f64) -> bool {
+    if s.mini_swipe
+        .as_ref()
+        .is_some_and(|swipe| swipe.settle.is_some_and(|end| now >= end))
+    {
+        s.mini_swipe = None;
+        return true;
+    }
+    false
+}
+
 pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: bool) -> El {
     let theme = dock.mini_theme();
     let track = &s.catalog.tracks()[s.selected];
     let caption = caption(s, strings);
     // Use the same cached image for the dock and sheet so first lift doesn't
     // need to decode and upload a new texture.
+    let cover_id = s.cover_id(s.selected);
+    // While the sleeve travels left the rest of the strip has no room yet.
+    let reveal = |element| {
+        if s.settings.fold_to_cover && dock.shrinks() && dock.motion != rune::Spring::NONE {
+            crate::navigation::DockScroll::after_cover_unfold(element)
+        } else {
+            element
+        }
+    };
     let cover = el()
-        .pixels(super::art::large(s.cover_id(s.selected)))
+        .pixels(&super::art::player_image(cover_id))
         .key("mini-art")
         .size(theme.art_size, theme.art_size)
         .corners(theme.art_corners);
-    let disc = theme.art_size * 0.92;
-    let colors = super::art::palette(s.cover_id(s.selected)).vinyl_colors();
-    let record = el()
-        .absolute(
-            theme.art_size + dock.peek() - disc,
-            (theme.art_size - disc) * 0.5,
+    let record = (dock.layout.show_vinyl && !dock.cover_only).then(|| {
+        let disc = theme.art_size * 0.92;
+        el().key("mini-vinyl")
+            .absolute(
+                theme.art_size + dock.peek() - disc,
+                (theme.art_size - disc) * 0.5,
+            )
+            .size(disc, disc)
+            .radius(disc * 0.5)
+            .pixels(&s.player.mini_record(cover_id))
+            .inert()
+    });
+    // Keep the hit target and the clip stationary while the track slides.
+    let mut sliding = row()
+        .key(format!("mini-strip-{}", s.selected))
+        .w_full()
+        .center_y()
+        .gap(10.)
+        .child(
+            el().size(theme.art_size + dock.peek(), theme.art_size)
+                .children(record)
+                .child(cover),
         )
-        .size(disc, disc)
-        .radius(disc * 0.5)
-        .pixels(&super::art::small_record(colors))
-        .inert();
+        .children((!dock.cover_only).then(|| reveal(mini_info(s, dock, strings))));
+    if let Some(swipe) = &s.mini_swipe {
+        if swipe.song == s.selected {
+            sliding = swipe.bind(sliding, s, dock);
+        } else if swipe.settle.is_some()
+            && let Some(index) = swipe.neighbors.iter().position(|&i| i == Some(s.selected))
+        {
+            let distance = if index == 0 {
+                -swipe.width
+            } else {
+                swipe.width
+            };
+            sliding = sliding
+                .transition(rune::Transition::offset(
+                    distance + swipe.offset.get()[0],
+                    0.,
+                ))
+                .transition_motion(look::PANEL_SWITCH, rune::Anim::INSTANT);
+        }
+    }
+    let [top, _, _, bottom] = theme.art_corners;
     let mut info = row()
         .key("expand")
         .role("button")
@@ -1116,23 +1325,16 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
             s.player.expand();
         })
         .center_y()
-        .gap(10.0)
-        .offset(s.swipe_offset, 0.0)
-        .offset_motion(if s.swipe_offset == 0.0 {
-            dock.motion
+        .clip_corners(if dock.cover_only {
+            theme.art_corners
         } else {
-            rune::Spring::NONE
+            [top, 0., 0., bottom]
         })
         .press_scale(0.98)
         .press_scale_snap_reduced_motion(true)
         .opacity(if lifted { 0. } else { 1. })
         .opacity_motion(rune::Spring::NONE)
-        .child(
-            el().size(theme.art_size + dock.peek(), theme.art_size)
-                .child(record)
-                .child(cover),
-        )
-        .child(mini_info(s, dock, strings));
+        .child(sliding);
     let panel = if dock.stacked {
         info = info.w_full().px(8.0);
         col().center().gap(4.0)
@@ -1148,35 +1350,59 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         .claims_drag_axis(true)
         .touch_drag_axis(true)
         .drag_threshold(10.0)
-        .on_drag(move |s: &mut State, drag, _| {
-            if drag.phase != rune::Phase::Up {
-                if dock.motion != rune::Spring::NONE {
-                    s.swipe_offset = (drag.dx * 0.32).clamp(-40.0, 40.0);
-                }
+        .on_drag(move |s: &mut State, drag, tx| {
+            let animated =
+                dock.motion != rune::Spring::NONE && dock.transport() != Transport::Desktop;
+            if drag.phase == rune::Phase::Down && animated {
+                let dx = drag.dx;
+                tx.read_layout("expand", move |s: &mut State, rect, _| {
+                    if let Some([_, _, width, _]) = rect {
+                        let swipe = MiniSwipe::start(s, width);
+                        swipe.follow(dx);
+                        s.mini_swipe = Some(swipe);
+                    }
+                });
                 return;
             }
-            s.swipe_offset = 0.0;
+            if drag.phase != rune::Phase::Up {
+                if let Some(swipe) = &s.mini_swipe {
+                    swipe.follow(drag.dx);
+                }
+                tx.live_only();
+                return;
+            }
             let fling = drag.velocity()[0] * drag.dx.signum() > 500.0;
-            if !drag.cancelled() && (drag.dx.abs() > drag.w * 0.25 || fling) {
-                let step = if drag.dx < 0.0 {
-                    Step::Next
-                } else {
-                    Step::Previous
-                };
+            let next = drag.dx < 0.;
+            let step = if next { Step::Next } else { Step::Previous };
+            let valid = s.mini_swipe.as_ref().is_none_or(|swipe| {
+                swipe.song == s.selected
+                    && swipe.neighbors[usize::from(next)]
+                        == s.step(step).filter(|&i| i != s.selected)
+            });
+            if valid && !drag.cancelled() && (drag.dx.abs() > drag.w * 0.25 || fling) {
                 s.skip(step);
+            } else {
+                tx.live_only();
+            }
+            if let Some(swipe) = &mut s.mini_swipe {
+                if swipe.song == s.selected {
+                    swipe.offset.set([0.; 2]);
+                }
+                let end = tx.clock() + 0.4;
+                swipe.settle = Some(end);
+                tx.wake_at(end);
             }
         })
         .child(info)
-        .child(
-            dock_buttons(s, dock, strings)
+        .children((!dock.cover_only).then(|| {
+            reveal(dock_buttons(s, dock, strings))
                 .key("mini-actions")
                 .opacity(if lifted { 0. } else { 1. })
-                .opacity_motion(rune::Spring::NONE),
-        );
+                .opacity_motion(rune::Spring::NONE)
+        }));
     let radius = theme.mini_radius.min(dock.mini_height / 2.);
     let panel = if dock.liquid_glass() {
-        let hue = super::art::palette(s.cover_id(s.selected)).vinyl_colors()[0];
-        let tint = Color::srgb(hue);
+        let tint = mini_tint(dock.layout, cover_id);
         panel.child(
             el().absolute(0., 0.)
                 .w_full()
@@ -1197,5 +1423,5 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
     } else {
         panel
     };
-    dock.surface(panel, radius)
+    dock.mini_surface(panel, radius)
 }

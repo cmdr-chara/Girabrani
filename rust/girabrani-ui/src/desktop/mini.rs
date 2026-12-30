@@ -121,8 +121,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(8.)
         .child(details)
         .child(label(&player::time(value / 1000), 13., 550., l.primary));
-    let slider = player::seek_slider(t, value, total)
-        .key("mini-seek")
+    let slider = player::seek_slider("mini-seek", t, value, total)
         .disabled(total == 0)
         .h(28.)
         .center()
@@ -168,6 +167,8 @@ mod tests {
             .titlebar(super::super::TITLEBAR)
             .on_key_capture(shortcuts::capture);
         let mut rt = app.headless_runtime(size, Env::default());
+        #[cfg(target_os = "linux")]
+        super::super::simulate_titlebar(&mut rt);
         rt.set_system_reduced_motion(true);
         rt.state.catalog = girabrani_library::Catalog::album();
         rt.state.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));

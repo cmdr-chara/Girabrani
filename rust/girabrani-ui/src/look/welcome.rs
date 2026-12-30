@@ -36,7 +36,7 @@ pub(crate) fn sleeve_id(index: usize) -> String {
 }
 
 pub(crate) fn wordmark(scale: f32, width: f32) -> El {
-    let size = (13. * scale.sqrt()).min(width * 0.045);
+    let size = (13. * scale.sqrt()).min(width * 0.030);
     row()
         .gap(8.)
         .center_y()
@@ -254,13 +254,13 @@ impl Layout {
         pivot_image(side)
     }
 
-    pub fn welcome_title(self, label: &str) -> El {
+    pub fn welcome_title(self, label: &str, width: f32) -> El {
         let (size, weight) = match self.style {
             Style::Liquid => (34., 750.),
             Style::Material => (32., 570.),
             Style::Miuix => (32., 490.),
         };
-        self.preference_label(label, size, weight, self.primary)
+        self.preference_label(label, (width / 9.).clamp(26., size), weight, self.primary)
             .w_full()
     }
 
@@ -338,6 +338,7 @@ impl Layout {
                         if selected { 680. } else { 560. },
                         self.primary,
                     )
+                    .min_h(if beside { 0. } else { 35. * self.scale })
                     .align(if beside {
                         rune::Align::Start
                     } else {
@@ -536,9 +537,9 @@ impl Layout {
         };
         let sheet = col()
             .w_full()
-            .pt(26.)
-            .pb(18. + bottom)
-            .child(col().w(width).self_center().gap(18.).children(items))
+            .pt(24.)
+            .pb(16. + bottom)
+            .child(col().w(width).self_center().gap(16.).children(items))
             .corners([radius, radius, 0., 0.])
             .shadow(-6., 36., Color::BLACK.alpha(0.3));
         if self.style == Style::Liquid {
@@ -696,7 +697,7 @@ impl Layout {
             Style::Material => 28.,
             Style::Miuix => 16.,
         };
-        let side = if tiled { 34. } else { 42. };
+        let side = if tiled { 32. } else { 40. };
         let face = el()
             .size(side, side)
             .radius(side * 0.32)
@@ -718,16 +719,13 @@ impl Layout {
             return line
                 .w(0.)
                 .grow(1.)
-                .min_h(62.)
-                .px(13.)
-                .py(10.)
-                .gap(10.)
+                .min_h(56.)
+                .center()
+                .px(8.)
+                .py(8.)
+                .gap(8.)
                 .child(face)
-                .child(
-                    self.preference_label(name, 15., 640., ink)
-                        .min_w(0.)
-                        .grow(1.),
-                );
+                .child(self.preference_label(name, 14., 640., ink).min_w(0.));
         }
         let text = col()
             .min_w(0.)
@@ -738,10 +736,10 @@ impl Layout {
                 (!hint.is_empty()).then(|| self.preference_label(hint, 14., 470., secondary)),
             );
         line.w_full()
-            .min_h(if main { 78. } else { 68. })
-            .px(16.)
-            .py(13.)
-            .gap(13.)
+            .min_h(if main { 72. } else { 64. })
+            .px(14.)
+            .py(10.)
+            .gap(10.)
             .children((self.scale <= 1.45).then_some(face))
             .child(text)
             .children((self.scale <= 1.45).then(|| icon(&library::CHEVRON, 15.).color(secondary)))
