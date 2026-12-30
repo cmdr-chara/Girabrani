@@ -274,7 +274,7 @@ let entrance;
 let armEntrance;
 
 // Center and radius of the Blue Hour artwork in the 960 × 540 reference.
-const cover = { x: 793, y: 356, radius: 256, label: 127 };
+const cover = { x: 793, y: 378, radius: 288, label: 127 };
 function measureStory() {
   const app = screenShot.getBoundingClientRect();
   const bounds = hero.getBoundingClientRect();
