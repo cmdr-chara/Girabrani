@@ -30,6 +30,8 @@ pub(crate) struct WordSync {
     folder: Option<PathBuf>,
     /// The song the models are wanted for.
     asked: Option<usize>,
+    /// Only the version of the lyrics the listener asked to restore.
+    restore: Option<(usize, u64)>,
     running: Option<(usize, u8)>,
     failed: Option<usize>,
     stop: Stop,
@@ -54,7 +56,7 @@ impl WordSync {
         }
     }
 
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         self.running.is_some() || matches!(self.models, Status::Loading(_))
     }
 }
@@ -224,10 +226,19 @@ impl State {
     }
 
     fn sync_words(&mut self) {
-        if self.word_sync.busy() {
+        if self.word_sync.busy() || self.youtube_active() {
             return;
         }
         self.word_sync.failed = None;
+        self.word_sync.asked = None;
+        self.word_sync.restore = None;
+        if self.synced() {
+            self.word_sync.restore = Some((self.selected, self.lyrics[self.selected].revision));
+            return;
+        }
+        if !matches!(online::detail(self.lines()), 1 | 2) {
+            return;
+        }
         if self.word_sync.models == Status::Ready {
             self.find_words();
         } else {
@@ -347,59 +358,67 @@ impl State {
     }
 }
 
-/// The button beside the lyrics: finds the words, or goes back to the lyrics as they were.
+/// Restoring generated timings requires a separate, explicitly labelled action.
 pub(super) fn action(s: &State, t: &Strings) -> Option<(El, bool)> {
+    if s.youtube_active() {
+        return None;
+    }
     let synced = s.synced();
     if !synced && !s.can_sync() {
         return None;
     }
+    let label = if synced { t.synced_words } else { t.sync_words };
     let button = el()
         .key("sync-words")
         .role("button")
         .focusable(true)
         .press_on_return()
-        .help(if synced {
-            t.restore_lyrics
-        } else {
-            t.sync_words
-        })
-        .label(t.sync_words)
+        .help(label)
+        .label(label)
         .checked(synced)
-        .disabled(!synced && s.word_sync.busy())
-        .on_press(move |s: &mut State| {
-            if synced {
-                s.unsync_words();
-            } else {
-                s.sync_words();
-            }
-        });
+        .disabled(s.word_sync.busy())
+        .on_press(State::sync_words);
     Some((button, synced))
 }
 
 /// What the search for words is doing or needs, above the lyrics.
 pub(super) fn notice(s: &State, l: Layout, t: &Strings) -> Option<El> {
+    if s.youtube_active() {
+        return None;
+    }
     let sync = &s.word_sync;
     let here = Some(s.selected);
-    let (title, value, download) = if let Some((_, percent)) = sync.running {
+    let restore = sync.restore == Some((s.selected, s.lyrics[s.selected].revision)) && s.synced();
+    let (title, value, download) = if let Some((index, percent)) = sync.running {
+        if index != s.selected {
+            return None;
+        }
         (t.syncing_words, Some(format!("{percent}%")), false)
     } else if let Status::Loading(percent) = sync.models {
         (t.getting_dictionary, Some(format!("{percent}%")), false)
-    } else if sync.asked == here && sync.asked.is_some() {
+    } else if restore {
+        (t.remove_word_timing, None, false)
+    } else if sync.asked == here {
         match sync.models {
             Status::Failed => (t.dictionary_failed, None, true),
             _ => (t.get_word_models, None, true),
         }
-    } else if sync.failed == here && sync.failed.is_some() {
+    } else if sync.failed == here {
         (t.sync_failed, None, false)
     } else {
         return None;
     };
     let label = value.map_or_else(|| title.to_owned(), |value| format!("{title} · {value}"));
     let words = |value: &str, size: f32, weight: f32| {
-        text(value.to_owned())
+        let label = text(value.to_owned())
             .font(TextStyle::new(size * l.scale, weight))
             .color(l.primary)
-            .wrap_anywhere()
+            .wrap_anywhere();
+        if s.player.visualizer.is_some() {
+            label.text_shadow(0., 1., 3., rune::Color::BLACK)
+        } else {
+            label
+        }
     };
     let mut body = row()
         .key("word-sync-status")
@@ -412,7 +431,7 @@ pub(super) fn notice(s: &State, l: Layout, t: &Strings) -> Option<El> {
         .gap(10.)
         .center_y()
         .radius(24.)
-        .child(icon(&SYNC, 20.).color(l.primary));
+        .child(icon(if restore { &super::RESTORE } else { &SYNC }, 20.).color(l.primary));
     let mut lines = col()
         .shrink()
         .min_w(0.)
@@ -420,14 +439,24 @@ pub(super) fn notice(s: &State, l: Layout, t: &Strings) -> Option<El> {
         .child(words(&label, 14., 600.));
     if download {
         lines = lines.child(words(t.word_models_hint, 12.5, 440.).opacity(0.78));
+    }
+    if download || restore {
         body = body
             .role("button")
             .focusable(true)
             .press_on_return()
             .fill(l.primary.alpha(0.1))
             .hover_fill(l.primary.alpha(0.16))
-            .press_fill(l.accent.alpha(0.2))
-            .on_press(State::get_word_models);
+            .press_fill(l.accent.alpha(0.2));
+        body = if restore {
+            body.key("restore-word-timing").on_press(|s: &mut State| {
+                if s.word_sync.restore.take() == Some((s.selected, s.lyrics[s.selected].revision)) {
+                    s.unsync_words();
+                }
+            })
+        } else {
+            body.on_press(State::get_word_models)
+        };
     }
     let close = el()
         .key("dismiss-word-sync")
@@ -443,6 +472,7 @@ pub(super) fn notice(s: &State, l: Layout, t: &Strings) -> Option<El> {
         .on_press(|s: &mut State| {
             s.word_sync.stop.store(true, Ordering::Relaxed);
             s.word_sync.asked = None;
+            s.word_sync.restore = None;
             s.word_sync.failed = None;
         })
         .child(icon(&crate::settings::CLOSE, 16.).color(l.primary));
@@ -462,6 +492,72 @@ mod tests {
 
     fn lines(text: &str) -> Vec<Line> {
         girabrani_lyrics::read(text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn tapping_synced_words_keeps_timings_until_explicit_restore() {
+        use crate::tests::{album_runtime, tap};
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = album_runtime(320., 640., 1.);
+            rt.update(move |s, _| {
+                s.lyrics_scene(style);
+                let original = lines("[00:01]Uno due");
+                s.lyrics[0].imported = Some(original.clone());
+                s.lyrics[0].sync(original, lines("[00:01]<00:01>Uno <00:02>due<00:03>"));
+            });
+            rt.frame(0.016);
+            for key in ["collapse", "sync-words", "open-lyrics", "restore-lyrics"] {
+                let [x, _, w, _] = rt.presented(key).expect(key).0;
+                assert!(
+                    x >= 0. && x + w <= 320. && w >= 44.,
+                    "{style:?} {key}: {x} {w}"
+                );
+            }
+            tap(&mut rt, "sync-words");
+            assert_eq!(rt.state.lines()[0].words.len(), 2);
+            tap(&mut rt, "dismiss-word-sync");
+            assert!(rt.state.synced());
+            tap(&mut rt, "sync-words");
+            tap(&mut rt, "restore-word-timing");
+            assert!(rt.state.lines()[0].words.is_empty());
+        }
+    }
+
+    #[test]
+    fn enhanced_lyrics_cannot_be_replaced_by_a_sync_request() {
+        let mut s = State::default();
+        s.lyrics[s.selected].imported = Some(lines("[00:01]<00:01>Uno <00:02>due<00:03>"));
+        s.sync_words();
+        assert!(s.word_sync.asked.is_none());
+        assert!(s.word_sync.restore.is_none());
+        assert_eq!(s.lines()[0].words.len(), 2);
+    }
+
+    #[test]
+    fn progress_does_not_replace_the_current_verse() {
+        use crate::settings::LyricView;
+        use crate::tests::album_runtime;
+        for view in [LyricView::Card, LyricView::Center, LyricView::Prism] {
+            let mut rt = album_runtime(390., 844., 1.);
+            rt.update(move |s, _| {
+                s.lyrics_scene(crate::Style::Liquid);
+                s.settings.lyric_view = view;
+                s.lyrics[0].embedded = Some(lines("[00:01]Uno due"));
+            });
+            rt.frame(0.016);
+            let verse = ["cinema-0", "display-line-0", "lyric-0"]
+                .into_iter()
+                .find(|key| rt.find(key).is_some())
+                .expect("the current verse");
+            rt.update(|s, _| s.word_sync.running = Some((0, 3)));
+            rt.frame(0.016);
+            assert!(rt.find("word-sync-status").is_some());
+            assert!(rt.find(verse).is_some(), "missing {verse} at 3%");
+        }
     }
 
     #[test]

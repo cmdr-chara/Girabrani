@@ -85,12 +85,12 @@ fn joined(p: vec2f) -> vec4f {
     let bend = exp(min(d, 0.0) * 0.32);
     let sample = backdrop_rgb(p - normal * (9.0 * bend) - offset * (0.2 * lift));
     let dark = u.finish.z < 0.0;
-    let tint = select(vec3f(1.0), vec3f(0.19, 0.20, 0.24), dark);
-    let base = mix(sample, tint, select(0.70, 0.48, dark));
+    let tint = select(vec3f(1.0), vec3f(0.05), dark);
+    let base = mix(sample, tint, select(0.48, 0.22, dark));
     let rim = 1.0 - smoothstep(0.0, 1.15, abs(d + 0.52) * u.viewport.z);
     let light = dot(normal, vec2f(-0.48, -0.87));
     let glint = rim * (0.12 + 0.55 * light * light);
-    let sheen = 0.055 - 0.04 * p.y / half_size.y + 0.08 * bend + 0.14 * lift;
+    let sheen = 0.07 - 0.025 * p.y / half_size.y + 0.10 * bend + 0.14 * lift;
     let color = mix(base, vec3f(1.0), min(1.0, sheen + glint));
     return vec4f(select(decode(color), color, u.viewport.w > 0.5), 1.0) * alpha;
 }

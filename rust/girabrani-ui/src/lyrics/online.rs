@@ -187,7 +187,6 @@ impl State {
                     None => Found::Failed,
                 };
                 track.revision += 1;
-                #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
                 if current {
                     s.load_synced_words();
                 }

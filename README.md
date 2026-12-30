@@ -108,7 +108,7 @@ Import an LRC file to follow the current line and individual words when the file
 The search phrase stays on your device. Select a result to play the song.
 
 If you enable LRCLIB and a song lacks word timings, Girabrani sends the title, artist, album and duration to look up lyrics.
-A **Private session** disables these requests. On desktop, **Sync the words** estimates word timings locally after a one-time 441 MB model download.
+A **Private session** disables these requests. On desktop and mobile, **Sync the words** estimates word timings for the selected local song on your device after a one-time 441 MB model download.
 
 </details>
 

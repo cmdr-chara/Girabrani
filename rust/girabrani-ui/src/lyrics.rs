@@ -12,9 +12,7 @@ mod online;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) mod streaming;
 pub(crate) use offline::OfflineLyrics;
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 mod words;
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 pub(crate) use words::WordSync;
 
 const OPEN: Icon = Icon {
@@ -72,7 +70,6 @@ pub(super) struct TrackLyrics {
     online: online::Found,
     embedded_pending: bool,
     /// The lyrics as they were before their words were found in the audio.
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     unsynced: Vec<Vec<Line>>,
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     sidecar_requested: bool,
@@ -205,11 +202,6 @@ impl State {
                             }
                         }
                         s.load_online_lyrics();
-                        #[cfg(not(any(
-                            target_os = "ios",
-                            target_os = "android",
-                            target_env = "ohos"
-                        )))]
                         s.load_synced_words();
                     }
                 });
@@ -326,11 +318,6 @@ impl State {
                     if let Some(lines) = lines {
                         track.replace(Some(lines));
                         s.save_settings();
-                        #[cfg(not(any(
-                            target_os = "ios",
-                            target_os = "android",
-                            target_env = "ohos"
-                        )))]
                         if s.selected == index {
                             s.load_synced_words();
                         }
@@ -373,6 +360,7 @@ pub(super) fn actions(
     layout: Layout,
     strings: &Strings,
     railed: bool,
+    available: f32,
     expand: (El, El),
 ) -> El {
     let button = |key: &str, name: &str| {
@@ -393,7 +381,6 @@ pub(super) fn actions(
     let mut actions = vec![expand];
     let track = &s.lyrics[s.selected];
     if !s.lines().is_empty() || track.local_pending() {
-        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
         if let Some((sync, synced)) = words::action(s, strings) {
             actions.push((sync, symbol(&words::SYNC, synced)));
         }
@@ -425,7 +412,7 @@ pub(super) fn actions(
             actions.push((restore, symbol(&RESTORE, false)));
         }
     }
-    layout.lyric_buttons(actions)
+    layout.lyric_buttons(actions, available)
 }
 
 // Both the one-line preview and full lyrics keep completed words lit during pauses.
@@ -517,15 +504,12 @@ pub(super) fn current(
     if s.lines().first().is_none_or(|line| line.start_ms.is_none()) {
         return panel(s, layout, strings, width, height, position, effects);
     }
-    // Timed songs in Card and Center skip the full lyrics panel.
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    if let Some(notice) = words::notice(s, layout, strings) {
-        return sync_prompt(notice, width, height);
-    }
-    layout.scale *= s.settings.lyric_scale();
-    layout.center_lyrics = true;
-    let position = position.saturating_add_signed(-s.settings.offset_ms);
-    single(s, layout, [width, height], position, effects)
+    with_notice(s, layout, strings, width, height, |room| {
+        layout.scale *= s.settings.lyric_scale();
+        layout.center_lyrics = true;
+        let position = position.saturating_add_signed(-s.settings.offset_ms);
+        single(s, layout, [width, room], position, effects)
+    })
 }
 
 pub(crate) fn single(
@@ -573,9 +557,9 @@ pub(crate) fn single(
         )
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
 fn sync_prompt(notice: El, width: f32, height: f32) -> El {
     col()
+        .key("sync-prompt")
         .size(width, height)
         .scroll(ScrollSpec {
             stick_bottom: false,
@@ -592,26 +576,39 @@ pub(super) fn panel(
     position: u32,
     effects: bool,
 ) -> El {
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    if let Some(notice) = words::notice(s, layout, strings) {
-        let reserved = (if width < 460. { 136. } else { 96. }) * layout.scale;
-        if height < reserved + 72. {
-            return sync_prompt(notice, width, height);
-        }
-        return col()
-            .size(width, height)
-            .child(sync_prompt(notice, width, reserved))
-            .child(verses(
-                s,
-                layout,
-                strings,
-                width,
-                height - reserved,
-                position,
-                effects,
-            ));
+    with_notice(s, layout, strings, width, height, |room| {
+        verses(s, layout, strings, width, room, position, effects)
+    })
+}
+
+fn with_notice(
+    s: &State,
+    layout: Layout,
+    strings: &Strings,
+    width: f32,
+    height: f32,
+    content: impl FnOnce(f32) -> El,
+) -> El {
+    let Some(notice) = words::notice(s, layout, strings) else {
+        return content(height);
+    };
+    let preferred = if s.word_sync.busy() {
+        56.
+    } else if width < 460. {
+        136.
+    } else {
+        96.
+    };
+    let reserved = (preferred * layout.scale).min(height - 48.).max(48.);
+    let mut panel = col().size(width, height);
+    if height < 96. {
+        panel = panel.scroll(ScrollSpec {
+            stick_bottom: false,
+        });
     }
-    verses(s, layout, strings, width, height, position, effects)
+    panel
+        .child(sync_prompt(notice, width, reserved))
+        .child(content((height - reserved).max(48.)))
 }
 
 fn displayed_lyrics(s: &State) -> (&TrackLyrics, &[Line], usize) {

@@ -18,9 +18,7 @@ pub(super) fn verse(
     let face = match s.settings.lyric_view {
         LyricView::Echo => echo(l, line, phase, end),
         LyricView::Tide => tide(l, line, phase, end)?,
-        LyricView::Spotlight if !s.settings.line_only => {
-            spotlight(l, line, width, position, phase)?
-        }
+        LyricView::Spotlight if !s.settings.line_only => spotlight(l, line, width, position, phase),
         _ => return None,
     };
     let translation = note(s, line);
@@ -127,8 +125,9 @@ pub(super) fn focus_word(line: &Line, position: u32, phase: f32) -> Option<(&str
     Some((line.text.get(word.bytes.clone())?.trim(), pulse))
 }
 
-fn spotlight(l: Layout, line: &Line, width: f32, position: u32, phase: f32) -> Option<El> {
-    let (word, pulse) = focus_word(line, position, phase)?;
+fn spotlight(l: Layout, line: &Line, width: f32, position: u32, phase: f32) -> El {
+    // A gap in an enhanced LRC silences the spotlight, not the whole verse.
+    let (word, pulse) = focus_word(line, position, phase).unwrap_or(("", 0.));
     let length = word.chars().count().max(1) as f32;
     let size = (width / (0.68 * length)).clamp(32. * l.scale, 74. * l.scale);
     let glow = (pulse * std::f32::consts::PI).sin().max(0.);
@@ -142,26 +141,39 @@ fn spotlight(l: Layout, line: &Line, width: f32, position: u32, phase: f32) -> O
         .scale(0.9 + glow * 0.09)
         .scale_motion(Spring::NONE);
     let track = el()
+        .key("spotlight-track")
         .size(width * 0.56, 2.)
         .radius(1.)
         .fill(l.primary.alpha(0.18))
-        .child(el().w(width * 0.56 * phase).h(2.).radius(1.).fill(l.accent));
-    Some(
-        col()
-            .w_full()
-            .center()
-            .gap(12.)
-            .child(focus)
-            .child(track)
-            .child(
-                text(&*line.text)
-                    .w_full()
-                    .align(Align::Center)
-                    .wrap_anywhere()
-                    .font(l.verse_font(21. * l.scale, 560.))
-                    .color(l.primary),
-            ),
-    )
+        .child(
+            el().w_full()
+                .h(2.)
+                .radius(1.)
+                .fill(l.accent)
+                .origin(0., 0.5)
+                .scale_xy(phase, 1.)
+                .scale_motion(Spring::NONE),
+        );
+    col()
+        .w_full()
+        .center()
+        .gap(12.)
+        .child(
+            el().key("spotlight-focus")
+                .w_full()
+                .min_h(92. * l.scale)
+                .center()
+                .child(focus),
+        )
+        .child(track)
+        .child(
+            text(&*line.text)
+                .w_full()
+                .align(Align::Center)
+                .wrap_anywhere()
+                .font(l.verse_font(21. * l.scale, 560.))
+                .color(l.primary),
+        )
 }
 
 #[test]

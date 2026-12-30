@@ -192,17 +192,19 @@ fn prism(s: &State, l: Layout, [width, height]: [f32; 2], phase: f32) -> El {
                     .pixels_fit(image, SurfaceFit::Fill),
             );
         }
-        field = field.child(slat.opacity(0.32 + rise * 0.46));
+        // Shade only the artwork. The gaps between strips show the player background.
+        let shade = el().absolute(0., 0.).w_full().h_full().linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0., Color::TRANSPARENT),
+                (0.32, l.background.alpha(0.78)),
+                (0.68, l.background.alpha(0.82)),
+                (1., Color::TRANSPARENT),
+            ],
+        );
+        field = field.child(slat.child(shade).opacity(0.32 + rise * 0.46));
     }
-    field.child(el().absolute(0., 0.).size(width, height).linear_gradient(
-        std::f32::consts::PI,
-        [
-            (0., Color::TRANSPARENT),
-            (0.36, l.background.alpha(0.82)),
-            (0.66, l.background.alpha(0.86)),
-            (1., Color::TRANSPARENT),
-        ],
-    ))
+    field
 }
 
 pub(super) fn stage(
@@ -325,9 +327,11 @@ pub(super) fn stage(
                 .press_on_return(),
         );
     }
+    // Reset scrolling on each cue without retaining the previous verse over the new one.
     stage.child(
         col()
             .key(format!("display-scroll-{index}"))
+            .transition(rune::Transition::none())
             .size(room, available)
             .scroll(ScrollSpec {
                 stick_bottom: false,

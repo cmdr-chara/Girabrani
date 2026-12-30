@@ -192,7 +192,6 @@ struct State {
     lyrics: crate::PerTrack<lyrics::TrackLyrics>,
     lyric_reader: Option<track_reader::TrackReader>,
     dictionary: readings::Dictionary,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     word_sync: lyrics::WordSync,
     waveform_reader: Option<track_reader::TrackReader>,
     handle: Option<rune::AppHandle<State>>,
@@ -240,7 +239,7 @@ struct Layout {
     dynamic: bool,
     style: Style,
     background: Color,
-    player_glass: bool,
+    player_blur: f32,
     /// Draw a lens only on the pressed control, sharing the dock backdrop.
     inline_controls: bool,
     button_lens: Option<(u64, f32, f32)>,
@@ -482,7 +481,7 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
         dynamic,
         style: s.style,
         background: Color::srgb(tokens.background),
-        player_glass: false,
+        player_blur: 0.,
         inline_controls,
         button_lens: s.button_lens.map(|lens| lens.shape()),
         reduced_motion: cx.is_reduced_motion(),

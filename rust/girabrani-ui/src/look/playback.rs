@@ -84,18 +84,15 @@ impl Layout {
                     .center()
                     .child(el().size(36., 5.).radius(2.5).fill(self.primary.alpha(0.5)));
             }
-            if self.inline_buttons() {
-                return self.press_lens_in(button, || el().size(48., 48.)).child(
-                    el().size(44., 44.)
-                        .center()
-                        .child(icon(down, 22.).color(self.primary)),
-                );
-            }
-            return button.child(
-                self.cover_face(if self.glass { 40. } else { 36. })
-                    .ml(2.)
-                    .child(icon(down, 22.).color(self.primary)),
-            );
+            let face = el()
+                .key("collapse-glass")
+                .size(40., 40.)
+                .radius(20.)
+                .center();
+            let face = self.header_capsule(face, self.primary.luminance() > 0.4, 1, (0., 0.));
+            return self
+                .press_lens_in(button, || el().size(48., 48.))
+                .child(face.ml(4.).child(icon(down, 22.).color(self.primary)));
         }
         let face = el().size(40., 40.).center();
         let face = if self.tonal {
@@ -268,15 +265,42 @@ impl Layout {
         }
     }
 
+    fn player_surface(self, base: El, radius: f32, tint: Color) -> El {
+        match self.style {
+            Style::Liquid if self.player_blur > 0. => {
+                let dark = self.primary.luminance() > 0.4;
+                let glass = crate::lens::shifting(base.radius(radius), dark, 1.);
+                if self.metal {
+                    super::metal::rim(glass, radius)
+                } else {
+                    glass
+                }
+            }
+            Style::Material if self.tonal => {
+                let ground = if self.primary.luminance() > 0.4 {
+                    Color::BLACK
+                } else {
+                    Color::WHITE
+                };
+                self.tonal_glass(base, radius, tint.mix(ground, 0.68).alpha(0.22))
+            }
+            Style::Miuix if self.player_blur > 0. => base
+                .radius(radius)
+                .continuous_corners()
+                .backdrop_blur(
+                    rune::BackdropBlur::new(self.player_blur)
+                        .saturate(self.tokens().dock.saturation),
+                )
+                .fill(tint),
+            _ => base.radius(radius).fill(tint),
+        }
+    }
+
     /// The column that holds the player's tools in a window.
     pub fn player_rail(self, tools: Vec<El>) -> El {
         let rail = col().padding(4.).gap(2.).children(tools);
         match self.style {
-            Style::Liquid if self.glass => {
-                let dark = self.primary.luminance() > 0.4;
-                self.glass_face(rail, dark, 27., false, 1.)
-            }
-            Style::Liquid => {
+            Style::Liquid if self.player_blur <= 0. => {
                 let rail = rail.radius(27.).fill(self.primary.alpha(0.07));
                 if self.metal {
                     super::metal::rim(rail, 27.)
@@ -284,11 +308,11 @@ impl Layout {
                     rail.border(1., self.primary.alpha(0.10))
                 }
             }
-            Style::Material => rail.radius(27.).fill(self.accent.alpha(0.13)),
-            Style::Miuix => rail
-                .radius(20.)
-                .continuous_corners()
-                .fill(self.primary.alpha(0.08)),
+            Style::Liquid => self.player_surface(rail, 27., Color::TRANSPARENT),
+            Style::Material => self.player_surface(rail, 27., self.accent.alpha(0.13)),
+            Style::Miuix => {
+                self.player_surface(rail.continuous_corners(), 20., self.primary.alpha(0.08))
+            }
         }
     }
 
@@ -361,16 +385,16 @@ impl Layout {
                 .press_scale_snap_reduced_motion(true)
                 .child(self.cover_face(40.).child(mark));
         }
-        let button = button.press_fill(self.accent.alpha(0.16)).child(mark);
-        if self.style == Style::Liquid {
-            button.fill(Color::BLACK.alpha(0.32)).border_gradient(
-                0.8,
-                self.primary.alpha(0.22),
-                self.primary.alpha(0.05),
-            )
-        } else {
-            button.fill(self.primary.alpha(0.10))
+        let button = button.press_fill(self.accent.alpha(0.16));
+        if self.style != Style::Liquid {
+            return self
+                .player_surface(button, 24., self.primary.alpha(0.10))
+                .child(mark);
         }
+        button
+            .child(mark)
+            .fill(Color::BLACK.alpha(0.32))
+            .border_gradient(0.8, self.primary.alpha(0.22), self.primary.alpha(0.05))
     }
 
     pub fn fullscreen_button(self, base: El, width: f32, primary: bool) -> El {
@@ -390,7 +414,13 @@ impl Layout {
     }
 
     pub fn play_button(self, button: El, radius: f32) -> El {
-        if self.metal {
+        if self.player_blur > 0. && self.style != Style::Material {
+            self.player_surface(
+                button.fill(Color::TRANSPARENT),
+                radius,
+                self.accent.alpha(0.78),
+            )
+        } else if self.metal {
             let face = button
                 .gradient(self.primary.alpha(0.16), self.primary.alpha(0.035))
                 .shadow(2., 8., Color::BLACK.alpha(0.12));
@@ -422,7 +452,7 @@ impl Layout {
             return super::metal::rim(thumb.fill(self.primary), width / 2.);
         }
         if self.style == Style::Liquid {
-            if self.player_glass && !self.inline_glass && player.preview.is_some() {
+            if self.player_blur > 0. && !self.inline_glass && player.preview.is_some() {
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 if !rune::is_headless()
                     && let Some(view) = player
@@ -786,7 +816,7 @@ impl Layout {
         if self.style == Style::Liquid {
             self.header_capsule(stars.radius(18.), ink.luminance() > 0.4, 1, (0., 0.))
         } else {
-            stars.radius(18.).fill(bg)
+            self.player_surface(stars, 18., bg)
         }
     }
 

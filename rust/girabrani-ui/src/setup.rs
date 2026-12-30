@@ -95,18 +95,24 @@ fn view(s: &Installer, cx: &mut Cx<Installer>) -> El {
     let fraction = percent as f32 / 100.;
     let deck = super::player::setup_turntable(side, fraction, busy && !reduced, reduced);
     let mut button = row()
+        .key("setup-action")
+        .motion(rune::Spring::NONE)
         .size(192., 50.)
         .radius(25.)
         .fill(paper)
         .center()
         .gap(10.);
     if !busy {
-        button = button.child(rune::icon(&crate::controls::PLAY, 17.).color(ink));
+        button = button.child(
+            rune::icon(&crate::controls::PLAY, 17.)
+                .key("setup-play")
+                .transition(rune::Transition::none())
+                .color(ink),
+        );
     }
-    button = button.child(label(title, 17., 700., ink));
+    button = button.child(label(title, 17., 700., ink).key("setup-title"));
     if s.handle.is_some() && !busy && s.folder.is_some() {
         button = button
-            .key("setup-action")
             .role("button")
             .label(title)
             .focusable(true)
@@ -119,18 +125,21 @@ fn view(s: &Installer, cx: &mut Cx<Installer>) -> El {
         "Choose where to install Girabrani",
     );
     let path = row()
-        .w(panel)
+        .size(panel, 30.)
+        .motion(rune::Spring::NONE)
         .gap(8.)
         .center_y()
         .child(
             label(&location, 13., 550., paper)
-                .min_w(0.)
+                .w(0.)
                 .grow(1.)
                 .help_when_truncated(location),
         )
         .children(
             matches!(s.stage, Ready | PickerFailed | InstallFailed).then(|| {
                 el().key("setup-folder")
+                    .mount_whole()
+                    .transition(rune::Transition::none())
                     .role("button")
                     .label(prompt)
                     .focusable(true)
@@ -260,6 +269,54 @@ fn proceed(s: &mut Installer, _: &mut Tx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_replaces_controls_on_the_first_frame_of_each_step() {
+        use Stage::*;
+        for size in [(640., 360.), (860., 480.)] {
+            let app = App::new(AppSpec::new("Setup", size, Installer::default, view));
+            let handle = app.handle();
+            let mut rt = app.headless_runtime(size, rune::Env::default());
+            rt.state.folder = Some(PathBuf::from(
+                r"C:\Users\ExampleUser\AppData\Local\Programs",
+            ));
+            rt.state.handle = Some(handle);
+            rt.set_system_reduced_motion(false);
+            rt.frame(0.);
+            let action = rt.presented("setup-action").unwrap().0;
+            for stage in [
+                Installing(Prepare),
+                Installing(Copy),
+                InstallFailed,
+                Installing(Copy),
+                Installing(Register),
+                Installed,
+                Launching,
+                LaunchFailed,
+            ] {
+                let editable = matches!(stage, InstallFailed);
+                let busy = matches!(stage, Installing(_) | Launching);
+                rt.update(move |s, tx| {
+                    s.stage = stage;
+                    tx.animated();
+                });
+                rt.frame(1. / 60.);
+                let elements = rt.elements();
+                for item in &elements {
+                    if matches!(item.key.as_deref(), Some("setup-folder" | "setup-action")) {
+                        assert!(!item.exiting, "stale control {:?}", item.key);
+                    }
+                }
+                assert_eq!(rt.find("setup-folder").is_some(), editable);
+                assert_eq!(rt.presented("setup-action").unwrap().0, action);
+                let button = elements
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some("setup-action"))
+                    .unwrap();
+                assert_eq!(button.focusable, !busy);
+            }
+        }
+    }
 
     #[test]
     fn changing_and_cancelling_the_destination_at_minimum_size() {

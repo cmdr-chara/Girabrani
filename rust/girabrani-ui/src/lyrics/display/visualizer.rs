@@ -289,16 +289,23 @@ pub(crate) fn view(
     if s.player.visualizer_controls {
         root = root.child(controls(s, &scene, cx, t, ms));
     }
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if let Some(notice) = super::super::words::notice(s, layout, t) {
         let [top, right, bottom, left] = crate::safe_area(cx);
         let width = (scene.w - left - right - 32.).min(600.);
-        let height = (scene.h - top - bottom - 224.).clamp(56., 128.);
+        let height = if s.word_sync.busy() {
+            56.
+        } else {
+            (scene.h - top - bottom - 224.).clamp(56., 128.)
+        };
+        let y = top
+            + if s.player.visualizer_controls {
+                68.
+            } else {
+                12.
+            };
         root = root.child(
             super::super::sync_prompt(notice, width, height)
-                .absolute((scene.w - width + left - right) * 0.5, top + 68.)
-                .radius(24.)
-                .fill(scene.night),
+                .absolute((scene.w - width + left - right) * 0.5, y),
         );
     }
     root.modal(false, |s: &mut State| s.player.back())

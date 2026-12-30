@@ -889,7 +889,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             }
             look::swapped(symbol, size).color(if let Some(ink) = tone {
                 ink
-            } else if bare {
+            } else if bare || (full.immersive && layout.player_blur > 0.) {
                 layout.primary
             } else if primary && plain {
                 Color::BLACK

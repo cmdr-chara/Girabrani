@@ -605,6 +605,8 @@ fn header(
     let balanced = s.centered_record_rating();
     let collapse = if balanced {
         collapse.w(0.).min_w(48.)
+    } else if s.player.panel == Panel::Lyrics {
+        collapse.min_w(48.)
     } else {
         collapse
     };
@@ -619,7 +621,9 @@ fn header(
             hero || show_score || cx.window_width() >= 720.,
         )
     };
-    let bar = if liquid_record && cx.window_width() >= ROOMY && cx.window_height() >= 500. {
+    let bar = if s.player.panel == Panel::Lyrics && cx.window_width() >= WIDE {
+        row().px(24.)
+    } else if liquid_record && cx.window_width() >= ROOMY && cx.window_height() >= 500. {
         row().px(24.).gap(4.).offset(0., 10.)
     } else {
         row().px(16.)
@@ -669,6 +673,7 @@ fn header(
                 layout,
                 strings,
                 railed,
+                cx.window_width() - 80.,
                 (
                     expand,
                     rune::icon(&video::EXPAND, 22.).color(layout.primary),
@@ -1021,7 +1026,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             dynamic: false,
             style: s.style,
             background: Color::BLACK,
-            player_glass: false,
+            player_blur: 0.,
             inline_controls: false,
             button_lens: None,
             reduced_motion: false,
@@ -1830,6 +1835,11 @@ pub(super) fn sheet(
     let layout = dock.layout;
     let [top, right, bottom, left] = crate::safe_area(cx);
     let width = cx.window_width() - left - right;
+    let top = if s.player.panel == Panel::Lyrics && width >= WIDE {
+        top + (cx.window_height() - 420.).clamp(0., 12.)
+    } else {
+        top
+    };
     let viewport = cx.window_height() - top - bottom - 48.;
     let relaxed = viewport > 600. && layout.scale <= 1.3;
     let footer = if viewport > 600. { 16. } else { 12. };
@@ -1897,10 +1907,11 @@ pub(super) fn sheet(
     };
     let colors = layout.style.sheet_colors(palette, layout.dark, hero);
     let mut layout = Layout {
-        player_glass: tokens.player.immersive
-            && dock.blur > 0.
-            && !cx.system_increased_contrast()
-            && (!s.pages.covers_player() || crate::desktop::behind_player(s)),
+        player_blur: if !s.pages.covers_player() || crate::desktop::behind_player(s) {
+            dock.blur
+        } else {
+            0.
+        },
         background: Color::srgb(colors.base),
         primary: Color::srgb(colors.primary),
         secondary: Color::srgb(colors.secondary),
@@ -2751,7 +2762,7 @@ pub(super) fn sheet(
         root = root.child(controls(
             col()
                 .key("player-rail")
-                .pin(None, Some(top), Some(right + 18.), Some(bottom))
+                .pin(None, Some(top), Some(right + 24.), Some(bottom))
                 .justify_center()
                 .child(actions::rail(s, layout, strings))
                 .opacity(expanded)
@@ -3252,6 +3263,73 @@ mod lyric_view_tests {
     }
 
     #[test]
+    fn spotlight_keeps_its_track_during_word_gaps_and_replaces_lines_immediately() {
+        let mut state = State {
+            library_ready: true,
+            ..State::default()
+        };
+        state.lyrics_scene(crate::Style::Liquid);
+        state.settings.lyric_view = LyricView::Spotlight;
+        state.settings.offset_ms = 0;
+        let cues = "[00:00]<00:00.10>One <00:00.50><00:00.70>two<00:00.90>\n[00:01]<00:01.10>New <00:01.50>line\n[00:02]End";
+        state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+        state.player.position_ms = 200;
+        let mut rt = rune::Runtime::new(state, crate::view, (1920., 1080.), rune::Env::default());
+        rt.set_system_reduced_motion(false);
+        for _ in 0..15 {
+            rt.frame(0.08);
+        }
+        let track = rt.presented("spotlight-track").unwrap().0;
+        for ms in (200..=1300).step_by(16) {
+            rt.update(move |s, _| s.player.position_ms = ms);
+            rt.frame(0.016);
+            let rect = rt.presented("spotlight-track").expect("missing track").0;
+            assert!(
+                (rect[1] - track[1]).abs() < 1.,
+                "{ms}: {rect:?} vs {track:?}"
+            );
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .any(|item| item.exiting && item.key.as_deref() == Some("display-scroll-0"))
+            );
+        }
+    }
+
+    #[test]
+    fn metal_player_samples_the_backdrop_inside_the_rims() {
+        let mut state = State {
+            library_ready: true,
+            ..State::default()
+        };
+        state.lyrics_scene(crate::Style::Liquid);
+        state.settings.metal = true;
+        state.settings.lyric_view = LyricView::Spotlight;
+        state.lyrics[0].replace(girabrani_lyrics::read_document(b"[00:00]Canto".as_slice()));
+        let mut rt = rune::Runtime::new(state, crate::view, (1360., 820.), rune::Env::default());
+        rt.set_chrome_insets(rune::ChromeInsets::new(0., 0., 40.));
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.016);
+        let [x, y, w, _] = rt.presented("lyric-glass").unwrap().0;
+        assert_eq!((y, x + w), (52., 1336.));
+        for opaque in [false, true] {
+            rt.update(move |s, _| s.settings.opaque = opaque);
+            rt.frame(0.016);
+            for key in ["collapse-glass", "lyric-view", "lyrics", "player-play"] {
+                let (x, y) = rt.find(key).unwrap();
+                let glass = rt.effect_slots().any(|slot| {
+                    let [left, top, width, height] = slot.rect;
+                    matches!(slot.mark, crate::lens::SURFACE | crate::lens::BUBBLE)
+                        && slot.backdrop
+                        && (left..=left + width).contains(&x)
+                        && (top..=top + height).contains(&y)
+                });
+                assert_eq!(glass, !opaque, "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn record_header_uses_glass_at_rest_when_transparency_is_enabled() {
         for opaque in [false, true] {
             let mut state = State {
@@ -3285,8 +3363,8 @@ mod lyric_view_tests {
         for (style, opaque, expected) in [
             (girabrani_themes::Style::Liquid, false, 2),
             (girabrani_themes::Style::Liquid, true, 0),
-            // Material uses glass for collapse and the three transport keys.
-            (girabrani_themes::Style::Material, false, 4),
+            // Collapse, three transport keys and four lyric actions.
+            (girabrani_themes::Style::Material, false, 8),
             (girabrani_themes::Style::Material, true, 0),
         ] {
             let mut state = State {

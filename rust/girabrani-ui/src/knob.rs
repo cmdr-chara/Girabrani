@@ -113,6 +113,10 @@ impl Layout {
             })
     }
 
+    fn header_glass(self) -> bool {
+        self.glass || (self.metal && self.player_blur > 0.)
+    }
+
     pub(crate) fn header_capsule(
         self,
         face: El,
@@ -120,7 +124,7 @@ impl Layout {
         count: usize,
         pressed: (f32, f32),
     ) -> El {
-        if self.glass {
+        if self.header_glass() {
             return crate::lens::joined(face, dark, count, pressed);
         }
         let base = self
@@ -131,15 +135,24 @@ impl Layout {
             .border_gradient(1., Color::WHITE.alpha(0.42), ink.alpha(0.12))
     }
 
-    pub(crate) fn lyric_buttons(self, buttons: Vec<(El, El)>) -> El {
+    pub(crate) fn lyric_buttons(self, buttons: Vec<(El, El)>, available: f32) -> El {
         let count = buttons.len();
+        let width = 48. * count as f32;
+        let fit = |bar: El| {
+            if width > available {
+                rune::row().w(available.max(48.)).scroll_x().child(bar)
+            } else {
+                bar
+            }
+        };
         let mut bar = rune::row();
         if self.style != Style::Liquid {
-            bar = bar.gap(6.);
+            let gaps = count.saturating_sub(1).max(1) as f32;
+            bar = bar.gap(((available - width) / gaps).clamp(0., 6.));
             for (button, mark) in buttons {
                 bar = bar.child(self.player_header_face(button, mark));
             }
-            return bar;
+            return fit(bar);
         }
         let mut pressed = (0., 0.);
         for (index, (button, mark)) in buttons.into_iter().enumerate() {
@@ -155,7 +168,7 @@ impl Layout {
                 .center()
                 .radius(24.)
                 .hover_fill(self.primary.alpha(0.07));
-            let target = if self.glass {
+            let target = if self.header_glass() {
                 self.track_lens(target, key)
             } else {
                 target.press_fill(self.primary.alpha(0.16))
@@ -167,10 +180,10 @@ impl Layout {
             .key("lyric-glass")
             .radius(24.)
             .absolute(0., 0.)
-            .size(48. * count as f32, 48.)
+            .size(width, 48.)
             .paint_order(-1)
             .inert();
-        bar.child(self.header_capsule(face, dark, count, pressed))
+        fit(bar.child(self.header_capsule(face, dark, count, pressed)))
     }
 
     /// Whether held thumbs turn into glass.
