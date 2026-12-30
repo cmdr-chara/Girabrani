@@ -210,6 +210,7 @@ struct State {
     desktop_move: Option<desktop::Move>,
     desktop_verse: Option<lyrics::ScrollPosition>,
     history: Vec<library::Visit>,
+    forward: Vec<desktop::history::Next>,
     order: girabrani_library::Sort,
     recently_played: Vec<usize>,
     radio: radio::Radio,
@@ -539,27 +540,27 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         cx.titlebar_height(desktop::COMPACT_BAR);
     }
     let (layout, strings) = appearance(s, cx);
-    let mut player_bar = None;
+    let mut bar = desktop::WindowBar::default();
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     if let Some(session) = &s.player.youtube {
         let layout = session.palette(layout);
         let body = session.sheet(s, cx, layout, strings);
-        return desktop::window(s, cx, layout, strings, body, None)
+        return desktop::window(s, cx, layout, strings, body, Default::default())
             .children(s.player.seek_hint(layout));
     }
     if s.library_ready
         && s.catalog.tracks().is_empty()
         && let Some(screen) = welcome::first_import(s, cx, layout, strings)
     {
-        return desktop::window(s, cx, layout, strings, screen, None);
+        return desktop::window(s, cx, layout, strings, screen, Default::default());
     }
-    let body = page(s, cx, layout, strings, &mut player_bar);
+    let body = page(s, cx, layout, strings, &mut bar);
     // The incoming snapshot can replace State. Mount Home immediately, but
     // don't dispatch clicks or file drops to a catalog that's about to change.
     if s.restoring_library() {
-        return desktop::window(s, cx, layout, strings, body.inert(), None);
+        return desktop::window(s, cx, layout, strings, body.inert(), Default::default());
     }
-    let root = desktop::window(s, cx, layout, strings, body, player_bar);
+    let root = desktop::window(s, cx, layout, strings, body, bar);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let root = dropped::layer(root, s, layout, strings);
     root.children(s.player.seek_hint(layout))
@@ -570,7 +571,7 @@ fn page(
     cx: &mut Cx<State>,
     layout: Layout,
     strings: &'static strings::Strings,
-    player_bar: &mut Option<player::SheetHeader>,
+    window_bar: &mut desktop::WindowBar,
 ) -> El {
     let [top, right, bottom, left] = safe_area(cx);
     let scale = layout.scale;
@@ -1474,9 +1475,14 @@ fn page(
     }
     if desktop {
         root = root.child(
-            desktop::sidebar(s, sidebar_layout, strings, desktop::bar_height(cx) == 0.)
-                .w(margin)
-                .pin(Some(left), Some(top), None, Some(bottom)),
+            desktop::sidebar(
+                s,
+                sidebar_layout,
+                strings,
+                (desktop::bar_height(cx) > 0.).then_some(window_bar),
+            )
+            .w(margin)
+            .pin(Some(left), Some(top), None, Some(bottom)),
         );
     }
     if show_queue {
@@ -1588,7 +1594,7 @@ fn page(
             || desktop::in_settings(s, cx)
             || desktop::behind_player(s)
         {
-            *player_bar = Some(header);
+            window_bar.player = Some(header);
         }
         root.child(sheet.hidden(over.is_some()))
     } else if desktop_collection {
@@ -2633,7 +2639,7 @@ mod tests {
             let (mut layout, strings) = appearance(s, cx);
             layout.inline_controls = true;
             layout.inline_glass = s.settings.blur_scale() <= 1.;
-            page(s, cx, layout, strings, &mut None)
+            page(s, cx, layout, strings, &mut Default::default())
         }
         let mut state = State {
             style,

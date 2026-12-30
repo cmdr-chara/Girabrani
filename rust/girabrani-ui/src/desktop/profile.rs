@@ -71,15 +71,26 @@ pub(crate) fn palette(s: &State, l: Layout) -> Layout {
     }
 }
 
-pub(super) fn rail(s: &State, l: Layout, t: &Strings, search: El, links: El) -> El {
+pub(super) fn rail(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    search: El,
+    links: El,
+    bar: Option<&mut WindowBar>,
+) -> El {
     let toggle = if s.sidebar.collapsed {
         t.expand
     } else {
         t.collapse
     };
-    let label = format!("{toggle} · {}", t.playlists);
+    let toggle = (!s.settings.hide_lists).then(|| {
+        let label = format!("{toggle} · {}", t.playlists);
+        l.desktop_shortcut("toggle-playlists", &label, &PANEL, false)
+            .on_press(|s: &mut State| s.sidebar.collapsed = !s.sidebar.collapsed)
+    });
     let reduced = l.reduced_motion || s.settings.reduce_dock_motion;
-    col()
+    let rail = col()
         .key("desktop-rail")
         .w(RAIL)
         .px(7.)
@@ -87,30 +98,40 @@ pub(super) fn rail(s: &State, l: Layout, t: &Strings, search: El, links: El) -> 
         .on_unmount(|s: &mut State, _| {
             s.sidebar.open = false;
             s.sidebar.phase = 0.;
-        })
-        .children((!s.settings.hide_lists).then(|| {
-            l.desktop_shortcut("toggle-playlists", &label, &PANEL, false)
-                .on_press(|s: &mut State| s.sidebar.collapsed = !s.sidebar.collapsed)
-        }))
-        .child(search)
-        .child(links)
-        .child(
-            el().key("desktop-profile")
-                .size(42., 42.)
-                .center()
-                .radius(21.)
-                .role("button")
-                .label(t.profile)
-                .help(t.profile)
-                .focusable(true)
-                .press_on_return()
-                .hover_fill(l.primary.alpha(0.08))
-                .child(s.pages.listener.avatar(34., l.accent))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.sidebar.reduced = reduced;
-                    Sidebar::toggle(s, tx);
-                }),
-        )
+        });
+    let rail = if let Some(bar) = bar {
+        bar.shortcuts = Some(
+            row()
+                .key("window-navigation")
+                .center_y()
+                .gap(2.)
+                .children(
+                    toggle.map(|item| item.size(32., 32.).min_h(32.).radius(8.).no_window_drag()),
+                )
+                .child(history::arrow(s, l, t, false))
+                .child(history::arrow(s, l, t, true)),
+        );
+        rail
+    } else {
+        rail.children(toggle)
+    };
+    rail.child(search).child(links).child(
+        el().key("desktop-profile")
+            .size(42., 42.)
+            .center()
+            .radius(21.)
+            .role("button")
+            .label(t.profile)
+            .help(t.profile)
+            .focusable(true)
+            .press_on_return()
+            .hover_fill(l.primary.alpha(0.08))
+            .child(s.pages.listener.avatar(34., l.accent))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.sidebar.reduced = reduced;
+                Sidebar::toggle(s, tx);
+            }),
+    )
 }
 
 /// Both edges follow the same reversible clock. The queue and transport

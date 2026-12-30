@@ -640,6 +640,8 @@ pub(crate) fn desktop_collection(
                 .shadow(7., 17., Color::BLACK.alpha(0.20)),
         )
         .child(details);
+    let wash = (playlist && l.tint.is_none() && !l.own_color())
+        .then(|| art::palette(s.cover_id(ids[0])).dominant_seed());
     let mut scroll = scroll
         .child(hero)
         .child(table(s, l, t, ids.into(), room, route));
@@ -647,6 +649,25 @@ pub(crate) fn desktop_collection(
         scroll = scroll.child(library::related(s, l, t, room, index));
     }
     let panel = panel.child(scroll);
+    if let Some([hue, saturation]) = wash {
+        let (base, max_saturation, lightness) = if l.dark {
+            (0x222225, 36, 24)
+        } else {
+            (0xfcfcfd, 68, 89)
+        };
+        let base = Color::srgb(base);
+        let color = Color::srgb(girabrani_themes::hsl(
+            hue,
+            saturation.min(max_saturation),
+            lightness,
+        ));
+        // Fade to the table color at the end of the banner, even in tall windows.
+        return panel.radial_gradient(
+            [(pad + side / 2.) / width, 0.],
+            [width * 1.05, side + if low { 54. } else { 88. }],
+            [(0., color), (0.48, base.mix(color, 0.67)), (1., base)],
+        );
+    }
     let tint = if route == Route::LocalTracks {
         l.accent.alpha(0.14)
     } else {

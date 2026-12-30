@@ -68,7 +68,7 @@ pub(crate) const BACK: Icon = Icon {
     view: 24.0,
     body: r#"<path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
-const ARROW: Icon = Icon {
+pub(crate) const ARROW: Icon = Icon {
     name: "song-arrow",
     view: 24.0,
     body: r#"<path d="M20 12H4m8-8-8 8 8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,

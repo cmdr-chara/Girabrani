@@ -327,6 +327,9 @@ impl State {
     }
 
     pub(super) fn prepare_page(&mut self, route: Route) {
+        if route.desktop_collection() {
+            self.forward.clear();
+        }
         self.pages.album_back = None;
         if self.pages.stack.is_empty() {
             self.pages.album_origin = None;
@@ -451,6 +454,9 @@ impl State {
             _ => {}
         }
         let _removed = self.pages.stack.pop();
+        if _removed.is_some_and(|(route, _)| route.desktop_collection()) {
+            self.forward.clear();
+        }
         #[cfg(target_os = "android")]
         if matches!(_removed, Some((Route::Release(_), _)))
             || matches!(self.pages.current(), Some(Route::Release(_)))

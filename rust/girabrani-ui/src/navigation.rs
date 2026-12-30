@@ -30,6 +30,9 @@ impl Tab {
     }
 
     pub(super) fn select(self, state: &mut State, tx: &mut Tx) {
+        if self != state.tab || state.pages.current().is_some() {
+            state.forward.clear();
+        }
         state.pages.sources.close_picker();
         if state
             .pages

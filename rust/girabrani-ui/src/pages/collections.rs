@@ -784,6 +784,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                 action("confirm-delete", t.confirm, confirm).on_press(
                     move |s: &mut State, tx: &mut Tx| {
                         let removed = s.pages.lists.remove(i);
+                        s.forward.clear();
                         if s.player.queue_playlist.as_ref() == Some(&removed.name) {
                             s.player.queue_playlist = None;
                         }

@@ -350,10 +350,43 @@ pub(super) struct Visit {
     tab: Tab,
     query: rune::TextEdit,
     favorites_only: bool,
-    offset: f32,
+    pub(super) offset: f32,
     library_offset: f32,
     pub(super) pages: Vec<(super::pages::Route, f32)>,
     player_returns: Vec<usize>,
+}
+
+impl Visit {
+    pub(super) fn take(s: &mut State) -> Self {
+        Self {
+            page: s.collection,
+            tab: s.tab,
+            query: std::mem::take(&mut s.query),
+            favorites_only: s.favorites_only,
+            offset: s.scroll_positions[s.tab as usize],
+            library_offset: s.scroll_positions[Tab::Library as usize],
+            pages: std::mem::take(&mut s.pages.stack),
+            player_returns: std::mem::take(&mut s.pages.player_returns),
+        }
+    }
+
+    pub(super) fn restore(self, s: &mut State, tx: &mut Tx) {
+        s.tab = self.tab;
+        s.collection = self.page;
+        super::pages::sources::load_artist(s);
+        s.query = self.query;
+        s.favorites_only = self.favorites_only;
+        s.pages.stack = self.pages;
+        s.pages.player_returns = self.player_returns;
+        if let Some((_, offset)) = s.pages.stack.last() {
+            tx.scroll_to_instant("page-body", 0., *offset);
+        }
+        if self.tab != Tab::Library {
+            s.scroll_positions[Tab::Library as usize] = self.library_offset;
+        }
+        tx.blur();
+        tx.scroll_to_instant("viewport", 0.0, self.offset);
+    }
 }
 
 impl Page {
@@ -396,16 +429,21 @@ impl Page {
         if from != Tab::Library && s.history.last().is_some_and(|v| v.tab == from) {
             Self::back(s, tx);
         }
-        s.history.push(Visit {
-            page: s.collection,
-            tab: from,
-            query: std::mem::take(&mut s.query),
-            favorites_only: s.favorites_only,
-            offset: 0.0,
-            library_offset: s.scroll_positions[Tab::Library as usize],
-            pages: std::mem::take(&mut s.pages.stack),
-            player_returns: std::mem::take(&mut s.pages.player_returns),
-        });
+        s.forward.clear();
+        Self::remember(s, tx);
+        s.tab = Tab::Library;
+        s.collection = self;
+        super::pages::sources::load_artist(s);
+        s.album_scrolled = false;
+        s.favorites_only = false;
+        tx.blur();
+        tx.scroll_to_instant("viewport", 0.0, 0.0);
+    }
+
+    pub(super) fn remember(s: &mut State, tx: &mut Tx) {
+        let from = s.tab;
+        let visit = Visit::take(s);
+        s.history.push(visit);
         if s.history.last().is_some_and(|v| !v.pages.is_empty()) {
             tx.read_scroll_offset("page-body", |s: &mut State, pos, _| {
                 if let (Some(pos), Some(entry)) =
@@ -423,32 +461,12 @@ impl Page {
                 s.scroll_positions[from as usize] = visit.offset;
             }
         });
-        s.tab = Tab::Library;
-        s.collection = self;
-        super::pages::sources::load_artist(s);
-        s.album_scrolled = false;
-        s.favorites_only = false;
-        tx.blur();
-        tx.scroll_to_instant("viewport", 0.0, 0.0);
     }
 
     pub fn back(s: &mut State, tx: &mut Tx) {
         if let Some(visit) = s.history.pop() {
-            s.tab = visit.tab;
-            s.collection = visit.page;
-            super::pages::sources::load_artist(s);
-            s.query = visit.query;
-            s.favorites_only = visit.favorites_only;
-            s.pages.stack = visit.pages;
-            s.pages.player_returns = visit.player_returns;
-            if let Some((_, offset)) = s.pages.stack.last() {
-                tx.scroll_to_instant("page-body", 0., *offset);
-            }
-            if visit.tab != Tab::Library {
-                s.scroll_positions[Tab::Library as usize] = visit.library_offset;
-            }
-            tx.blur();
-            tx.scroll_to_instant("viewport", 0.0, visit.offset);
+            s.forward.clear();
+            visit.restore(s, tx);
         }
     }
 }

@@ -11,6 +11,7 @@ use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, icon, row};
 
 #[cfg(target_os = "windows")]
 mod caption;
+pub(super) mod history;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod mini;
 pub(super) mod profile;
@@ -152,14 +153,20 @@ pub(super) fn content_edge(
         )
 }
 
-/// The titlebar is outside the player's modal, so its controls always work.
+#[derive(Default)]
+pub(super) struct WindowBar {
+    pub player: Option<player::SheetHeader>,
+    pub shortcuts: Option<El>,
+}
+
+/// Playback stays available over the player. Navigation belongs to the page.
 pub(super) fn window(
     s: &State,
     cx: &Cx<State>,
     l: Layout,
     t: &Strings,
     body: El,
-    player: Option<player::SheetHeader>,
+    WindowBar { player, shortcuts }: WindowBar,
 ) -> El {
     let height = bar_height(cx);
     // Keep the player under the same parent while the OS changes window
@@ -202,7 +209,9 @@ pub(super) fn window(
     let show_brand = l.style != crate::Style::Liquid
         && !compact(cx)
         && (!s.player.has_session || cx.window_width() >= 760.);
-    let leading = if show_brand {
+    let leading = if shortcuts.is_some() {
+        (inset.leading + 120.).max(144.)
+    } else if show_brand {
         inset.leading + 144.
     } else {
         (inset.leading + 12.).max(144.)
@@ -239,7 +248,7 @@ pub(super) fn window(
         .w_full()
         .h(height)
         .window_drag()
-        .modal_exempt(true)
+        .modal_exempt(shortcuts.is_none() || player.is_some())
         .center_y()
         .children(show_brand.then(|| {
             row()
@@ -378,6 +387,7 @@ pub(super) fn window(
         bar = bar.child(
             row()
                 .key(format!("window-track-{}", s.selected))
+                .modal_exempt(true)
                 .mount_whole()
                 .transition(rune::Transition::none())
                 .absolute(margin, 0.)
@@ -388,11 +398,18 @@ pub(super) fn window(
     }
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if !compact && !intro && track.is_some() {
-        bar = bar.child(l.press_lens(mini::button(t.mini_player, ink, trailing, height)));
+        bar = bar.child(
+            l.press_lens(mini::button(t.mini_player, ink, trailing, height))
+                .modal_exempt(true),
+        );
     }
     #[cfg(target_os = "windows")]
-    let bar = bar.child(caption::controls(t, ink, height, cx.is_maximized()));
-    frame.child(bar)
+    let bar = bar.child(caption::controls(t, ink, height, cx.is_maximized()).modal_exempt(true));
+    frame.child(bar).children(
+        shortcuts
+            .filter(|_| player.is_none())
+            .map(|buttons| buttons.absolute(inset.leading + 12., 0.).h(height)),
+    )
 }
 
 fn scroll_area() -> El {
@@ -415,7 +432,7 @@ pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
     s.show(route, tx);
 }
 
-pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El {
+pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, bar: Option<&mut WindowBar>) -> El {
     let active_route = s.pages.current();
     let active_tab = !s.settings.open
         && matches!(
@@ -423,6 +440,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             None | Some(Route::Group(..) | Route::Facets(_) | Route::Folders)
         );
     let searching = active_tab && s.tab == Tab::Search;
+    let remember_tabs = l.style == crate::Style::Liquid && bar.is_some();
     let shortcut = l.desktop_shortcut("tab-search", t.search_short, &navigation::SEARCH, searching);
     let shortcut = if l.style == crate::Style::Liquid {
         shortcut
@@ -436,7 +454,9 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             },
         )
     }
-    .on_press(|s: &mut State, tx: &mut Tx| Tab::Search.select(s, tx));
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        history::select(s, tx, Tab::Search, remember_tabs);
+    });
     let liquid = l.style == crate::Style::Liquid;
     let mut links = scroll_area().key("desktop-navigation").gap(3.);
     for (tab, key, title, symbol) in [
@@ -447,18 +467,7 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
             active_tab && s.tab == tab && (tab != Tab::Library || s.collection == Page::Overview);
         links = links.child(l.desktop_link(key, title, symbol, active).on_press(
             move |s: &mut State, tx: &mut Tx| {
-                if tab == Tab::Library
-                    && s.tab == tab
-                    && s.collection != Page::Overview
-                    && !s.settings.open
-                {
-                    s.history.clear();
-                    s.collection = Page::Overview;
-                    s.query = Default::default();
-                    s.favorites_only = false;
-                    s.scroll_positions[Tab::Library as usize] = 0.;
-                }
-                tab.select(s, tx);
+                history::select(s, tx, tab, remember_tabs);
             },
         ));
     }
@@ -491,18 +500,16 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
         links = links.child(pages::music::link(l, t, true, active_route));
     }
     if liquid {
-        let rail = profile::rail(s, l, t, shortcut, links);
+        let rail = profile::rail(s, l, t, shortcut, links, bar);
         let mut panel = row().key("desktop-sidebar").child(rail);
         if !s.settings.hide_lists && !s.sidebar.collapsed {
-            let lists = scroll_area().key("desktop-playlists").w(0.).px(5.).gap(3.);
-            panel = panel
-                .child(
-                    el().key("rail-divider")
-                        .w(1.)
-                        .h_full()
-                        .fill(l.primary.alpha(0.08)),
-                )
-                .child(playlists(s, l, t, lists));
+            let lists = scroll_area()
+                .key("desktop-playlists")
+                .w(0.)
+                .pl(6.)
+                .pr(5.)
+                .gap(3.);
+            panel = panel.child(playlists(s, l, t, lists));
         }
         return l.desktop_panel(panel, &s.settings).px(0.);
     }
@@ -513,7 +520,10 @@ pub(super) fn sidebar(s: &State, l: Layout, t: &Strings, show_brand: bool) -> El
         col()
             .key("desktop-sidebar")
             .gap(12.)
-            .children(show_brand.then(|| brand(29., 20., l.primary, l.accent).px(9.).min_h(40.)))
+            .children(
+                bar.is_none()
+                    .then(|| brand(29., 20., l.primary, l.accent).px(9.).min_h(40.)),
+            )
             .child(shortcut)
             .child(links)
             .child(
@@ -1338,6 +1348,79 @@ mod tests {
         rt.set_viewport((390., 844.), 1.);
         rt.frame(0.016);
         assert!(rt.find("desktop-content-edge").is_none());
+    }
+
+    #[test]
+    fn liquid_shortcuts_follow_the_titlebar_and_respect_the_profile_dialog() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.set_chrome_insets(rune::ChromeInsets::new(80., 0., 40.));
+        rt.frame(0.016);
+        let first = 80. + profile::RAIL / 2.;
+        let search = rt.find("tab-search").unwrap();
+        assert_eq!(rt.find("toggle-playlists"), Some((first, 20.)));
+        assert_eq!(rt.find("window-back"), Some((first + 34., 20.)));
+        assert_eq!(rt.find("window-forward"), Some((first + 68., 20.)));
+        assert_eq!(search.0, profile::RAIL / 2.);
+        assert!(search.1 > 40.);
+        tap(&mut rt, "toggle-playlists");
+        assert!(rt.find("desktop-lists").is_none());
+        assert_eq!(rt.find("tab-search"), Some(search));
+        tap(&mut rt, "desktop-profile");
+        assert!(rt.find("profile-panel").is_some());
+        tap(&mut rt, "tab-search");
+        assert!(rt.find("profile-panel").is_none());
+        assert!(rt.state.tab != Tab::Search);
+        tap(&mut rt, "tab-search");
+        assert!(rt.state.tab == Tab::Search);
+        tap(&mut rt, "window-back");
+        assert!(rt.state.tab == Tab::Library);
+        tap(&mut rt, "window-forward");
+        assert!(rt.state.tab == Tab::Search);
+        rt.update(|s, _| s.settings.hide_lists = true);
+        rt.frame(0.016);
+        assert!(rt.find("toggle-playlists").is_none());
+        assert_eq!(rt.find("tab-search"), Some(search));
+        rt.set_chrome_insets(rune::ChromeInsets::new(0., 0., 0.));
+        rt.frame(0.016);
+        assert!(rt.find("window-navigation").is_none());
+        assert!(rt.find("tab-search").unwrap().1 < rt.find("tab-home").unwrap().1);
+    }
+
+    #[test]
+    fn window_history_restores_nested_lists_and_drops_the_old_branch() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        simulate_titlebar(&mut rt);
+        rt.update(|s, _| {
+            s.pages.lists.push(girabrani_library::Playlist {
+                name: "Sera".into(),
+                tracks: vec![1, 6],
+                ..Default::default()
+            });
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+        });
+        rt.frame(0.016);
+        tap(&mut rt, "desktop-lists");
+        tap(&mut rt, "desktop-list-0");
+        tap(&mut rt, "desktop-profile");
+        tap(&mut rt, "window-back");
+        assert!(rt.find("profile-panel").is_none());
+        assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+        tap(&mut rt, "tab-home");
+        tap(&mut rt, "window-back");
+        assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+        tap(&mut rt, "window-back");
+        assert_eq!(rt.state.pages.current(), Some(Route::Lists));
+        tap(&mut rt, "window-forward");
+        assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+        tap(&mut rt, "window-forward");
+        assert!(rt.state.tab == Tab::Home);
+        assert_eq!(rt.state.pages.current(), None);
+        tap(&mut rt, "window-back");
+        tap(&mut rt, "tab-search");
+        assert!(rt.state.forward.is_empty());
+        assert_eq!(rt.state.query.text, "echo park");
+        assert_eq!(rt.state.player.elapsed(), 8_500);
+        assert_eq!(rt.state.selected, 1);
     }
 
     #[test]
