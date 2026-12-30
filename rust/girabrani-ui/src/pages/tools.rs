@@ -761,9 +761,7 @@ fn analysis_graph(s: &State, l: Layout, t: &Strings, elapsed: u32) -> El {
         );
     }
     el().w_full().px(8.).radius(16.).fill(l.surface()).child(
-        player::seek_slider(t, elapsed, duration_ms(s.selected))
-            .key("analysis-seek")
-            .child(graph),
+        player::seek_slider("analysis-seek", t, elapsed, duration_ms(s.selected)).child(graph),
     )
 }
 

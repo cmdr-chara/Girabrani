@@ -111,6 +111,7 @@ pub(super) struct Player {
     pub(super) scene_moving: std::cell::Cell<bool>,
     spin_offset_ms: u32,
     pub preview: Option<u32>,
+    seek_hint: Option<SeekHint>,
     pub tapped_lyric: Option<u32>,
     pub(crate) visualizer: Option<LyricView>,
     pub(crate) visualizer_controls: bool,
@@ -326,6 +327,7 @@ impl State {
         }
         if self.selected != index {
             self.player.skipped_pause = None;
+            self.player.seek_hint = None;
             self.player.video.track_changed();
             self.lyrics[self.selected].release_embedded();
             let elapsed = self.player.elapsed();
@@ -468,7 +470,7 @@ impl Player {
             .clamp(16, step.min(1000))
     }
 
-    #[cfg(feature = "capture")]
+    #[cfg(any(test, feature = "capture"))]
     pub(super) fn queue_scene(&mut self) {
         self.open = true;
         self.panel = Panel::Queue;
@@ -675,6 +677,58 @@ fn header(
     header
 }
 
+pub(super) fn queue_origin(
+    s: &State,
+    layout: Layout,
+    t: &Strings,
+    key: &'static str,
+) -> Option<El> {
+    let name = s.player.queue_playlist.as_deref()?;
+    let index = s.queue.iter().position(|&id| id == s.selected)?;
+    let position = format!("{} {} {}", index + 1, t.queue_of, s.queue.len());
+    let title = format!("{} {name}", t.queue_from);
+    let mut matching = s
+        .pages
+        .lists
+        .iter()
+        .enumerate()
+        .filter(|(_, list)| list.name == name);
+    let (list, _) = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    Some(
+        row()
+            .key(key)
+            .w_full()
+            .min_h(44.)
+            .center_y()
+            .gap(8.)
+            .role("button")
+            .label(format!("{title} · {position}"))
+            .focusable(true)
+            .press_on_return()
+            .radius(12.)
+            .px(8.)
+            .hover_fill(layout.accent.alpha(0.08))
+            .press_fill(layout.accent.alpha(0.15))
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                if s.player.open {
+                    s.player.close();
+                }
+                crate::desktop::show(s, crate::pages::Route::List(list), tx);
+            })
+            .child(
+                layout
+                    .home_label(&title, 14., 600., layout.accent)
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate(),
+            )
+            .child(layout.home_label(&position, 13., 500., layout.secondary)),
+    )
+}
+
 fn queue_heading(s: &State, layout: Layout, t: &Strings, width: f32, count: usize) -> El {
     let toggle = |key: &str, name: &str| el().key(key).role("button").focusable(true).label(name);
     let mut actions = row().center_y();
@@ -689,7 +743,7 @@ fn queue_heading(s: &State, layout: Layout, t: &Strings, width: f32, count: usiz
         .center()
         .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Queue, tx))
         .child(label(t.manage, 15. * layout.scale, 600., layout.accent));
-    let title = if width >= 96. + 220. * layout.scale {
+    let title = if s.player.queue_playlist.is_none() && width >= 96. + 220. * layout.scale {
         format!("{} · {count}", t.queue)
     } else {
         t.queue.to_owned()
@@ -769,7 +823,8 @@ fn media(
         ids.retain(|&id| id != s.selected);
         let divider = current.filter(|&at| at > 0 && at < ids.len());
         let divider_height = 24. * layout.scale + 8.;
-        let available = side - heading_height;
+        let origin = queue_origin(s, layout, strings, "queue-origin");
+        let available = side - heading_height - if origin.is_some() { 44. } else { 0. };
         let minimum = (layout.height - 10.).max(62.);
         let available = if divider
             .is_some_and(|at| (at + 1) as f32 * (minimum + 4.) + divider_height <= available)
@@ -867,6 +922,7 @@ fn media(
             .size(width, side)
             .key("queue-panel")
             .child(heading)
+            .children(origin)
             .child(list);
         return layout.player_panel(queue);
     }
@@ -1086,7 +1142,106 @@ fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El>
     )
 }
 
-pub(super) fn seek_slider(strings: &Strings, value: u32, total: u32) -> El {
+struct SeekHint {
+    key: &'static str,
+    point: [f32; 2],
+    ms: u32,
+    total: u32,
+}
+
+impl SeekHint {
+    // Stay clear of the mini player's metadata and the finger on a touch screen.
+    fn new(key: &'static str, point: [f32; 2], ms: u32, total: u32, touch: bool) -> Self {
+        let [x, top] = point;
+        let lift = match key {
+            "mini-seek" => 40.,
+            "window-progress" => 0.,
+            _ if touch => 88.,
+            _ => 12.,
+        };
+        Self {
+            key,
+            point: [x, top - lift],
+            ms,
+            total,
+        }
+    }
+}
+
+impl Player {
+    fn clear_hint(&mut self, key: &str) {
+        self.seek_hint.take_if(|hint| hint.key == key);
+    }
+
+    pub(super) fn seek_hint(&self, layout: Layout) -> Option<El> {
+        let hint = self.seek_hint.as_ref()?;
+        let [x, y] = hint.point;
+        let stamp = format!("{} / {}", time(hint.ms / 1000), time(hint.total / 1000));
+        Some(
+            el().key("seek-hint")
+                .anchored_rect([x, y, 1., 1.], rune::Side::Top, rune::Align::Center, 10.)
+                .anchored_margin(8.)
+                .raise()
+                .inert()
+                .transition(rune::Transition::none())
+                .motion(rune::Spring::NONE)
+                .radius(16.)
+                .px(12.)
+                .py(7.)
+                .fill(layout.primary)
+                .shadow(3., 10., Color::BLACK.alpha(0.22))
+                .child(Layout::player_text(
+                    &stamp,
+                    14. * layout.scale,
+                    650.,
+                    layout.background,
+                )),
+        )
+    }
+}
+
+pub(super) fn seek_slider(key: &'static str, strings: &Strings, value: u32, total: u32) -> El {
+    let slider = seek_control(strings, value, total).key(key);
+    if total == 0 {
+        return slider.disabled(true);
+    }
+    slider
+        .on_pointer_move_local(move |s: &mut State, event, _| {
+            if !event.pressing && s.player.preview.is_none() {
+                let fraction = (event.x / event.w.max(1.)).clamp(0., 1.);
+                s.player.seek_hint = Some(SeekHint::new(
+                    key,
+                    [event.window_x, event.window_y - event.y],
+                    (fraction * total as f32) as u32,
+                    total,
+                    false,
+                ));
+            }
+        })
+        .on_hover_change(move |s: &mut State, inside, _| {
+            if !inside && s.player.preview.is_none() {
+                s.player.clear_hint(key);
+            }
+        })
+        .on_unmount(move |s: &mut State, _| s.player.clear_hint(key))
+        .on_drag(move |s: &mut State, drag, tx| {
+            let fraction = drag.x / drag.w.max(1.);
+            seek_drag(s, drag, tx, fraction, total);
+            if let Some(ms) = s.player.preview {
+                s.player.seek_hint = Some(SeekHint::new(
+                    key,
+                    [drag.window[0], drag.window[1] - drag.y],
+                    ms,
+                    total,
+                    drag.touch,
+                ));
+            } else {
+                s.player.clear_hint(key);
+            }
+        })
+}
+
+fn seek_control(strings: &Strings, value: u32, total: u32) -> El {
     el().role("slider")
         .label(strings.seek)
         .focusable(true)
@@ -1102,10 +1257,6 @@ pub(super) fn seek_slider(strings: &Strings, value: u32, total: u32) -> El {
         .on_step_limit(move |s: &mut State, end, _| s.seek(if end { total } else { 0 }))
         .on_set_value(|s: &mut State, seconds, _| s.seek((seconds * 1000.0) as u32))
         .touch_drag_axis(true)
-        .on_drag(move |s: &mut State, drag, tx| {
-            let fraction = drag.x / drag.w.max(1.0);
-            seek_drag(s, drag, tx, fraction, total);
-        })
         .w_full()
 }
 
@@ -1183,8 +1334,7 @@ fn timeline(s: &State, layout: Layout, strings: &Strings, width: f32, motion: &D
     } else {
         format!("-{}", time((total - value) / 1000))
     };
-    let slider = seek_slider(strings, value, total)
-        .key("seek")
+    let slider = seek_slider("seek", strings, value, total)
         .h(48.0)
         .center()
         .child(track);
@@ -1470,7 +1620,10 @@ fn details(
     };
     if s.player.panel == Panel::Queue {
         info = info.key(format!("queue-{selected}"));
-        if s.settings.player_view == PlayerView::Fullscreen && s.settings.hide_controls_panel {
+        if s.settings.player_view == PlayerView::Fullscreen
+            && s.settings.hide_controls_panel
+            && s.player.queue_playlist.is_none()
+        {
             let source = format!("{} {}", strings.playing_from, s.queue_source());
             info = info.child(
                 Layout::player_text(&source, 14. * layout.scale, 500., layout.secondary)

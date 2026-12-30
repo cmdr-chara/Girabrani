@@ -304,8 +304,7 @@ pub(super) fn window(
                 );
             now = now
                 .child(
-                    player::seek_slider(t, elapsed, duration)
-                        .key("window-progress")
+                    player::seek_slider("window-progress", t, elapsed, duration)
                         .no_window_drag()
                         .size(seek_width, 32.)
                         .center()
@@ -1397,6 +1396,52 @@ mod tests {
     }
 
     #[test]
+    fn rapid_skips_keep_the_dock_and_queue_on_the_same_song() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, _| {
+            s.output = Some(crate::Output::new(Arc::new(|_, _, _| {})));
+            s.sync_playback(0, girabrani_platform::Status::Paused, 0);
+            s.queue = vec![0, 2, 5, 3];
+        });
+        rt.frame(0.016);
+        for target in [2, 5, 3] {
+            tap(&mut rt, "next");
+            assert_eq!(rt.state.selected, target);
+            assert!(rt.presented(&format!("mini-song-{target}")).is_some());
+            assert!(rt.presented(&format!("desktop-track-{target}")).is_some());
+        }
+    }
+
+    #[test]
+    fn queue_links_back_to_the_playlist_at_the_unrotated_position() {
+        for (width, key) in [(1360., "desktop-queue-origin"), (390., "queue-origin")] {
+            let mut rt = album_runtime(width, 844., 1.);
+            rt.update(move |s, _| {
+                s.settings.language = 1;
+                s.pages.lists.push(girabrani_library::Playlist {
+                    name: "Sera".into(),
+                    tracks: vec![3, 1, 6],
+                    ..Default::default()
+                });
+                s.player.queue_playlist = Some("Sera".into());
+                s.queue = vec![3, 1, 6];
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+                if width < 600. {
+                    s.player.queue_scene();
+                }
+            });
+            rt.frame(0.016);
+            assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some(key)
+                && el.label.as_deref() == Some("Da Sera · 2 di 3")));
+            tap(&mut rt, key);
+            assert_eq!(rt.state.pages.current(), Some(Route::List(0)));
+            assert!(!rt.state.player.open);
+            assert_eq!(rt.state.selected, 1);
+            assert_eq!(rt.state.queue, [3, 1, 6]);
+        }
+    }
+
+    #[test]
     fn desktop_dock_seeks_without_expanding_or_changing_song() {
         let mut rt = album_runtime(1080., 720., 1.);
         rt.update(|s, _| {
@@ -1405,6 +1450,16 @@ mod tests {
             s.queue = (0..8).collect();
         });
         rt.frame(0.016);
+        let (x, y) = rt.find("mini-seek").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        let [left, top, w, h] = rt.presented("seek-hint").unwrap().0;
+        assert!((left + w / 2. - x).abs() < 2. && top + h < y);
+        assert_eq!(rt.state.player.elapsed(), 0);
+        assert!(rt.state.player.preview.is_none());
+        rt.pointer_move(x, y - 80.);
+        rt.frame(0.016);
+        assert!(rt.find("seek-hint").is_none());
         tap(&mut rt, "mini-seek");
         let half = girabrani_library::duration_ms(1) / 2;
         assert!(rt.state.player.elapsed().abs_diff(half) < 10);

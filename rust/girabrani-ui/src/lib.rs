@@ -543,7 +543,8 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(session) = &s.player.youtube {
         let layout = session.palette(layout);
         let body = session.sheet(s, cx, layout, strings);
-        return desktop::window(s, cx, layout, strings, body, None);
+        return desktop::window(s, cx, layout, strings, body, None)
+            .children(s.player.seek_hint(layout));
     }
     if s.library_ready
         && s.catalog.tracks().is_empty()
@@ -560,7 +561,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let root = desktop::window(s, cx, layout, strings, body, player_bar);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let root = dropped::layer(root, s, layout, strings);
-    root
+    root.children(s.player.seek_hint(layout))
 }
 
 fn page(
@@ -4419,9 +4420,12 @@ mod tests {
         rt.touch(1, TouchPhase::Started, x - 50.0, y, 0.0);
         rt.touch(1, TouchPhase::Moved, x, y, 0.1);
         rt.frame(0.016);
+        let [left, top, w, h] = rt.presented("seek-hint").unwrap().0;
+        assert!((left + w / 2. - x).abs() < 2. && top + h < y - 44.);
         assert!(rx.try_recv().is_err());
         rt.touch(1, TouchPhase::Ended, x, y, 0.2);
         rt.frame(0.016);
+        assert!(rt.find("seek-hint").is_none());
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)),
             Ok((1, Status::Paused, 8500))

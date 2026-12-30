@@ -259,6 +259,7 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32, heigh
         .grow(1.)
         .w_full()
         .child(stage(s, l, t, width, height))
+        .children(player::queue_origin(s, l, t, "desktop-queue-origin"))
         .child(list)
         .child(l.divider(8.))
         .child(summary)

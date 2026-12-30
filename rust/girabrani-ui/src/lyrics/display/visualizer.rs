@@ -166,8 +166,7 @@ fn controls(s: &State, scene: &Scene, cx: &Cx<State>, t: &Strings, ms: u32) -> E
         .child(switch);
     let total = girabrani_library::duration_ms(s.selected);
     let fraction = ms as f32 / total.max(1) as f32;
-    let slider = player::seek_slider(t, ms, total)
-        .key("visualizer-seek")
+    let slider = player::seek_slider("visualizer-seek", t, ms, total)
         .h(44.)
         .center()
         .child(player::rail(scene.layout, w, fraction, &s.player, 0.));

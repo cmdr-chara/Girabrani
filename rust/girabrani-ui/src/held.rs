@@ -462,15 +462,18 @@ impl State {
         match action {
             Action::Radio => self.start_radio(ids[0]),
             Action::SuggestLess => self.toggle_suggestions(ids[0], tx),
-            Action::Play => {
-                if let Target::Track(i) = target {
+            Action::Play | Action::Shuffle => {
+                if action == Action::Play
+                    && let Target::Track(i) = target
+                {
                     self.request(i, true);
-                } else {
-                    self.play_collection(ids, false);
+                } else if self.play_collection(ids, action == Action::Shuffle) {
+                    // A context menu can start a different playlist from the one on screen.
+                    self.player.queue_playlist = match target {
+                        Target::List(i) => Some(self.pages.lists[i].name.clone()),
+                        _ => None,
+                    };
                 }
-            }
-            Action::Shuffle => {
-                self.play_collection(ids, true);
             }
             Action::Next if self.player.has_session => self.insert_next(&ids),
             Action::Next | Action::Enqueue => self.enqueue(&ids),

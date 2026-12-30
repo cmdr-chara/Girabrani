@@ -121,8 +121,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(8.)
         .child(details)
         .child(label(&player::time(value / 1000), 13., 550., l.primary));
-    let slider = player::seek_slider(t, value, total)
-        .key("mini-seek")
+    let slider = player::seek_slider("mini-seek", t, value, total)
         .disabled(total == 0)
         .h(28.)
         .center()

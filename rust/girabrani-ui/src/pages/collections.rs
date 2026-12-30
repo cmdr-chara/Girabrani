@@ -488,6 +488,9 @@ pub(super) fn confirmation(s: &State, route: Route, l: Layout, t: &Strings) -> O
                 list.name = s.pages.name.text.trim().into();
                 list.rule = rule;
                 if let Some(i) = index {
+                    if s.player.queue_playlist.as_ref() == Some(&s.pages.lists[i].name) {
+                        s.player.queue_playlist = Some(list.name.clone());
+                    }
                     s.pages.lists[i] = list;
                 } else {
                     s.pages.lists.push(list);
@@ -723,7 +726,10 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             body = body.child(section(&s.pages.lists[i].name, l)).child(
                 action("confirm-delete", t.confirm, confirm).on_press(
                     move |s: &mut State, tx: &mut Tx| {
-                        s.pages.lists.remove(i);
+                        let removed = s.pages.lists.remove(i);
+                        if s.player.queue_playlist.as_ref() == Some(&removed.name) {
+                            s.player.queue_playlist = None;
+                        }
                         s.pages.motion.remove_list(i, s.pages.lists.len());
                         s.pages.designs.remove_list(i, s.pages.lists.len());
                         s.leave(tx);

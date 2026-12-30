@@ -17,8 +17,8 @@ use std::{
 type Frame = [f32; 2];
 
 // Resample each decoder independently onto the device clock. The estimate
-// schedules preloading and fades only. A gapless splice waits for actual EOF.
-struct Deck {
+// schedules fades only. A gapless splice waits for actual EOF.
+pub(super) struct Deck {
     index: usize,
     start_ms: u32,
     source: Tempo,
@@ -27,6 +27,10 @@ struct Deck {
 }
 
 impl Deck {
+    pub(super) fn sample_rate(&self) -> u32 {
+        self.source.sample_rate()
+    }
+
     fn new(
         index: usize,
         start_ms: u32,
@@ -152,12 +156,8 @@ impl Feed {
         if self.ended || self.awaiting_start || self.fade.is_some() {
             return;
         }
-        let threshold = (u64::from(ms) + 2000) * u64::from(self.rate) / 1000;
-        if self.deck.remaining > threshold {
-            self.preload = None;
-            self.ready = None;
-            return;
-        }
+        // Warm one decoder as soon as playback starts. Manual skips can
+        // consume it long before the automatic transition is due.
         let Some(index) = target() else {
             self.preload = None;
             self.ready = None;
@@ -205,14 +205,31 @@ impl Feed {
         }
     }
 
+    // A resumed song needs a fresh decoder at the requested position.
+    pub(super) fn take_for_restart(&mut self, index: usize, start_ms: u32) -> Option<(Deck, u32)> {
+        let deck = self.prepared(index, start_ms)?;
+        Some((deck, self.rate))
+    }
+
+    fn prepared(&mut self, index: usize, start_ms: u32) -> Option<Deck> {
+        self.ready
+            .take_if(|next| next.index == index && next.start_ms == start_ms)
+    }
+
     pub(super) fn skip(&mut self, index: usize, start_ms: u32, fade: super::Crossfade) -> bool {
         if self.ended || self.awaiting_start {
             return false;
         }
-        let Ok(next) = super::decode(index, start_ms)
-            .and_then(|source| Deck::new(index, start_ms, source, self.rate, self.tempo))
-        else {
-            return false;
+        let next = match self.prepared(index, start_ms) {
+            Some(deck) => deck,
+            None => {
+                let Ok(deck) = super::decode(index, start_ms)
+                    .and_then(|source| Deck::new(index, start_ms, source, self.rate, self.tempo))
+                else {
+                    return false;
+                };
+                deck
+            }
         };
         if next.resampler.is_empty() {
             return false;
@@ -341,6 +358,21 @@ pub(super) fn open(
     start_ms: u32,
     settings: dsp::Effects,
 ) -> Result<TrackStream, Box<dyn Error>> {
+    let rate = config.config().sample_rate.0;
+    if !(1..=768_000).contains(&rate) {
+        return Err("invalid output rate".into());
+    }
+    let tempo = (100 + i16::from(settings.tempo_delta)).clamp(50, 200) as u64;
+    let deck = Deck::new(index, start_ms, source, rate, tempo)?;
+    start(device, config, deck, settings)
+}
+
+pub(super) fn start(
+    device: &cpal::Device,
+    config: cpal::SupportedStreamConfig,
+    deck: Deck,
+    settings: dsp::Effects,
+) -> Result<TrackStream, Box<dyn Error>> {
     let build = match config.sample_format() {
         SampleFormat::F32 => build::<f32>,
         SampleFormat::I16 => build::<i16>,
@@ -348,15 +380,13 @@ pub(super) fn open(
         SampleFormat::I32 => build::<i32>,
         _ => return Err("unsupported output sample format".into()),
     };
-    build(device, config.config(), index, source, start_ms, settings)
+    build(device, config.config(), deck, settings)
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    index: usize,
-    source: FileStream,
-    start_ms: u32,
+    deck: Deck,
     settings: dsp::Effects,
 ) -> Result<TrackStream, Box<dyn Error>> {
     let rate = config.sample_rate.0;
@@ -364,8 +394,9 @@ fn build<T: SizedSample + FromSample<f32>>(
     if channels == 0 || !(1..=768_000).contains(&rate) {
         return Err("invalid output configuration".into());
     }
+    let index = deck.index;
+    let start_ms = deck.start_ms;
     let tempo = (100 + i16::from(settings.tempo_delta)).clamp(50, 200) as u64;
-    let deck = Deck::new(index, start_ms, source, rate, tempo)?;
     let (mut feed, mut sink) = Feed::new(deck, rate, tempo, settings.replay_gain);
     let settings = dsp::Effects {
         replay_gain: 0,
@@ -478,6 +509,21 @@ mod tests {
                 assert!(feed.fade.is_none());
             }
         }
+    }
+
+    #[test]
+    fn early_skip_reuses_only_the_prepared_song_at_its_original_position() {
+        let source = FileStream::from_bytes(girabrani_audio::fixture_wav(), 0).unwrap();
+        let mut deck = Deck::new(0, 0, source, 48000, 100).unwrap();
+        deck.remaining = 48000 * 180;
+        let (mut feed, _) = Feed::new(deck, 48000, 100, 0);
+        feed.prepare(Default::default(), || Some(1));
+        feed.ready = feed.preload.as_ref().unwrap().result.recv().unwrap();
+        assert!(feed.take_for_restart(2, 0).is_none());
+        assert!(feed.take_for_restart(1, 1500).is_none());
+        let (next, rate) = feed.take_for_restart(1, 0).unwrap();
+        assert_eq!((next.index, next.start_ms, rate), (1, 0, 48000));
+        assert!(feed.ready.is_none());
     }
 
     #[test]

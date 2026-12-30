@@ -547,8 +547,7 @@ fn timeline(s: &State, layout: Layout, t: &Strings, width: f32, key: &'static st
         .gap(8.)
         .child(row().w(side).child(clock(layout, &now.times[0])))
         .child(
-            seek_slider(t, now.value, now.total)
-                .key(key)
+            seek_slider(key, t, now.value, now.total)
                 .w(span)
                 .h(SEEK)
                 .center()
@@ -572,7 +571,7 @@ fn arm(s: &State, layout: Layout, t: &Strings, deck: Turntable, now: &Progress) 
     let top = deck.pivot[1] + deck.reach * 0.42;
     let origin = [start[0] - TOUCH, top];
     let size = [end[0] - start[0] + 2. * TOUCH, start[1] + TOUCH - top];
-    let slider = seek_slider(t, now.value, total)
+    let slider = seek_control(t, now.value, total)
         .key("seek")
         .on_drag(move |s: &mut State, drag, tx| {
             let at = [origin[0] + drag.x, origin[1] + drag.y];

@@ -1078,8 +1078,7 @@ fn mini_info(s: &State, dock: DockLayout, strings: &Strings) -> El {
                 490.,
                 dock.ink(layout.secondary),
             ));
-        let seek = player::seek_slider(strings, value, total)
-            .key("mini-seek")
+        let seek = player::seek_slider("mini-seek", strings, value, total)
             .disabled(total == 0)
             .claims_drag_axis(true)
             .h(20.)
