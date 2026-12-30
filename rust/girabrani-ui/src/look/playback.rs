@@ -233,6 +233,15 @@ impl Layout {
             .child(light(second, highlight))
     }
 
+    pub fn player_selection(self, button: El, active: bool, radius: f32, alpha: f32) -> El {
+        if active && self.style == Style::Liquid && self.player_blur > 0. {
+            return self.button_face(button, radius);
+        }
+        button
+            .radius(radius)
+            .fill(self.primary.alpha(if active { alpha } else { 0. }))
+    }
+
     pub fn player_utility(self, button: El, index: usize, active: bool) -> El {
         let button = button
             .w(0.)
@@ -244,10 +253,7 @@ impl Layout {
             .press_scale_snap_reduced_motion(true);
         match self.style {
             Style::Liquid if self.inline_buttons() => self.press_lens(button.h(48.).radius(24.)),
-            Style::Liquid => button
-                .h(48.)
-                .radius(16.)
-                .fill(self.primary.alpha(if active { 0.14 } else { 0. })),
+            Style::Liquid => self.player_selection(button.h(48.), active, 16., 0.14),
             Style::Material => {
                 let left = if index == 0 || active { 22. } else { 6. };
                 let right = if index == 4 || active { 22. } else { 6. };

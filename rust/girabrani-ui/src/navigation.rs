@@ -1686,7 +1686,7 @@ impl DockLens {
         Spring::from_stiffness_damping(900., 2. * 0.94 * 900_f32.sqrt(), 1.)
     }
 
-    pub(super) fn lift() -> Spring {
+    fn lift() -> Spring {
         Spring::from_stiffness_damping(340., 2. * 0.72 * 340_f32.sqrt(), 1.)
     }
 
@@ -2312,8 +2312,6 @@ impl DockLayout {
 }
 
 impl Layout {
-    pub(super) const TAB_HIGHLIGHT_MIN: f32 = 0.08;
-
     pub(super) fn tab_highlight(self, lens: El) -> El {
         let neutral = if self.dark {
             Color::WHITE
@@ -2330,7 +2328,7 @@ impl Layout {
             color: Color::WHITE.alpha(if self.dark { 0.46 } else { 0.92 }),
             inset: true,
         };
-        let mut face = lens.gradient(neutral.alpha(Self::TAB_HIGHLIGHT_MIN), neutral.alpha(0.115));
+        let mut face = lens.gradient(neutral.alpha(0.08), neutral.alpha(0.115));
         if !self.dark {
             // Give the glint contrast even over a white library page.
             face = face.box_shadow(rune::Shadow {

@@ -31,30 +31,10 @@ pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {
         )
 }
 
-// Small controls sit over a wash or a sleeve. Let that color through the
-// neutral tint directly, without a separate backdrop texture per control.
 pub(super) fn button(base: El, radius: f32, dark: bool) -> El {
-    let (top, bottom, glint, shade) = if dark {
-        (0x464646, 0x242424, 0.48, 0.08)
-    } else {
-        (0xffffff, 0xf9f9f9, 0.96, 0.12)
-    };
-    let angle = std::f32::consts::PI * 0.8;
-    base.radius(radius)
-        .linear_gradient(
-            angle,
-            [
-                (0., Color::srgb(top).alpha(if dark { 0.55 } else { 0.76 })),
-                (
-                    1.,
-                    Color::srgb(bottom).alpha(if dark { 0.36 } else { 0.54 }),
-                ),
-            ],
-        )
-        // Keep the diagonal in the fill. Rune tessellates angled borders
-        // into triangles and can't reuse them as the capsule moves.
-        .border_gradient(1., Color::WHITE.alpha(glint), Color::WHITE.alpha(0.12))
-        .shadow(1., 5., Color::BLACK.alpha(shade))
+    let fallback = if dark { 0x343434 } else { 0xf9f9f9 };
+    joined(base.radius(radius), dark, 1, (0., 0.))
+        .effect_fallback(Color::srgb(fallback).alpha(0.86))
 }
 
 pub(super) fn overlay(element: rune::El) -> rune::El {

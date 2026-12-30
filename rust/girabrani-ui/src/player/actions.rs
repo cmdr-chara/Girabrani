@@ -182,11 +182,9 @@ const VIEWS: Icon = Icon {
 /// The player's tools in a column at the window's edge, where they leave the song alone.
 pub(super) fn rail(s: &State, l: Layout, t: &Strings) -> El {
     let face = |button: El, active: bool| {
-        button
+        l.player_selection(button, active, 23., 0.17)
             .size(46., 46.)
-            .radius(23.)
             .center()
-            .fill(l.primary.alpha(if active { 0.17 } else { 0. }))
             .hover_fill(l.primary.alpha(if active { 0.22 } else { 0.09 }))
             .press_fill(l.accent.alpha(0.24))
             .pressed(l, 0.92)
@@ -311,11 +309,9 @@ pub(super) fn panel_button(s: &State, l: Layout, t: &Strings, target: super::Pan
     };
     let selected = s.player.panel == target;
     let ink = if selected { l.accent } else { l.primary };
-    button(key, name)
+    l.player_selection(button(key, name), selected, 24., 0.14)
         .size(48., 48.)
-        .radius(24.)
         .checked(selected)
-        .fill(l.primary.alpha(if selected { 0.14 } else { 0. }))
         .press_fill(l.accent.alpha(0.2))
         .on_press(move |s: &mut State| {
             s.player.reset_panel();

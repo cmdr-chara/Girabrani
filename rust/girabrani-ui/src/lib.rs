@@ -1476,11 +1476,7 @@ fn page(
         root = root.child(
             desktop::sidebar(
                 s,
-                Layout {
-                    glass: dock.refracting_tabs(),
-                    reduced_motion: navigation::DockLayout::reduced_motion(cx, &s.settings),
-                    ..sidebar_layout
-                },
+                sidebar_layout,
                 strings,
                 (desktop::bar_height(cx) > 0.).then_some(window_bar),
             )

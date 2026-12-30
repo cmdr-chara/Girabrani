@@ -503,7 +503,7 @@ fn playlists(s: &State, l: Layout, t: &Strings, mut playlists: El) -> El {
             &player::LIST,
             active_route == Some(Route::Lists),
             true,
-            None,
+            false,
         )
         .key("desktop-lists")
         .grow(1.)
@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn rail_and_phone_tabs_refract_at_the_same_blur_levels() {
+    fn only_phone_tabs_refract_on_press_at_supported_blur_levels() {
         for metal in [false, true] {
             for blur in 0..=3 {
                 for width in [390., 1360.] {
@@ -1029,7 +1029,11 @@ mod tests {
                     let lens = rt
                         .effect_slots()
                         .any(|s| s.mark == crate::lens::TAB_LENS && s.backdrop);
-                    assert_eq!(lens, blur >= 2, "width {width}, metal {metal}, blur {blur}");
+                    assert_eq!(
+                        lens,
+                        width == 390. && blur >= 2,
+                        "width {width}, metal {metal}, blur {blur}"
+                    );
                     rt.pointer_up(x, y);
                 }
             }
@@ -1081,29 +1085,10 @@ mod tests {
         }
         let (x, y) = rt.find("tab-home").unwrap();
         rt.pointer_down(x, y);
-        for _ in 0..18 {
-            rt.frame(0.016);
-            assert_eq!(rt.find("tab-home"), Some((x, y)));
-        }
-        let lens = rt
-            .effect_slots()
-            .find(|s| s.mark == crate::lens::TAB_LENS)
-            .unwrap();
-        assert!(lens.backdrop && lens.rect[2] > 50.);
-        let [left, top, right, bottom] = lens.instance.clip;
-        let [x0, y0, w, h] = lens.rect;
-        assert!(
-            left <= x0 && top <= y0 && right >= x0 + w && bottom >= y0 + h,
-            "rail lens {:?} outside {:?}",
-            lens.rect,
-            lens.instance.clip
-        );
+        rt.frame(0.05);
         assert!(!rt.effect_slots().any(|s| s.mark == BUBBLE));
         rt.pointer_up(x, y);
-        rt.frame(0.05);
-        assert!(rt.effect_slots().any(|s| s.mark == crate::lens::TAB_LENS));
         rt.frame(0.5);
-        assert!(!rt.effect_slots().any(|s| s.mark == crate::lens::TAB_LENS));
         assert!(rt.state.tab == Tab::Home);
         simulate_titlebar(&mut rt);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
@@ -1280,9 +1265,9 @@ mod tests {
         let active = entry("sidebar-selection");
         assert_eq!(active.rect, entry("desktop-favorites").rect);
         let hovered = entry("open-music");
-        assert_eq!(active.radius, active.rect[3] / 2.);
+        assert!(active.fill.a > 0.);
         assert!(hovered.hover > 0.);
-        assert!(hovered.effective_fill.unwrap().a < Layout::TAB_HIGHLIGHT_MIN);
+        assert!(hovered.effective_fill.unwrap().a < active.fill.a);
         assert!(hovered.rect[1] > active.rect[1] + active.rect[3]);
 
         rt.update(|s, tx| show(s, Route::LocalTracks, tx));
@@ -1600,7 +1585,11 @@ mod tests {
         for _ in 0..3 {
             rt.frame(0.016);
         }
-        assert!(!rt.effect_slots().any(|s| s.mark == crate::lens::BUBBLE));
+        let [left, _, width, _] = rt.presented("desktop-sidebar").unwrap().0;
+        assert!(!rt.effect_slots().any(|slot| {
+            matches!(slot.mark, crate::lens::BUBBLE | crate::lens::TAB_LENS)
+                && slot.rect[0] < left + width
+        }));
         rt.pointer_up(x, y);
         rt.frame(0.5);
         assert_eq!(rt.state.pages.current(), Some(Route::List(0)));

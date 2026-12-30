@@ -3326,6 +3326,11 @@ mod lyric_view_tests {
                 });
                 assert_eq!(glass, !opaque, "{key}");
             }
+            let selected = rt.presented("lyrics").unwrap().0;
+            let selection = rt.effect_slots().any(|slot| {
+                slot.mark == crate::lens::BUBBLE && slot.backdrop && slot.rect == selected
+            });
+            assert_eq!(selection, !opaque);
         }
     }
 
