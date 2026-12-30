@@ -2936,6 +2936,62 @@ mod lyric_view_tests {
     }
 
     #[test]
+    fn grooves_light_follows_the_rim_across_verse_changes() {
+        let mut state = State {
+            library_ready: true,
+            ..State::default()
+        };
+        state.lyrics_scene(crate::Style::Liquid);
+        state.settings.lyric_view = LyricView::Grooves;
+        state.settings.offset_ms = 0;
+        let cues = "[00:00]One <00:00.50>two <00:01.00>three\n[00:02]Four\n[00:03]Five";
+        state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+        state.player.position_ms = 0;
+        let mut rt = rune::Runtime::new(state, crate::view, (1920., 1080.), rune::Env::default());
+        rt.set_system_reduced_motion(false);
+        for _ in 0..15 {
+            rt.frame(0.08);
+        }
+        let [x, y, side, _] = rt.presented("lyrics-record").unwrap().0;
+        let mut previous = 0_f32;
+        let mut rotation = 0.;
+        let mut previous_step = 0.;
+        for frame in 0..=180 {
+            rt.update(move |s, _| s.player.position_ms = frame * 1000 / 60);
+            rt.frame(1. / 60.);
+            let [left, top, w, h] = rt.presented("lyrics-light").unwrap().0;
+            let dx = left + w / 2. - (x + side / 2.);
+            let dy = top + h / 2. - (y + side / 2.);
+            let angle = dx.atan2(-dy);
+            let delta = angle - previous;
+            let step = delta.sin().atan2(delta.cos());
+            assert!(
+                (dx.hypot(dy) - side * 0.47).abs() < 1.,
+                "frame {frame}: {dx}, {dy}, {side}"
+            );
+            assert!((-0.001..0.16).contains(&step), "frame {frame}: {step}");
+            rotation += step;
+            if frame == 120 || frame == 180 {
+                let turns = if frame == 120 { 1. } else { 2. };
+                assert!((rotation - turns * std::f32::consts::TAU).abs() < 0.001);
+            }
+            if frame == 121 {
+                assert!((step - previous_step).abs() < 0.02);
+            }
+            previous_step = step;
+            previous = angle;
+        }
+        rt.update(|s, _| s.player.preview = Some(500));
+        rt.frame(1. / 60.);
+        let (light_x, light_y) = rt.find("lyrics-light").unwrap();
+        assert!((light_x - (x + side * 0.97)).abs() < 1.);
+        assert!((light_y - (y + side * 0.5)).abs() < 1.);
+        rt.update(|s, _| s.settings.reduce_motion = true);
+        rt.frame(1. / 60.);
+        assert!(rt.find("lyrics-light").is_none());
+    }
+
+    #[test]
     fn lyrics_drive_display_frames_only_while_visible_and_moving() {
         let mut state = State {
             library_ready: true,

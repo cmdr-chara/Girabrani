@@ -26,9 +26,12 @@ impl<'a> Cue<'a> {
         Self { line, start, end }
     }
 
+    fn duration_ms(&self) -> f32 {
+        self.end.saturating_sub(self.start).max(1) as f32
+    }
+
     fn fraction(&self, time: i64) -> f32 {
-        let duration = self.end.saturating_sub(self.start).max(1);
-        (time.saturating_sub(self.start) as f32 / duration as f32).clamp(0., 1.)
+        (time.saturating_sub(self.start) as f32 / self.duration_ms()).clamp(0., 1.)
     }
 }
 
@@ -56,8 +59,38 @@ fn artwork(s: &State) -> Option<&Pixels> {
     Some(art::large(s.cover_id(s.selected)))
 }
 
+/// Match angular speed at twelve o'clock to one turn per mean cue duration.
+/// Blend only near the seam, keeping both the cue boundary and word hits exact.
+fn rim_phase(lines: &[Line], index: usize, ms: f32) -> impl Fn(f32) -> f32 {
+    let adjustment = |other| 2. * ms / (ms + Cue::at(lines, other).duration_ms()) - 1.;
+    let start = index.checked_sub(1).map_or(-1., adjustment);
+    let end = if index + 1 < lines.len() {
+        adjustment(index + 1)
+    } else {
+        -1.
+    };
+    let blend = (160. / ms).min(0.5);
+    move |progress| {
+        let (distance, slope) = if progress < 0.5 {
+            (progress, start)
+        } else {
+            (1. - progress, -end)
+        };
+        let weight = (1. - distance / blend).max(0.);
+        progress + slope * distance * weight * weight
+    }
+}
+
 /// A mark for each word on the rim, with a single moving light for line-only LRC.
-fn record(s: &State, l: Layout, side: f32, cue: Option<&Cue>, progress: f32, effects: bool) -> El {
+fn record(
+    s: &State,
+    l: Layout,
+    side: f32,
+    lines: &[Line],
+    index: usize,
+    progress: f32,
+    effects: bool,
+) -> El {
     let center = side * 0.5;
     let rim = side * 0.47;
     let mut disc = el()
@@ -95,10 +128,16 @@ fn record(s: &State, l: Layout, side: f32, cue: Option<&Cue>, progress: f32, eff
                 ),
         );
     }
-    let Some(cue) = cue else { return disc };
+    if lines.is_empty() {
+        return disc;
+    }
+    let cue = Cue::at(lines, index);
+    let phase = rim_phase(lines, index, cue.duration_ms());
     let mark = |at: f32, r: f32, color| {
-        let (x, y) = (at * TAU).sin_cos();
+        let (x, y) = (phase(at) * TAU).sin_cos();
         el().absolute(center + rim * x - r, center - rim * y - r)
+            // Interpolating x and y separately cuts through the record.
+            .motion(rune::Spring::NONE)
             .size(r * 2., r * 2.)
             .radius(r)
             .fill(color)
@@ -117,8 +156,12 @@ fn record(s: &State, l: Layout, side: f32, cue: Option<&Cue>, progress: f32, eff
     if effects {
         let r = (side * 0.019).clamp(3., 7.);
         disc = disc
-            .child(mark(progress, r * 1.8, l.accent.alpha(0.28)))
-            .child(mark(progress, r, l.primary).shadow(0., 9., l.accent));
+            .child(mark(progress, r * 1.8, l.accent.alpha(0.28)).key("lyrics-halo"))
+            .child(
+                mark(progress, r, l.primary)
+                    .key("lyrics-light")
+                    .shadow(0., 9., l.accent),
+            );
     }
     disc
 }
@@ -195,7 +238,7 @@ pub(super) fn stage(
     // Otherwise the centered record would move twice during every skip.
     if lines.is_empty() {
         if side > 0. && view == LyricView::Grooves {
-            stage = stage.child(record(s, l, side, None, 0., false));
+            stage = stage.child(record(s, l, side, lines, 0, 0., false));
         }
         return stage.child(el().key("lyrics-waiting").size(room, available));
     }
@@ -210,7 +253,7 @@ pub(super) fn stage(
     };
     match view {
         LyricView::Grooves if side > 0. => {
-            stage = stage.child(record(s, l, side, Some(&cue), progress, effects));
+            stage = stage.child(record(s, l, side, lines, index, progress, effects));
         }
         LyricView::Prism if effects => {
             stage = stage.child(prism(s, l, [width, height], phase));
