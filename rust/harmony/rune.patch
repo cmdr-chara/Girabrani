@@ -95,15 +95,15 @@ diff --git a/crates/rune/src/platform.rs b/crates/rune/src/platform.rs
 index e160cd5dc..865e11c42 100644
 --- a/crates/rune/src/platform.rs
 +++ b/crates/rune/src/platform.rs
-@@ -18,6 +18,8 @@ pub(crate) mod gl_links;
+@@ -24,6 +24,8 @@ pub(crate) mod gl_links;
  pub mod ios;
- #[cfg(all(test, not(target_os = "ios")))]
+ #[cfg(all(test, any(target_os = "android", target_arch = "wasm32")))]
  pub(crate) mod ios;
 +#[cfg(target_env = "ohos")]
 +pub mod ohos;
  #[cfg(target_arch = "wasm32")]
  pub mod web;
- #[path = "platform/web_math/history.rs"]
+ #[doc(hidden)]
 diff --git a/crates/rune/src/platform/ohos.rs b/crates/rune/src/platform/ohos.rs
 new file mode 100644
 index 000000000..05eeb3e4a
