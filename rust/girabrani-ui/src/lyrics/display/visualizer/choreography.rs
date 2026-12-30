@@ -269,29 +269,53 @@ impl Scene {
         let space = 0.3 * size;
         let mut starts = Vec::with_capacity(act.phrase.words.len());
         let mut at = 0.;
-        for word in &act.phrase.words {
-            let width = self.units(word.text) * size;
-            starts.push((at, width));
-            at += width + space;
-        }
-        // Follow the syllable, not the middle of the word.
         let mut needle = 0.;
-        for (i, (word, &(start, width))) in act.phrase.words.iter().zip(&starts).enumerate() {
-            let next = starts.get(i + 1).map_or(start + width, |next| next.0);
-            needle += (next - start) * word.progress(act.phrase.now);
+        for (i, word) in act.phrase.words.iter().enumerate() {
+            let width = self.units(word.text) * size;
+            starts.push((word.text, at, width, 1.));
+            let advance = if i + 1 == act.phrase.words.len() {
+                width
+            } else {
+                width + space
+            };
+            at += advance;
+            needle += advance * word.progress(act.phrase.now);
         }
-        let turn = (act.enter - act.leave) * 1.5;
+        // At the cue boundary the needle bisects the same two spaces on
+        // both frames. Only the active phrase contributes to its travel.
+        needle += (act.leave - act.enter) * space;
+        if let Some(neighbor) = &act.groove_neighbor {
+            if act.enter > 0. {
+                let mut start = -space;
+                for word in neighbor.words.iter().rev() {
+                    let width = self.units(word.text) * size;
+                    start -= width + space;
+                    starts.push((word.text, start, width, act.enter));
+                    if start < needle - radius * 1.6 {
+                        break;
+                    }
+                }
+            } else {
+                at += 2. * space;
+                for word in &neighbor.words {
+                    if at > needle + radius * 1.6 {
+                        break;
+                    }
+                    let width = self.units(word.text) * size;
+                    starts.push((word.text, at, width, act.leave));
+                    at += width + space;
+                }
+            }
+        }
         let mut layer = self.layer();
         let mut glyphs = Vec::new();
-        for (word, (start, width)) in act.phrase.words.iter().zip(starts) {
-            if (start - needle) / radius + turn > 1.6
-                || (start + width - needle) / radius + turn < -1.6
-            {
+        for (word, start, width, alpha) in starts {
+            if (start - needle) / radius > 1.6 || (start + width - needle) / radius < -1.6 {
                 continue;
             }
             glyphs.clear();
             let mut total = 0.;
-            for glyph in engraving_glyphs(word.text) {
+            for glyph in engraving_glyphs(word) {
                 let advance = self.units(glyph) * size;
                 total += advance;
                 glyphs.push((glyph, advance));
@@ -301,14 +325,15 @@ impl Scene {
             for &(glyph, advance) in &glyphs {
                 let middle = x + advance * fit * 0.5;
                 x += advance * fit;
-                let angle = (middle - needle) / radius + turn;
+                let angle = (middle - needle) / radius;
                 if angle.abs() > 1.6 {
                     continue;
                 }
                 let played = ease((needle - middle) / (size * 0.5) + 0.5);
                 let ink = self
                     .pale
-                    .mix(self.light.mix(Color::WHITE, 0.25), 1. - played);
+                    .mix(self.light.mix(Color::WHITE, 0.25), 1. - played)
+                    .alpha(alpha);
                 let (sin, cos) = angle.sin_cos();
                 let side = size * 1.3;
                 layer = layer.child(

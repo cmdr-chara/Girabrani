@@ -531,7 +531,9 @@ pub(crate) fn desktop_collection(
                         );
                     }
                     bar = bar.child(design::button(l, t));
+                    // Switching the scroll key under a tool must not lift the album above the player.
                     l.release_image(image, s.release_cover(index), Some(index))
+                        .matched_in_place()
                         .child(motion::layer(s, cx))
                 } else {
                     l.release_image(image, s.cover_id(index), None)

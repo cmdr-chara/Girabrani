@@ -1686,7 +1686,7 @@ impl DockLens {
         Spring::from_stiffness_damping(900., 2. * 0.94 * 900_f32.sqrt(), 1.)
     }
 
-    fn lift() -> Spring {
+    pub(super) fn lift() -> Spring {
         Spring::from_stiffness_damping(340., 2. * 0.72 * 340_f32.sqrt(), 1.)
     }
 
@@ -2047,11 +2047,11 @@ impl DockLayout {
     }
 
     pub fn liquid_glass(self) -> bool {
-        // On desktop Metal finishes the rim of the mini player. Its centre
+        // Metal finishes the rim of the mini player. Its centre
         // still needs the scrolling page underneath for the glass to sample.
         self.layout.style == Style::Liquid
             && self.blur > 0.
-            && (!self.layout.metal || (self.tab_height == 0. && self.glass < 1.))
+            && (!self.layout.metal || self.glass < 1.)
     }
 
     /// The page runs on under the dock, so its glass has something to bend.
@@ -2079,7 +2079,7 @@ impl DockLayout {
     }
 
     pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
-        if cfg!(target_os = "android") || self.refracting_tabs() {
+        if cfg!(target_os = "android") || self.layout.style == Style::Liquid {
             return viewport.scroll_edge_fade(0.).scroll_margin(reserved);
         }
         // The desktop glass samples the page until the tabs.
@@ -2211,7 +2211,8 @@ impl DockLayout {
 
     pub fn surface(self, base: El, radius: f32) -> El {
         if self.liquid_glass() {
-            return self.glass_surface(base, radius);
+            let surface = self.glass_surface(base, radius);
+            return self.finish_glass(surface, radius);
         }
         let theme = self.layout.tokens();
         let dock = theme.dock;
@@ -2266,7 +2267,15 @@ impl DockLayout {
         self.liquid_glass()
             && self.layout.inline_controls
             && self.glass < 1.
-            && (self.tab_height == 0. || self.blur >= self.layout.tokens().blur)
+            && self.blur >= self.layout.tokens().blur
+    }
+
+    fn finish_glass(self, glass: El, radius: f32) -> El {
+        if self.layout.metal {
+            super::look::metal::rim(glass, radius)
+        } else {
+            glass
+        }
     }
 
     pub(super) fn mini_surface(self, base: El, radius: f32) -> El {
@@ -2283,29 +2292,28 @@ impl DockLayout {
             0.,
             self.shared_frost,
         );
-        if self.layout.metal {
-            super::look::metal::rim(glass, radius)
-        } else {
-            glass
-        }
+        self.finish_glass(glass, radius)
     }
 
     fn tab_surface(self, base: El, radius: f32, count: f32) -> El {
         if !self.refracting_tabs() {
             return self.surface(base, radius);
         }
-        super::lens::strip(
+        let glass = super::lens::strip(
             base.radius(radius),
             self.layout.dark,
             self.density(0.4),
             self.blur / self.layout.tokens().blur,
             count,
             self.shared_frost,
-        )
+        );
+        self.finish_glass(glass, radius)
     }
 }
 
 impl Layout {
+    pub(super) const TAB_HIGHLIGHT_MIN: f32 = 0.08;
+
     pub(super) fn tab_highlight(self, lens: El) -> El {
         let neutral = if self.dark {
             Color::WHITE
@@ -2322,7 +2330,7 @@ impl Layout {
             color: Color::WHITE.alpha(if self.dark { 0.46 } else { 0.92 }),
             inset: true,
         };
-        let mut face = lens.gradient(neutral.alpha(0.08), neutral.alpha(0.115));
+        let mut face = lens.gradient(neutral.alpha(Self::TAB_HIGHLIGHT_MIN), neutral.alpha(0.115));
         if !self.dark {
             // Give the glint contrast even over a white library page.
             face = face.box_shadow(rune::Shadow {

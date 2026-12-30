@@ -8,8 +8,8 @@ pub(crate) enum Next {
 }
 
 pub(super) fn select(s: &mut State, tx: &mut Tx, tab: Tab, remember: bool) {
-    let overview =
-        tab == Tab::Library && s.tab == tab && s.collection != Page::Overview && !s.settings.open;
+    // The sidebar has separate destinations for the library and favorites.
+    let overview = tab == Tab::Library && s.collection != Page::Overview;
     if remember && !s.settings.open && (overview || tab != s.tab || s.pages.current().is_some()) {
         let query = s.query.clone();
         Page::remember(s, tx);
@@ -19,7 +19,7 @@ pub(super) fn select(s: &mut State, tx: &mut Tx, tab: Tab, remember: bool) {
         if s.history.len() > 64 {
             s.history.remove(0);
         }
-    } else if overview {
+    } else if overview && s.tab == tab && !s.settings.open {
         s.history.clear();
     }
     if overview {

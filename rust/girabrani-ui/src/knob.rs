@@ -17,6 +17,7 @@ fn id(key: &str) -> u64 {
 #[derive(Clone, Copy)]
 pub(super) struct ButtonLens {
     key: u64,
+    tab: bool,
     start: f64,
     released: Option<f64>,
     time: f64,
@@ -28,9 +29,15 @@ impl ButtonLens {
 
     pub(super) fn shape(self) -> (u64, f32, f32) {
         let end = self.released.unwrap_or(self.time).min(self.time);
-        let (mut lift, mut speed) = Self::DOWN.sample(0., 0., 1., (end - self.start) as f32);
+        let (down, up) = if self.tab {
+            let spring = crate::navigation::DockLens::lift();
+            (spring, spring)
+        } else {
+            (Self::DOWN, Self::UP)
+        };
+        let (mut lift, mut speed) = down.sample(0., 0., 1., (end - self.start) as f32);
         if self.time > end {
-            (lift, speed) = Self::UP.sample(lift, speed, 0., (self.time - end) as f32);
+            (lift, speed) = up.sample(lift, speed, 0., (self.time - end) as f32);
         }
         // The leading edge flattens on impact, then springs back through round.
         let flex = speed / (speed * speed + 64.).sqrt();
@@ -69,7 +76,7 @@ impl Layout {
             return button;
         };
         let key = id(key);
-        let button = self.track_lens(button, key);
+        let button = self.track_lens(button, key, false);
         if !self.reduced_motion
             && let Some((owner, lift, flex)) = self.button_lens
             && owner == key
@@ -87,7 +94,36 @@ impl Layout {
         button
     }
 
-    fn track_lens(self, button: El, key: u64) -> El {
+    pub(crate) fn rail_lift(self, key: &str) -> f32 {
+        match self.button_lens {
+            Some((owner, lift, _)) if !self.reduced_motion && owner == id(key) => lift,
+            _ => 0.,
+        }
+    }
+
+    pub(crate) fn rail_lens(self, button: El, key: &str, lift: f32) -> El {
+        if !self.inline_buttons() {
+            return button;
+        }
+        let button = self.track_lens(button, id(key), true);
+        if lift > 0.01 {
+            // The rail stays fixed. Apply both dock transforms to the glass alone.
+            let scale = crate::lens::TAB_LENS_SCALE * crate::lens::TAB_SHELL_SCALE;
+            let overlay = el()
+                .key("rail-lens")
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .scale(1. + (scale - 1.) * lift)
+                .scale_motion(Spring::NONE)
+                .paint_order(1)
+                .inert();
+            return button.child(crate::lens::tab_lens(overlay, self.dark, self.accent));
+        }
+        button
+    }
+
+    fn track_lens(self, button: El, key: u64, tab: bool) -> El {
         let button = button.press_scale(1.);
         if self.reduced_motion {
             return button.press_fill(self.primary.alpha(0.12));
@@ -99,6 +135,7 @@ impl Layout {
                 if down {
                     s.button_lens = Some(ButtonLens {
                         key,
+                        tab,
                         start: now,
                         time: now,
                         released: None,
@@ -169,7 +206,7 @@ impl Layout {
                 .radius(24.)
                 .hover_fill(self.primary.alpha(0.07));
             let target = if self.header_glass() {
-                self.track_lens(target, key)
+                self.track_lens(target, key, false)
             } else {
                 target.press_fill(self.primary.alpha(0.16))
             };
@@ -259,7 +296,7 @@ impl Layout {
     }
 
     pub(super) fn phone_optics(self) -> bool {
-        crate::optics::PHONE || self.inline_buttons()
+        crate::optics::PHONE || (self.style == Style::Liquid && self.inline_controls)
     }
 
     /// How much a glass button `side` points wide grows while pressed: as much as on iOS and

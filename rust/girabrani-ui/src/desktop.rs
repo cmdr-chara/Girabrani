@@ -183,6 +183,8 @@ pub(super) fn window(
     }
     let inset = cx.chrome_insets();
     let intro = s.welcome == Some(crate::welcome::Step::Intro);
+    // The sheet stays mounted below the title bar until its spring settles.
+    let uncovered = player.as_ref().is_none_or(|sheet| sheet.top >= height);
     let overlay = player.as_ref().filter(|sheet| {
         sheet.top < height
             && !s.settings.solid_player_titlebar
@@ -257,8 +259,10 @@ pub(super) fn window(
                 .child(brand(23., 14., ink, accent))
                 .inert()
         }));
-    if wide(s, cx) && !intro && player.is_none() {
-        bar = bar.fill(l.desktop_frame());
+    if wide(s, cx) && !intro && (uncovered || overlay.is_some()) {
+        bar = bar
+            .motion(rune::Spring::NONE)
+            .fill(l.desktop_frame().alpha(visibility));
     } else if visibility > 0. && !compact {
         let opacity = if l.glass {
             bar = bar.backdrop_blur(rune::BackdropBlur::new(18. * visibility));
@@ -405,7 +409,7 @@ pub(super) fn window(
     let bar = bar.child(caption::controls(t, ink, height, cx.is_maximized()).modal_exempt(true));
     frame.child(bar).children(
         shortcuts
-            .filter(|_| player.is_none())
+            .filter(|_| uncovered)
             .map(|buttons| buttons.absolute(inset.leading + 12., 0.).h(height)),
     )
 }
@@ -499,7 +503,7 @@ fn playlists(s: &State, l: Layout, t: &Strings, mut playlists: El) -> El {
             &player::LIST,
             active_route == Some(Route::Lists),
             true,
-            false,
+            None,
         )
         .key("desktop-lists")
         .grow(1.)
@@ -771,10 +775,20 @@ mod tests {
                     (top - distance).abs() < 1.,
                     "sheet at {top}, drag {distance}"
                 );
-                let alpha = rt.presented("titlebar-divider").map_or(0., |(_, a)| a);
+                let alpha = if scale == 1. {
+                    let bar = rt
+                        .elements()
+                        .into_iter()
+                        .find(|el| el.key.as_deref() == Some("window-titlebar"))
+                        .unwrap();
+                    assert_eq!(rt.find("window-navigation").is_some(), distance >= 40.);
+                    bar.fill.a
+                } else {
+                    rt.presented("titlebar-divider").map_or(0., |(_, a)| a)
+                };
                 assert!(
                     (alpha - expected).abs() < 0.002,
-                    "divider {alpha} at {distance}"
+                    "titlebar {alpha} at {distance}"
                 );
                 assert_eq!(rt.presented("window-title").unwrap(), title);
             }
@@ -917,6 +931,47 @@ mod tests {
     }
 
     #[test]
+    fn opening_audio_format_keeps_the_album_cover_behind_the_player() {
+        let mut rt = album_runtime(1920., 1080., 1.);
+        simulate_titlebar(&mut rt);
+        rt.set_system_reduced_motion(false);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.lyrics_scene(crate::Style::Liquid);
+            s.settings.lyric_view = crate::settings::LyricView::Grooves;
+            s.settings.hide_lists = true;
+            s.prepare_page(Route::Release(0));
+        });
+        rt.frame(0.016);
+        rt.frame(0.5);
+        let album = rt.presented("release-art").unwrap().0;
+        let disc = rt.presented("lyrics-disc").unwrap().0;
+        for _ in 0..2 {
+            for key in ["audio-format", "page-back"] {
+                tap(&mut rt, key);
+                for _ in 0..20 {
+                    assert_eq!(rt.presented("lyrics-disc").unwrap().0, disc);
+                    // Matched transitions can reorder the painted images after layout.
+                    let paint = rt.instances();
+                    let record = paint
+                        .iter()
+                        .position(|item| {
+                            item.rect
+                                .into_iter()
+                                .zip(disc)
+                                .all(|(a, b)| (a - b).abs() <= 1.)
+                        })
+                        .unwrap();
+                    let cover = paint.iter().rposition(|item| item.rect == album).unwrap();
+                    assert!(cover < record, "album lifted above the record during {key}");
+                    rt.frame(1. / 60.);
+                }
+            }
+            assert_eq!(rt.state.pages.current(), Some(Route::Release(0)));
+        }
+    }
+
+    #[test]
     fn switching_listening_panels_never_flashes_an_opaque_cover() {
         let mut rt = album_runtime(1360., 820., 1.);
         rt.set_system_reduced_motion(false);
@@ -950,6 +1005,34 @@ mod tests {
                 );
             }
             assert!(rt.presented("listening-wash").is_none());
+        }
+    }
+
+    #[test]
+    fn rail_and_phone_tabs_refract_at_the_same_blur_levels() {
+        for metal in [false, true] {
+            for blur in 0..=3 {
+                for width in [390., 1360.] {
+                    let mut rt = album_runtime(width, 820., 1.);
+                    rt.poll = Some(crate::poll);
+                    rt.set_system_reduced_motion(false);
+                    rt.update(move |s, _| {
+                        s.restore(&[("blur".into(), rune::rune_json::Value::Int(blur))].into());
+                        s.settings.metal = metal;
+                    });
+                    rt.frame(0.016);
+                    let (x, y) = rt.find("tab-home").unwrap();
+                    rt.pointer_down(x, y);
+                    for _ in 0..6 {
+                        rt.frame(0.016);
+                    }
+                    let lens = rt
+                        .effect_slots()
+                        .any(|s| s.mark == crate::lens::TAB_LENS && s.backdrop);
+                    assert_eq!(lens, blur >= 2, "width {width}, metal {metal}, blur {blur}");
+                    rt.pointer_up(x, y);
+                }
+            }
         }
     }
 
@@ -998,10 +1081,29 @@ mod tests {
         }
         let (x, y) = rt.find("tab-home").unwrap();
         rt.pointer_down(x, y);
-        rt.frame(0.05);
+        for _ in 0..18 {
+            rt.frame(0.016);
+            assert_eq!(rt.find("tab-home"), Some((x, y)));
+        }
+        let lens = rt
+            .effect_slots()
+            .find(|s| s.mark == crate::lens::TAB_LENS)
+            .unwrap();
+        assert!(lens.backdrop && lens.rect[2] > 50.);
+        let [left, top, right, bottom] = lens.instance.clip;
+        let [x0, y0, w, h] = lens.rect;
+        assert!(
+            left <= x0 && top <= y0 && right >= x0 + w && bottom >= y0 + h,
+            "rail lens {:?} outside {:?}",
+            lens.rect,
+            lens.instance.clip
+        );
         assert!(!rt.effect_slots().any(|s| s.mark == BUBBLE));
         rt.pointer_up(x, y);
+        rt.frame(0.05);
+        assert!(rt.effect_slots().any(|s| s.mark == crate::lens::TAB_LENS));
         rt.frame(0.5);
+        assert!(!rt.effect_slots().any(|s| s.mark == crate::lens::TAB_LENS));
         assert!(rt.state.tab == Tab::Home);
         simulate_titlebar(&mut rt);
         rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 8_500));
@@ -1113,6 +1215,27 @@ mod tests {
     }
 
     #[test]
+    fn library_shortcut_opens_the_overview_after_leaving_favorites() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        simulate_titlebar(&mut rt);
+        for via in ["tab-home", "tab-search"] {
+            tap(&mut rt, "desktop-favorites");
+            assert_eq!(rt.state.collection, Page::Favorites);
+            tap(&mut rt, via);
+            tap(&mut rt, "tab-library");
+            assert!(rt.state.tab == Tab::Library);
+            assert_eq!(rt.state.collection, Page::Overview);
+            tap(&mut rt, "window-back");
+            assert!(rt.state.tab != Tab::Library);
+            tap(&mut rt, "window-back");
+            assert_eq!(rt.state.collection, Page::Favorites);
+            tap(&mut rt, "window-forward");
+            tap(&mut rt, "window-forward");
+            assert_eq!(rt.state.collection, Page::Overview);
+        }
+    }
+
+    #[test]
     fn sidebar_selection_tracks_navigation_and_respects_reduced_motion() {
         for reduced in [false, true] {
             let mut rt = album_runtime(1360., 820., 1.);
@@ -1157,9 +1280,9 @@ mod tests {
         let active = entry("sidebar-selection");
         assert_eq!(active.rect, entry("desktop-favorites").rect);
         let hovered = entry("open-music");
-        assert!(active.fill.a > 0.);
+        assert_eq!(active.radius, active.rect[3] / 2.);
         assert!(hovered.hover > 0.);
-        assert!(hovered.effective_fill.unwrap().a < active.fill.a);
+        assert!(hovered.effective_fill.unwrap().a < Layout::TAB_HIGHLIGHT_MIN);
         assert!(hovered.rect[1] > active.rect[1] + active.rect[3]);
 
         rt.update(|s, tx| show(s, Route::LocalTracks, tx));

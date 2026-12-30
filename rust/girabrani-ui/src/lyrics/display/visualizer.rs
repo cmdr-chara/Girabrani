@@ -30,9 +30,10 @@ struct Scene {
     effects: bool,
 }
 
-/// One verse with its way in and out. Two verses never share the stage.
+/// One active verse. On the record, the adjacent verse shares its groove.
 struct Act<'a> {
     phrase: Phrase<'a>,
+    groove_neighbor: Option<Phrase<'a>>,
     start: i64,
     end: i64,
     progress: f32,
@@ -54,6 +55,42 @@ impl Scene {
         let (a, b) = (self.history[i], self.history[(i + 1).min(last)]);
         [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
     }
+}
+
+#[cfg(test)]
+#[test]
+fn groove_keeps_the_word_spacing_across_cues_and_seeks() {
+    let mut state = State::default();
+    state.lyrics_scene(crate::Style::Liquid);
+    state.player.visualizer = Some(LyricView::Grooves);
+    state.player.visualizer_controls = false;
+    state.lyrics[0].replace(girabrani_lyrics::read_document(
+        "[00:00]A\n[00:02]<00:02>B<00:04>\n[00:08]C".as_bytes(),
+    ));
+    let mut rt = rune::Runtime::new(state, crate::view, (1920., 1080.), rune::Env::default());
+    rt.set_system_reduced_motion(false);
+    let mut at = |ms| {
+        rt.update(move |s, _| s.player.preview = Some(ms));
+        rt.frame(1. / 60.);
+        let elements = rt.elements();
+        ["A", "B", "C"].map(|letter| {
+            elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some(letter))
+                .map(|e| e.rect[0])
+        })
+    };
+    let before = at(1999);
+    let after = at(2000);
+    for i in 0..2 {
+        assert!((before[i].unwrap() - after[i].unwrap()).abs() < 1.);
+    }
+    assert!(after[0].unwrap() < after[1].unwrap());
+    assert_eq!(at(4500), [None; 3]);
+    assert!(matches!(at(8001), [None, None, Some(_)]));
+    assert_eq!(at(1999), before);
+    assert!(matches!(at(2290), [Some(_), Some(_), None]));
+    assert!(matches!(at(2370), [None, Some(_), None]));
 }
 
 fn composition(s: &State, scene: &Scene, ms: u32, cx: &Cx<State>) -> El {
@@ -79,19 +116,35 @@ fn composition(s: &State, scene: &Scene, ms: u32, cx: &Cx<State>) -> El {
             .stage(art, None)
             .child(scene.still(&cue.line.text, aside));
     };
-    // Close before the cut and open after it, from the playhead alone.
+    // A long instrumental break ends the scene at the last sung word.
     let sung = cue.line.words.last().and_then(|word| word.end_ms);
     let end = sung
         .filter(|&end| end > now && interlude(lines, index, end.max(0) as u32 + 1).is_some())
         .unwrap_or(cue.end);
-    let ramp = (end.saturating_sub(cue.start) as f32 * 0.2).clamp(1., 170.);
+    let groove = scene.style == LyricView::Grooves;
+    let ramp =
+        (end.saturating_sub(cue.start) as f32 * 0.2).clamp(1., if groove { 360. } else { 170. });
+    let enter = 1. - ease(now.saturating_sub(cue.start) as f32 / ramp);
+    let leave = 1. - ease(end.saturating_sub(now) as f32 / ramp);
+    let groove_neighbor = if groove
+        && enter > 0.
+        && index > 0
+        && interlude(lines, index - 1, cue.start.saturating_sub(1).max(0) as u32).is_none()
+    {
+        Phrase::new(&Cue::at(lines, index - 1), now)
+    } else if groove && leave > 0. && end == cue.end && index + 1 < lines.len() {
+        Phrase::new(&Cue::at(lines, index + 1), now)
+    } else {
+        None
+    };
     let act = Act {
         phrase,
+        groove_neighbor,
         start: cue.start,
         end,
         progress: cue.fraction(now),
-        enter: 1. - ease(now.saturating_sub(cue.start) as f32 / ramp),
-        leave: 1. - ease(end.saturating_sub(now) as f32 / ramp),
+        enter,
+        leave,
         before: index
             .checked_sub(1)
             .and_then(|i| lines[i].text.split_whitespace().last()),

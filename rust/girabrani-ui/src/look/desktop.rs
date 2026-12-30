@@ -273,8 +273,7 @@ impl Layout {
     }
 
     pub fn desktop_link(self, key: &str, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, true, true)
-            .key(key)
+        self.sidebar_button(title, symbol, active, true, Some(key))
     }
 
     // Fixed shortcuts stay outside the scrolling selection animation.
@@ -285,8 +284,7 @@ impl Layout {
         symbol: &'static Icon,
         active: bool,
     ) -> El {
-        self.sidebar_button(title, symbol, active, false, true)
-            .key(key)
+        self.sidebar_button(title, symbol, active, false, Some(key))
     }
 
     pub(crate) fn sidebar_button(
@@ -295,10 +293,18 @@ impl Layout {
         symbol: &'static Icon,
         active: bool,
         slides: bool,
-        compact: bool,
+        rail_key: Option<&str>,
     ) -> El {
-        let tint = if active { self.accent } else { self.primary };
+        let compact = rail_key.is_some();
+        let liquid_tab = compact && self.inline_buttons();
+        let lift = rail_key.map_or(0., |key| self.rail_lift(key)).min(1.);
+        let tint = if active {
+            self.accent.mix(self.primary, lift)
+        } else {
+            self.primary
+        };
         let (radius, weight) = match self.style {
+            Style::Liquid if liquid_tab => (21., 620.),
             Style::Liquid => (10., 620.),
             Style::Material => (24., 530.),
             Style::Miuix => (12., 430.),
@@ -315,7 +321,9 @@ impl Layout {
             .press_on_return()
             .a11y_selected(active)
             .radius(radius)
-            .hover_fill(if active {
+            .hover_fill(if active && liquid_tab {
+                Color::TRANSPARENT
+            } else if active {
                 self.accent.alpha(0.20)
             } else {
                 self.primary.alpha(0.065)
@@ -341,9 +349,14 @@ impl Layout {
                     .min_w(0.),
             )
         };
+        let button = if let Some(key) = rail_key {
+            self.rail_lens(button.key(key), key, lift)
+        } else {
+            button
+        };
         if !active {
             button
-        } else if slides {
+        } else if slides || liquid_tab {
             // Append the highlight so the icon and label keep their child slots.
             let face = el()
                 .absolute(0., 0.)
@@ -351,11 +364,21 @@ impl Layout {
                 .w_full()
                 .h_full()
                 .radius(radius)
-                .fill(self.accent.alpha(if self.glass { 0.12 } else { 0.15 }))
+                .inert();
+            let face = if liquid_tab {
+                self.tab_highlight(face)
+                    .opacity(1. - lift)
+                    .opacity_motion(rune::Spring::NONE)
+            } else {
+                face.fill(self.accent.alpha(if self.glass { 0.12 } else { 0.15 }))
+            };
+            if !slides {
+                return button.child(face);
+            }
+            let face = face
                 .key("sidebar-selection")
                 .matched("sidebar-selection")
-                .matched_in_place()
-                .inert();
+                .matched_in_place();
             button.child(if self.glass {
                 face.matched_motion(crate::navigation::DockLens::slide())
             } else {

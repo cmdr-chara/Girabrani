@@ -115,6 +115,12 @@ pub(super) fn rail(
     } else {
         rail.children(toggle)
     };
+    // Leave the full lifted lens inside the scroll clip, keeping each hit box fixed.
+    let links = if l.inline_buttons() {
+        links.w(RAIL).mx(-7.).my(-7.).px(7.).py(7.)
+    } else {
+        links
+    };
     rail.child(search).child(links).child(
         el().key("desktop-profile")
             .size(42., 42.)
