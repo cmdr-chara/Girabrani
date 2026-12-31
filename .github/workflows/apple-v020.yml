@@ -1,0 +1,162 @@
+name: Girabrani v0.2.0 Apple builds
+on:
+  push:
+    branches:
+      - ci/apple-v020-20261231
+permissions:
+  contents: read
+concurrency:
+  group: girabrani-apple-v020
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      GIRABRANI_UPDATE_PUBKEY: "RWQHVzzYOz+q4in2PyFxfGA4QXmOuXeMkch8+V+TW/SDDtzKJdvp6gqY"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dfc2a63722c78306b38b60587bc62cc592451adf
+          persist-credentials: false
+      - name: Build exact tagged macOS arm64 release
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = dfc2a63722c78306b38b60587bc62cc592451adf
+          rustup show active-toolchain
+          xcodebuild -version
+          python3 bench/setup.py
+          zip=target/Girabrani-Setup-macos-aarch64.zip
+          test -s "$zip"
+          unzip -tq "$zip"
+          verify="$(mktemp -d)"
+          ditto -x -k "$zip" "$verify"
+          app="$verify/Girabrani-Setup.app"
+          bin="$app/Contents/MacOS/Girabrani"
+          test "$(lipo -archs "$bin")" = arm64
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = 0.2.0
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun vtool -show-build "$bin"
+          shasum -a 256 "$zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-arm64
+          path: rust/target/Girabrani-Setup-macos-aarch64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dfc2a63722c78306b38b60587bc62cc592451adf
+          persist-credentials: false
+      - name: Compile physical iPhone/iPad arm64 and package unsigned IPA
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = dfc2a63722c78306b38b60587bc62cc592451adf
+          rustup target add aarch64-apple-ios
+          rustup show active-toolchain
+          xcodebuild -version
+          target=aarch64-apple-ios
+          cargo build --release --locked -p girabrani-ui --bin girabrani-ui --target "$target"
+          rune_dir=$(cargo metadata --locked --format-version 1 --filter-platform "$target" | python3 bench/mobile_assets.py ios)
+          bash "$rune_dir/../../scripts/ios-app" --manifest-path "$PWD/Cargo.toml" \
+            -p girabrani-ui --target device --no-sign --release \
+            --name Girabrani --bundle-id dev.cmdrchara.girabrani --version 0.2.0 \
+            --build-number 4 --deployment-target 15.0 --icon "$PWD/bench/AppIcon.png" \
+            --binary "$PWD/target/$target/release/girabrani-ui" --out "$PWD/target/ios"
+          app="$PWD/target/ios/Girabrani.app"
+          cp -R target/ios/assets/licenses "$app/"
+          rm -f "$app"/study_*.wav "$app/album.tsv"
+          python3 - "$app/Info.plist" <<'PY'
+          import plistlib, sys
+          path=sys.argv[1]
+          with open(path,"rb") as f: p=plistlib.load(f)
+          p.update(UIBackgroundModes=["audio"], CFBundleSupportedPlatforms=["iPhoneOS"],
+                   NSAppleMusicUsageDescription="Girabrani uses your Apple Music library to import your playlists and play music.")
+          with open(path,"wb") as f: plistlib.dump(p,f)
+          PY
+          bin="$app/girabrani-ui"
+          test "$(lipo -archs "$bin")" = arm64
+          xcrun vtool -show-build "$bin" | tee /tmp/girabrani-device-platform.txt
+          grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' /tmp/girabrani-device-platform.txt
+          ! grep -qi 'IOSSIMULATOR' /tmp/girabrani-device-platform.txt
+          if codesign -dv "$bin" >/dev/null 2>&1; then codesign --remove-signature "$bin"; fi
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = 0.2.0
+          test ! -f "$app/embedded.mobileprovision"
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/Payload"
+          ditto "$app" "$stage/Payload/Girabrani.app"
+          ipa="$PWD/target/Girabrani-0.2.0-ios-arm64.ipa"
+          (cd "$stage" && zip -qry "$ipa" Payload)
+          unzip -tq "$ipa"
+          test -s "$ipa"
+          verify="$(mktemp -d)"
+          unzip -q "$ipa" -d "$verify"
+          test -x "$verify/Payload/Girabrani.app/girabrani-ui"
+          test "$(lipo -archs "$verify/Payload/Girabrani.app/girabrani-ui")" = arm64
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$verify/Payload/Girabrani.app/Info.plist")" = 0.2.0
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw -o - "$verify/Payload/Girabrani.app/Info.plist")" = iPhoneOS
+          shasum -a 256 "$ipa"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: iphone-arm64
+          path: rust/target/Girabrani-0.2.0-ios-arm64.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [macos, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: "*-arm64"
+          path: dist
+          merge-multiple: true
+      - name: Publish only the missing verified Apple assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.2.0" --jq .object.sha)" = dfc2a63722c78306b38b60587bc62cc592451adf
+          zip=dist/Girabrani-Setup-macos-aarch64.zip
+          ipa=dist/Girabrani-0.2.0-ios-arm64.ipa
+          test -s "$zip" && test -s "$ipa"
+          unzip -tq "$zip"
+          unzip -tq "$ipa"
+          sha256sum "$zip" "$ipa"
+          gh release upload v0.2.0 "$zip" "$ipa" --repo "$GITHUB_REPOSITORY"
+          gh release view v0.2.0 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          gh release view v0.2.0 --repo "$GITHUB_REPOSITORY" --json body --jq .body > /tmp/girabrani-release-notes.md
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("/tmp/girabrani-release-notes.md")
+          s=p.read_text()
+          old="The latest macOS and iOS Simulator downloads are available in [0.1.0](https://github.com/cmdr-chara/Girabrani/releases/tag/v0.1.0)."
+          new="Apple downloads for 0.2.0:\n\n- [macOS Apple Silicon installer](https://github.com/cmdr-chara/Girabrani/releases/download/v0.2.0/Girabrani-Setup-macos-aarch64.zip): ad hoc signed, not notarized. Manual install; the existing signed update manifest is unchanged.\n- [iOS / iPadOS arm64 IPA](https://github.com/cmdr-chara/Girabrani/releases/download/v0.2.0/Girabrani-0.2.0-ios-arm64.ipa): unsigned build for physical devices, not a simulator. Sign for your device before sideloading. Requires iOS 15+; installation on physical hardware has not been tested."
+          if old in s:
+              p.write_text(s.replace(old,new,1))
+          else:
+              raise SystemExit("Release notes changed; update them separately without overwriting user edits")
+          PY
+          gh release edit v0.2.0 --repo "$GITHUB_REPOSITORY" --notes-file /tmp/girabrani-release-notes.md
