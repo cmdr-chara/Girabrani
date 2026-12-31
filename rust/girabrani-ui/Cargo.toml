@@ -9,16 +9,17 @@ publish.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-capture = ["rune/tooling", "girabrani-library/fixtures"]
+capture = ["rune/tooling", "girabrani-library/fixtures", "girabrani-platform/fixtures"]
 
 [dev-dependencies]
 girabrani-library = { workspace = true, features = ["fixtures"] }
+girabrani-platform = { workspace = true, features = ["fixtures"] }
 
 [dependencies]
 girabrani-align.workspace = true
 girabrani-core.workspace = true
 girabrani-audio.workspace = true
-rune = { workspace = true, features = ["png", "jpeg", "embedded-mono", "media"] }
+rune = { workspace = true, features = ["png", "jpeg", "svg", "gif", "animated", "embedded-mono", "media"] }
 girabrani-library.workspace = true
 girabrani-lyrics.workspace = true
 girabrani-themes.workspace = true

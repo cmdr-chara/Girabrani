@@ -13,10 +13,11 @@ struct Original {
     thumb: OnceLock<Pixels>,
     full: OnceLock<Pixels>,
     local: OnceLock<()>,
-    palette: OnceLock<Artwork>,
-    hero_palette: OnceLock<Artwork>,
-    custom: OnceLock<Cover>,
-    colors: std::sync::Mutex<Option<(Artwork, Artwork)>>,
+    // Indexing touches every track. Reserve palettes and custom artwork
+    // only for covers actually displayed or edited.
+    palette: OnceLock<Box<Artwork>>,
+    hero_palette: OnceLock<Box<Artwork>>,
+    custom: OnceLock<Box<overrides::Slot>>,
 }
 
 static ORIGINALS: Slots<Original> = Slots::empty();
@@ -63,17 +64,22 @@ pub(crate) fn has_local_cover(index: usize) -> bool {
 mod overrides {
     use super::*;
 
-    pub(super) fn slot(i: usize) -> &'static Cover {
-        original(i).custom.get_or_init(|| Cover {
-            full: Pixels::default(),
-            thumb: Pixels::default(),
-        })
+    #[derive(Default)]
+    pub(super) struct Slot {
+        pub(super) full: Pixels,
+        pub(super) thumb: Pixels,
+        colors: Mutex<Option<(Artwork, Artwork)>>,
+    }
+
+    pub(super) fn slot(i: usize) -> &'static Slot {
+        original(i).custom.get_or_init(Box::default)
     }
 
     pub(super) fn colors(i: usize) -> (Artwork, Artwork) {
-        let mut cached = original(i).colors.lock().unwrap_or_else(|e| e.into_inner());
+        let target = slot(i);
+        let mut cached = target.colors.lock().unwrap_or_else(|e| e.into_inner());
         *cached.get_or_insert_with(|| {
-            let thumb = &slot(i).thumb;
+            let thumb = &target.thumb;
             let normal = extract(thumb);
             (
                 normal,
@@ -90,7 +96,7 @@ mod overrides {
         cover
             .thumb
             .with_rgba(|w, h, bytes| target.thumb.set(w, h, bytes.to_vec()));
-        *original(i).colors.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *target.colors.lock().unwrap_or_else(|e| e.into_inner()) = None;
         refresh_home();
     }
 }
@@ -162,6 +168,7 @@ pub(super) use desktop::{Fullscreen, clear_featured, request_carousel};
 #[cfg(any(target_os = "android", test))]
 pub(super) use player_covers::request_shelf;
 mod landscape;
+mod previews;
 
 /// Share one small sleeve across a synthetic library.
 #[cfg(feature = "capture")]
@@ -191,17 +198,12 @@ pub(super) fn load_with(
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let share = paths.len().div_ceil(workers).max(1);
     let read = std::thread::scope(|scope| {
-        let full = Arc::new(std::sync::Mutex::new(FullCover::default()));
-        let landscapes = Arc::default();
+        let covers = CoverCache::default();
         let shares: Vec<_> = paths
             .chunks(share)
             .enumerate()
             .map(|(n, paths)| {
-                let mut covers = CoverCache {
-                    shared_full: Some(Arc::clone(&full)),
-                    landscapes: Arc::clone(&landscapes),
-                    ..Default::default()
-                };
+                let mut covers = covers.clone();
                 scope.spawn(move || {
                     let inspect = |(i, path): (usize, &std::path::PathBuf)| {
                         let at = n * share + i;
@@ -341,73 +343,85 @@ pub(super) struct PreparedCover {
     local: bool,
 }
 
-// The first TRACKS full covers are immutable. Parallel readers can share a
-// decode, but must release the lock before rasterizing unrelated images.
+const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+
+// Parallel readers often see interleaved albums. Keep a small window of
+// exact matches across the whole import, including previews. Compare bytes
+// under the shared lock, then rasterize each requested size outside it.
 #[derive(Default)]
-struct FullCover {
-    bytes: Vec<u8>,
-    image: Arc<OnceLock<Option<Cover>>>,
+struct Decodes {
+    recent: std::collections::VecDeque<(Box<[u8]>, Arc<Decoded>)>,
 }
 
-impl FullCover {
-    fn slot(&mut self, bytes: &[u8]) -> Arc<OnceLock<Option<Cover>>> {
-        if self.bytes != bytes {
-            self.bytes = bytes.to_vec();
-            self.image = Arc::default();
+impl Decodes {
+    const LIMIT: usize = 16;
+
+    fn slot(&mut self, bytes: &[u8]) -> Option<Arc<Decoded>> {
+        if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
+            return None;
         }
-        Arc::clone(&self.image)
+        let entry = if let Some(at) = self
+            .recent
+            .iter()
+            .rposition(|(key, _)| key.as_ref() == bytes)
+        {
+            self.recent.remove(at).unwrap()
+        } else {
+            let mut size = self.recent.iter().map(|(key, _)| key.len()).sum::<usize>();
+            while self.recent.len() >= Self::LIMIT || size + bytes.len() > MAX_COVER_BYTES {
+                size -= self.recent.pop_front().unwrap().0.len();
+            }
+            (bytes.into(), Arc::default())
+        };
+        let slot = Arc::clone(&entry.1);
+        self.recent.push_back(entry);
+        Some(slot)
     }
 }
 
 #[derive(Default)]
-pub(super) struct CoverCache {
-    shared_full: Option<Arc<std::sync::Mutex<FullCover>>>,
-    landscapes: Arc<landscape::Cache>,
-    bytes: Vec<u8>,
-    image: Option<Cover>,
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    folder: Option<(std::path::PathBuf, Arc<[std::path::PathBuf]>)>,
+struct Decoded {
+    thumb: OnceLock<Option<Pixels>>,
+    full: OnceLock<Option<Pixels>>,
 }
 
-impl CoverCache {
-    /// Lists each folder once, so a folder of loose tracks isn't read again for every one.
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    fn beside(&mut self, track: &std::path::Path, preview: bool) -> Option<Cover> {
-        let folder = track.parent()?.join(".");
-        if self.folder.as_ref().is_none_or(|(held, _)| *held != folder) {
-            self.folder = Some((folder.clone(), folder_images(&folder)?.into()));
-        }
-        let images = Arc::clone(&self.folder.as_ref()?.1);
-        folder_cover_among(track, &images, |bytes| self.decode(bytes, preview))
-    }
-
-    fn decode(&mut self, bytes: &[u8], preview: bool) -> Option<Cover> {
-        if !preview && let Some(full) = &self.shared_full {
-            let slot = full.lock().unwrap_or_else(|e| e.into_inner()).slot(bytes);
-            return slot.get_or_init(|| decode_cover(bytes)).clone();
-        }
-        // Keep only the last encoded image per reader for previews and serial imports.
-        let needs_full = !preview
-            && self
-                .image
-                .as_ref()
-                .is_none_or(|image| image.full.size().0 == 0);
-        if self.bytes != bytes || needs_full {
-            self.bytes.clear();
-            self.bytes.extend_from_slice(bytes);
-            self.image = decode_sized(bytes, preview);
-        }
-        let image = self.image.as_ref()?;
-        // Allocate the mutable player bitmap only when this track is shown.
+impl Decoded {
+    fn cover(&self, bytes: &[u8], preview: bool) -> Option<Cover> {
+        let square = |side| raster(bytes, side).map(|rgba| Pixels::from_rgba(side, side, rgba));
+        let thumb = self.thumb.get_or_init(|| square(128)).clone()?;
+        // Never share a mutable player handle with a thumbnail.
         let full = if preview {
             Pixels::default()
         } else {
-            image.full.clone()
+            self.full.get_or_init(|| square(640)).clone()?
         };
-        Some(Cover {
-            full,
-            thumb: image.thumb.clone(),
-        })
+        Some(Cover { full, thumb })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct CoverCache {
+    decodes: Arc<Mutex<Decodes>>,
+    landscapes: Arc<landscape::Cache>,
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    folder: desktop::Folder,
+}
+
+impl CoverCache {
+    /// Index one folder per reader, so loose tracks share the same lookup table.
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
+    fn beside(&mut self, track: &std::path::Path, preview: bool) -> Option<Cover> {
+        let images = self.folder.images(track)?;
+        desktop::folder_cover_among(track, &images, |bytes| self.decode(bytes, preview))
+    }
+
+    fn decode(&self, bytes: &[u8], preview: bool) -> Option<Cover> {
+        let slot = self
+            .decodes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .slot(bytes)?;
+        slot.cover(bytes, preview)
     }
 }
 
@@ -488,7 +502,9 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
         // thumbnail is published the UI can keep drawing the placeholder.
         #[cfg(target_os = "android")]
         if slot.needs_record.load(std::sync::atomic::Ordering::Acquire) {
-            let colors = slot.palette.get_or_init(|| extract(&cover.image.thumb));
+            let colors = slot
+                .palette
+                .get_or_init(|| Box::new(extract(&cover.image.thumb)));
             small_record(colors.vinyl_colors());
         }
         cover.image.thumb
@@ -496,8 +512,7 @@ pub(super) fn install_original(index: usize, cover: PreparedCover) {
     refresh_home();
 }
 
-static PREVIEWS: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<usize>>> =
-    std::sync::Mutex::new(None);
+static PREVIEWS: Mutex<Option<previews::Sender>> = Mutex::new(None);
 
 /// Remembered songs are on screen before their files have been read again.
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
@@ -519,17 +534,12 @@ pub(super) fn reread(
     use std::sync::atomic::{AtomicUsize, Ordering};
     let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
     let next = AtomicUsize::new(0);
-    let full = Arc::new(std::sync::Mutex::new(FullCover::default()));
-    let landscapes = Arc::default();
+    let covers = CoverCache::default();
     let mut tracks: Vec<_> = (0..count).map(|_| None).collect();
     std::thread::scope(|scope| {
         let readers: Vec<_> = (0..workers)
             .map(|_| {
-                let mut covers = CoverCache {
-                    shared_full: Some(Arc::clone(&full)),
-                    landscapes: Arc::clone(&landscapes),
-                    ..Default::default()
-                };
+                let mut covers = covers.clone();
                 let next = &next;
                 scope.spawn(move || {
                     let mut read = Vec::new();
@@ -684,20 +694,18 @@ fn write_disk_cache(index: usize, track: &girabrani_library::LocalTrack, cover: 
 }
 
 pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
-    let (send, receive) = std::sync::mpsc::sync_channel(128);
+    let (send, receive) = previews::channel();
     *PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(send);
     refresh_home();
     let workers = if cfg!(target_os = "android") { 4 } else { 1 };
-    let receive = Arc::new(Mutex::new(receive));
+    let receive = Arc::new(receive);
+    let covers = CoverCache::default();
     for _ in 0..workers {
         let receive = Arc::clone(&receive);
         let handle = handle.clone();
+        let mut covers = covers.clone();
         std::thread::spawn(move || {
-            let mut covers = CoverCache::default();
-            loop {
-                let Ok(i) = receive.lock().unwrap_or_else(|e| e.into_inner()).recv() else {
-                    break;
-                };
+            while let Some(i) = receive.next() {
                 let Some(track) = girabrani_library::local_track(i) else {
                     continue;
                 };
@@ -768,39 +776,34 @@ pub(super) fn start_previews(handle: rune::AppHandle<crate::State>) {
 }
 
 fn pending_preview(index: usize) -> Option<&'static Pixels> {
+    preview(index, false)
+}
+
+fn preview(index: usize, urgent: bool) -> Option<&'static Pixels> {
     use std::sync::atomic::Ordering;
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if !REREADING.load(Ordering::Acquire) {
         return None;
     }
-    let Some(track) = girabrani_library::local_track(index) else {
-        return None;
-    };
+    girabrani_library::local_track(index)?;
     if ORIGINALS[index].thumb.get().is_some() {
         return None;
     }
-    #[cfg(target_os = "android")]
-    {
-        static SYNC_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if !ORIGINALS[index].requested.load(Ordering::Acquire)
-            && SYNC_HITS.load(Ordering::Relaxed) < 24
-            && let Some(hit) = read_disk_cache(index, track)
-        {
-            SYNC_HITS.fetch_add(1, Ordering::Relaxed);
-            install_original(index, hit);
-            return None;
-        }
-    }
-    let _ = track;
+    // Even a warm Android cache needs a file read and PNG decode. Let the
+    // preview workers do both, then refresh the view when the image is ready.
     let requested = &ORIGINALS[index].requested;
-    if !requested.swap(true, Ordering::AcqRel)
-        && !PREVIEWS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    if !requested.load(Ordering::Acquire) && !requested.swap(true, Ordering::AcqRel) {
+        let previews = PREVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+        if !previews
             .as_ref()
-            .is_some_and(|send| send.try_send(index).is_ok())
+            .is_some_and(|send| send.request(index, urgent))
+        {
+            requested.store(false, Ordering::Release);
+        }
+    } else if urgent
+        && let Some(sender) = PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
     {
-        requested.store(false, Ordering::Release);
+        sender.promote(index);
     }
     static PLACEHOLDER: OnceLock<Pixels> = OnceLock::new();
     Some(PLACEHOLDER.get_or_init(|| landscape::fallback(&Default::default(), true).thumb))
@@ -821,15 +824,6 @@ pub(super) fn home_tile(index: usize) -> &'static Pixels {
 /// Album tiles are much larger than song rows. Upgrade only the visible grid
 /// and its overscan, keeping the pixel handle stable while the image arrives.
 pub(super) fn tile(index: usize) -> &'static Pixels {
-    // The player and record shelf have bounded caches on Android. Reuse the
-    // preview until their original arrives instead of uploading a copy.
-    #[cfg(target_os = "android")]
-    if index >= TRACKS
-        && index < girabrani_library::local_count()
-        && ORIGINALS[index].full.get().is_none()
-    {
-        return sleeve(index);
-    }
     let image = large(index);
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     desktop::request_tile(index);
@@ -860,6 +854,11 @@ pub(super) fn record_image(index: usize, distance: usize) -> Pixels {
 }
 
 pub(super) fn player_image(index: usize) -> Pixels {
+    if index < girabrani_library::track_count()
+        && let Some(placeholder) = preview(index, true)
+    {
+        return placeholder.clone();
+    }
     #[cfg(target_os = "android")]
     return player_covers::image(index).unwrap_or_else(|| tile(index).clone());
     #[cfg(not(target_os = "android"))]
@@ -957,79 +956,6 @@ pub(super) fn promote(index: usize) {
     test,
     not(any(target_os = "ios", target_os = "android", target_env = "ohos"))
 ))]
-fn folder_cover(track: &std::path::Path, preview: bool) -> Option<Cover> {
-    let folder = track.parent()?.join(".");
-    let images = folder_images(&folder)?;
-    folder_cover_among(track, &images, |bytes| decode_sized(bytes, preview))
-}
-
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-fn folder_images(folder: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
-    let entries = std::fs::read_dir(folder).ok()?.flatten();
-    let is_image = |path: &std::path::PathBuf| {
-        path.extension().is_some_and(|found| {
-            ["jpg", "jpeg", "png"]
-                .iter()
-                .any(|ext| found.eq_ignore_ascii_case(ext))
-        })
-    };
-    Some(entries.map(|entry| entry.path()).filter(is_image).collect())
-}
-
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-fn folder_cover_among<T>(
-    track: &std::path::Path,
-    images: &[std::path::PathBuf],
-    mut decode: impl FnMut(&[u8]) -> Option<T>,
-) -> Option<T> {
-    use std::io::Read;
-    let mut candidates = Vec::new();
-    for path in images {
-        let Some(extension) = path.extension() else {
-            continue;
-        };
-        let Some(format) = ["jpg", "jpeg", "png"]
-            .iter()
-            .position(|ext| extension.eq_ignore_ascii_case(ext))
-        else {
-            continue;
-        };
-        let Some(stem) = path.file_stem() else {
-            continue;
-        };
-        let priority = if track
-            .file_stem()
-            .is_some_and(|name| stem.eq_ignore_ascii_case(name))
-        {
-            0
-        } else if let Some(index) = ["cover", "folder", "front", "albumart"]
-            .iter()
-            .position(|name| stem.eq_ignore_ascii_case(name))
-        {
-            index + 1
-        } else {
-            continue;
-        };
-        if path.is_file() {
-            candidates.push((priority, format, path));
-        }
-    }
-    candidates.sort_unstable();
-    candidates.into_iter().find_map(|(_, _, path)| {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .ok()?
-            .take(8 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        decode(&bytes)
-    })
-}
-
-#[cfg(all(
-    test,
-    not(any(target_os = "ios", target_os = "android", target_env = "ohos"))
-))]
 #[test]
 fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
     use std::fs;
@@ -1047,7 +973,7 @@ fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
     fs::write(folder.join("Cover.jpg"), b"corrupt").unwrap();
     fs::write(folder.join("FoLdEr.PNG"), album).unwrap();
     assert_eq!(
-        signature(folder_cover(&track, false).unwrap()),
+        signature(CoverCache::default().beside(&track, false).unwrap()),
         signature(decode_cover(album).unwrap())
     );
     fs::write(folder.join("song.png"), song).unwrap();
@@ -1055,29 +981,41 @@ fn sidecar_precedes_folder_art_and_invalid_images_are_skipped() {
         path: track.clone(),
         ..Default::default()
     };
-    let fullscreen = desktop::read_original(&source, 2048).unwrap();
+    let fullscreen = desktop::Folder::default()
+        .read_original(&source, 2048)
+        .unwrap();
     assert_eq!(fullscreen.len(), 2048 * 2048 * 4);
     assert_eq!(fullscreen, raster(song, 2048).unwrap());
     assert_eq!(
-        signature(folder_cover(&track, false).unwrap()),
+        signature(CoverCache::default().beside(&track, false).unwrap()),
         signature(decode_cover(song).unwrap())
     );
     fs::remove_file(folder.join("Cover.jpg")).unwrap();
-    let full = Arc::default();
-    let reader = || CoverCache {
-        shared_full: Some(Arc::clone(&full)),
-        ..Default::default()
-    };
-    let first = reader().beside(&folder.join("first.flac"), false).unwrap();
-    let second = reader().beside(&folder.join("second.flac"), false).unwrap();
+    let mut a = CoverCache::default();
+    let mut b = a.clone();
+    let first = a.beside(&folder.join("first.flac"), false).unwrap();
+    let second = b.beside(&folder.join("second.flac"), false).unwrap();
+    assert!(Arc::ptr_eq(
+        &a.folder.images(&track).unwrap(),
+        &b.folder.images(&track).unwrap(),
+    ));
     assert_eq!(
         first.full.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap(),
         second.full.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap()
     );
     assert_eq!(
-        signature(reader().beside(&track, false).unwrap()),
+        signature(b.beside(&track, false).unwrap()),
         signature(decode_cover(song).unwrap())
     );
+    fs::write(folder.join("Song.JpEg"), b"jpeg").unwrap();
+    fs::write(folder.join("SONG.JPG"), b"jpg").unwrap();
+    let indexed = desktop::Folder::default().images(&track).unwrap();
+    let mut tried = Vec::new();
+    let _ = desktop::folder_cover_among::<()>(&track, &indexed, |data| {
+        tried.push(data.len());
+        None
+    });
+    assert_eq!(tried, [3, 4, song.len(), album.len()]);
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -1088,31 +1026,16 @@ pub(crate) struct Cover {
 }
 
 pub(crate) fn decode_cover(bytes: &[u8]) -> Option<Cover> {
-    decode_sized(bytes, false)
-}
-
-fn copy_pixels(image: &Pixels) -> Option<Pixels> {
-    image.with_rgba(|w, h, rgba| Pixels::from_rgba(w, h, rgba.to_vec()))
+    Decoded::default().cover(bytes, false)
 }
 
 fn raster(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     let limits = rune::image::ImageLimits::new()
-        .with_max_encoded_bytes(8 * 1024 * 1024)
+        .with_max_encoded_bytes(MAX_COVER_BYTES as u64)
         .with_max_source_side(8192)
         .with_max_source_pixels(16_777_216)
         .with_max_source_alloc(96 * 1024 * 1024);
     rune::image::raster_rgba_cover(bytes, side, limits).ok()
-}
-
-fn decode_sized(bytes: &[u8], preview: bool) -> Option<Cover> {
-    let square = |side| raster(bytes, side).map(|rgba| Pixels::from_rgba(side, side, rgba));
-    let thumb = square(128)?;
-    let full = if preview {
-        Pixels::default()
-    } else {
-        square(640)?
-    };
-    Some(Cover { full, thumb })
 }
 
 fn decode(bytes: &[u8]) -> Pixels {
@@ -1324,13 +1247,19 @@ fn press_from([width, height]: [u32; 2], light: &[u8], colors: [Color; 2]) -> Pi
         let [r, g, b, _] = color.premul_srgb(1.);
         [r, g, b].map(|channel| channel.clamp(0., 1.).powf(2.2))
     });
-    let square: [f32; 256] = std::array::from_fn(|i| (i as f32 / 255.).powi(2));
+    static SQUARE: OnceLock<[f32; 256]> = OnceLock::new();
+    let square = SQUARE.get_or_init(|| std::array::from_fn(|i| (i as f32 / 255.).powi(2)));
     static ENCODED: OnceLock<[u8; 4096]> = OnceLock::new();
     let encoded = ENCODED.get_or_init(|| {
         std::array::from_fn(|i| ((i as f32 / 4095.).powf(1. / 2.2) * 255.).round() as u8)
     });
     let mut rgba = light.to_vec();
-    for pixel in rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] > 0) {
+    for pixel in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .filter(|pixel| pixel[3] > 0)
+    {
         let [body, sheen, white] = [0, 1, 2].map(|i| square[usize::from(pixel[i])]);
         for i in 0..3 {
             let lit = body * ink[i] + sheen * tint[i] + white;
@@ -1456,9 +1385,9 @@ pub fn palette(index: usize) -> Artwork {
         static COLOR: OnceLock<Artwork> = OnceLock::new();
         return *COLOR.get_or_init(|| extract(placeholder));
     }
-    *original(index)
+    **original(index)
         .palette
-        .get_or_init(|| extract(sleeve(index)))
+        .get_or_init(|| Box::new(extract(sleeve(index))))
 }
 
 pub fn hero_palette(index: usize) -> Artwork {
@@ -1468,10 +1397,12 @@ pub fn hero_palette(index: usize) -> Artwork {
     if pending_preview(index).is_some() {
         return palette(index);
     }
-    *original(index).hero_palette.get_or_init(|| {
-        sleeve(index)
-            .with_rgba(Artwork::from_image)
-            .unwrap_or_else(|| palette(index))
+    **original(index).hero_palette.get_or_init(|| {
+        Box::new(
+            sleeve(index)
+                .with_rgba(Artwork::from_image)
+                .unwrap_or_else(|| palette(index)),
+        )
     })
 }
 
@@ -1522,9 +1453,16 @@ pub fn large(index: usize) -> &'static Pixels {
         return placeholder;
     }
     if index >= TRACKS && girabrani_library::local_track(index).is_some() {
-        return original(index)
-            .full
-            .get_or_init(|| copy_pixels(sleeve(index)).unwrap_or_default());
+        // Android promotes large artwork in separate bounded caches. Reuse
+        // the immutable thumbnail for every fallback, including portraits.
+        #[cfg(target_os = "android")]
+        return sleeve(index);
+        #[cfg(not(target_os = "android"))]
+        return original(index).full.get_or_init(|| {
+            sleeve(index)
+                .with_rgba(|w, h, rgba| Pixels::from_rgba(w, h, rgba.to_vec()))
+                .unwrap_or_default()
+        });
     }
     #[cfg(any(test, feature = "capture"))]
     {
@@ -1543,18 +1481,39 @@ mod tests {
 
     #[test]
     fn only_identical_encoded_covers_share_a_decode() {
-        let mut full = FullCover::default();
-        let first = full.slot(&[50, 0, 0]);
-        assert!(Arc::ptr_eq(&first, &full.slot(&[50, 0, 0])));
-        assert!(!Arc::ptr_eq(&first, &full.slot(&[51, 0, 0])));
+        let mut cache = Decodes::default();
+        let first = cache.slot(&[50, 0, 0]).unwrap();
+        assert!(!Arc::ptr_eq(&first, &cache.slot(&[51, 0, 0]).unwrap()));
+        assert!(Arc::ptr_eq(&first, &cache.slot(&[50, 0, 0]).unwrap()));
+    }
+
+    #[test]
+    fn recent_covers_are_bounded_by_count_and_encoded_bytes() {
+        let mut cache = Decodes::default();
+        let first = cache.slot(&[0]).unwrap();
+        let second = cache.slot(&[1]).unwrap();
+        for n in 2..Decodes::LIMIT {
+            cache.slot(&[n as u8]).unwrap();
+        }
+        cache.slot(&[0]).unwrap();
+        cache.slot(&[255]).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.slot(&[0]).unwrap()));
+        assert!(!Arc::ptr_eq(&second, &cache.slot(&[1]).unwrap()));
+        let max = vec![0; MAX_COVER_BYTES + 1];
+        assert!(cache.slot(&max).is_none());
+        cache.slot(&max[..MAX_COVER_BYTES]).unwrap();
+        assert_eq!(cache.recent.len(), 1);
     }
 
     #[test]
     fn serial_import_can_upgrade_a_thumbnail() {
         let bytes = WELCOME_ART[0];
-        let mut cache = CoverCache::default();
-        assert_eq!(cache.decode(bytes, true).unwrap().full.size().0, 0);
-        assert_eq!(cache.decode(bytes, false).unwrap().full.size(), (640, 640));
+        let cache = CoverCache::default();
+        let preview = cache.decode(bytes, true).unwrap();
+        assert_eq!(preview.full.size().0, 0);
+        let full = cache.decode(bytes, false).unwrap();
+        assert_eq!(full.full.size(), (640, 640));
+        assert_eq!(full.thumb.id(), preview.thumb.id());
         assert_eq!(cache.decode(bytes, true).unwrap().full.size().0, 0);
     }
 
@@ -1580,18 +1539,36 @@ mod tests {
     }
 
     #[test]
-    fn parallel_readers_reuse_full_pixels() {
-        let full = Arc::default();
-        let reader = || CoverCache {
-            shared_full: Some(Arc::clone(&full)),
-            ..Default::default()
-        };
-        let first = reader().decode(WELCOME_ART[0], false).unwrap().full;
-        let second = reader().decode(WELCOME_ART[0], false).unwrap().full;
-        assert_eq!(
-            first.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap(),
-            second.with_rgba(|_, _, rgba| rgba.as_ptr()).unwrap()
-        );
+    fn interleaved_albums_keep_one_thumbnail_per_cover() {
+        let cache = CoverCache::default();
+        let readers = [(); 4].map(|_| cache.clone());
+        let mut ids = std::collections::HashSet::new();
+        for read in 0..16 {
+            for reader in &readers {
+                let cover = reader.decode(WELCOME_ART[read % 4], true).unwrap();
+                ids.insert(cover.thumb.id());
+            }
+        }
+        assert_eq!(ids.len(), 4);
+    }
+
+    #[test]
+    fn parallel_readers_reuse_previews_and_full_pixels() {
+        let cache = CoverCache::default();
+        std::thread::scope(|scope| {
+            let handles = [true, false, false, true].map(|preview| {
+                let reader = cache.clone();
+                scope.spawn(move || reader.decode(WELCOME_ART[0], preview).unwrap())
+            });
+            let images = handles.map(|handle| handle.join().unwrap());
+            assert!(
+                images
+                    .iter()
+                    .all(|image| image.thumb.id() == images[0].thumb.id())
+            );
+            assert_eq!(images[1].full.id(), images[2].full.id());
+            assert_ne!(images[0].full.id(), images[3].full.id());
+        });
     }
 
     fn luminance(rgb: u32) -> f32 {

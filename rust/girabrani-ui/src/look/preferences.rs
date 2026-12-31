@@ -5,7 +5,7 @@ use crate::{
     library::CHEVRON,
     settings::{ArtistPage, ArtworkStyle, PlayerView},
 };
-use rune::{Align, text};
+use rune::Align;
 
 pub(crate) const PALETTE: Icon = Icon {
     name: "song-palette",
@@ -26,18 +26,70 @@ pub(crate) const CHECK: Icon = Icon {
 pub(crate) enum Field {
     Style,
     Value,
-    Destination(&'static Icon, u32),
+    Destination(SettingsIcon),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum IconTone {
+    Violet,
+    Rose,
+    Mint,
+    Blue,
+    Orange,
+    Neutral,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SettingsIcon(pub &'static Icon, pub IconTone);
+
+impl SettingsIcon {
+    fn render(self, l: Layout, compact: bool, ink: Color) -> El {
+        let Self(symbol, tone) = self;
+        if l.style == Style::Liquid {
+            return icon(symbol, if compact { 19. } else { 21. }).color(ink);
+        }
+        let base = Color::srgb(match tone {
+            IconTone::Violet => 0x8555e2,
+            IconTone::Rose => 0xe63261,
+            IconTone::Mint => 0x079569,
+            IconTone::Blue => 0x1971e3,
+            IconTone::Orange => 0xe86920,
+            IconTone::Neutral => 0x707687,
+        });
+        if l.style == Style::Miuix {
+            let size = if compact { 26. } else { 30. };
+            return el()
+                .size(size, size)
+                .radius(size * 0.32)
+                .continuous_corners()
+                .gradient(base.mix(Color::WHITE, 0.19), base)
+                .center()
+                .child(icon(symbol, size * 0.65).color(Color::WHITE));
+        }
+
+        // Keep custom themes tonal instead of introducing unrelated hues.
+        let (surface, foreground) = match tone {
+            IconTone::Mint => (l.expressive_secondary(), l.expressive_on_secondary()),
+            IconTone::Violet => (l.container(), l.primary),
+            _ if l.theme.is_some() => (l.surface().mix(l.accent, 0.15), l.primary),
+            _ => (
+                l.surface().mix(base, if l.dark { 0.28 } else { 0.16 }),
+                base.mix(
+                    if l.dark { Color::WHITE } else { Color::BLACK },
+                    if l.dark { 0.66 } else { 0.36 },
+                ),
+            ),
+        };
+        let side = if compact { 32. } else { 38. };
+        el().size(side, side)
+            .radius(side * 0.5)
+            .fill(surface)
+            .center()
+            .child(icon(symbol, if compact { 18. } else { 22. }).color(foreground))
+    }
 }
 
 impl Layout {
-    fn settings_icon(self, color: u32) -> (Color, Color) {
-        if self.style == Style::Liquid && self.dynamic {
-            (self.accent, self.on_accent())
-        } else {
-            (Color::srgb(color), Color::WHITE)
-        }
-    }
-
     pub fn style_sample(self, style: Style, selected: bool) -> El {
         let ink = Color::srgb(style.tokens(self.dark).accent);
         let sample = el().size(36., 36.).center().fill(ink);
@@ -73,51 +125,66 @@ impl Layout {
             .transition_motion(super::PANEL_SWITCH, rune::Anim::INSTANT)
     }
 
-    pub fn preferences_header(self, title: &str, back: El, nested: bool) -> El {
+    pub fn preferences_header(self, title: &str, back: El, nested: bool, width: f32) -> El {
+        let back = match (self.style, nested) {
+            (Style::Material, false) => back.fill(self.container()).radius(20.),
+            (Style::Miuix, false) => back.fill(Color::TRANSPARENT),
+            _ => back,
+        };
+        if self.style == Style::Miuix && !nested && self.scale <= 1. {
+            return col()
+                .w_full()
+                .px(10.)
+                .child(back)
+                .child(self.home_page_title(title).px(8.).pb(2.));
+        }
+        let gap = 10.;
         let bar = row()
             .w_full()
             .center_y()
-            .px(16.)
+            .px(PAGE_INSET)
             .min_h(64.)
-            .gap(10.)
+            .gap(gap)
             .child(back);
-        let font = match (self.style, nested) {
-            (Style::Miuix, false) => TextStyle::new(32. * self.scale, 400.),
-            (Style::Material, false) => TextStyle::new(34. * self.scale, 450.),
-            // Keep long section names such as Appearance on one line in
-            // the fixed toolbar, independently of the scrollable rows.
-            _ if nested => Self {
-                scale: self.scale.min(1.65),
-                ..self
-            }
-            .page_font(true),
-            _ => self.page_font(false),
+        let centered = self.style == Style::Liquid && nested;
+        let mut font = Self { scale: 1., ..self }.page_font(nested);
+        let mut scale = self.scale;
+        if nested {
+            scale = scale.min(1.65);
+        } else {
+            font = self.home_font(font);
+        }
+        // A nested heading can wrap between words. Leave enough room beside
+        // Back for its widest word, even at the largest text setting.
+        let sides = if centered { 2. } else { 1. };
+        let room = width - 2. * PAGE_INSET - sides * (ACTION_TARGET + gap);
+        let measure = |word: &str| rune::text::measure(word, &[], font, None).0.ceil();
+        let measured = if nested {
+            title.split_whitespace().map(measure).fold(1., f32::max)
+        } else {
+            measure(title).max(1.)
         };
+        scale = scale.min(((room - 2.) / measured).max(0.85));
+        font.size *= scale;
         let title = Self::panel_text(title, font, self.primary)
             .wrap_anywhere()
             .grow(1.)
             .min_w(0.);
-        match (self.style, nested) {
-            (Style::Liquid, true) => bar.child(title.align(Align::Center)).child(el().w(48.)),
-            _ => bar.child(title),
+        if centered {
+            bar.child(title.align(Align::Center))
+                .child(el().w(ACTION_TARGET))
+        } else {
+            bar.child(title)
         }
     }
 
     pub fn preference_section(self, title: &str) -> El {
-        let material = self.style == Style::Material;
-        text(title)
-            .font(TextStyle::new(
-                14. * self.scale,
-                if material { 610. } else { 440. },
-            ))
-            .color(if material {
-                self.accent
-            } else {
-                self.secondary
-            })
-            .pt(14.)
-            .px(if material { 0. } else { 15. })
-            .wrap_anywhere()
+        let ink = if self.style == Style::Material {
+            self.accent
+        } else {
+            self.primary
+        };
+        self.preference_label(title, 15., 610., ink).pt(12.).px(4.)
     }
 
     /// Settings rows are lower with a pointer, as in macOS.
@@ -129,49 +196,23 @@ impl Layout {
         if self.dense { size - 2. } else { size }
     }
 
-    /// The name above a card, and the explanation below it.
     pub fn settings_heading(self, title: &str) -> El {
-        if self.style != Style::Liquid {
-            return self.preference_section(title);
-        }
-        let (size, tint) = if self.dense {
-            (14., self.primary)
+        let tint = if self.style == Style::Material {
+            self.accent
         } else {
-            (15., self.secondary)
+            self.primary
         };
-        self.preference_label(title, size, 620., tint)
-            .pt(12.)
-            .px(16.)
+        self.preference_label(title, if self.dense { 14. } else { 15. }, 620., tint)
+            .pt(6.)
+            .px(12.)
     }
 
-    pub fn footnote(self, note: &str) -> El {
-        self.preference_label(note, 13., 420., self.secondary)
+    pub fn section_intro(self, about: &str) -> El {
+        self.preference_label(about, 14., 430., self.secondary)
+            .key("section-intro")
             .w_full()
-            .px(16.)
-            .pb(4.)
-    }
-
-    /// The card that opens a section on the phone, as in iOS.
-    pub fn section_intro(self, symbol: &'static Icon, color: u32, title: &str, about: &str) -> El {
-        let (solid, ink) = self.settings_icon(color);
-        col()
-            .w_full()
-            .px(16.)
-            .py(16.)
-            .gap(4.)
-            .radius(self.tokens().group_radius)
-            .continuous_corners()
-            .fill(self.group_surface())
-            .child(
-                el().size(56., 56.)
-                    .radius(14.)
-                    .continuous_corners()
-                    .gradient(solid.mix(Color::WHITE, 0.16), solid)
-                    .center()
-                    .child(icon(symbol, 34.).color(ink)),
-            )
-            .child(self.preference_label(title, 22., 680., self.primary).pt(6.))
-            .child(self.preference_label(about, 15., 420., self.secondary))
+            .px(10.)
+            .py(4.)
     }
 
     /// What rows lie on. Liquid lets the page's light through.
@@ -232,13 +273,30 @@ impl Layout {
             .fill(self.group_surface())
     }
 
+    pub fn settings_index_gap(self) -> f32 {
+        match self.style {
+            Style::Liquid if self.dense => 12.,
+            Style::Liquid => 16.,
+            Style::Material => 18.,
+            Style::Miuix => 12.,
+        }
+    }
+
+    /// Keep separators aligned with the labels inside the phone's groups.
     pub fn settings_destinations(self, links: Vec<El>) -> El {
-        let inset = if self.style == Style::Material {
-            70.
-        } else {
-            58.
-        };
-        self.settings_group(links, inset)
+        match self.style {
+            Style::Liquid if self.dense => col()
+                .w_full()
+                .children(links)
+                .child(self.divider(10.).mt(6.)),
+            Style::Liquid => self
+                .preference_group(links, 48.)
+                .radius(16.)
+                .continuous_corners()
+                .fill(self.group_surface()),
+            Style::Material => self.destination_group(links),
+            Style::Miuix => self.preference_group(links, 0.).py(4.),
+        }
     }
 
     pub fn destination_group(self, items: Vec<El>) -> El {
@@ -258,21 +316,13 @@ impl Layout {
         group
     }
 
-    pub fn settings_links(self, mut links: Vec<El>) -> El {
-        let split = if self.style == Style::Liquid { 2 } else { 1 };
-        if links.len() > split {
-            let playback = links.split_off(split);
-            return col()
-                .w_full()
-                .gap(16.)
-                .child(self.settings_destinations(links))
-                .child(self.settings_destinations(playback));
-        }
-        self.settings_destinations(links)
-    }
-
     pub fn preference_label(self, value: &str, size: f32, weight: f32, tint: Color) -> El {
-        Self::panel_text(value, TextStyle::new(size * self.scale, weight), tint).wrap_anywhere()
+        Self::panel_text(
+            value,
+            self.home_font(TextStyle::new(size * self.scale, weight)),
+            tint,
+        )
+        .wrap_anywhere()
     }
 
     pub fn speed_button(self, speed: &str) -> El {
@@ -292,149 +342,88 @@ impl Layout {
     }
 
     pub fn preference(self, title: &str, value: &str, field: Field, width: f32) -> El {
-        let main = matches!(field, Field::Style);
-        let destination = matches!(field, Field::Destination(..));
-        let pick = match field {
-            Field::Style => Some((&PALETTE, 0x6945dc)),
-            Field::Destination(icon, tint) => Some((icon, tint)),
-            Field::Value => None,
+        let destination = matches!(field, Field::Destination(_));
+        let style = matches!(field, Field::Style);
+        let (height, inset, weight) = match (destination, self.style) {
+            (true, Style::Liquid) if !self.dense => (50., 14., 485.),
+            (true, Style::Liquid) => (52., 10., 520.),
+            (true, Style::Material) => (60., 16., 590.),
+            (true, Style::Miuix) => (56., 16., 470.),
+            (false, _) => (self.row_height(), 16., 470.),
         };
         let mut line = row()
             .w_full()
-            .min_h(self.row_height())
+            .min_h(height)
             .center_y()
-            .gap(14.)
-            .px(16.)
-            .py(if self.dense { 6. } else { 9. })
+            .gap(12.)
+            .px(inset)
+            .py(if self.dense { 6. } else { 8. })
             .focusable(true)
+            .press_on_return()
             .role("button")
             .label(if value.is_empty() {
                 title.to_owned()
             } else {
                 format!("{title}, {value}")
             })
-            .radius(18.)
+            .radius(12.)
+            .hover_fill(self.primary.alpha(0.06))
             .press_fill(self.accent.alpha(0.14));
-        if let Some((symbol, color)) = pick {
-            let (side, radius, bg, tint) = match self.style {
-                Style::Liquid => {
-                    let (bg, tint) = self.settings_icon(color);
-                    (28., 7., bg, tint)
-                }
-                Style::Material if main => (46., 22., self.accent, self.surface()),
-                Style::Material if destination => (40., 20., self.container(), self.accent),
-                Style::Material => (40., 12., self.container(), self.accent),
-                Style::Miuix if destination => (30., 9., Color::srgb(color), Color::WHITE),
-                Style::Miuix => (
-                    30.,
-                    9.,
-                    self.secondary.alpha(0.10),
-                    if main { self.accent } else { self.secondary },
-                ),
+        if let Field::Destination(symbol) = field {
+            let ink = if value.is_empty() {
+                self.secondary
+            } else {
+                self.accent
             };
-            line = line.child(
-                el().size(side, side)
-                    .radius(radius)
-                    .center()
-                    .fill(bg)
-                    .child(icon(symbol, if side > 32. { 23. } else { 19. }).color(tint)),
-            );
+            line = line.child(symbol.render(self, self.dense, ink));
         }
-        let label = self.preference_label(
+        let name = self.preference_label(
             title,
             self.row_font(if destination { 17. } else { 16. }),
-            470.,
+            weight,
             self.primary,
         );
-        if value.is_empty() {
-            let line = line.child(label.grow(1.).min_w(0.));
-            return if self.style == Style::Material {
-                line
-            } else {
-                line.child(icon(&CHEVRON, 14.).color(self.secondary.alpha(0.68)))
-            };
-        }
-        let mut labels = col().grow(1.).min_w(0.).gap(3.);
-        let arrow = match self.style {
-            Style::Material => {
-                if main {
-                    line = line.radius(28.).min_h(80.).fill(self.container());
-                    labels = labels
-                        .child(self.preference_label(title, 13., 550., self.primary))
-                        .child(self.preference_label(value, 22., 650., self.primary));
-                } else {
-                    line = line.min_h(68.);
-                    labels = labels.child(label).child(self.preference_label(
-                        value,
-                        14.,
-                        460.,
-                        self.secondary,
-                    ));
-                }
-                if destination {
-                    return line.child(labels);
-                }
-                icon(&DOWN, 20.).color(self.primary)
-            }
-            _ => {
-                let tint = if main { self.accent } else { self.secondary };
-                let stack = width < 350. * self.scale
-                    || (destination && title.chars().count() + value.chars().count() > 24);
-                let value = self.preference_label(
-                    value,
-                    self.row_font(15.),
-                    if main { 550. } else { 430. },
-                    tint,
-                );
-                if stack {
-                    labels = labels.child(label).child(value);
-                } else {
-                    labels = row()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(8.)
-                        .center_y()
-                        .child(label.grow(1.).min_w(0.))
-                        .child(
-                            value
-                                .max_w((width - 146.) * 0.58)
-                                .align(Align::End)
-                                .max_lines(if destination { 1 } else { 2 }),
-                        );
-                }
-                icon(&CHEVRON, 14.).color(self.secondary.alpha(0.68))
-            }
+        let arrow = if self.style == Style::Material && destination {
+            icon(&CHEVRON, 17.).color(self.secondary)
+        } else if self.style == Style::Material {
+            icon(&DOWN, 20.).color(self.secondary)
+        } else {
+            icon(&CHEVRON, 14.).color(self.secondary.alpha(0.68))
         };
-        line.child(labels).child(arrow)
-    }
-
-    pub fn appearance_group(
-        self,
-        style: Option<El>,
-        mode: El,
-        finish: Option<El>,
-        artwork: El,
-        artist: El,
-        vinyl: El,
-    ) -> El {
-        match self.style {
-            Style::Material => col()
-                .w_full()
-                .gap(6.)
-                .children(style)
-                .child(self.settings_destinations(vec![mode, artwork, artist, vinyl])),
-            Style::Liquid => {
-                let mut rows: Vec<_> = style.into_iter().chain([mode]).collect();
-                rows.extend(finish);
-                rows.extend([artwork, artist, vinyl]);
-                self.preference_group(rows, 56.)
-            }
-            Style::Miuix => col()
-                .w_full()
-                .gap(12.)
-                .child(self.preference_group(style.into_iter().chain([mode]).collect(), 0.))
-                .child(self.preference_group(vec![artwork, artist, vinyl], 0.)),
+        if value.is_empty() {
+            return line.child(name.grow(1.).min_w(0.)).child(arrow);
         }
+
+        // A long value (audio quality or a secondary sort) gets a full line
+        // on a narrow phone. Both labels can wrap at larger text scales.
+        let stack = (self.style == Style::Material && destination)
+            || width < 350. * self.scale
+            || (destination
+                && (title.chars().count() + value.chars().count()) as f32 * 8. * self.scale
+                    > width - 146.);
+        let value = self.preference_label(
+            value,
+            self.row_font(15.),
+            if style { 550. } else { 430. },
+            if style { self.accent } else { self.secondary },
+        );
+        let labels = if stack {
+            col()
+                .gap(if self.style == Style::Material {
+                    2.
+                } else {
+                    3.
+                })
+                .child(name)
+                .child(value)
+        } else {
+            row()
+                .center_y()
+                .gap(8.)
+                .child(name.grow(1.).min_w(0.))
+                .child(value.max_w((width - 146.) * 0.62).align(Align::End))
+        };
+        line.child(labels.grow(1.).min_w(0.)).child(arrow)
     }
 
     pub fn finish_preview(self, metal: bool) -> El {
@@ -563,14 +552,17 @@ impl Layout {
             .child(content.self_center())
             .child(dock.self_center());
         col()
-            .gap(8.)
+            .w(0.)
+            .grow(1.)
+            .gap(6.)
             .role("radio")
             .checked(selected)
             .focusable(true)
+            .press_on_return()
             .label(tokens.name)
             .pressed(self, 0.96)
             .press_scale_snap_reduced_motion(true)
-            .child(screen)
+            .child(screen.self_center())
             .child(
                 self.preference_label(
                     tokens.name,
@@ -578,143 +570,46 @@ impl Layout {
                     if selected { 650. } else { 480. },
                     if selected { self.accent } else { self.primary },
                 )
-                .w(side)
+                .w_full()
                 .align(Align::Center),
             )
     }
 
     pub fn look_picker(self, choices: Vec<El>) -> El {
-        row()
-            .w_full()
-            .px(12.)
-            .pt(14.)
-            .pb(12.)
-            .justify_around()
-            .radius(self.tokens().group_radius.max(20.))
-            .continuous_corners()
-            .fill(self.group_surface())
-            .children(choices)
+        row().w_full().gap(8.).py(6.).children(choices)
     }
 
     pub fn settings_title(self, title: &str) -> El {
-        let (size, weight) = match self.style {
-            Style::Liquid => (25., 740.),
-            Style::Material => (27., 560.),
-            Style::Miuix => (25., 430.),
-        };
-        self.home_label(title, size, weight, self.primary)
+        self.home_label(title, 19., 640., self.primary)
     }
 
-    /// The plain capsule that marks a choice, as in iOS, or its metal rim when that finish is on.
-    fn pane(self, base: El, radius: f32) -> El {
-        let base = base.radius(radius);
-        let tint = if self.dynamic {
-            Color::WHITE.mix(self.accent, 0.55)
-        } else {
-            Color::WHITE
-        };
-        let base = match (self.dark, self.metal) {
-            (false, true) => base
-                .fill(Color::WHITE)
-                .shadow(1., 5., Color::BLACK.alpha(0.14)),
-            (true, true) => base.gradient(tint.alpha(0.24), tint.alpha(0.11)),
-            (false, false) => base.fill(Color::WHITE),
-            (true, false) => base.fill(tint.alpha(0.22)),
-        };
-        if self.metal {
-            super::metal::rim(base, radius)
-        } else {
-            base
-        }
-    }
-
-    /// A line of the Settings index. The mark is one element that slides between lines.
-    pub fn index_link(
-        self,
-        title: &str,
-        symbol: &'static Icon,
-        color: u32,
-        open: bool,
-        works: bool,
-    ) -> El {
-        let (height, radius) = match self.style {
-            Style::Liquid => (44., 10.),
-            Style::Material => (50., 25.),
-            Style::Miuix => (48., 14.),
+    /// The mark slides independently of the app sidebar selection. Section
+    /// names can span multiple lines when the user has enlarged the text.
+    pub fn index_link(self, title: &str, symbol: SettingsIcon, open: bool) -> El {
+        let radius = match self.style {
+            Style::Liquid => 10.,
+            Style::Material => 22.,
+            Style::Miuix => 12.,
         };
         let mark = open.then(|| {
-            let mark = el()
-                .key("index-mark")
+            el().key("index-mark")
                 .absolute(0., 0.)
+                .paint_order(-1)
                 .w_full()
                 .h_full()
-                .radius(radius);
-            let mark = match self.style {
-                Style::Liquid => mark.continuous_corners().fill(self.accent),
-                Style::Material => mark.fill(self.container()),
-                Style::Miuix => mark
-                    .continuous_corners()
-                    .fill(self.accent.alpha(if self.dark { 0.20 } else { 0.12 })),
-            };
-            mark.matched("settings-index")
+                .radius(radius)
+                .fill(self.accent.alpha(if self.glass { 0.10 } else { 0.13 }))
+                .matched("settings-index")
                 .matched_in_place()
-                .matched_motion(rune::Curve::tween(0.26, super::SETTLE))
+                .matched_motion(super::PANEL_SWITCH)
                 .inert()
         });
-        let (solid, glyph) = self.settings_icon(color);
-        let tile = match self.style {
-            Style::Liquid => el()
-                .size(24., 24.)
-                .radius(6.5)
-                .continuous_corners()
-                .gradient(solid.mix(Color::WHITE, 0.16), solid)
-                .center()
-                .child(icon(symbol, 15.).color(glyph)),
-            // Tonal circles. The open one lights up and turns into a rounded square.
-            Style::Material => {
-                let (fill, ink) = if open {
-                    (self.accent, self.background)
-                } else {
-                    (self.container().alpha(0.72), self.accent)
-                };
-                el().size(34., 34.)
-                    .radius(if open { 11. } else { 17. })
-                    .motion(rune::Spring::new(0.36, 0.3))
-                    .fill(fill)
-                    .center()
-                    .child(icon(symbol, 19.).color(ink))
-            }
-            Style::Miuix => el()
-                .size(28., 28.)
-                .radius(9.)
-                .continuous_corners()
-                .fill(solid)
-                .center()
-                .child(icon(symbol, 17.).color(Color::WHITE)),
-        };
-        let ink = if open && self.style == Style::Liquid {
-            self.on_accent()
-        } else if open {
-            self.accent
-        } else {
-            self.primary
-        };
-        let weight = match (self.style, open) {
-            (Style::Miuix, false) => 420.,
-            (Style::Miuix, true) => 540.,
-            (Style::Liquid, _) => 510.,
-            (_, false) => 510.,
-            (_, true) => 650.,
-        };
         row()
             .w_full()
-            .min_h(height)
-            .px(if self.style == Style::Material {
-                8.
-            } else {
-                9.
-            })
-            .gap(12.)
+            .min_h(44.)
+            .px(10.)
+            .py(6.)
+            .gap(11.)
             .center_y()
             .radius(radius)
             .role("button")
@@ -722,43 +617,49 @@ impl Layout {
             .press_on_return()
             .label(title)
             .a11y_selected(open)
-            .hover_fill(self.primary.alpha(0.06))
-            .press_fill(self.primary.alpha(0.10))
-            .children(mark)
+            .hover_fill(self.primary.alpha(0.065))
+            .press_fill(self.primary.alpha(0.11))
             .child(
-                tile.key("index-icon")
-                    .opacity(if works { 1. } else { 0.42 }),
+                symbol
+                    .render(self, true, if open { self.accent } else { self.secondary })
+                    .key("index-icon"),
             )
             .child(
                 self.home_label(
                     title,
                     14.5,
-                    weight,
-                    ink.alpha(if works { 1. } else { 0.45 }),
+                    if open { 620. } else { 510. },
+                    if open { self.accent } else { self.primary },
                 )
                 .key("index-name")
                 .grow(1.)
                 .min_w(0.),
             )
+            .children(mark)
+    }
+
+    pub(crate) const SEGMENT_GAP: f32 = 2.;
+    const MATERIAL_SEGMENT_INSET: f32 = 12.;
+
+    fn material_segment_font(self) -> TextStyle {
+        self.home_font(TextStyle::new(13.5 * self.scale, 590.))
+    }
+
+    /// Rune caches these measurements. Reserve the complete label even when
+    /// the row distributes its remaining space among several unequal choices.
+    pub(crate) fn material_segment_width(self, name: &str, split_pair: bool) -> f32 {
+        let inset = if split_pair {
+            4.
+        } else {
+            Self::MATERIAL_SEGMENT_INSET
+        };
+        let width = rune::text::measure(name, &[], self.material_segment_font(), None).0;
+        (width.ceil() + 2. * inset).max(ACTION_TARGET)
     }
 
     /// Exclusive choices side by side.
     pub fn segments(self, choices: Vec<El>) -> El {
-        let line = row().children(choices);
-        match self.style {
-            Style::Material => line.gap(3.),
-            Style::Liquid => line
-                .padding(2.)
-                .gap(2.)
-                .radius(16.)
-                .fill(self.primary.alpha(0.08)),
-            Style::Miuix => line
-                .padding(3.)
-                .gap(2.)
-                .radius(13.)
-                .continuous_corners()
-                .fill(self.primary.alpha(0.06)),
-        }
+        row().gap(Self::SEGMENT_GAP).children(choices)
     }
 
     pub fn segment(self, group: &str, name: &str, [index, count]: [usize; 2], chosen: bool) -> El {
@@ -769,10 +670,6 @@ impl Layout {
             .focusable(true)
             .press_on_return()
             .label(name);
-        let label = |weight: f32, ink: Color| {
-            self.preference_label(name, 13.5, weight, ink)
-                .key("segment-name")
-        };
         if self.style == Style::Material {
             // Connected buttons: the chosen one rounds off and lights up.
             let place = Place {
@@ -783,25 +680,33 @@ impl Layout {
             let (corners, fill, ink) = if chosen {
                 ([20.; 4], self.accent, self.background)
             } else {
-                (place.corners(20., 8.), self.container(), self.primary)
+                (
+                    place.corners(20., 8.),
+                    self.surface()
+                        .mix(self.primary, if self.dark { 0.03 } else { 0.08 }),
+                    self.primary,
+                )
             };
             return base
                 .h(40.)
-                .px(17.)
+                .px(Self::MATERIAL_SEGMENT_INSET)
                 .corners(corners)
                 .motion(rune::Spring::new(0.36, 0.3))
                 .fill(fill)
-                .hover_fill(fill.mix(self.primary, 0.10))
-                .press_fill(fill.mix(self.primary, 0.18))
+                .hover_fill(fill.mix(ink, 0.08))
+                .press_fill(fill.mix(ink, 0.14))
                 .pressed(self, 0.96)
                 .press_scale_snap_reduced_motion(true)
-                .child(label(if chosen { 660. } else { 540. }, ink));
+                .child(
+                    Self::panel_text(name, self.material_segment_font(), ink)
+                        .wrap_anywhere()
+                        .key("segment-name"),
+                );
         }
-        // As high as in iOS.
         let (height, radius) = if self.style == Style::Liquid {
-            (28., 14.)
+            (32., 9.)
         } else {
-            (34., 10.)
+            (34., 11.)
         };
         let mark = chosen.then(|| {
             let mark = el()
@@ -809,29 +714,33 @@ impl Layout {
                 .absolute(0., 0.)
                 .w_full()
                 .h_full()
-                .radius(radius);
-            let mark = if self.style == Style::Liquid {
-                self.pane(mark, radius)
+                .radius(radius)
+                .continuous_corners()
+                .fill(self.accent.alpha(if self.dark { 0.16 } else { 0.10 }));
+            let mark = if self.style == Style::Liquid && self.metal {
+                super::metal::rim(mark, radius)
             } else {
-                mark.continuous_corners().fill(self.accent)
+                mark
             };
             mark.matched(format!("segment-{group}"))
                 .matched_in_place()
                 .matched_motion(rune::Curve::tween(0.24, super::SETTLE))
                 .inert()
         });
-        let ink = match (self.style, chosen) {
-            (Style::Miuix, true) if self.dark => self.background,
-            (Style::Miuix, true) => Color::WHITE,
-            (_, true) => self.primary,
-            _ => self.primary.alpha(0.70),
+        let ink = if chosen {
+            self.selection_ink()
+        } else {
+            self.secondary
         };
         base.h(height)
             .px(14.)
             .radius(radius)
             .hover_fill(self.primary.alpha(if chosen { 0. } else { 0.06 }))
             .children(mark)
-            .child(label(if chosen { 640. } else { 520. }, ink))
+            .child(
+                self.preference_label(name, 14., if chosen { 640. } else { 500. }, ink)
+                    .key("segment-name"),
+            )
     }
 
     pub fn style_preview(self, style: Style, cover: art::PreviewCover) -> El {

@@ -3,6 +3,7 @@
 use super::{TRACKS, album_mate, has_local_cover, large, pending_preview, raster, sleeve};
 use girabrani_library::local_track;
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 const GRID: u32 = 384;
@@ -10,8 +11,8 @@ const PLAYER: u32 = 640;
 // 48 tiles and three player images take at most 32 MiB of RGBA data.
 // Replaying the welcome tour temporarily adds at most seven 640px covers.
 const LIMIT: usize = 48;
-// Home shows at most five recent songs and an anniversary card.
-const FEATURED_LIMIT: usize = 6;
+// One listening card and one anniversary card.
+const FEATURED_LIMIT: usize = 2;
 
 #[derive(Clone, Default)]
 struct Targets {
@@ -87,13 +88,14 @@ fn update(edit: impl FnOnce(&mut Targets) -> bool) {
                     false
                 });
                 // Re-read the latest targets between decodes, never a backlog of skips.
+                let mut folder = Folder::default();
                 for i in wanted
                     .player
                     .into_iter()
                     .chain(wanted.carousel)
                     .flatten()
-                    .chain(wanted.featured.iter().map(|&(i, _)| i))
-                    .chain(wanted.tiles.iter().copied())
+                    .chain(wanted.featured.iter().rev().map(|&(i, _)| i))
+                    .chain(wanted.tiles.iter().rev().copied())
                 {
                     if rx.try_recv().is_ok() {
                         // This pass is obsolete. Refresh before doing any more file I/O.
@@ -104,7 +106,7 @@ fn update(edit: impl FnOnce(&mut Targets) -> bool) {
                     if resident.get(&i) == Some(&side) {
                         continue;
                     }
-                    if let Some((size, pixels)) = load(i, side) {
+                    if let Some((size, pixels)) = load(i, side, &mut folder) {
                         large(i).set(size, size, pixels);
                     }
                     resident.insert(i, side);
@@ -170,7 +172,7 @@ pub(crate) fn request_carousel(ids: [Option<usize>; 7]) {
     });
 }
 
-fn load(i: usize, side: u32) -> Option<(u32, Vec<u8>)> {
+fn load(i: usize, side: u32, folder: &mut Folder) -> Option<(u32, Vec<u8>)> {
     let resize = |image: &rune::Pixels| {
         image
             .with_rgba(|w, h, bytes| {
@@ -195,19 +197,117 @@ fn load(i: usize, side: u32) -> Option<(u32, Vec<u8>)> {
     } else {
         local_track(album_mate(i)?)?
     };
-    read_original(track, side).map(|pixels| (side, pixels))
+    folder
+        .read_original(track, side)
+        .map(|pixels| (side, pixels))
 }
 
-pub(super) fn read_original(track: &girabrani_library::LocalTrack, side: u32) -> Option<Vec<u8>> {
-    let mut image = None;
-    if let Ok(file) = track.open() {
-        let _ =
-            girabrani_audio::inspect_file(&track.path, file, |bytes| image = raster(bytes, side));
+pub(super) type FolderImages = HashMap<std::ffi::OsString, Vec<(usize, PathBuf)>>;
+
+fn folder_images(folder: &Path) -> Option<FolderImages> {
+    let mut images = FolderImages::new();
+    for entry in std::fs::read_dir(folder).ok()?.flatten() {
+        let path = entry.path();
+        let (Some(stem), Some(extension)) = (path.file_stem(), path.extension()) else {
+            continue;
+        };
+        if let Some(format) = ["jpg", "jpeg", "png"]
+            .iter()
+            .position(|ext| extension.eq_ignore_ascii_case(ext))
+        {
+            images
+                .entry(stem.to_ascii_lowercase())
+                .or_default()
+                .push((format, path));
+        }
     }
-    image.or_else(|| {
-        let images = super::folder_images(track.path.parent()?)?;
-        super::folder_cover_among(&track.path, &images, |bytes| raster(bytes, side))
-    })
+    for candidates in images.values_mut() {
+        candidates.sort_unstable();
+    }
+    Some(images)
+}
+
+pub(super) fn folder_cover_among<T>(
+    track: &Path,
+    images: &FolderImages,
+    mut decode: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<T> {
+    use std::{ffi::OsStr, io::Read};
+    let song = track.file_stem().map(OsStr::to_ascii_lowercase);
+    let common = ["cover", "folder", "front", "albumart"]
+        .map(OsStr::new)
+        .into_iter()
+        .filter(|&name| Some(name) != song.as_deref());
+    song.as_deref()
+        .into_iter()
+        .chain(common)
+        .filter_map(|stem| images.get(stem))
+        .flatten()
+        .find_map(|(_, path)| {
+            if !path.is_file() {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(super::MAX_COVER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            decode(&bytes)
+        })
+}
+
+/// Readers working on a large folder share one scan. When they move to
+/// different folders each holds its own index until the next folder change.
+#[derive(Clone, Default)]
+pub(super) struct Folder {
+    current: Option<Arc<Directory>>,
+    latest: Arc<Mutex<Option<Arc<Directory>>>>,
+}
+
+struct Directory {
+    path: PathBuf,
+    images: Mutex<Option<Arc<FolderImages>>>,
+}
+
+impl Folder {
+    pub(super) fn images(&mut self, track: &Path) -> Option<Arc<FolderImages>> {
+        let path = track.parent()?.join(".");
+        if self.current.as_ref().is_none_or(|dir| dir.path != path) {
+            let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+            if latest.as_ref().is_none_or(|dir| dir.path != path) {
+                *latest = Some(Arc::new(Directory {
+                    path,
+                    images: Mutex::new(None),
+                }));
+            }
+            self.current = latest.clone();
+        }
+        let current = self.current.as_ref()?;
+        let mut images = current.images.lock().unwrap_or_else(|e| e.into_inner());
+        if images.is_none() {
+            *images = Some(Arc::new(folder_images(&current.path)?));
+        }
+        images.clone()
+    }
+
+    pub(super) fn read_original(
+        &mut self,
+        track: &girabrani_library::LocalTrack,
+        side: u32,
+    ) -> Option<Vec<u8>> {
+        let mut image = None;
+        if let Ok(file) = track.open() {
+            // Imports already verified the audio. Skip decoding a packet for an artwork request.
+            let _ = girabrani_audio::read_metadata(&track.path, file, |bytes| {
+                image = raster(bytes, side)
+            });
+        }
+        image.or_else(|| {
+            let images = self.images(&track.path)?;
+            folder_cover_among(&track.path, &images, |bytes| raster(bytes, side))
+        })
+    }
 }
 
 // Keep one window-sized image separate from the queue. The aperture in
@@ -215,7 +315,7 @@ pub(super) fn read_original(track: &girabrani_library::LocalTrack, side: u32) ->
 #[derive(Clone, PartialEq)]
 pub(crate) struct Source {
     id: usize,
-    custom: Option<std::path::PathBuf>,
+    custom: Option<PathBuf>,
     side: u32,
 }
 
@@ -262,9 +362,10 @@ impl Fullscreen {
                 raster(&bytes, source.side)?
             } else {
                 let track = local_track(source.id)?;
-                read_original(track, source.side).or_else(|| {
+                let mut folder = Folder::default();
+                folder.read_original(track, source.side).or_else(|| {
                     let mate = local_track(album_mate(source.id)?)?;
-                    read_original(mate, source.side)
+                    folder.read_original(mate, source.side)
                 })?
             };
             let image = rune::Pixels::from_rgba(source.side, source.side, data);

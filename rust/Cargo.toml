@@ -4,7 +4,7 @@ members = ["girabrani-core", "girabrani-library", "girabrani-lyrics", "girabrani
 default-members = ["girabrani-ui"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0-rc.1"
 edition = "2024"
 publish = false
 license-file = "../LICENSE"

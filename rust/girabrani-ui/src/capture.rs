@@ -418,7 +418,7 @@ pub fn measure_phone() {
                 for i in 0..FRAMES {
                     let at = Instant::now();
                     if i == 0 {
-                        rt.update(|s, tx| act(s, tx));
+                        rt.update(act);
                     }
                     rt.frame(DT);
                     times.push(at.elapsed().as_nanos());
@@ -566,11 +566,25 @@ pub(super) fn preview(state: &mut State, route: &str) {
         Ok("en") => state.settings.language = 2,
         _ => {}
     }
-    use super::pages::Route;
-    use girabrani_library::{Playlist, Rule};
     if state.catalog.tracks().len() != girabrani_library::track_count() {
         return;
     }
+    preview_page(state, route);
+    // Apply the zero-based track after the page sets up its own playback fixture.
+    if rune::is_headless()
+        && let Ok(track) = std::env::var("GIRABRANI_PREVIEW_TRACK")
+        && let Ok(index) = track.parse::<usize>()
+        && index < state.catalog.tracks().len()
+    {
+        let halfway = girabrani_library::duration_ms(index) / 2;
+        state.sync_playback(index, girabrani_platform::Status::Paused, halfway);
+    }
+}
+
+fn preview_page(state: &mut State, route: &str) {
+    use super::pages::Route;
+    use girabrani_library::{Playlist, Rule};
+    use girabrani_platform::services::Service;
     let route = match route {
         "search-detached" => {
             state.settings.detached_search = true;
@@ -656,6 +670,25 @@ pub(super) fn preview(state: &mut State, route: &str) {
         "motion-cover" => {
             state.collection = super::library::Page::Album;
             Route::Motion
+        }
+        "lyrics-bilingual" | "desktop-bilingual" => {
+            if route == "desktop-bilingual" {
+                state.desktop_lyrics = true;
+                state.collection = super::library::Page::Album;
+            } else {
+                state.lyrics_scene(state.style);
+            }
+            state.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            let cues = "[00:00]The last train\n[00:00]L’ultimo treno\n\
+                [00:02]cuts the river\n[00:02]taglia il fiume\n\
+                [00:04]into blue lines.\n[00:04]in strisce blu.\n\
+                [00:06]For a moment\n[00:06]Per un istante\n\
+                [00:08]the whole city\n[00:08]la città intera\n\
+                [00:10]fits in the palm\n[00:10]sta nel palmo\n\
+                [00:12]of your hand\n[00:12]della tua mano\n\
+                [00:14]against the glass.\n[00:14]contro il vetro.";
+            state.lyrics[1].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+            return;
         }
         "desktop-lyrics" => {
             state.desktop_lyrics = true;
@@ -747,6 +780,32 @@ pub(super) fn preview(state: &mut State, route: &str) {
         }
         "release" => Route::Release(state.selected),
         "album" if girabrani_library::local_count() > 0 => Route::Release(state.selected),
+        "album-glow" | "album-sheen" | "album-write" | "design-title" => {
+            use crate::look::title::Effect;
+            if girabrani_library::local_count() > 0 {
+                state.prepare_page(Route::Release(state.selected));
+            } else {
+                state.collection = super::library::Page::Album;
+                state.pages.covers[0] = Some(1);
+                state.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            }
+            let effect = match route {
+                "album-glow" => Effect::Glow,
+                "album-write" => Effect::Write,
+                _ => Effect::Sheen,
+            };
+            crate::pages::design::preview_effect(state, effect);
+            if route == "design-title" {
+                state.prepare_page(Route::Design);
+            }
+            return;
+        }
+        "album-blue" => {
+            state.pages.covers[0] = Some(1);
+            state.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            state.collection = super::library::Page::Album;
+            return;
+        }
         "artists" | "albums" | "artist" | "album" | "songs" | "favorites" => {
             use super::library::Page;
             state.favorites[1] = true;
@@ -760,12 +819,21 @@ pub(super) fn preview(state: &mut State, route: &str) {
             };
             return;
         }
+        "home" => {
+            state.tab = Tab::Home;
+            return;
+        }
+        "settings" => {
+            state.settings.open = true;
+            return;
+        }
         "recent" | "recent-playing" => {
             if route == "recent-playing" {
                 state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
             }
             state.tab = Tab::Home;
-            state.recently_played = vec![1, 2, 3, 4, 5, 7];
+            // Distinguish history from queue order in the side-by-side preview.
+            state.recently_played = vec![1, 5, 0, 4, 3, 7];
             state.pages.lists = [
                 ("Notte elettrica", vec![5, 1, 7]),
                 ("Sera", vec![1, 6, 4, 2]),
@@ -826,7 +894,9 @@ pub(super) fn preview(state: &mut State, route: &str) {
             super::pages::preview_videos(state);
             Route::YouTube
         }
-        "account-tidal" => Route::Account(girabrani_platform::services::Service::Tidal),
+        "account-youtube" | "connected-youtube" => Route::Account(Service::YouTube),
+        "account-apple" | "connected-apple" => Route::Account(Service::Apple),
+        "account-tidal" | "connected-tidal" => Route::Account(Service::Tidal),
         "list" => Route::List(0),
         "delete" => Route::Delete(0),
         "add" => Route::Add(1),
@@ -975,6 +1045,11 @@ pub(super) fn preview(state: &mut State, route: &str) {
         if page != Route::Stats {
             state.prepare_page(Route::Stats);
         }
+    }
+    if let Route::Account(service) = page
+        && route.starts_with("connected-")
+    {
+        state.pages.preview_account(service);
     }
     state.prepare_page(page);
     if matches!(route, "queue-tools" | "queue-search") {

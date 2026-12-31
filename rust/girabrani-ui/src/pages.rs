@@ -8,8 +8,10 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row};
 mod album_back;
 mod collections;
 mod desktop;
+mod panel;
 pub(crate) mod updates;
-pub(super) use desktop::{desktop_collection, desktop_tool};
+pub(super) use desktop::{desktop_collection, desktop_table};
+pub(super) use panel::tool_panel;
 pub(super) mod design;
 pub(super) mod fonts;
 pub(crate) mod format;
@@ -122,10 +124,7 @@ enum QueueMenu {
 enum QueueGesture {
     #[default]
     Idle,
-    Moving {
-        id: usize,
-        to: usize,
-    },
+    Moving(crate::queue::Move),
     Swiping {
         id: usize,
         offset: f32,
@@ -142,6 +141,7 @@ pub(super) struct Pages {
     queue_section: usize,
     pub(super) motion: motion::Covers,
     pub(super) designs: design::Designs,
+    credit_editor: design::CreditEditor,
     pub(super) fonts: fonts::Fonts,
     pub(super) listener: listener::Listener,
     format: format::Details,
@@ -258,6 +258,16 @@ impl Pages {
     pub fn current(&self) -> Option<Route> {
         self.stack.last().map(|v| v.0)
     }
+
+    /// Nested tools replace each other over the same collection.
+    pub(super) fn under_panel(&self) -> Option<(Route, f32)> {
+        self.stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|(route, _)| !route.desktop_tool())
+    }
+
     /// Every open page was opened in Settings.
     pub(super) fn all_in_settings(&self) -> bool {
         self.in_settings > 0 && self.in_settings == self.stack.len()
@@ -271,6 +281,7 @@ impl Pages {
         self.album_back = None;
         self.services = Default::default();
         self.accounts.reset_form();
+        self.artwork.reset_results();
         self.videos = Default::default();
         self.playlist_transfer = playlists::Transfer::Idle;
         self.motion.cancel();
@@ -301,6 +312,14 @@ impl State {
         self.pages.covers[0].unwrap_or(6)
     }
 
+    pub(super) fn shortcut_covers(&self, slot: usize, list: &Playlist) -> (usize, Vec<usize>) {
+        let (count, mut covers) = self.shortcut_tracks(slot, list);
+        for id in &mut covers {
+            *id = self.cover_id(*id);
+        }
+        (count, covers)
+    }
+
     pub(super) fn cover_id(&self, i: usize) -> usize {
         if self.pages.artwork.saved.get(i).is_some_and(Option::is_some) {
             return girabrani_library::track_count() + i;
@@ -317,7 +336,9 @@ impl State {
             tx.read_scroll_offset("page-body", move |s: &mut State, pos, tx| {
                 if let (Some(entry), Some(pos)) = (s.pages.stack.get_mut(parent), pos) {
                     entry.1 = pos.offset[1];
-                    tx.scroll_to_instant(desktop::BELOW, 0., entry.1);
+                    if let Some((_, offset)) = s.pages.under_panel() {
+                        tx.scroll_to_instant(panel::BELOW, 0., offset);
+                    }
                 }
             });
         }
@@ -327,6 +348,9 @@ impl State {
     }
 
     pub(super) fn prepare_page(&mut self, route: Route) {
+        if self.pages.current() == Some(Route::Design) {
+            design::save_credit(self);
+        }
         if route.desktop_collection() {
             self.forward.clear();
         }
@@ -347,6 +371,7 @@ impl State {
         self.pages.album_scrolled = false;
         self.pages.playlist_transfer = playlists::Transfer::Idle;
         match route {
+            Route::Design => design::begin(self),
             Route::Theme => self.settings.theme_draft = theme::Draft::current(self),
             Route::Queue => {
                 self.pages.queue_search = false;
@@ -358,10 +383,10 @@ impl State {
             Route::Info(_) => {
                 self.pages.track_playlists.take();
             }
-            Route::Artwork(_) => self.prepare_cover_grid(),
             Route::Fonts(_) => self.prepare_fonts(),
             Route::Format(i) => self.prepare_format(i),
             Route::Stats | Route::Listener | Route::Card => self.pages.listener.open(route),
+            Route::Artwork(_) => self.pages.artwork.reset_results(),
             Route::Online(index) => self.prepare_artwork(index),
             #[cfg(any(test, feature = "capture"))]
             Route::Visual
@@ -438,16 +463,20 @@ impl State {
             #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
             Some(Route::OpenMusic) => self.turntable = Default::default(),
             Some(Route::Motion) => self.pages.motion.cancel(),
+            Some(Route::Online(_) | Route::Artwork(_)) => self.pages.artwork.reset_results(),
             Some(Route::Services) => self.pages.services = Default::default(),
             Some(Route::Account(_)) => {
-                self.pages.accounts.reset_form();
+                self.pages.accounts.leave_form();
                 self.pages.services.failed = false;
             }
             Some(Route::YouTube) => {
                 self.pages.videos = Default::default();
                 self.pages.services.failed = false;
             }
-            Some(Route::Design) => self.pages.designs.cancel(),
+            Some(Route::Design) => {
+                design::save_credit(self);
+                self.pages.designs.cancel();
+            }
             Some(Route::Theme) => self.settings.theme_draft = Default::default(),
             Some(Route::Listener | Route::Card) => self.pages.listener.cancel(),
             Some(Route::Fonts(_)) => self.pages.fonts.cancel(),
@@ -512,6 +541,21 @@ impl Route {
         )
     }
 
+    /// Short tasks can stay over the library even on a phone. After sign-in
+    /// the provider's library needs a full page again.
+    pub(super) fn compact_panel(self, s: &State) -> bool {
+        match self {
+            Self::Account(service) => s.pages.accounts.get(service).is_none(),
+            Self::Services
+            | Self::Delete(_)
+            | Self::Add(_)
+            | Self::AddSelection
+            | Self::TrackMarks(_)
+            | Self::Online(_) => true,
+            _ => false,
+        }
+    }
+
     /// Pages that open in a panel over a wide window, instead of taking all of it.
     pub(crate) fn desktop_tool(self) -> bool {
         match self {
@@ -549,24 +593,19 @@ impl Route {
         }
     }
 
-    /// The card that opens the page on a phone, as in the sections of Settings.
-    fn intro(self, t: &Strings) -> Option<(&'static rune::Icon, u32, &'static str)> {
-        let (color, about) = match self {
-            Self::Home => (0xe07619, 0),
-            Self::Library => (0x3479d8, 1),
-            Self::Output => (0x2979cb, 2),
-            Self::AutoEq => (0x168980, 3),
-            Self::Backup => (0x3971c8, 4),
-            Self::Services => (0xd33875, 5),
-            Self::Processing => (0xef5345, 6),
-            Self::Theme => (0x7150df, 7),
+    fn intro(self, t: &Strings) -> Option<&'static str> {
+        let about = match self {
+            Self::Home => 0,
+            Self::Library => 1,
+            Self::Output => 2,
+            Self::AutoEq => 3,
+            Self::Backup => 4,
+            Self::Services => 5,
+            Self::Processing => 6,
+            Self::Theme => 7,
             _ => return None,
         };
-        let symbol = match self {
-            Self::Theme => &super::look::PALETTE,
-            _ => self.symbol(),
-        };
-        Some((symbol, color, t.page_about[about]))
+        Some(t.page_about[about])
     }
 
     /// Pages of Settings that leave the player and the tabs in reach on a phone.
@@ -596,8 +635,11 @@ impl Route {
         }
     }
 
-    /// Material and HyperOS keep their own background under the cards of a full page.
+    /// The queue follows playback in every style. Other full pages keep their own background outside Liquid.
     fn wears_song(self, s: &State, l: Layout) -> Option<usize> {
+        if self == Self::Queue {
+            return s.player.has_session.then_some(s.selected);
+        }
         if l.style != crate::Style::Liquid {
             return self
                 .song(s)
@@ -629,7 +671,6 @@ impl Route {
             | Self::ReviewTags
             | Self::AddSelection
             | Self::SelectTracks
-            | Self::Queue
             | Self::About
             | Self::Profile(_)
             | Self::AutoEq => s.player.has_session.then_some(s.selected),
@@ -637,30 +678,17 @@ impl Route {
         }
     }
 
-    pub(super) fn palette(self, s: &State, l: Layout) -> Layout {
+    pub(super) fn palette(self, s: &State, l: Layout, desktop: bool) -> Layout {
         if self == Self::Motion && l.style == crate::Style::Liquid {
             motion::palette(s, l)
         } else if let Some(color) = design::tint(s, self) {
             l.tinted(color)
-        } else if matches!(self, Self::List(_)) && l.style == crate::Style::Liquid {
-            // Use the artwork for accents only. Album ink is meant for a tinted surface.
-            match self.cover(s) {
-                Some(id) if !l.own_color() => l.album_palette(id),
-                _ => l,
-            }
+        } else if !desktop && let Self::Release(i) = self {
+            l.release_palette(s, s.release_cover(i))
         } else if let Some(id) = self.cover(s) {
             l.mobile_album_palette(id, s.settings.artwork)
         } else if let Some(id) = self.wears_song(s, l) {
-            let sheet = l.song_sheet(s.cover_id(id));
-            if self == Self::Queue && !l.own_color() {
-                Layout {
-                    background: l.media_background().mix(sheet.background, 0.12),
-                    accent: sheet.accent,
-                    ..l
-                }
-            } else {
-                sheet
-            }
+            l.song_sheet(s.cover_id(id))
         } else if self.shows_dock() && self != Self::Stats {
             Layout {
                 background: l.media_background(),
@@ -795,20 +823,77 @@ fn note(value: &str, l: Layout) -> El {
         .py(8.)
 }
 
+fn field_hint(value: &str, l: Layout) -> El {
+    l.preference_label(value, 14., 450., l.secondary)
+        .w_full()
+        .px(16.)
+}
+
 fn section(title: &str, l: Layout) -> El {
     l.settings_heading(title)
 }
 
 fn action(key: &str, name: &str, l: Layout) -> El {
-    inline_action(key, name, l).w_full()
-}
-
-fn inline_action(key: &str, name: &str, l: Layout) -> El {
     if l.style == crate::Style::Liquid {
-        l.pill(key, name)
+        l.pill(key, name).w_full()
     } else {
         super::settings::button(key, name, l, rune::Align::Center).fill(l.accent.alpha(0.12))
     }
+}
+
+fn destructive_action(key: &str, name: &str, l: Layout) -> El {
+    let destructive = rune::Color::srgb(l.tokens().destructive);
+    action(
+        key,
+        name,
+        Layout {
+            primary: destructive,
+            accent: destructive,
+            ..l
+        },
+    )
+}
+
+const RESTORE: rune::Icon = rune::Icon {
+    name: "restore",
+    view: 24.,
+    body: r#"<path d="M3 4v6h6M3 10a9 9 0 1 1 1 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn reset_action(key: &str, name: &str, l: Layout) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .press_on_return()
+        .min_h(44.)
+        .gap(7.)
+        .px(6.)
+        .center_y()
+        .radius(10.)
+        .hover_fill(l.primary.alpha(0.06))
+        .press_fill(l.primary.alpha(0.10))
+        .child(rune::icon(&RESTORE, 17.).color(l.secondary))
+        .child(
+            l.preference_label(name, 14., 520., l.secondary)
+                .min_w(0.)
+                .shrink(),
+        )
+}
+
+fn text_action(key: &str, name: &str, l: Layout) -> El {
+    crate::settings::button(
+        key,
+        name,
+        Layout {
+            primary: l.accent,
+            ..l
+        },
+        rune::Align::Center,
+    )
+    .min_h(46.)
+    .hover_fill(l.accent.alpha(0.07))
 }
 
 /// One detail: its name over its value.
@@ -826,11 +911,19 @@ fn fact(name: &str, value: &str, ink: rune::Color, l: Layout) -> El {
 
 /// Details side by side, in as many columns as the width allows. Material and HyperOS
 /// list them on their cards.
+fn fact_columns(l: Layout, width: f32) -> usize {
+    if l.style == crate::Style::Liquid && width >= 360. * l.scale {
+        2
+    } else {
+        1
+    }
+}
+
 fn facts(items: Vec<El>, l: Layout, width: f32) -> El {
     if l.style != crate::Style::Liquid {
         return l.settings_group(items, 16.);
     }
-    let columns = ((width / (180. * l.scale)) as usize).clamp(1, 2);
+    let columns = fact_columns(l, width);
     let mut grid = col().w_full().gap(6.);
     let mut items = items.into_iter().peekable();
     while items.peek().is_some() {
@@ -841,6 +934,32 @@ fn facts(items: Vec<El>, l: Layout, width: f32) -> El {
         grid = grid.child(line);
     }
     l.settings_group(vec![grid.py(6.)], 0.)
+}
+
+fn media_context(artwork: El, title: &str, detail: &str, l: Layout) -> El {
+    row()
+        .w_full()
+        .gap(12.)
+        .center_y()
+        .px(4.)
+        .child(artwork)
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(l.preference_label(title, 16., 620., l.primary))
+                .child(l.preference_label(detail, 14., 450., l.secondary)),
+        )
+}
+
+fn track_context(s: &State, id: usize, l: Layout) -> El {
+    media_context(
+        crate::artwork(s, id, l),
+        &s.catalog.tracks()[id].title,
+        &s.track_credit(id),
+        l,
+    )
 }
 
 /// A page about one song. A wide panel keeps the cover beside it, a phone above it.
@@ -855,34 +974,14 @@ fn about_song(
     let title = &s.catalog.tracks()[i].title;
     let credit = s.track_credit(i);
     if width < 600. * l.scale {
-        let header = l.track_header(s.cover_id(i), title, &credit, width);
-        let badge = badge.map(|badge| {
-            if l.style == crate::Style::Liquid {
-                badge.self_center()
-            } else {
-                row().px(16.).child(badge)
-            }
-        });
+        let header = l.track_header(s.cover_id(i), title, &credit, width, None);
+        let badge = badge.map(|badge| row().px(4.).child(badge));
         let header = col().w_full().gap(6.).child(header).children(badge);
         return col().w_full().gap(18.).child(header).child(body(width));
     }
     let side = (width * 0.3).clamp(220., 280.);
-    let song = col()
-        .w(side)
-        .gap(4.)
-        .child(
-            el().size(side, side)
-                .clip_rounded(22.)
-                .continuous_corners()
-                .shadow(8., 26., rune::Color::BLACK.alpha(0.30))
-                .pixels(art::tile(s.cover_id(i))),
-        )
-        .child(
-            l.home_label(title, 25., 720., l.primary)
-                .max_lines(2)
-                .pt(16.),
-        )
-        .child(l.home_label(&credit, 16., 490., l.primary.alpha(0.68)))
+    let song = l
+        .track_sidebar(s.cover_id(i), title, &credit, side)
         .children(badge.map(|badge| row().mt(6.).child(badge)));
     row().w_full().gap(24.).child(song).child(
         col()
@@ -891,17 +990,6 @@ fn about_song(
             .grow(1.)
             .child(body(width - side - 24.)),
     )
-}
-
-/// A place music can come from, as one of a row of tiles.
-fn source(key: &str, name: &str, short: &str, symbol: &'static rune::Icon, l: Layout) -> El {
-    let main = key == "pick-folder";
-    let tile = l.tool_tile(col().key(key), symbol, short, main).label(name);
-    if main || l.style == crate::Style::Liquid {
-        tile
-    } else {
-        tile.fill(l.surface())
-    }
 }
 
 /// The blank record that stands for music still to come.
@@ -920,17 +1008,20 @@ fn field(
     edit: fn(&mut State) -> &mut TextEdit,
 ) -> El {
     let input = rune::text_input(value, l.search_font())
-        .key(key)
-        .label(name)
         .single_line()
-        .color(l.primary)
         .on_edit(edit);
+    form_field(key, name, input, l)
+}
+
+/// Keep the label visible while editing, including when the input is masked.
+fn form_field(key: &str, name: &str, input: El, l: Layout) -> El {
+    let input = input.key(key).label(name).color(l.primary);
     col()
         .key(format!("{key}-field"))
         .w_full()
-        .gap(6.)
-        .child(l.preference_section(name).pt(4.).px(16.))
-        .child(l.input_field(input, false).px(16.).w_full())
+        .gap(8.)
+        .child(l.preference_section(name).pt(4.))
+        .child(l.input_field(input, false).w_full())
 }
 
 pub(super) fn routes(l: Layout, t: &Strings, items: &[Route]) -> El {
@@ -1006,36 +1097,42 @@ pub(super) fn is_destination(route: Route) -> bool {
         .any(|group| group.iter().any(|&(listed, ..)| listed == route))
 }
 
-type Destination = (Route, &'static rune::Icon, u32);
+type Destination = (Route, super::look::SettingsIcon);
 
 /// Pages listed in Settings, in groups.
 pub(super) const DESTINATIONS: &[&[Destination]] = {
-    use super::{navigation, settings};
+    use super::{
+        look::{IconTone, SettingsIcon},
+        navigation, settings,
+    };
     use Route::*;
     &[
         &[
-            (Home, &navigation::HOME, 0xe07619),
-            (Library, &library::ALBUM, 0x3479d8),
-            (Stats, &STATS, 0x169b7a),
+            (Home, SettingsIcon(&navigation::HOME, IconTone::Orange)),
+            (Library, SettingsIcon(&library::ALBUM, IconTone::Blue)),
+            (Stats, SettingsIcon(&STATS, IconTone::Violet)),
         ],
         &[
-            (Eq, &settings::TUNE, 0x794ce8),
-            (Visual, &WAVE, 0xd33875),
-            (Output, &SPEAKER, 0x2979cb),
-            (AutoEq, &HEADPHONES, 0x168980),
+            (Eq, SettingsIcon(&settings::TUNE, IconTone::Mint)),
+            (Visual, SettingsIcon(&WAVE, IconTone::Rose)),
+            (Output, SettingsIcon(&SPEAKER, IconTone::Blue)),
+            (AutoEq, SettingsIcon(&HEADPHONES, IconTone::Violet)),
         ],
-        &[(Backup, &ARCHIVE, 0x3971c8), (About, &INFO, 0x6c7385)],
+        &[
+            (Backup, SettingsIcon(&ARCHIVE, IconTone::Blue)),
+            (About, SettingsIcon(&INFO, IconTone::Neutral)),
+        ],
     ]
 };
 
 pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) -> Option<El> {
     use super::look::Field;
     use Route::*;
-    let mut body = col().w_full().gap(12.);
+    let mut body = col().w_full().gap(l.settings_index_gap());
     let mut found = false;
     for group in DESTINATIONS {
         let mut links = Vec::new();
-        for &(route, symbol, color) in *group {
+        for &(route, symbol) in *group {
             let title = route.title(t);
             // Other search matches are supplied by the individual preference panes.
             if !query.is_empty()
@@ -1046,7 +1143,7 @@ pub(super) fn settings_links(l: Layout, t: &Strings, query: &str, width: f32) ->
                 continue;
             }
             links.push(
-                l.preference(title, "", Field::Destination(symbol, color), width)
+                l.preference(title, "", Field::Destination(symbol), width)
                     .key(format!("settings-{route:?}"))
                     .on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx)),
             );
@@ -1066,30 +1163,40 @@ pub(super) const ADD: rune::Icon = rune::Icon {
 };
 
 fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    let heading = l
+    let mut heading = l
         .section_link(t.playlists)
         .key("shortcut-Lists")
+        .min_h(crate::look::ACTION_TARGET)
+        .press_on_return()
         .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Lists, tx));
+    if !s.settings.hide_lists && !s.pages.lists.is_empty() {
+        let count = s.pages.lists.len();
+        heading = heading
+            .label(format!("{}, {count}", t.playlists))
+            .child(el().grow(1.))
+            .child(l.home_label(&count.to_string(), 15., 500., l.secondary));
+    }
     let mut body = col().w_full().gap(8.).child(heading);
     if !s.pages.lists.is_empty() {
         let side = l.shelf_side(width);
         let mut shelf = row()
+            .key("library-playlist-shelf")
             .w_full()
             .gap(12.)
             .scroll_x()
             .scroll_edge_fade(20.)
             .scroll_mouse_drag(true);
         for (i, list) in s.pages.lists.iter().enumerate().take(12) {
-            let ids = s.playlist_ids(list);
-            let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
+            let (count, covers) = s.shortcut_covers(i, list);
             let tile = l
                 .shelf_tile(
                     &list.name,
-                    Some(&library::song_count(ids.len(), t)),
+                    Some(&library::song_count(count, t)),
                     l.playlist_art(&covers, side, l.tokens().cover_radius),
                     side,
                 )
                 .key(format!("library-list-{i}"))
+                .press_on_return()
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
                 .holds(Some(Target::List(i)));
             shelf = shelf.child(tile);
@@ -1101,18 +1208,19 @@ fn playlist_shelf(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         (t.new_list, "library-new", &ADD, false),
         (t.smart, "library-smart", &STATS, true),
     ] {
-        let button =
-            l.playlist_action(symbol, name)
-                .key(key)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    s.show(Route::Editor(None), tx);
-                    if smart {
-                        s.pages.draft.rule = Some(Rule::Favorites);
-                    }
-                });
+        let button = l
+            .playlist_action(symbol, name)
+            .key(key)
+            .press_on_return()
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.show(Route::Editor(None), tx);
+                if smart {
+                    s.pages.draft.rule = Some(Rule::Favorites);
+                }
+            });
         actions.push(button);
     }
-    body.child(l.shortcuts(actions, width))
+    body.child(l.shortcuts(actions, width).key("library-playlist-actions"))
 }
 
 pub(super) fn shortcuts(s: &State, l: Layout, t: &Strings, width: f32) -> El {
@@ -1215,10 +1323,13 @@ pub(super) fn more_button(i: usize, l: Layout, label: &'static str) -> El {
         .key(format!("more-{i}"))
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(label)
+        .help(label)
+        .hover_fill(l.primary.alpha(0.07))
         .press_fill(l.accent.alpha(0.15))
         .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
-        .child(rune::icon(&MORE, 24.).color(l.primary))
+        .child(rune::icon(&MORE, 22.).color(l.secondary))
 }
 
 fn content(
@@ -1231,12 +1342,15 @@ fn content(
 ) -> El {
     use Route::*;
     match r {
-        Design => design::editor(s, l, t, width),
+        Design => {
+            let (preview, controls) = design::editor(s, l, t, width, 224.);
+            col().w_full().gap(12.).child(preview).child(controls)
+        }
         Fonts(target) => fonts::page(s, target, l, t),
         Theme => theme::page(s, cx, l, t, width),
         Motion => motion::editor(s, l, t, cx),
         Services => services::page(s, l, t),
-        Account(service) => services::accounts::page(s, service, l, t),
+        Account(service) => services::accounts::page(s, service, l, t, width),
         YouTube => services::videos::page(s, l, t, width, None),
         ArtistInfo(name) => library::artist_info(s, name, l, t),
         #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -1271,7 +1385,7 @@ fn content(
         SelectTracks => collections::track_selection(s, l, t),
         Tags(index) => collections::tags(s, index, l, t),
         ReviewTags => collections::review_tags(s, l, t),
-        Artwork(index) => collections::artwork(s, index, l, t, width),
+        Artwork(index) => covers::grid(s, index, l, t, width),
         #[cfg(target_os = "android")]
         About => {
             let body = tools::content(s, r, l, t, width);
@@ -1295,26 +1409,21 @@ pub(super) fn in_settings(
     viewport: impl FnOnce(El) -> El,
 ) -> El {
     let nested = s.pages.in_settings > 1 || !is_destination(r);
-    let back = nested.then(|| {
-        l.back_button(t)
-            .key("page-back")
-            .press_on_return()
-            .on_press(State::leave)
-    });
+    let back = nested.then(|| page_back(l, t));
     let header = row()
         .w_full()
         .min_h(48.)
         .gap(8.)
         .center_y()
         .children(back)
-        .child(l.home_page_title(r.title(t)).grow(1.).min_w(0.))
+        .child(l.settings_title(r.title(t)).grow(1.).min_w(0.))
         .children(collections::confirmation(s, r, l, t));
     let body = content(s, r, cx, l, t, width);
     col()
         .key(format!("settings-page-{r:?}"))
         .w(width)
         .h_full()
-        .gap(14.)
+        .gap(8.)
         .child(header)
         .child(viewport(
             col()
@@ -1331,6 +1440,13 @@ pub(super) fn in_settings(
         ))
 }
 
+fn page_back(l: Layout, t: &Strings) -> El {
+    l.back_button(t)
+        .key("page-back")
+        .press_on_return()
+        .on_press(State::leave)
+}
+
 pub(super) fn page(
     s: &State,
     r: Route,
@@ -1343,12 +1459,12 @@ pub(super) fn page(
     use Route::*;
     let [top, right, bottom, left] = crate::safe_area(cx);
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-    if r == OpenMusic && s.catalog.tracks().is_empty() && s.pages.music.is_pristine() {
-        let back = l
-            .back_button(t)
-            .key("page-back")
-            .press_on_return()
-            .on_press(State::leave);
+    if r == OpenMusic
+        && !s.music_deferred
+        && s.catalog.tracks().is_empty()
+        && s.pages.music.is_pristine()
+    {
+        let back = page_back(l, t);
         return super::welcome::music::screen(s, cx, l, t, None)
             .absolute(0., 0.)
             .key("secondary-page")
@@ -1356,13 +1472,39 @@ pub(super) fn page(
             .children(super::welcome::skip_music(s, cx, l, t))
             .child(back.absolute(left + 16., top + 8.));
     }
-    let margin = ((cx.window_width() - 760.) / 2.).max(0.);
+    let available = cx.window_width() - left - right;
+    let split_editor = r == Design
+        && dock.is_none()
+        && available >= 900. * l.scale.max(1.)
+        && cx.window_height() - top - bottom >= 540.;
+    let width = if split_editor {
+        available.min(1100. * l.scale.max(1.))
+    } else {
+        width
+    };
+    let margin = ((available - width) / 2.).max(0.);
     let cover = r.cover(s);
     let video_banner = r == YouTube && s.pages.videos.collection();
     let full_bleed = cover.is_some() || video_banner;
     let inner = if full_bleed { width } else { width - 36. };
     let preview = r == Card && l.style == crate::Style::Liquid;
-    let (l, body) = if preview {
+    let mut side = None;
+    let (l, body) = if split_editor {
+        let size = (inner * 0.395)
+            .min(cx.window_height() - top - bottom - 124.)
+            .floor();
+        let (artwork, controls) = design::editor(s, l, t, inner - size - 40., size);
+        side = Some(
+            col()
+                .w(size)
+                .h_full()
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(artwork),
+        );
+        (l, controls)
+    } else if preview {
         // Leave room for the toolbar, safe areas and scroll padding.
         let height = (cx.window_height() - top - bottom - 6. - 64. - 32.).max(0.);
         listener::card_page(s, l, t, inner, listener::CardHost::Page { height })
@@ -1373,8 +1515,9 @@ pub(super) fn page(
     };
     let part = col().key(format!("content-{r:?}")).w_full().child(body);
     let body = super::look::swapping(part, s.pages.swapped);
+    let below = s.pages.current() != Some(r);
     let mut scroll = col()
-        .key("page-body")
+        .key(if below { panel::BELOW } else { "page-body" })
         .grow(1.)
         .min_h(0.)
         .w_full()
@@ -1401,8 +1544,9 @@ pub(super) fn page(
             scroll = dock.watch_scroll(scroll);
         }
     }
+    // The safe area is already reserved outside the scroll view.
+    inset = inset.max(cx.keyboard_inset() - bottom);
     if tags {
-        inset = inset.max(cx.keyboard_inset() - bottom);
         scroll = scroll.scroll_edge_fade(16.);
     }
     let scroll_title =
@@ -1443,15 +1587,8 @@ pub(super) fn page(
     let intro = r
         .intro(t)
         .filter(|_| !scroll_title && l.style == crate::Style::Liquid);
-    let title = if scroll_title || intro.is_some() {
-        ""
-    } else {
-        r.title(t)
-    };
-    let scroll = scroll.children(intro.map(|(symbol, color, about)| {
-        l.section_intro(symbol, color, r.title(t), about)
-            .key("section-intro")
-    }));
+    let title = if scroll_title { "" } else { r.title(t) };
+    let scroll = scroll.children(intro.map(|about| l.section_intro(about)));
     // Only a first-level album has the originating collection mounted behind it.
     let reveal = matches!(r, Release(_))
         && dock.is_some()
@@ -1478,23 +1615,29 @@ pub(super) fn page(
         .pt(if full_bleed { 0. } else { top + 6. })
         .pb(bottom + inset)
         .pl(left + margin)
-        .pr(right + margin)
-        .fill(
-            if r.shows_dock() || r.wears_song(s, l).is_some() || r == Motion {
-                l.background
-            } else {
-                rune::Color::srgb(l.tokens().background)
-            },
-        );
+        .pr(right + margin);
+    page = if r == Queue && s.player.has_session {
+        page.gradient(l.background, l.queue_base())
+    } else if r.shows_dock() || r.wears_song(s, l).is_some() || r == Motion {
+        page.fill(l.background)
+    } else {
+        page.fill(rune::Color::srgb(l.tokens().background))
+    };
     if preview {
         page = listener::card_background(page, l);
     }
-    if !reveal {
+    if below {
+        page = page.key("under-panel").inert();
+    } else if !reveal {
         page = modal(page);
     }
     let floating_back = || {
         l.album_back(t)
-            .key("page-back")
+            .key(if below {
+                "under-panel-back"
+            } else {
+                "page-back"
+            })
             .press_on_return()
             .absolute(left + margin + 8., top + 4.)
             .on_press(State::leave)
@@ -1575,14 +1718,15 @@ pub(super) fn page(
     let header = if preview {
         listener::card_header(l, t)
     } else {
-        toolbar.preferences_header(
-            title,
-            l.back_button(t)
-                .key("page-back")
-                .press_on_return()
-                .on_press(State::leave),
-            true,
-        )
+        let back = page_back(l, t);
+        let back = if below {
+            back.key("under-panel-back")
+        } else {
+            back
+        };
+        toolbar
+            .preferences_header(title, back, true, width)
+            .key("page-header")
     };
     page = page.child(
         header.children(collections::confirmation(s, r, l, t).map(|button| {
@@ -1593,7 +1737,22 @@ pub(super) fn page(
             }
         })),
     );
-    let page = page.child(scroll.child(body));
+    let content = if let Some(side) = side {
+        // Scroll the controls independently so a change is visible even at the bottom of the form.
+        row()
+            .key("design-columns")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .px(18.)
+            .pt(16.)
+            .gap(40.)
+            .child(side)
+            .child(scroll.px(0.).w(0.).min_w(0.).h_full().child(body))
+    } else {
+        scroll.child(body)
+    };
+    let page = page.child(content);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     if r == OpenMusic && !s.pages.music.files.is_empty() {
         return page.child(music::footer(s, l, t, width));
@@ -1606,6 +1765,48 @@ mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
     use girabrani_platform::Status;
+
+    #[test]
+    fn update_button_keeps_its_label_readable_on_hover_and_press() {
+        for dark in [true, false] {
+            let mut rt = album_runtime(1360., 820., 1.);
+            rt.update(move |s, tx| {
+                s.style = crate::Style::Liquid;
+                s.settings.dark = Some(dark);
+                s.show(Route::About, tx);
+            });
+            rt.frame(0.016);
+            let (x, y) = rt.find("check-updates").unwrap();
+            let mut previous = None;
+            for state in ["rest", "hover", "press"] {
+                match state {
+                    "hover" => rt.pointer_move(x, y),
+                    "press" => rt.pointer_down(x, y),
+                    _ => {}
+                }
+                rt.frame(0.016);
+                rt.frame(0.5);
+                let elements = rt.elements();
+                let part = |key| {
+                    elements
+                        .iter()
+                        .find(|e| e.path.contains("check-updates") && e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let fill = part("check-updates").effective_fill.unwrap();
+                let ink = part("action-label").text_color.unwrap();
+                assert_eq!(part("action-icon").text_color, Some(ink));
+                let a = fill.luminance() + 0.05;
+                let b = ink.luminance() + 0.05;
+                assert!(
+                    fill.a >= 0.99 && a.max(b) / a.min(b) >= 4.5,
+                    "{state}: {fill:?} {ink:?}"
+                );
+                assert_ne!(previous, Some(fill), "{state}");
+                previous = Some(fill);
+            }
+        }
+    }
 
     #[test]
     fn liquid_about_and_profile_actions_line_up_with_their_content() {
@@ -1711,7 +1912,32 @@ mod tests {
                 rt.frame(0.016);
             }
             assert!(rt.find("desktop-tool").is_some());
-            assert_eq!(rt.scroll_offset_f64(desktop::BELOW).unwrap().1, 90.);
+            assert_eq!(rt.scroll_offset_f64(panel::BELOW).unwrap().1, 90.);
+            tap(&mut rt, "page-back");
+            rt.frame(0.016);
+            assert_eq!(rt.state.pages.current(), Some(Route::Stats));
+            assert_eq!(rt.scroll_offset_f64("page-body").unwrap().1, 90.);
+        }
+    }
+
+    #[test]
+    fn nested_service_panels_keep_the_underlying_scroll_position() {
+        for width in [390., 1440.] {
+            let mut rt = album_runtime(width, 620., 1.);
+            rt.update(|s, tx| {
+                s.play_counts.fill(3);
+                s.show(Route::Stats, tx);
+            });
+            rt.frame(0.016);
+            rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 90.));
+            rt.frame(0.016);
+            rt.update(|s, tx| s.show(Route::Services, tx));
+            rt.frame(0.016);
+            tap(&mut rt, "account-Tidal");
+            rt.frame(0.016);
+            assert!(rt.find("account-token").is_some());
+            assert_eq!(rt.scroll_offset_f64(panel::BELOW).unwrap().1, 90.);
+            tap(&mut rt, "page-back");
             tap(&mut rt, "page-back");
             rt.frame(0.016);
             assert_eq!(rt.state.pages.current(), Some(Route::Stats));
@@ -1726,6 +1952,7 @@ mod tests {
         rt.update(|s, tx| {
             s.style = crate::Style::Liquid;
             s.settings.current_first = true;
+            s.settings.language = 1;
             s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
             s.pages.lists.push(Playlist {
                 name: "Sera".into(),
@@ -1741,13 +1968,24 @@ mod tests {
         tap(&mut rt, "detail-1");
         assert_eq!(rt.state.queue, [4, 1, 6, 3]);
         assert_eq!(rt.state.player.queue_playlist.as_deref(), Some("Sera"));
-        for (track, number) in [(6, "3"), (3, "4"), (4, "1")] {
-            let path = format!("desktop-track-{track}");
-            assert!(
-                rt.elements()
-                    .iter()
-                    .any(|e| e.path.contains(&path) && e.text.as_deref() == Some(number))
-            );
+        assert!(rt.elements().iter().any(|e| {
+            e.path.contains("desktop-queue-origin") && e.text.as_deref() == Some("2 di 4")
+        }));
+        // Short queues omit printed row numbers. Their accessible positions
+        // still follow the playlist even as the visible order wraps around.
+        let tree = rt.accessibility_tree();
+        let mut previous_y = f32::NEG_INFINITY;
+        for (track, number) in [(6, 3), (3, 4), (4, 1)] {
+            let key = format!("desktop-item-{track}");
+            let (_, row) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("missing queue row {key}"));
+            assert_eq!(row.position_in_set(), Some(number - 1), "{key}");
+            let (_, y) = rt.find(&format!("desktop-track-{track}")).unwrap();
+            assert!(y > previous_y, "{key} out of order");
+            previous_y = y;
         }
         rt.update(|s, _| s.pages.lists[0].tracks = vec![6]);
         rt.frame(0.016);
@@ -1935,7 +2173,7 @@ mod tests {
             let mut rt = album_runtime(width, 820., 1.);
             rt.update(move |s, tx| {
                 s.style = style;
-                s.queue = vec![3, 1, 5, 0, 2];
+                s.replace_queue(vec![3, 1, 5, 0, 2]);
                 s.show(Route::Queue, tx);
             });
             rt.frame(0.016);
@@ -1994,7 +2232,7 @@ mod tests {
         for (width, height) in [(320., 640.), (390., 844.), (1280., 820.)] {
             let mut rt = album_runtime(width, height, 1.);
             rt.update(|s, tx| {
-                s.queue = vec![3, 1, 5, 0, 2];
+                s.replace_queue(vec![3, 1, 5, 0, 2]);
                 s.show(Route::Queue, tx);
             });
             rt.frame(0.016);
@@ -2024,7 +2262,7 @@ mod tests {
             let mut rt = album_runtime(390., 1400., 1.);
             rt.update(move |s, tx| {
                 s.style = style;
-                s.queue = vec![3, 1, 5, 0, 2];
+                s.replace_queue(vec![3, 1, 5, 0, 2]);
                 s.additions = vec![5, 2];
                 s.show(Route::Queue, tx);
             });
@@ -2557,6 +2795,27 @@ mod tests {
             rt.update(|s, _| s.pages.composers[1] = "Luce".into());
             rt.frame(0.016);
             assert!(rt.find("track-playlist-3").is_some());
+        }
+    }
+
+    #[test]
+    fn deleting_from_the_playlist_index_keeps_the_index_open() {
+        for width in [390., 1440.] {
+            let mut rt = album_runtime(width, 844., 1.);
+            rt.update(|s, tx| {
+                s.pages.lists.push(Playlist {
+                    name: "Sera".into(),
+                    tracks: vec![1],
+                    ..Default::default()
+                });
+                s.show(Route::Lists, tx);
+                s.show(Route::Delete(0), tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "confirm-delete");
+            assert!(rt.state.pages.lists.is_empty());
+            assert_eq!(rt.state.pages.current(), Some(Route::Lists));
+            assert!(rt.find("create-list").is_some());
         }
     }
 

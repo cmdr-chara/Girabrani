@@ -34,7 +34,7 @@ impl Layout {
         glass_tabs: bool,
         [start, end]: [rune::Live<f32>; 2],
     ) -> El {
-        let bg = self.home_background();
+        let bg = self.media_background();
         let [above, below] = if self.style == Style::Liquid && self.theme.is_none() {
             self.home_colors(cover)
         } else {
@@ -49,7 +49,7 @@ impl Layout {
         let footer = (bottom > 0.).then(|| {
             // Let the cover color show through the floating glass without
             // letting shelf labels compete with the transport and tab labels.
-            let edge = bottom.min(24.);
+            let edge = bottom.min(36.);
             let tint = below.alpha(if bottom > edge { 0.92 } else { 1. });
             // Keep the mini player legible, but leave colour for the tabs
             // to diffuse at the bottom of the viewport.
@@ -129,55 +129,66 @@ impl Layout {
         label
     }
 
-    pub fn home_palette(mut self) -> Self {
-        if self.style == Style::Miuix && self.dark && self.theme.is_none() {
-            self.accent = Color::srgb(0xb69aff);
-            self.primary = Color::srgb(0xededed);
-            self.secondary = Color::srgb(0xa2a2a6);
-        }
-        self
-    }
-
-    pub fn home_background(self) -> Color {
-        match self.style {
-            Style::Liquid if self.dark && self.theme.is_none() && self.tint.is_none() => {
-                self.background
-            }
-            Style::Miuix if self.dark && self.theme.is_none() => Color::srgb(0x101010),
-            _ => self.media_background(),
-        }
-    }
-
     pub fn home_surface(self) -> Color {
         match self.style {
             Style::Liquid => self.primary.alpha(if self.dark { 0.12 } else { 0.065 }),
-            Style::Miuix if self.dark && self.theme.is_none() => Color::srgb(0x212124),
             _ => self.surface(),
         }
     }
 
+    pub(super) fn home_control(self) -> Color {
+        self.surface()
+            .mix(self.accent, if self.dark { 0.055 } else { 0.12 })
+    }
+
     pub fn home_action(self, button: El, symbol: &'static Icon) -> El {
+        let button = button.press_on_return();
+        if self.style == Style::Material {
+            let face = self.home_control();
+            return button
+                .size(ACTION_TARGET, ACTION_TARGET)
+                .center()
+                .radius(18.)
+                .fill(face)
+                .hover_fill(face.mix(self.accent, 0.12))
+                .press_fill(face.mix(self.accent, 0.20))
+                .pressed(self, 0.91)
+                .press_scale_snap_reduced_motion(true)
+                .child(icon(symbol, ACTION_ICON).color(self.accent));
+        }
+        if self.style == Style::Miuix {
+            return button
+                .size(ACTION_TARGET, ACTION_TARGET)
+                .center()
+                .radius(24.)
+                .fill(self.surface())
+                .border_gradient(0.8, self.primary.alpha(0.10), self.primary.alpha(0.02))
+                .hover_fill(self.surface().mix(self.primary, 0.06))
+                .pressed(self, 0.92)
+                .press_scale_snap_reduced_motion(true)
+                .child(icon(symbol, 22.).color(self.primary));
+        }
         if !self.glass || self.metal {
             return self.action(button, symbol);
         }
         let button = button
-            .size(48., 48.)
+            .size(ACTION_TARGET, ACTION_TARGET)
             .center()
             .radius(24.)
             .fill(Color::TRANSPARENT)
             .press_fill(self.primary.alpha(0.10))
             .press_scale(0.92)
             .press_scale_snap_reduced_motion(true)
-            .child(icon(symbol, 24.).color(self.primary));
+            .child(icon(symbol, ACTION_ICON).color(self.primary));
         self.press_lens(button)
     }
 
     pub fn home_heading(self, title: El, actions: El, width: f32) -> El {
-        if width < 144. + 124. * self.scale {
+        if width < 148. + 160. * self.scale {
             return col()
                 .key("heading")
                 .w_full()
-                .px(16.)
+                .px(PAGE_INSET)
                 .pb(12.)
                 .gap(6.)
                 .child(row().w_full().justify_end().child(actions))
@@ -186,8 +197,8 @@ impl Layout {
         row()
             .key("heading")
             .w_full()
-            .px(16.)
-            .pb(16.)
+            .px(PAGE_INSET)
+            .pb(12.)
             .gap(8.)
             .center_y()
             .child(title.grow(1.).min_w(0.))
@@ -210,11 +221,10 @@ impl Layout {
 
     pub fn home_sections(self, width: f32) -> El {
         let gap = match self.style {
-            // HyperOS spaces its cards evenly instead of leaving air between sections.
-            Style::Miuix => 12.,
-            Style::Liquid => 20.,
-            _ if self.wide_home(width) => 32.,
-            _ => 28.,
+            Style::Miuix if width < 360. => TILE_GAP,
+            Style::Miuix => 18.,
+            _ if self.wide_content(width) => 28.,
+            _ => 22.,
         };
         col().w_full().px(6.).gap(gap)
     }
@@ -234,13 +244,13 @@ impl Layout {
     }
 
     pub fn playlist_action(self, symbol: &'static Icon, label: &str) -> El {
-        let (radius, fill) = match self.style {
-            Style::Liquid => (16., self.home_surface()),
-            Style::Material => (24., self.container()),
-            Style::Miuix => (16., self.home_surface()),
+        let (radius, fill, tint) = match self.style {
+            Style::Liquid => (12., self.primary.alpha(0.055), self.accent),
+            Style::Material => (24., self.home_control(), self.accent),
+            Style::Miuix => (18., self.home_surface(), self.accent),
         };
-        row()
-            .min_h(56.)
+        let button = row()
+            .min_h(ACTION_TARGET)
             .gap(8.)
             .px(12.)
             .py(10.)
@@ -250,13 +260,25 @@ impl Layout {
             .role("button")
             .focusable(true)
             .label(label)
+            .press_on_return()
+            .hover_fill(self.primary.alpha(0.09))
             .press_fill(self.accent.alpha(0.13))
-            .child(icon(symbol, 22.).color(self.accent))
+            .child(icon(symbol, 22.).color(tint))
             .child(
                 self.home_label(label, 15., 550., self.primary)
                     .min_w(0.)
                     .grow(1.),
-            )
+            );
+        match self.style {
+            Style::Miuix => button
+                .continuous_corners()
+                .pressed(self, 0.95)
+                .press_scale_snap_reduced_motion(true),
+            Style::Material => button
+                .pressed(self, 0.97)
+                .press_scale_snap_reduced_motion(true),
+            Style::Liquid => button,
+        }
     }
 
     pub fn listening(self, t: &Strings, width: f32) -> El {
@@ -299,12 +321,10 @@ impl Layout {
     }
 
     pub fn home_title(self, name: &str) -> El {
-        let (size, weight) = match self.style {
-            Style::Liquid => (20., 680.),
-            Style::Material => (24., 600.),
-            Style::Miuix => (17., 620.),
-        };
-        self.home_label(name, size, weight, self.primary)
+        rune::text(name)
+            .font(self.home_font(self.section_font()))
+            .color(self.primary)
+            .wrap_anywhere()
     }
 
     pub fn home_shelf(self, title: &str, items: El) -> El {
@@ -350,31 +370,6 @@ impl Layout {
         )
     }
 
-    pub fn listening_pick(
-        self,
-        [title, artist, context]: [&str; 3],
-        cover: usize,
-        side: f32,
-        symbol: &'static Icon,
-    ) -> El {
-        let art = (art::home_tile(cover), art::palette(cover));
-        let (card, primary, secondary) = self.tall_art(Some(art), side, symbol);
-        let label = |text: &str, size, weight, color| {
-            self.home_label(text, size, weight, color)
-                .w_full()
-                .truncate()
-        };
-        card.child(el().grow(1.)).child(
-            col()
-                .w_full()
-                .padding(12.)
-                .gap(2.)
-                .child(label(context, 12., 550., secondary))
-                .child(label(title, 18., 700., primary))
-                .child(label(artist, 14., 450., secondary)),
-        )
-    }
-
     fn tall_art(
         self,
         cover: Option<(&rune::Pixels, girabrani_themes::Artwork)>,
@@ -391,7 +386,7 @@ impl Layout {
             .pressed(self, 0.97)
             .press_scale_snap_reduced_motion(true);
         if let Some((pixels, palette)) = cover {
-            let colors = palette.collection_colors(self.dark);
+            let colors = palette.surface_colors(self.dark);
             let base = Color::srgb(colors.base);
             let melt = if cfg!(target_os = "android") {
                 el().absolute(0., 0.)
@@ -510,25 +505,34 @@ impl Layout {
             )
     }
 
-    /// A soft twelve-sided cookie, from the Material 3 Expressive shape set. The card's
-    /// own color covers the corners, so the artwork needs no second texture.
-    fn cookie(self, art: El, side: f32, around: Color) -> El {
+    /// Mask the corners with the surrounding color to get the Material
+    /// scalloped shape without allocating a second texture.
+    pub(super) fn cookie(self, art: El, side: f32, around: Color) -> El {
         let mut path = rune::Path::new()
             .move_to([-1., -1.])
             .line_to([side + 1., -1.])
             .line_to([side + 1., side + 1.])
             .line_to([-1., side + 1.])
             .close();
-        let steps = 180;
-        for i in 0..steps {
-            let turn = -(i as f32) / steps as f32 * std::f32::consts::TAU;
-            let r = side * (0.472 + 0.028 * (turn * 9.).cos());
-            let point = [side * 0.5 + r * turn.cos(), side * 0.5 + r * turn.sin()];
-            path = if i == 0 {
-                path.move_to(point)
-            } else {
-                path.line_to(point)
+        // A pair of cubic arcs per petal keeps the edge smooth at any size.
+        let point = |step: usize| {
+            let angle = -(step as f32) * std::f32::consts::PI / 10.;
+            let (y, x) = angle.sin_cos();
+            let radius = if step.is_multiple_of(2) { 0.50 } else { 0.44 };
+            let at = |t: f32| {
+                [
+                    side * (0.5 + radius * x + t * y),
+                    side * (0.5 + radius * y - t * x),
+                ]
             };
+            (at(-0.055), at(0.), at(0.055))
+        };
+        let (_, start, mut control) = point(0);
+        path = path.move_to(start);
+        for step in 1..=20 {
+            let (before, end, after) = point(step);
+            path = path.cubic_to(control, before, end);
+            control = after;
         }
         art.size(side, side)
             .child(
@@ -542,261 +546,8 @@ impl Layout {
             )
     }
 
-    /// Liquid Glass uses a shared heading above full-bleed covers.
-    /// The other themes include the heading inside the first card.
-    pub fn featured_track(
-        self,
-        [name, artist, context]: [&str; 3],
-        cover: usize,
-        [width, height]: [f32; 2],
-        action: &'static Icon,
-        verb: &str,
-    ) -> El {
-        let compact = width < 260. * self.scale;
-        let tone = self.style.player_colors(art::palette(cover), self.dark);
-        let ink = Color::srgb(tone.primary);
-        let quiet = Color::srgb(tone.secondary);
-        let surface = Color::srgb(tone.top);
-        let art = |side: f32| {
-            el().pixels_fit(
-                &art::featured(cover, side * self.pixel_scale),
-                rune::SurfaceFit::Fill,
-            )
-            .inert()
-        };
-        let horizontal = height == Self::SHORT_FEATURE_HEIGHT;
-        let base = if horizontal { row() } else { col() }
-            .w(width)
-            .min_h(height)
-            .pressed(self, 0.98)
-            .press_scale_snap_reduced_motion(true);
-        let play = |side: f32, radius: f32, fill: Color, tint: Color| {
-            el().size(side, side)
-                .radius(radius)
-                .center()
-                .fill(fill)
-                .child(icon(action, side * 0.46).color(tint))
-        };
-        let label = |size: f32, weight: f32, tint: Color| {
-            self.home_label(name, if compact { 20. } else { size }, weight, tint)
-                .max_lines(2)
-        };
-        if horizontal {
-            let material = self.style == Style::Material;
-            let (bg, title, detail) = if material {
-                (surface, ink, quiet)
-            } else {
-                (self.home_surface(), self.primary, self.secondary)
-            };
-            let side = height - 24.;
-            let image = if material {
-                self.cookie(art(side), side, surface)
-            } else {
-                art(side).size(side, side).radius(14.)
-            };
-            let words = col()
-                .w(0.)
-                .grow(1.)
-                .gap(4.)
-                .child(self.home_label(context, 13., 530., detail).truncate())
-                .child(label(20., 660., title))
-                .child(self.home_label(artist, 14., 460., detail).truncate());
-            let cover =
-                el().size(side, side).center().child(image).child(
-                    play(44., 22., title, bg).absolute((side - 44.) / 2., (side - 44.) / 2.),
-                );
-            let card = base.center_y().padding(12.).gap(16.).fill(bg);
-            return if material {
-                card.radius(32.).pl(20.).child(words).child(cover)
-            } else {
-                card.radius(20.)
-                    .continuous_corners()
-                    .child(cover)
-                    .child(words)
-            };
-        }
-        match self.style {
-            Style::Liquid => {
-                let shade = Color::srgb(0x08080d).mix(Color::srgb(tone.base), 0.24);
-                let caption = col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(2.)
-                    .child(
-                        self.home_label(name, if compact { 18. } else { 23. }, 720., Color::WHITE)
-                            .max_lines(2),
-                    )
-                    .child(
-                        self.home_label(artist, 14., 480., Color::WHITE.alpha(0.84))
-                            .truncate(),
-                    );
-                let inset = if compact { 13. } else { 17. };
-                let fade = (height - 60. * self.scale) / height;
-                base.h(height)
-                    .clip_rounded(18.)
-                    .continuous_corners()
-                    .fill(shade)
-                    .child(art(width.max(height)).absolute(0., 0.).w_full().h_full())
-                    .child(
-                        el().absolute(0., 0.)
-                            .w_full()
-                            .h_full()
-                            .inert()
-                            .linear_gradient(
-                                std::f32::consts::PI,
-                                [
-                                    (0., shade.alpha(0.)),
-                                    (fade * 0.45, shade.alpha(0.)),
-                                    (fade * 0.82, shade.alpha(0.44)),
-                                    (fade, shade.alpha(0.79)),
-                                    (1., shade.alpha(0.96)),
-                                ],
-                            )
-                            .radius(18.)
-                            .border(1., Color::WHITE.alpha(0.14)),
-                    )
-                    .child(el().grow(1.))
-                    .child(
-                        row()
-                            .w_full()
-                            .px(inset)
-                            .pb(inset)
-                            .gap(8.)
-                            .center_y()
-                            .child(caption)
-                            .children((width > 160. * self.scale).then(|| {
-                                play(36., 18., Color::WHITE.alpha(0.21), Color::WHITE)
-                                    .border(1., Color::WHITE.alpha(0.24))
-                            })),
-                    )
-            }
-            Style::Material => {
-                // Narrow phones drop the glyph, so the label never reaches the artwork.
-                let narrow = width < 340. * self.scale;
-                let share = if narrow { 0.38 } else { 0.44 };
-                let side = (height - 40.).min(width * share).max(96.);
-                let words = col()
-                    .gap(4.)
-                    .child(self.home_label(context, 14., 600., quiet))
-                    .child(label(if narrow { 24. } else { 30. }, 640., ink))
-                    .child(self.home_label(artist, 16., 460., quiet).max_lines(1));
-                let button = row()
-                    .min_h(56.)
-                    .px(if narrow { 20. } else { 24. })
-                    .gap(10.)
-                    .center()
-                    .radius(28.)
-                    .fill(ink)
-                    .children((!narrow).then(|| icon(action, 24.).color(surface)))
-                    .child(self.home_label(verb, 16., 640., surface).max_lines(1));
-                let card = base.radius(36.).fill(surface).padding(20.).gap(16.);
-                if compact || self.scale > 1.35 {
-                    let side = side.min(140.);
-                    return card
-                        .child(self.cookie(art(side), side, surface))
-                        .child(words)
-                        .child(button);
-                }
-                // Fixed columns, so a title that wraps makes the card taller.
-                let column = width - 56. - side;
-                card.center().child(
-                    row()
-                        .w_full()
-                        .gap(16.)
-                        .center_y()
-                        .child(
-                            col()
-                                .w(column)
-                                .gap(18.)
-                                .child(words.w(column))
-                                .child(row().w(column).child(button.max_w(column))),
-                        )
-                        .child(self.cookie(art(side), side, surface)),
-                )
-            }
-            Style::Miuix => {
-                let card = self.home_surface();
-                let side = width - 20.;
-                let caption_height = if compact { 86. } else { 112. };
-                base.radius(20.)
-                    .continuous_corners()
-                    .fill(card)
-                    .padding(10.)
-                    .gap(if compact { 10. } else { 14. })
-                    .child(
-                        el().child(
-                            art(side)
-                                .size(
-                                    side,
-                                    (height - caption_height * self.scale).clamp(84., side),
-                                )
-                                .radius(14.),
-                        )
-                        .child(
-                            play(40., 20., Color::WHITE.alpha(0.94), Color::srgb(0x17181c)).pin(
-                                None,
-                                None,
-                                Some(8.),
-                                Some(8.),
-                            ),
-                        ),
-                    )
-                    .child(
-                        col()
-                            .px(4.)
-                            .pb(2.)
-                            .gap(if compact { 4. } else { 6. })
-                            .children((!compact).then(|| {
-                                self.home_label(context, 13., 500., self.secondary)
-                                    .truncate()
-                                    .mb(2.)
-                            }))
-                            .child(label(19., 580., self.primary).max_lines(1))
-                            .child(
-                                self.home_label(artist, 14., 400., self.secondary)
-                                    .max_lines(1),
-                            ),
-                    )
-            }
-        }
-    }
-
-    fn listening_controls(
-        self,
-        face: El,
-        verb: &str,
-        elapsed: Option<u32>,
-        total: u32,
-        width: f32,
-    ) -> El {
-        let controls = row().center_y().gap(12.).pt(10.).child(face).inert();
-        let duration = crate::player::time(total);
-        let Some(position) = elapsed.filter(|_| total > 0) else {
-            return controls
-                .child(self.home_label(verb, 15., 620., self.primary))
-                .children(
-                    (total > 0).then(|| self.home_label(&duration, 14., 480., self.secondary)),
-                );
-        };
-        let position = position.min(total);
-        let stamp = format!("{} / {duration}", crate::player::time(position));
-        // Reserve the action, both gaps and space for two long timestamps.
-        let wave = (width - 44. - 24. - 114. * self.scale).clamp(48., 188.);
-        controls
-            .child(crate::player::progress_wave(
-                self,
-                wave,
-                position as f32 / total as f32,
-                0.45,
-            ))
-            .child(
-                self.home_label(&stamp, 13., 550., self.primary)
-                    .key("listening-time")
-                    .max_lines(1),
-            )
-    }
-
-    /// Keep the wide card's controls beside the title, clear of the artwork.
+    /// One listening card on every device. Its available column, including
+    /// the user's text scale, decides when to stack the artwork above the text.
     pub fn home_hero(
         self,
         [name, artist, context]: [&str; 3],
@@ -806,224 +557,293 @@ impl Layout {
         elapsed: Option<u32>,
         total: u32,
     ) -> El {
-        let wide = self.wide_home(width + 32.);
-        let compact = self.short_home(width + 32., height);
-        let stacked = !compact && width < 490. * self.scale.max(1.);
-        let inset = if wide {
-            0.
-        } else if compact {
-            12.
-        } else if stacked {
-            14.
+        let scale = self.scale.max(1.);
+        let short = self.short_home(width + 2. * PAGE_INSET, height) || height < 460.;
+        let stacked = width < 268. * scale && !short;
+        let roomy = width >= 480. * scale;
+        let material = self.style == Style::Material;
+        let vinyl = self.show_vinyl && !material;
+        let reach = if vinyl { 1.26 } else { 1. };
+        let side = if stacked {
+            (width / reach).min(140.)
+        } else if short {
+            (width * 0.4 / reach).min(96.)
         } else {
-            20.
+            (width * 0.46 / reach).min((height * 0.25).clamp(128., 216.))
         };
-        let side = if compact {
-            // The sleeve includes the exposed record. Leave room for the title beside it.
-            ((width - inset * 2. - 10.) * 0.34).min(128.)
-        } else if stacked {
-            ((width - inset * 2.) / 1.76).min((height * 0.2).clamp(132., 176.))
+        let span = reach * side;
+        let gap = if roomy { 20. } else { TILE_GAP };
+        let text_width = if stacked {
+            width
         } else {
-            (width * 0.26).min((height * 0.22).clamp(140., 230.))
+            (width - span - gap).max(0.)
         };
-        let disc = side * 0.97;
-        let label = if wide { 44. } else { (disc * 0.36).max(44.) };
-        let face = el().size(label, label);
-        let face = if wide {
-            face.radius(22.).fill(self.primary)
-        } else if self.inline_buttons() {
-            crate::lens::button(face, label * 0.5, false)
+        // The featured song can differ from the one playing in the dock.
+        let accent = if self.style == Style::Liquid && !self.own_color() {
+            self.album_palette(cover).accent
         } else {
-            face.radius(label * 0.5)
-                .fill(Color::WHITE)
-                .border(3., Color::WHITE.alpha(0.6))
+            self.accent
         };
-        let ink = if wide {
-            self.home_background()
+        let primary = self.primary;
+        let secondary = self.secondary;
+        let tokens = self.tokens();
+        let card = if stacked {
+            col().center()
         } else {
-            Color::srgb(0x090c16)
-        };
-        let face = face
-            .center()
-            .group_scale(1.08)
-            .group_motion(HOVER, HOVER)
-            .child(icon(action, label * 0.5).color(ink));
-        let jacket = el()
-            .absolute(0., 0.)
-            .size(side, side)
-            .clip_rounded(8.)
-            .continuous_corners()
-            .shadow(
-                if cfg!(target_os = "android") { 3. } else { 6. },
-                if cfg!(target_os = "android") { 8. } else { 16. },
-                Color::BLACK.alpha(0.35),
-            )
-            .pixels_fit(
-                &art::featured(cover, side * self.pixel_scale),
-                rune::SurfaceFit::Fill,
-            )
-            .child(el().absolute(0., 0.).size(side, side).linear_gradient(
-                std::f32::consts::FRAC_PI_2,
-                [
-                    (0., Color::BLACK.alpha(0.18)),
-                    (0.018, Color::WHITE.alpha(0.20)),
-                    (0.032, Color::BLACK.alpha(0.12)),
-                    (0.042, Color::WHITE.alpha(0.08)),
-                    (0.46, Color::WHITE.alpha(0.)),
-                ],
-            ));
-        let sleeve_width = if !self.show_vinyl {
-            side
-        } else if wide {
-            side * 1.44
-        } else {
-            side * 1.75
-        };
-        let sleeve = if self.show_vinyl {
-            let record = el()
-                .absolute(sleeve_width - disc, (side - disc) * 0.5)
-                .size(disc, disc)
-                .radius(disc * 0.5)
-                .shadow(
-                    if cfg!(target_os = "android") { 3. } else { 6. },
-                    if cfg!(target_os = "android") { 8. } else { 16. },
-                    Color::BLACK.alpha(0.35),
-                )
-                .center()
-                .child(
-                    el().absolute(0., 0.)
-                        .size(disc, disc)
-                        .pixels(&art::sleeve_record(cover)),
-                )
-                .children((!wide).then(|| face.clone()));
-            el().size(sleeve_width, side).child(record).child(jacket)
-        } else {
-            let inset = (side * 0.07).min(12.);
-            el().size(side, side)
-                .child(jacket)
-                .children((!wide).then(|| face.clone().pin(None, None, Some(inset), Some(inset))))
+            row().center_y()
         }
-        .inert();
-        // Reuse the two shadowed images while scrolling the phone layout.
-        // Keep the text outside the texture so glyphs stay pixel-aligned.
-        #[cfg(target_os = "android")]
-        let sleeve = if stacked || compact {
-            sleeve.cache()
+        .w(width)
+        .min_h(if short { 104. } else { 168. })
+        .py(if short { 4. } else { 8. })
+        .gap(gap)
+        .radius(tokens.group_radius)
+        .hover_group()
+        .pressed(self, 0.985)
+        .press_scale_snap_reduced_motion(true);
+        let image = el().size(side, side).pixels_fit(
+            &art::featured(cover, side * self.pixel_scale),
+            rune::SurfaceFit::Fill,
+        );
+        let jacket = if material {
+            self.cookie(image, side, self.media_background())
         } else {
-            sleeve
-        };
-        let title_size = if compact {
-            21.
-        } else if stacked {
-            26.
-        } else if name.chars().count() > 20 {
-            30.
-        } else {
-            42.
-        };
-        let meta = if wide || compact || total == 0 {
-            context.to_owned()
-        } else {
-            format!("{context}  ·  {}", crate::player::time(total))
-        };
-        let (name, artist) = crate::player::song_credit(name, artist);
-        let mut words = col()
-            .min_w(0.)
-            .gap(5.)
-            .child(
-                self.home_label(&meta, if compact { 13. } else { 14. }, 560., self.secondary)
-                    .max_lines(2),
+            let radius = if self.style == Style::Miuix {
+                (side * 0.14).min(24.)
+            } else {
+                tokens.cover_radius
+            };
+            image.clip_rounded(radius).continuous_corners().shadow(
+                4.,
+                12.,
+                Color::BLACK.alpha(0.16),
             )
-            .child(
-                self.home_label(name, title_size, 760., self.primary)
-                    .max_lines(2),
-            )
-            .child(
-                self.home_label(&artist, 16., 490., self.secondary)
-                    .max_lines(1),
+        };
+        let mut sleeve = el().key("listening-art").size(span, side).inert();
+        if vinyl {
+            let disc = side * 0.97;
+            sleeve = sleeve.child(
+                el().absolute(span - disc, (side - disc) / 2.)
+                    .size(disc, disc)
+                    .radius(disc / 2.)
+                    .pixels(&art::sleeve_record(cover)),
             );
-        let gap = if compact || stacked { 10. } else { 16. };
-        if wide {
-            let available = width - 2. * inset - gap - sleeve_width;
-            words = words.child(self.listening_controls(face, verb, elapsed, total, available));
         }
-        let layout = if stacked {
-            col().center().child(sleeve).child(words.w_full())
+        let mut sleeve = sleeve.child(jacket.absolute(0., 0.));
+        let (name, artist) = crate::player::song_credit(name, artist);
+        let title_size = if short {
+            20.
+        } else if roomy && name.chars().count() <= 20 {
+            36.
         } else {
-            row().center_y().child(words.w(0.).grow(1.)).child(sleeve)
+            28.
         };
-        layout
-            .w(width)
-            .gap(gap)
-            .px(inset)
-            .py(if wide { 8. } else { inset })
-            .hover_group()
-            .pressed(self, 0.985)
-            .press_scale_snap_reduced_motion(true)
+        let (size, weight, context_ink) = match self.style {
+            Style::Liquid => (title_size, 660., accent),
+            Style::Material => (
+                title_size
+                    + if short || text_width < 164. * scale {
+                        0.
+                    } else {
+                        4.
+                    },
+                730.,
+                accent.mix(primary, 0.24),
+            ),
+            Style::Miuix => (title_size, 550., secondary),
+        };
+        let mut words = col()
+            .w(text_width)
+            .min_w(0.)
+            .gap(4.)
+            .child(
+                self.home_label(context, 13., 590., context_ink)
+                    .pb(2.)
+                    .max_lines(1),
+            )
+            .child(
+                self.home_label(name, size, weight, primary)
+                    .key("listening-title")
+                    .max_lines(2),
+            )
+            .child(self.home_label(&artist, 16., 440., secondary).truncate());
+        if short {
+            let offset = (side - ACTION_TARGET) / 2.;
+            sleeve = sleeve.child(
+                self.listening_button(action, accent)
+                    .absolute(offset, offset),
+            );
+        } else {
+            words = words.child(self.listening_controls(
+                (action, verb),
+                accent,
+                text_width,
+                elapsed,
+                total,
+            ));
+        }
+        #[cfg(target_os = "android")]
+        let sleeve = sleeve.cache();
+        card.child(sleeve).child(words)
     }
 
-    /// HyperOS places shelves inside cards on a gray page. The others sit on the page.
+    fn listening_button(self, action: &'static Icon, accent: Color) -> El {
+        el().key("listening-action")
+            .size(ACTION_TARGET, ACTION_TARGET)
+            .radius(ACTION_TARGET / 2.)
+            .fill(accent)
+            .center()
+            .group_scale(1.05)
+            .group_motion(HOVER, HOVER)
+            .child(icon(action, ACTION_ICON).color(playback_ink(accent)))
+            .inert()
+    }
+
+    /// The entire card is one accessible button. Its control shows either
+    /// the configured action or the saved position for this song.
+    fn listening_controls(
+        self,
+        (action, verb): (&'static Icon, &str),
+        accent: Color,
+        text_width: f32,
+        elapsed: Option<u32>,
+        total: u32,
+    ) -> El {
+        let scale = self.scale.max(1.);
+        let compact = text_width < 164. * scale;
+        let primary = self.primary;
+        let secondary = self.secondary;
+        let stamp = elapsed.filter(|_| total > 0).map(|position| {
+            let mut stamp = crate::player::time(position.min(total));
+            let stamp_width = if total >= 3600 { 140. } else { 88. } * scale;
+            let padding = if self.style == Style::Material {
+                32.
+            } else {
+                TILE_GAP
+            };
+            if text_width - ACTION_TARGET - padding >= stamp_width {
+                stamp.push_str(" / ");
+                stamp.push_str(&crate::player::time(total));
+            }
+            stamp
+        });
+        let label = |tint| {
+            if let Some(stamp) = &stamp {
+                self.home_label(stamp, 14., 480., tint)
+                    .key("listening-time")
+            } else {
+                let name = self.home_label(verb, 15., 620., tint);
+                if self.style != Style::Liquid {
+                    // The configured track action may read “Aggiungi alla coda”.
+                    // Let the button grow vertically for a long localized verb.
+                    return name.min_w(0.).align(rune::Align::Center);
+                }
+                name
+            }
+            .min_w(0.)
+            .truncate()
+        };
+        let controls = match self.style {
+            Style::Liquid => row()
+                .w_full()
+                .center_y()
+                .gap(TILE_GAP)
+                .child(self.listening_button(action, accent))
+                .child(label(if stamp.is_some() { secondary } else { primary })),
+            Style::Material => {
+                let ink = playback_ink(accent);
+                let glyph = icon(action, if compact { 23. } else { 27. }).color(ink);
+                let key = row()
+                    .key("listening-action")
+                    .center()
+                    .min_h(52.)
+                    .min_w(ACTION_TARGET)
+                    .max_w(text_width.min(196. * scale))
+                    .group_scale(1.03)
+                    .group_motion(HOVER, HOVER)
+                    .fill(accent)
+                    .child(glyph);
+                if stamp.is_some() {
+                    row()
+                        .gap(4.)
+                        .center_y()
+                        .child(
+                            key.w(if compact { 48. } else { 56. })
+                                .corners([26., 9., 9., 26.]),
+                        )
+                        .child(
+                            el().min_h(52.)
+                                .px(if compact { 8. } else { 12. })
+                                .min_w(0.)
+                                .center()
+                                .corners([9., 26., 26., 9.])
+                                .fill(self.home_control())
+                                .child(label(primary)),
+                        )
+                } else {
+                    key.radius(26.)
+                        .px(if compact { 9. } else { 18. })
+                        .py(5.)
+                        .gap(if compact { 5. } else { 8. })
+                        .child(label(ink))
+                }
+            }
+            Style::Miuix => {
+                let face = self.primary.alpha(if self.dark { 0.11 } else { 0.065 });
+                row()
+                    .key("listening-action")
+                    .min_h(ACTION_TARGET)
+                    .max_w(text_width.min(164. * scale))
+                    .px(if compact { 9. } else { 15. })
+                    .py(4.)
+                    .gap(if compact { 5. } else { 8. })
+                    .center()
+                    .radius(24.)
+                    .fill(face)
+                    .border_gradient(
+                        1.,
+                        Color::WHITE.alpha(if self.dark { 0.18 } else { 0.92 }),
+                        self.primary.alpha(0.05),
+                    )
+                    .shadow(2., 8., Color::BLACK.alpha(0.08))
+                    .group_scale(1.03)
+                    .group_motion(HOVER, HOVER)
+                    .child(icon(action, 22.).color(primary))
+                    .child(label(primary))
+            }
+        };
+        controls.mt(8.).inert()
+    }
+
+    pub fn shelf_card_inset(self) -> f32 {
+        if self.style == Style::Miuix { 14. } else { 0. }
+    }
+
     pub fn shelf_card(self, shelf: El) -> El {
-        if self.style != Style::Miuix {
+        let inset = self.shelf_card_inset();
+        if inset == 0. {
             return shelf;
         }
         shelf
-            .padding(14.)
+            .padding(inset)
             .radius(20.)
             .continuous_corners()
             .fill(self.home_surface())
     }
 
-    /// One of the two small widgets beside the featured song on HyperOS.
-    pub fn home_widget(self, kind: &str, name: &str, image: &rune::Pixels, round: bool) -> El {
-        row()
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .center_y()
-            .padding(12.)
-            .gap(12.)
-            .radius(20.)
-            .continuous_corners()
-            .fill(self.home_surface())
-            .hover_fill(self.primary.alpha(0.05))
-            .pressed(self, 0.97)
-            .press_scale_snap_reduced_motion(true)
-            .child(
-                el().size(46., 46.)
-                    .radius(if round { 23. } else { 12. })
-                    .pixels(image),
-            )
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(1.)
-                    .child(self.home_label(name, 15., 540., self.primary).max_lines(2))
-                    .child(
-                        self.home_label(kind, 13., 400., self.secondary)
-                            .max_lines(1),
-                    ),
-            )
-    }
-
-    /// Recent songs beside the featured one, when a window has room for both.
-    pub fn quick_picks(self, title: &str, rows: Vec<El>) -> El {
-        let list = col().w_full().grow(1.).justify_between().children(rows);
-        let panel = col()
-            .h_full()
-            .gap(8.)
-            .child(self.home_title(title))
-            .child(list);
-        match self.style {
-            Style::Liquid => panel,
-            Style::Material => panel.padding(18.).radius(36.).fill(self.surface()),
-            Style::Miuix => panel
-                .padding(16.)
-                .radius(20.)
-                .continuous_corners()
-                .fill(self.home_surface()),
-        }
+    pub(crate) fn playing_badge(self, side: f32, status: girabrani_platform::Status) -> El {
+        let symbol = if status.active() {
+            &PLAYING
+        } else {
+            &crate::controls::PAUSE
+        };
+        el().key("recent-current")
+            .size(side, side)
+            .absolute(0., 0.)
+            .radius(self.tokens().cover_radius.min(side * 0.14))
+            .center()
+            .fill(Color::BLACK.alpha(0.52))
+            .child(icon(symbol, 22.).color(Color::WHITE))
+            .inert()
     }
 
     pub fn quick_pick(
@@ -1032,36 +852,26 @@ impl Layout {
         title: &str,
         credit: &str,
         current: Option<girabrani_platform::Status>,
-        side: f32,
+        caption: Option<&str>,
     ) -> El {
+        let side = 44.;
         let (song, artists) = crate::player::song_credit(title, credit);
-        let radius = match self.style {
-            Style::Liquid => 9.,
-            Style::Material => 16.,
-            Style::Miuix => 10.,
-        };
+        let radius = self.tokens().cover_radius;
         let tint = if current.is_some() {
             self.accent
         } else {
             self.primary
         };
-        let overlay = el()
-            .size(side, side)
-            .absolute(0., 0.)
-            .center()
-            .fill(Color::BLACK.alpha(0.52))
-            .inert();
         let overlay = if let Some(status) = current {
-            let symbol = if status.active() {
-                &PLAYING
-            } else {
-                &crate::controls::PAUSE
-            };
-            overlay
-                .key("recent-current")
-                .child(icon(symbol, 22.).color(Color::WHITE))
+            self.playing_badge(side, status)
+        } else if caption.is_some() {
+            el().inert()
         } else {
-            overlay
+            el().size(side, side)
+                .absolute(0., 0.)
+                .center()
+                .fill(Color::BLACK.alpha(0.52))
+                .inert()
                 .group_opacity(0., 1.)
                 .group_motion(HOVER, HOVER)
                 .child(icon(&crate::controls::PLAY, 22.).color(Color::WHITE))
@@ -1069,9 +879,9 @@ impl Layout {
         row()
             .w_full()
             .center_y()
-            .gap(10.)
-            .padding(5.)
-            .radius(radius + 5.)
+            .gap(TILE_GAP)
+            .padding(4.)
+            .radius(radius + 4.)
             .role("button")
             .a11y_selected(current.is_some())
             .focusable(true)
@@ -1105,7 +915,11 @@ impl Layout {
                     .grow(1.)
                     .min_w(0.)
                     .gap(2.)
-                    .child(self.home_label(song, 16., 590., tint).max_lines(1))
+                    .children(caption.map(|name| {
+                        self.home_label(name, 13., 500., self.secondary)
+                            .max_lines(1)
+                    }))
+                    .child(self.home_label(song, 16., 550., tint).max_lines(1))
                     .child(
                         self.home_label(&artists, 14., 430., self.secondary)
                             .max_lines(1),
@@ -1114,7 +928,7 @@ impl Layout {
     }
 
     pub fn shortcuts(self, mut items: Vec<El>, width: f32) -> El {
-        if items.len() >= 3 && self.wide_home(width) {
+        if items.len() >= 3 && self.wide_content(width) {
             let mut grid = col().w_full().gap(12.);
             let mut tiles = items.into_iter();
             while tiles.len() > 0 {
@@ -1180,12 +994,6 @@ impl Layout {
         }
     }
 
-    pub fn wide_home(self, width: f32) -> bool {
-        width >= 600. * self.scale.max(1.)
-    }
-
-    pub const SHORT_FEATURE_HEIGHT: f32 = 112.;
-
     pub fn short_home(self, width: f32, height: f32) -> bool {
         width < 522. && height < 720. && self.scale <= 1.1
     }
@@ -1208,23 +1016,52 @@ impl Layout {
         ((width - 68.) / 4.).clamp(72., 116.) * self.scale.min(1.45)
     }
 
+    /// Keep a Material portrait recognizable from the shelf to the results.
+    pub(super) fn artist_corners(credit: usize, side: f32) -> [f32; 4] {
+        let radius = side / 2.;
+        let small = side * 0.18;
+        match credit % 4 {
+            0 => [radius, radius, small, small],
+            1 => [small, radius, small, radius],
+            2 => [radius; 4],
+            _ => [radius, small, radius, small],
+        }
+    }
+
     pub fn artist_shortcut(self, name: &str, credit: usize, width: f32) -> El {
         let side = self.artist_side(width);
-        let radius = if self.style == Style::Material {
-            side * 0.32
-        } else {
-            side / 2.
-        };
-        let photo = el().size(side, side).pixels(art::portrait_tile(credit));
-        let photo = if cfg!(target_os = "android") {
-            photo.radius(radius)
+        let radius = side / 2.;
+        let image = el().size(side, side).pixels(art::portrait_tile(credit));
+        let photo = if self.style == Style::Material {
+            let corners = Self::artist_corners(credit, side);
+            if cfg!(target_os = "android") {
+                image.corners(corners)
+            } else {
+                el().size(side, side).clip_corners(corners).child(
+                    image
+                        .absolute(0., 0.)
+                        .group_scale(1.06)
+                        .group_motion(HOVER, HOVER),
+                )
+            }
+        } else if cfg!(target_os = "android") {
+            image.radius(radius)
         } else {
             el().size(side, side).clip_rounded(radius).child(
-                photo
+                image
                     .absolute(0., 0.)
                     .group_scale(1.06)
                     .group_motion(HOVER, HOVER),
             )
+        };
+        let photo = if self.style == Style::Miuix {
+            photo.radius(radius).border_gradient(
+                1.,
+                Color::WHITE.alpha(0.35),
+                self.primary.alpha(0.06),
+            )
+        } else {
+            photo
         };
         col()
             .w(side)
@@ -1279,7 +1116,7 @@ impl Layout {
                 photo.key("featured-art")
             }
         };
-        if self.wide_home(width) {
+        if self.wide_content(width) {
             let photo = el()
                 .size(48., 48.)
                 .radius(if artist { 24. } else { 10. })
@@ -1313,7 +1150,25 @@ impl Layout {
     }
 
     pub fn highlights(self, album: El, artist: El, width: f32) -> El {
-        if self.wide_home(width) {
+        if self.style == Style::Material {
+            let wide = self.wide_content(width);
+            let line = if wide { 2 } else { 1 };
+            let pair = if wide { row() } else { col() };
+            let corners = |index| {
+                Place {
+                    index,
+                    count: 2,
+                    line,
+                }
+                .corners(26., 8.)
+            };
+            return pair
+                .w_full()
+                .gap(4.)
+                .child(album.corners(corners(0)).fill(self.container()))
+                .child(artist.corners(corners(1)).fill(self.expressive_secondary()));
+        }
+        if self.wide_content(width) {
             return row().w_full().gap(12.).child(album).child(artist);
         }
         let group = col().w_full();

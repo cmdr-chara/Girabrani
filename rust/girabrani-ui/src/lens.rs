@@ -12,6 +12,9 @@ pub(super) const TABS: u32 = 5;
 pub(super) const TAB_LENS: u32 = 6;
 pub(super) const FROST: u32 = 7;
 
+/// Platforms using the inline Liquid Glass lens for touch controls.
+pub(super) const INLINE_CONTROLS: bool = !cfg!(any(target_os = "ios", target_env = "ohos"));
+
 /// Room around a surface for its shadow and for the light it picks up.
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
@@ -70,14 +73,16 @@ pub(super) fn strip(
     count: f32,
     shared_frost: bool,
 ) -> El {
-    let ground = Color::srgb(if dark { 0x242424 } else { 0xffffff });
+    // Without refraction or blur, artwork and labels below the controls
+    // remain sharp. Keep the software fallback legible even on busy covers.
+    let ground = Color::srgb(if dark { 0x303036 } else { 0xffffff });
     // Keep a single surface. An animated backing fill would still cover
     // the page when the first live frame is captured after a long drag.
     overlay(element)
         .effect(TABS)
         .effect_backdrop(!shared_frost)
         .effect_data([if dark { -1. } else { 1. }, count, density, blur_scale])
-        .effect_fallback(ground.alpha(density))
+        .effect_fallback(ground.alpha(0.90 + 0.10 * density))
 }
 
 pub(super) const TAB_SHELL_SCALE: f32 = 1.02;
@@ -90,12 +95,23 @@ pub(super) fn tab_lift(effect_scale: f32, display_scale: f32) -> f32 {
     ((effect_scale / display_scale - 1.) / (TAB_SHELL_SCALE * TAB_LENS_SCALE - 1.)).clamp(0., 1.)
 }
 
-pub(super) fn tab_lens(element: El, dark: bool, accent: Color) -> El {
+pub(super) enum TabColor {
+    Ink(Color),
+    Glass(Color),
+}
+
+pub(super) fn tab_lens(element: El, dark: bool, color: TabColor) -> El {
+    // The sign selects the theme. The magnitude tells tab_glass which
+    // side of the ink mask receives the accent.
+    let (tone, accent) = match color {
+        TabColor::Ink(color) => (1., color),
+        TabColor::Glass(color) => (2., color),
+    };
     let [r, g, b, _] = accent.premul_srgb(1.);
     overlay(element)
         .effect(TAB_LENS)
         .effect_bleed(TAB_LENS_BLEED)
-        .effect_data([if dark { -1. } else { 1. }, r, g, b])
+        .effect_data([if dark { -tone } else { tone }, r, g, b])
 }
 
 impl crate::Layout {
@@ -647,6 +663,9 @@ impl Renderer {
             // `shifting` leaves the radius to the element.
             SURFACE if site.data[1] < 0. => half.min(site.instance.radii[0] / site.scale),
             SURFACE => half.min(site.data[1]),
+            // Only the player strip has no tabs. Keep its continuous corners
+            // in sync with the expanding sheet and the software fallback.
+            TABS if site.data[1] == 0. => half.min(site.instance.radii[0].abs() / site.scale),
             _ => half,
         };
         // Corners turn wide where they have the room. Pills and circles have none.

@@ -38,6 +38,8 @@ fn backup_data(save: session::Save) -> Snapshot {
     data.remove("video-covers-v1");
     data.remove(crate::player::video::STORE);
     data.remove("page-designs-v1");
+    data.remove("page-titles-v1");
+    data.remove("page-credits-v1");
     data.remove("fonts-v1");
     data.remove(crate::pages::listener::STORE);
     data.remove(crate::pages::listener::GOAL);
@@ -336,6 +338,7 @@ fn read_backup(input: impl Read) -> Option<Backup> {
     // Earlier v1 exports predate the accessibility controls and library filters.
     for key in [
         "reduce_dock_motion",
+        "sidebar_width",
         "hide_player_rating",
         "lock_screen",
         "lyric_size",
@@ -486,6 +489,7 @@ mod tests {
         let mut legacy = s.snapshot();
         for key in [
             "reduce_dock_motion",
+            "sidebar_width",
             "hide_player_rating",
             "lock_screen",
             "lyric_size",

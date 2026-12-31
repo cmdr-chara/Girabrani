@@ -30,6 +30,7 @@ mod now_playing;
 mod optics;
 mod pages;
 mod player;
+mod queue;
 mod radio;
 mod search;
 mod settings;
@@ -125,6 +126,7 @@ struct State {
     home_rows: std::cell::RefCell<Option<navigation::HomeRows>>,
     queue: Vec<usize>,
     queue_revision: u64,
+    queue_cache: queue::Cache,
     additions: Vec<usize>,
     resume: crate::PerTrack<u32>,
     before_shuffle: Option<Vec<usize>>,
@@ -151,6 +153,7 @@ struct State {
     sidebar: desktop::profile::Sidebar,
     button_lens: Option<knob::ButtonLens>,
     metal_motion: look::metal::Motion,
+    title_motion: look::title::Motion,
     mini_swipe: Option<controls::MiniSwipe>,
     benchmark: bool,
     style: Style,
@@ -205,8 +208,7 @@ struct State {
     home_edges: std::sync::OnceLock<[rune::Live<f32>; 2]>,
     desktop_lyrics: bool,
     desktop_queue_offset: f64,
-    desktop_queue: std::cell::RefCell<Option<desktop::QueueCache>>,
-    desktop_move: Option<desktop::Move>,
+    desktop_move: Option<queue::Move>,
     desktop_verse: Option<lyrics::ScrollPosition>,
     history: Vec<library::Visit>,
     forward: Vec<desktop::history::Next>,
@@ -263,6 +265,31 @@ struct Layout {
     secondary: Color,
     accent: Color,
     height: f32,
+}
+
+/// Rune copies short virtual row keys inline. Format into a stack buffer
+/// so rebuilding a list of IDs never needs a temporary String per row.
+fn row_key(key: std::fmt::Arguments<'_>, emit: &mut dyn FnMut(&str)) {
+    use std::io::Write;
+    let mut buffer = std::io::Cursor::new([0; 64]);
+    if buffer.write_fmt(key).is_ok() {
+        let bytes = &buffer.get_ref()[..buffer.position() as usize];
+        emit(std::str::from_utf8(bytes).expect("a formatted key is UTF-8"));
+    } else {
+        // Imported font names can be longer than the stack buffer.
+        emit(&key.to_string());
+    }
+}
+
+#[test]
+fn virtual_row_keys_preserve_ids_and_long_names() {
+    for name in ["Caffè".to_owned(), "あ".repeat(40), usize::MAX.to_string()] {
+        let mut keys = Vec::new();
+        row_key(format_args!("item-{name}"), &mut |key| {
+            keys.push(key.to_owned())
+        });
+        assert_eq!(keys, [format!("item-{name}")]);
+    }
 }
 
 fn label(value: &str, size: f32, weight: f32, color: Color) -> El {
@@ -332,8 +359,8 @@ fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bo
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(line(&track.title, 16., 600., tint))
-        .child(line(&artist, 13., 450., layout.secondary));
+        .child(line(&track.title, 16., 560., tint))
+        .child(line(&artist, 14., 440., layout.secondary));
     let item = if s.benchmark {
         row().h(layout.height)
     } else {
@@ -348,7 +375,7 @@ fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bo
         held::holds(item, held::Target::Track(index))
     };
     item.w_full()
-        .gap(14.0)
+        .gap(12.0)
         .px(12.0)
         .center_y()
         .radius(16.0)
@@ -361,6 +388,7 @@ fn track_row_with(s: &State, index: usize, layout: Layout, art: El, one_line: bo
         .a11y_selected(selected)
         .label(format!("{}, {}", track.title, artist))
         .focusable(true)
+        .press_on_return()
         .on_press(move |s: &mut State| {
             if !s.benchmark {
                 if s.tab == Tab::Search
@@ -399,6 +427,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     capture::apply_motion_preference(cx);
     #[cfg(target_os = "android")]
     let was_dark = s.player.dark_header.replace(false);
+    if !s.pages.designs.is_empty() {
+        s.title_motion.update(cx);
+    }
     let root = s.metal_motion.provide(s, cx);
     #[cfg(target_os = "android")]
     if was_dark != s.player.dark_header.get() {
@@ -420,13 +451,8 @@ impl State {
         !self.library_ready && self.catalog.tracks().is_empty()
     }
 
-    fn cover_seed(&self, style: Style) -> girabrani_themes::Seed {
-        let palette = art::palette(self.cover_id(self.selected));
-        if style == Style::Liquid {
-            palette.dominant_seed()
-        } else {
-            girabrani_themes::seed(palette.vinyl_colors()[0])
-        }
+    fn cover_seed(&self) -> girabrani_themes::Seed {
+        art::palette(self.cover_id(self.selected)).dominant_seed()
     }
 
     /// The theme editor can preview a different style from the active one.
@@ -434,7 +460,7 @@ impl State {
         if style == Style::Miuix || !self.player.has_session || self.catalog.tracks().is_empty() {
             return None;
         }
-        let [hue, saturation] = self.cover_seed(style);
+        let [hue, saturation] = self.cover_seed();
         // Strong covers would turn every surface into the cover.
         let limit = if style == Style::Liquid { 84 } else { 58 };
         Some([hue, saturation.min(limit)])
@@ -462,8 +488,8 @@ fn appearance(s: &State, cx: &Cx<State>) -> (Layout, &'static strings::Strings) 
     let theme = s.app_theme();
     let dynamic = s.settings.theme.is_none() && theme.is_some();
     let tokens = s.style.palette(dark, theme, dynamic);
-    let inline_controls = cfg!(target_os = "android")
-        || (s.style == Style::Liquid && !cfg!(any(target_os = "ios", target_env = "ohos")));
+    let inline_controls =
+        cfg!(target_os = "android") || (s.style == Style::Liquid && lens::INLINE_CONTROLS);
     let italian = match s.settings.language {
         1 => true,
         2 => false,
@@ -544,7 +570,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
         let layout = session.palette(layout);
         let body = session.sheet(s, cx, layout, strings);
         return desktop::window(s, cx, layout, strings, body, Default::default())
-            .children(s.player.seek_hint(layout));
+            .children(s.player.seek_hint(layout, false));
     }
     if s.library_ready
         && s.catalog.tracks().is_empty()
@@ -561,7 +587,7 @@ fn content(s: &State, cx: &mut Cx<State>) -> El {
     let root = desktop::window(s, cx, layout, strings, body, bar);
     #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
     let root = dropped::layer(root, s, layout, strings);
-    root.children(s.player.seek_hint(layout))
+    root.children(s.player.seek_hint(layout, false))
 }
 
 fn page(
@@ -610,10 +636,10 @@ fn page(
     let short_youtube = youtube_home && cx.window_height() < 560.;
     let overview = !s.benchmark && s.tab == Tab::Library && s.collection == library::Page::Overview;
     let landing = home || overview;
-    let home_layout = layout.home_palette();
     let in_library = !s.benchmark && s.tab == Tab::Library;
     let available = cx.window_width() - left - right;
-    let desktop = desktop::wide(s, cx);
+    let columns = desktop::Columns::for_window(s, cx);
+    let desktop = columns != desktop::Columns::Single;
     let preferences = desktop && s.settings.open;
     let album_artist = in_library && matches!(s.collection, library::Page::AlbumArtist(_));
     let album = in_library && (s.collection == library::Page::Album || album_artist);
@@ -638,10 +664,10 @@ fn page(
     } else {
         None
     };
-    let page_layout = if landing {
-        home_layout
-    } else if let Some(credit) = spotlight {
+    let page_layout = if let Some(credit) = spotlight {
         layout.artist_palette(credit)
+    } else if mobile_album && s.collection == library::Page::Album {
+        layout.release_palette(s, s.album_cover())
     } else if mobile_album {
         layout.mobile_album_palette(s.collection.cover(s), artwork)
     } else if album {
@@ -659,8 +685,6 @@ fn page(
         layout.background
     } else if tint.is_some() {
         page_layout.background
-    } else if landing {
-        home_layout.home_background()
     } else if let Some(credit) = spotlight {
         page_layout.artist_background(credit)
     } else if mobile_album {
@@ -670,31 +694,21 @@ fn page(
     };
     // Controls above the page need ink that reads on its chosen color.
     let toolbar = if tint.is_some() { page_layout } else { layout };
-    let (margin, queue_width) = if desktop {
-        let unit = scale.max(1.);
-        (
-            if desktop::profile::Sidebar::compact(s) {
-                desktop::profile::RAIL
-            } else {
-                (available * 0.17).clamp(196. * unit, 254. * unit)
-            },
-            (available * 0.225).clamp(264. * unit, 338. * unit),
-        )
+    let insets = columns.insets(
+        s,
+        available,
+        scale,
+        !empty && (!youtube_browse || s.status.active() || preferences),
+        preferences,
+    );
+    let (margin, trailing, queue_width) = (insets.leading, insets.trailing, insets.queue_width);
+    let show_queue = queue_width.is_some();
+    let column_width = available - margin - trailing;
+    // Keep the content and toolbar aligned. The player still spans the full column.
+    let gutter = if desktop && !mobile_album && (landing || album) {
+        ((column_width - 660. * scale.max(1.)) * 0.065).clamp(0., 28.)
     } else {
-        let gutter = ((cx.window_width() - 760.0) / 2.0).max(0.0);
-        (gutter, gutter)
-    };
-    // Keep the queue beside Settings when the center can fit both the index
-    // and the detail pane. In a narrower window lend Settings that column.
-    let show_queue = desktop
-        && !empty
-        && !s.settings.hide_queue
-        && !(youtube_browse && !s.status.active() && !preferences)
-        && (!preferences || available - margin - queue_width >= 760. * scale.max(1.));
-    let trailing = if desktop && !show_queue {
-        24.
-    } else {
-        queue_width
+        0.
     };
     let page_top = if mobile_album { 0. } else { top + 12. };
     let mut page = col()
@@ -702,15 +716,16 @@ fn page(
         .h_full()
         .pt(page_top)
         .pb(bottom + 12.0)
-        .pl(left + margin)
-        .pr(right + trailing);
+        .pl(left + margin + gutter)
+        .pr(right + trailing + gutter);
     let root_home_wash = !s.settings.open
         && !empty
         && landing
         && !youtube_home
         && !(desktop && s.pages.current().is_some())
-        && home_layout.style == Style::Liquid
-        && home_layout.theme.is_none();
+        // Material cuts the scalloped cover out with its solid page color.
+        && (layout.style == Style::Liquid || (desktop && !(home && layout.style == Style::Material)))
+        && !layout.own_color();
     // Keep the page's opaque background on root when switching tabs so the
     // foreground entrance fade never flashes the bare window underneath.
     if !root_home_wash && (!cfg!(target_os = "android") || !local_home || desktop) {
@@ -718,42 +733,46 @@ fn page(
     }
     if !s.settings.open && !empty {
         if desktop && album && !mobile_album {
-            page = page_layout.album_wash(page, s.album_cover());
+            page = page_layout.desktop_wash(
+                page,
+                s.album_cover(),
+                (left + margin + column_width * 0.23) / cx.window_width(),
+                [column_width, (cx.window_height() * 0.58).clamp(320., 514.)],
+            );
         } else if landing && !youtube_home && !root_home_wash {
-            page = home_layout.home_wash(page, s.cover_id(s.selected));
+            page = layout.home_wash(page, s.cover_id(s.selected), overview);
         }
     }
     let count = s.catalog.tracks().len();
     let nested = in_library && s.collection != library::Page::Overview;
+    let main_tab = !s.benchmark && !nested;
     let compact_toolbar = album || spotlight.is_some();
     let name = if in_library {
         s.collection.title(strings)
     } else {
         s.tab.title(strings)
     };
-    let title = if landing {
-        home_layout.home_page_title(name)
+    let width = column_width - 2. * gutter;
+    let title = if local_home || (main_tab && searching) {
+        pages::sources::source_button(s, layout, strings, width - 32., true)
+    } else if landing {
+        layout.home_page_title(name)
     } else {
         text(name)
             .font(toolbar.page_font(nested))
             .color(toolbar.primary)
             .wrap_anywhere()
     };
-    let width = cx.window_width() - left - right - margin - trailing;
     let switch = if desktop && !nested {
         el().inert()
-    } else if !s.benchmark && !nested {
+    } else if main_tab {
         let settings = el()
             .key("settings")
             .role("button")
             .focusable(true)
             .label(strings.settings)
             .on_press(settings::show_overview);
-        if landing {
-            home_layout.home_action(settings, &navigation::SETTINGS)
-        } else {
-            toolbar.action(settings, &navigation::SETTINGS)
-        }
+        layout.home_action(settings, &navigation::SETTINGS)
     } else {
         let switch = row()
             .key("style")
@@ -824,63 +843,7 @@ fn page(
     } else if s.tab == Tab::Home {
         let extra = navigation::DockLayout::extra_row(width, cx.window_height(), scale);
         let height = cx.window_height() - top - bottom - extra;
-        let feed = || navigation::home(s, home_layout, strings, [width, height]);
-        // Memoize the mobile Home feed so dock folding and 1-second playback
-        // clock ticks never rebuild the Home tree mid-scroll.
-        Some(if !desktop {
-            let pose = (
-                (
-                    s.queue_revision,
-                    s.radio.revision,
-                    s.player.has_session,
-                    s.selected,
-                    s.status as u8,
-                    s.catalog.revision(),
-                    count,
-                    s.ratings.revision(),
-                    s.favorites.revision(),
-                    s.play_counts.revision(),
-                ),
-                (
-                    s.recently_played.len(),
-                    s.recently_played.first().copied(),
-                    s.pages.pulled,
-                    s.pages.pinned_collections.len(),
-                    s.pages.covers.revision(),
-                    s.pages.artwork.saved.revision(),
-                    art::home_revision(),
-                    (
-                        s.settings.filter.minimum_rating,
-                        s.settings.filter.minimum_seconds,
-                    ),
-                    s.settings.language,
-                    s.settings.artwork as u8,
-                    layout.show_vinyl,
-                    s.settings.hide_recent,
-                ),
-                (
-                    s.settings.hide_saved,
-                    s.settings.hide_discover,
-                    s.settings.hide_frequent,
-                    s.settings.hide_lists,
-                    s.settings.home.sections().map(|sec| sec as u8),
-                    s.settings.home.sections().map(|sec| s.hides_home(sec)),
-                    (
-                        tokens.name,
-                        layout.dark,
-                        layout.theme,
-                        layout.scale.to_bits(),
-                        layout.pixel_scale.to_bits(),
-                        &s.pages.fonts.app,
-                    ),
-                    width.to_bits(),
-                    height.to_bits(),
-                ),
-            );
-            rune::memo("home-feed", pose, feed)
-        } else {
-            feed()
-        })
+        Some(navigation::home(s, layout, strings, [width, height]))
     } else if searching && query.text.trim().is_empty() {
         Some(navigation::artists(s, layout, strings, width))
     } else if mobile_artist && spotlight.is_some() {
@@ -902,7 +865,7 @@ fn page(
     } else {
         (switch, None)
     };
-    let online = sources.then(|| {
+    let online = if sources {
         pages::sources::panel(
             s,
             page_layout,
@@ -911,7 +874,9 @@ fn page(
             settings,
             short_youtube,
         )
-    });
+    } else {
+        None
+    };
     let mut list = col()
         .key("results")
         .w_full()
@@ -996,15 +961,11 @@ fn page(
                 name,
                 toolbar.back_button(strings).on_press(library::Page::back),
                 true,
+                width,
             ),
             None,
         )
-    } else if landing {
-        let heading = if local_home {
-            pages::sources::source_button(s, home_layout, strings, width - 32., true)
-        } else {
-            heading
-        };
+    } else if main_tab {
         let mut actions = row().gap(8.).center_y();
         if home && s.pages.sources.includes_local() && s.library_ids().next().is_some() {
             let shuffle = el()
@@ -1013,7 +974,7 @@ fn page(
                 .focusable(true)
                 .label(strings.shuffle_all)
                 .on_press(State::shuffle_library);
-            actions = actions.child(home_layout.home_action(shuffle, &look::SHUFFLE));
+            actions = actions.child(layout.home_action(shuffle, &look::SHUFFLE));
         }
         #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
         if home && s.pages.sources.includes_local() && !empty {
@@ -1023,10 +984,10 @@ fn page(
                 .focusable(true)
                 .label(strings.open_music)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(pages::Route::ImportMusic, tx));
-            actions = actions.child(home_layout.home_action(open, &pages::FOLDER));
+            actions = actions.child(layout.home_action(open, &pages::FOLDER));
         }
         (
-            home_layout.home_heading(heading, actions.child(switch), width),
+            layout.home_heading(heading, actions.child(switch), width),
             None,
         )
     } else if split_tools {
@@ -1041,8 +1002,6 @@ fn page(
         (actions, None)
     } else if compact_toolbar {
         (el().h(0.), Some(switch))
-    } else if !s.benchmark && !nested && (searching || !stacked) {
-        toolbar.media_heading(heading, switch, name, searching)
     } else {
         (
             header
@@ -1066,9 +1025,12 @@ fn page(
             tools = tools.child(toolbar.back_button(strings).on_press(library::Page::back));
         }
         {
+            let album_filter = desktop && album;
             let field = rune::text_input(query, toolbar.search_font())
                 .key("search")
-                .label(if searching {
+                .label(if album_filter {
+                    strings.search_album
+                } else if searching {
                     strings.search_short
                 } else {
                     strings.search
@@ -1076,7 +1038,9 @@ fn page(
                 .single_line()
                 .color(toolbar.primary)
                 .placeholder(
-                    if compact_toolbar || width < 160.0 + 216.0 * scale {
+                    if album_filter {
+                        strings.search_album
+                    } else if compact_toolbar || width < 160.0 + 216.0 * scale {
                         strings.search_short
                     } else {
                         strings.search
@@ -1102,6 +1066,10 @@ fn page(
                 tx.scroll_to_instant("viewport", 0., 0.);
             });
             let mut field = toolbar.search_field(field).grow(1.0).min_w(0.0);
+            if album_filter {
+                tools = tools.child(el().grow(1.));
+                field = field.max_w(304. * scale.max(1.));
+            }
             if searching && !query.text.is_empty() {
                 let clear = el()
                     .key("clear-search")
@@ -1135,7 +1103,17 @@ fn page(
         if let Some(button) = search_switch {
             tools = tools.child(button);
         }
-        heading = col().key("tools").w_full().child(heading).child(tools);
+        // A wide main column has room for a title and a search field on
+        // the same line. Resize the existing input so it keeps focus.
+        let inline = desktop && main_tab && toolbar.wide_content(width);
+        let header = if inline { row().center_y() } else { col() };
+        let (title, tools) = if inline {
+            let field_width = (width * 0.56).min(520. * scale.max(1.));
+            (heading.w(0.).grow(1.).min_w(0.), tools.w(field_width))
+        } else {
+            (heading, tools)
+        };
+        heading = header.key("tools").w_full().child(title).child(tools);
     }
     // Let the header scroll away when it would crowd out the list and dock.
     if !youtube_home {
@@ -1148,21 +1126,24 @@ fn page(
     if s.benchmark {
         return page.child(viewport.child(list));
     }
+    let width = column_width;
     let tool = desktop::tool(s, cx);
     // A panel floats over the page it was opened from.
-    let mut pages = s.pages.stack.iter().rev().map(|(route, _)| *route);
-    let browser = pages
-        .find(|route| tool.is_none() || !route.desktop_tool())
-        .filter(|route| {
-            route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
-        });
+    let browser = if tool.is_some() {
+        s.pages.under_panel().map(|(route, _)| route)
+    } else {
+        s.pages.current()
+    }
+    .filter(|route| {
+        route.shows_dock() && (!desktop || route.desktop_collection()) && !s.settings.open
+    });
     // On a phone the pages of Settings keep the dock, like its sections.
     let settings_page = s.pages.current().filter(|route| {
         !desktop && s.pages.all_in_settings() && s.settings.open && route.keeps_dock()
     });
     let desktop_collection = desktop && browser.is_some();
     let dock_layout = if let Some(route) = browser {
-        let palette = route.palette(s, layout);
+        let palette = route.palette(s, layout, desktop);
         if desktop
             && route == pages::Route::LocalTracks
             && s.player.has_session
@@ -1177,15 +1158,18 @@ fn page(
     } else {
         page_layout
     };
-    let sidebar_layout = if desktop {
+    // On the landing pages keep the transport accent tied to the same song
+    // when the sidebar collapses into the phone tabs.
+    let sidebar_layout = if desktop || (main_tab && !youtube_browse && !s.settings.open) {
         desktop::profile::palette(s, dock_layout)
     } else {
         dock_layout
     };
     let mut dock = navigation::DockLayout::new(cx, dock_layout, width, &s.settings);
+    dock.layout.accent = sidebar_layout.accent;
     if desktop {
-        dock.layout.accent = sidebar_layout.accent;
         dock.tab_height = 0.;
+        dock.can_toggle_queue = insets.can_toggle_queue;
         let theme = dock.mini_theme();
         dock.mini_height = theme.art_size.max(35. * scale + 18.) + 2. * theme.art_inset;
     }
@@ -1345,14 +1329,8 @@ fn page(
         let edges = s
             .home_edges
             .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
-        let bottom_fade = if inset > 0. {
-            8.
-        } else if dock.liquid_glass() {
-            dock.height() + 16.
-        } else {
-            0.
-        };
-        home_layout.fade_home_edges(
+        let bottom_fade = if inset > 0. { 8. } else { reserved + 36. };
+        layout.fade_home_edges(
             content,
             s.cover_id(s.selected),
             [8., bottom_fade],
@@ -1367,7 +1345,7 @@ fn page(
         .w_full()
         .h_full()
         .child(page.child(content));
-    // During a Liquid tab switch the lens animates over the destination.
+    // During a glass tab switch the lens animates over the destination.
     // Fading in a full-screen layer would cache the empty first frame as
     // the strip's backdrop until the lens finishes contracting.
     let page = if !desktop && dock.refracting_tabs() && s.dock_lens.switching() && !album && !nested
@@ -1421,8 +1399,15 @@ fn page(
         root = root.motion(rune::Spring::NONE);
     }
     // The page fades in over its own color, never over a bare window.
-    root = if root_home_wash {
-        home_layout.home_wash(root, s.cover_id(s.selected))
+    root = if root_home_wash && desktop {
+        layout.desktop_wash(
+            root,
+            s.cover_id(s.selected),
+            (left + margin + width * 0.20) / cx.window_width(),
+            [width, if overview { 260. } else { 460. }],
+        )
+    } else if root_home_wash {
+        layout.home_wash(root, s.cover_id(s.selected), overview)
     } else {
         root.fill(if desktop_collection {
             dock_layout.background
@@ -1477,13 +1462,15 @@ fn page(
                 s,
                 sidebar_layout,
                 strings,
+                columns,
+                cx.window_height() - top - bottom,
                 (desktop::bar_height(cx) > 0.).then_some(window_bar),
             )
             .w(margin)
             .pin(Some(left), Some(top), None, Some(bottom)),
         );
     }
-    if show_queue {
+    if let Some(queue_width) = queue_width {
         root = root.child(
             desktop::panel(
                 s,
@@ -1533,7 +1520,7 @@ fn page(
     } else if s.settings.open {
         let prefs = settings::page(s, cx, layout, strings, width, full_reserved, dock);
         root = if let Some(route) = settings_page {
-            let palette = route.palette(s, layout);
+            let palette = route.palette(s, layout, desktop);
             let page = pages::page(
                 s,
                 route,
@@ -1557,17 +1544,19 @@ fn page(
             top,
             right,
             bottom,
-            show_queue.then_some(queue_width),
+            queue_width,
         ));
+        let center = (top + cx.window_height() - bottom) / 2.;
+        root = insets.handles(root, s, sidebar_layout, strings, [left, center, right]);
     }
     let cover = |cx: &mut Cx<State>, route: pages::Route| {
         pages::page(
             s,
             route,
             cx,
-            route.palette(s, layout),
+            route.palette(s, layout, desktop),
             strings,
-            available.min(760.),
+            desktop::Columns::single_width(available, scale),
             None,
         )
     };
@@ -1609,7 +1598,7 @@ fn page(
         root
     };
     let root = if let Some(route) = tool {
-        root.child(pages::desktop_tool(s, route, cx, layout, strings))
+        root.child(pages::tool_panel(s, route, cx, layout, strings))
     } else {
         root.children(over.map(|route| cover(cx, route)))
     };
@@ -1688,6 +1677,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         | s.expire_undo(now)
         | look::metal::Motion::poll(s, now, tx)
         | welcome::turn(s, now, tx);
+    s.title_motion.poll(now, tx);
     player::fluid::poll(s, now, tx);
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     let redraw = player::youtube::poll(s, now, tx) | redraw;
@@ -2140,6 +2130,38 @@ mod tests {
     }
 
     #[test]
+    fn search_keeps_focus_when_the_field_moves_below_the_title() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(1360., 820., 1.);
+            rt.update(move |s, tx| {
+                tx.instant();
+                s.style = style;
+                s.tab = Tab::Search;
+                s.search_query = rune::TextEdit::new("Luce");
+            });
+            rt.frame(0.016);
+            let [left, top, width, height] = rt.presented("source-picker").unwrap().0;
+            let [x, y, _, h] = rt.presented("search").unwrap().0;
+            assert!(
+                left + width <= x && y < top + height && top < y + h,
+                "{style:?}"
+            );
+            tap(&mut rt, "search");
+            assert!(rt.ime_area().is_some());
+
+            rt.set_viewport((440., 956.), 1.);
+            rt.frame(0.016);
+            let [_, top, _, height] = rt.presented("source-picker").unwrap().0;
+            let [_, y, _, _] = rt.presented("search").unwrap().0;
+            assert!(top + height <= y, "{style:?}");
+            assert!(rt.ime_area().is_some(), "{style:?}");
+            assert_eq!(rt.state.search_query.text, "Luce");
+            tap(&mut rt, "source-picker");
+            assert!(rt.find("source-Local").is_some(), "{style:?}");
+        }
+    }
+
+    #[test]
     fn search_and_editor_carets_stay_centered_at_both_text_scales() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             for scale in [1., 2.] {
@@ -2305,7 +2327,7 @@ mod tests {
     }
 
     #[test]
-    fn hiding_vinyl_reflows_the_cached_shelf_and_mini_player() {
+    fn hiding_vinyl_reflows_only_the_shelf_and_keeps_mini_labels_in_place() {
         let mut rt = album_runtime(390., 840., 1.);
         rt.update(|s, _| {
             s.tab = Tab::Home;
@@ -2316,17 +2338,18 @@ mod tests {
         let front = |rt: &rune::Runtime<State>| rt.presented("next-1").unwrap().0;
         let original = front(&rt);
         assert!(original[2] > original[3]);
-        assert!(rt.find("mini-vinyl").is_some());
+        let labels = rt.presented("mini-title").unwrap().0;
+        assert!(rt.find("mini-vinyl").is_none());
         rt.update(|s, _| s.settings.hide_vinyl = true);
         rt.frame(0.016);
         let square = front(&rt);
         assert_eq!(square[2], square[3]);
         assert!(rt.find("mini-art").is_some());
-        assert!(rt.find("mini-vinyl").is_none());
+        assert_eq!(rt.presented("mini-title").unwrap().0, labels);
         rt.update(|s, _| s.settings.hide_vinyl = false);
         rt.frame(0.016);
         assert_eq!(front(&rt)[2], original[2]);
-        assert!(rt.find("mini-vinyl").is_some());
+        assert_eq!(rt.presented("mini-title").unwrap().0, labels);
     }
 
     #[test]
@@ -2511,6 +2534,140 @@ mod tests {
             assert_eq!(rt.state.selected, 1);
             assert_eq!(rt.state.player.elapsed(), 8500);
             assert!(rt.state.tab == Tab::Search);
+        }
+    }
+
+    #[test]
+    fn compact_phone_tabs_keep_accessible_names_and_fit_large_text() {
+        let tabs = [Tab::Home, Tab::Library, Tab::Search];
+        for (style, max_width) in [(Style::Material, 326.), (Style::Miuix, 262.)] {
+            for (width, height, scale) in [(440., 956., 1.), (320., 820., 2.)] {
+                let all_labels = style == Style::Miuix || scale > 1.;
+                let mut rt = album_runtime(width, height, scale);
+                rt.update(move |s, _| {
+                    s.style = style;
+                    s.settings.language = 1;
+                    s.sync_playback(1, Status::Paused, 8500);
+                });
+                rt.frame(0.016);
+                for selected in [Tab::Library, Tab::Home] {
+                    if selected == Tab::Home {
+                        tap(&mut rt, "tab-home");
+                    }
+                    assert!(rt.state.tab == selected);
+                    let [left, top, w, h] = rt.presented("nav-bar").unwrap().0;
+                    assert!((left + w * 0.5 - width * 0.5).abs() <= 1., "{style:?}");
+                    assert!(left >= 0. && left + w <= width + 0.5 && top + h <= height + 0.5);
+                    if scale == 1. {
+                        assert!(w <= max_width + 0.5, "{style:?} bar is too wide: {w}");
+                        if style == Style::Miuix {
+                            assert!((h - 56.).abs() <= 0.5, "Miuix bar height: {h}");
+                        }
+                    } else if style == Style::Miuix {
+                        assert!(h > 56., "Miuix bar should grow with the text");
+                    }
+                    let pitch = (w - 8.) / tabs.len() as f32;
+                    let tree = rt.accessibility_tree();
+                    let elements = rt.elements();
+                    for (i, tab) in tabs.into_iter().enumerate() {
+                        let (key, name, _) = tab.destination(&strings::IT);
+                        let [x, y, tw, th] = rt.presented(key).unwrap().0;
+                        assert!(tw >= 48. && th >= 48., "{style:?} {key}: {tw} × {th}");
+                        assert!((tw - pitch).abs() <= 1. && (th - h + 8.).abs() <= 1.);
+                        assert!((x - left - 4. - pitch * i as f32).abs() <= 1., "{key}");
+                        assert!((y - top - 4.).abs() <= 1., "{key}");
+                        let (_, node) = tree
+                            .nodes
+                            .iter()
+                            .find(|(_, n)| n.author_id() == Some(key))
+                            .unwrap();
+                        assert_eq!(node.label(), Some(name), "{key}");
+                        assert_eq!(node.is_selected(), Some(tab == selected), "{key}");
+                        let caption = elements.iter().find(|e| {
+                            !e.exiting && e.path.contains(key) && e.text.as_deref() == Some(name)
+                        });
+                        assert_eq!(caption.is_some(), all_labels || tab == selected, "{key}");
+                        if let Some(label) = caption {
+                            let [cx, cy, cw, ch] = label.rect;
+                            assert!(cx >= x - 1. && cx + cw <= x + tw + 1., "{key}");
+                            assert!(cy >= y - 1. && cy + ch <= y + th + 1., "{key}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_tabs_use_the_liquid_lens_only_when_allowed() {
+        for style in [Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(390., 844., 1.);
+            rt.poll = Some(poll);
+            rt.update(move |s, _| s.style = style);
+            let has = |rt: &rune::Runtime<State>, mark| {
+                rt.effect_slots()
+                    .any(|slot| slot.mark == mark && slot.backdrop)
+            };
+            for reduced in [false, true] {
+                rt.set_system_reduced_motion(reduced);
+                rt.frame(0.016);
+                assert!(has(&rt, lens::TABS));
+                assert!(!has(&rt, lens::TAB_LENS));
+                let bubble = rt.presented("tab-bubble");
+                assert_eq!(bubble.is_some(), style == Style::Material);
+                if let Some(([x, y, w, h], _)) = bubble {
+                    let [left, top, width, height] = rt.presented("selection").unwrap().0;
+                    assert!(x > left && x + w < left + width);
+                    assert!(y > top && y + h < top + height);
+                }
+                let (x, y) = rt.find("tab-library").unwrap();
+                rt.pointer_down(x, y);
+                rt.frame(0.016);
+                let lens = rt
+                    .effect_slots()
+                    .find(|slot| slot.mark == lens::TAB_LENS && slot.backdrop)
+                    .map(|slot| slot.data[0].abs());
+                let tone = if style == Style::Material { 2. } else { 1. };
+                assert_eq!(lens, (!reduced).then_some(tone), "{style:?}");
+                rt.pointer_up(x, y);
+                // Advance through travel, settling and the final rebound.
+                for _ in 0..10 {
+                    rt.frame(0.08);
+                }
+                assert!(!has(&rt, lens::TAB_LENS));
+                assert!(has(&rt, lens::TABS));
+                assert_eq!(
+                    rt.presented("tab-bubble").is_some(),
+                    style == Style::Material
+                );
+            }
+            rt.set_system_reduced_transparency(true);
+            rt.frame(0.016);
+            assert!(!has(&rt, lens::TABS));
+            assert!(rt.presented("tab-bubble").is_none());
+            rt.set_system_reduced_transparency(false);
+            rt.set_system_increased_contrast(true);
+            rt.frame(0.016);
+            assert!(!has(&rt, lens::TABS));
+            assert!(rt.presented("tab-bubble").is_none());
+            rt.set_system_increased_contrast(false);
+            rt.update(|s, _| s.settings.glass = Some(100));
+            rt.frame(0.016);
+            assert!(!has(&rt, lens::TABS));
+            assert!(rt.presented("tab-bubble").is_none());
+            // Low blur keeps the tinted selection without the moving lens.
+            for blur in [1, 0] {
+                rt.update(move |s, _| {
+                    s.restore(&[("blur".into(), rune::rune_json::Value::Int(blur))].into());
+                    s.style = style;
+                });
+                rt.frame(0.016);
+                assert!(!has(&rt, lens::TABS));
+                assert_eq!(
+                    rt.presented("tab-bubble").is_some(),
+                    style == Style::Material && blur > 0
+                );
+            }
         }
     }
 
@@ -3254,7 +3411,11 @@ mod tests {
                 });
                 rt.frame(0.016);
             } else {
-                assert!(marks(&rt).is_empty(), "{style:?} dock");
+                // Compact tabs sample just the capsule, leaving the mini player alone.
+                assert_eq!(marks(&rt), [lens::TABS], "{style:?} dock");
+                let strip = rt.effect_slots().next().unwrap();
+                assert!(strip.backdrop);
+                assert_eq!(strip.data[1], 3.);
             }
             tap(&mut rt, "expand");
             assert!(rt.find("collapse").is_some());
@@ -3602,6 +3763,78 @@ mod tests {
             assert!(!rt.state.player.open);
             assert_eq!(rt.state.mini_swipe.as_ref().unwrap().offset.get(), [0.; 2]);
             assert_eq!(rt.state.status, expected);
+        }
+    }
+
+    #[test]
+    fn mini_skips_respect_system_and_dock_motion_preferences() {
+        for system in [false, true] {
+            let mut rt = album_runtime(390., 844., 1.);
+            rt.set_system_reduced_motion(system);
+            rt.update(move |s, tx| {
+                tx.instant();
+                s.style = Style::Material;
+                s.settings.reduce_dock_motion = !system;
+                s.sync_playback(1, Status::Paused, 8500);
+            });
+            rt.frame(0.016);
+            let position = rt.presented("mini-art").unwrap();
+            for song in [3, 2, 1] {
+                rt.update(move |s, _| s.sync_playback(song, Status::Paused, 0));
+                rt.frame(0.016);
+                assert_eq!(rt.presented("mini-art").unwrap(), position);
+                assert_eq!(rt.presented(&format!("mini-song-{song}")).unwrap().1, 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn mini_swipe_replaces_only_the_committed_track() {
+        use rune::TouchPhase;
+
+        for (phase, expected) in [(TouchPhase::Ended, 3), (TouchPhase::Cancelled, 1)] {
+            let mut rt = album_runtime(390., 844., 1.);
+            rt.update(|s, tx| {
+                tx.instant();
+                s.style = Style::Material;
+                s.output = Some(Output::new(std::sync::Arc::new(|_, _, _| {})));
+                s.sync_playback(1, Status::Paused, 8500);
+                s.repeat = girabrani_core::Repeat::All;
+                s.replace_queue(vec![1, 3]);
+            });
+            rt.set_system_reduced_motion(false);
+            rt.frame(0.016);
+            let controls = |rt: &rune::Runtime<State>| {
+                ["play", "next"].map(|key| rt.presented(key).unwrap().0)
+            };
+            let resting = controls(&rt);
+            let left = rt.presented("mini-art").unwrap().0[0];
+            let (x, y) = rt.find("expand").unwrap();
+            rt.touch(1, TouchPhase::Started, x, y, 0.);
+            rt.touch(1, TouchPhase::Moved, x - 115., y, 0.1);
+            rt.frame(0.016);
+            assert_eq!(rt.state.selected, 1);
+            assert!(rt.presented("mini-next").is_some());
+            assert_eq!(controls(&rt), resting);
+            rt.touch(1, phase, x - 115., y, 0.2);
+            for dt in [0.016, 0.05, 0.2] {
+                rt.frame(dt);
+                assert_eq!(rt.state.selected, expected);
+                assert_eq!(controls(&rt), resting);
+                if expected == 3 && dt == 0.016 {
+                    let incoming = rt.presented("mini-art").unwrap().0[0];
+                    assert!(
+                        incoming > left,
+                        "{incoming} should enter from the right of {left}"
+                    );
+                }
+                for id in [1, 3] {
+                    let visible = rt
+                        .presented(&format!("mini-strip-{id}"))
+                        .is_some_and(|(_, opacity)| opacity > 0.01);
+                    assert_eq!(visible, id == expected);
+                }
+            }
         }
     }
 
@@ -4132,6 +4365,82 @@ mod tests {
                 last = angle;
             }
             assert!(turned >= 18, "{turned} of 20 frames turn behind {route:?}");
+        }
+    }
+
+    #[test]
+    fn liquid_albums_keep_small_type_legible_on_both_sleeve_tones() {
+        fn inspect(s: &State, cx: &mut Cx<State>) -> El {
+            let (l, _) = appearance(s, cx);
+            for id in 0..s.catalog.tracks().len() {
+                let page = l.release_palette(s, id);
+                let base = page.background.luminance() + 0.05;
+                for ink in [page.primary, page.secondary, page.accent] {
+                    let fg = ink.luminance() + 0.05;
+                    assert!(fg.max(base) / fg.min(base) >= 4.5, "cover {id}");
+                }
+                if let Some(forced) = s.settings.dark {
+                    assert_eq!(page.dark, forced);
+                }
+            }
+            el()
+        }
+        let state = State {
+            catalog: Catalog::album(),
+            style: Style::Liquid,
+            ..Default::default()
+        };
+        let mut rt = rune::Runtime::new(state, inspect, (440., 956.), rune::Env::default());
+        for mode in [None, Some(true), Some(false)] {
+            rt.update(move |s, _| s.settings.dark = mode);
+            rt.frame(0.016);
+            assert!(rt.panic_report().is_none());
+        }
+    }
+
+    #[test]
+    fn playback_and_queue_share_the_cover_without_overriding_saved_colors() {
+        fn inspect(s: &State, cx: &mut Cx<State>) -> El {
+            let (layout, _) = appearance(s, cx);
+            assert!(layout.tinted(0x647546).playback(s).is_none());
+            if !s.player.has_session || s.settings.theme.is_some() {
+                assert!(layout.playback(s).is_none());
+            } else {
+                let active = layout.playback(s).unwrap();
+                let queue = pages::Route::Queue.palette(s, layout, true);
+                let colors = art::palette(s.cover_id(s.selected)).surface_colors(layout.dark);
+                let cover = s.cover_id(s.selected);
+                let album = layout.mobile_album_palette(cover, settings::ArtworkStyle::FullBleed);
+                assert_eq!(album.accent, layout.album_palette(cover).accent);
+                assert_eq!(album.accent, active.accent);
+                assert_eq!(active.background, queue.background);
+                assert_eq!(active.accent, queue.accent);
+                assert_eq!(active.accent, Color::srgb(colors.accent));
+                assert_eq!(active.primary, Color::srgb(colors.primary));
+                assert_eq!(active.secondary, Color::srgb(colors.secondary));
+            }
+            el()
+        }
+        let state = State {
+            catalog: Catalog::album(),
+            ..Default::default()
+        };
+        let mut rt = rune::Runtime::new(state, inspect, (390., 844.), rune::Env::default());
+        rt.frame(0.);
+        for style in settings::STYLES {
+            for dark in [false, true] {
+                for track in [0, 1, 2, 6] {
+                    rt.update(move |s, _| {
+                        s.style = style;
+                        s.settings.theme = None;
+                        s.settings.dark = Some(dark);
+                        s.sync_playback(track, Status::Paused, 0);
+                    });
+                    rt.frame(0.016);
+                }
+                rt.update(|s, _| s.settings.theme = Some([215, 65]));
+                rt.frame(0.016);
+            }
         }
     }
 

@@ -127,10 +127,10 @@ impl Style {
                     surface: if dark { 0x26262c } else { 0xffffff },
                     opacity: 0.76,
                     saturation: 1.65,
-                    mini_radius: 40.0,
-                    art_size: 50.0,
-                    art_inset: 4.0,
-                    art_corners: [25.0, 10.0, 10.0, 25.0],
+                    mini_radius: 22.0,
+                    art_size: 48.0,
+                    art_inset: 8.0,
+                    art_corners: [14.0; 4],
                     bounce: 0.19,
                 },
                 player: PlayerTokens {
@@ -149,23 +149,23 @@ impl Style {
                 },
             },
             Self::Material => Tokens {
-                name: "Material Glass",
-                accent: if dark { 0xb3c6fc } else { 0x435b91 },
+                name: "Material 3 Expressive",
+                accent: if dark { 0xd0bcff } else { 0x6341a4 },
                 destructive: if dark { 0xffb4ab } else { 0xba1a1a },
-                background: if dark { 0x0c192c } else { 0xf4f6ff },
+                background: if dark { 0x141219 } else { 0xf5f1fc },
                 cover_radius: 18.0,
                 group_radius: 28.0,
                 dock_radius: 18.0,
                 blur: 6.0,
                 dock: Dock {
                     play: MiniPlay::Ring,
-                    surface: if dark { 0x323139 } else { 0xeae9ef },
+                    surface: if dark { 0x322c40 } else { 0xece5fa },
                     opacity: 0.91,
                     saturation: 1.12,
-                    mini_radius: 40.0,
-                    art_size: 56.0,
-                    art_inset: 4.0,
-                    art_corners: [28.0, 11.0, 11.0, 28.0],
+                    mini_radius: 26.0,
+                    art_size: 48.0,
+                    art_inset: 8.0,
+                    art_corners: [18.0; 4],
                     bounce: 0.08,
                 },
                 player: PlayerTokens {
@@ -184,23 +184,23 @@ impl Style {
                 },
             },
             Self::Miuix => Tokens {
-                name: "Miuix",
-                accent: if dark { 0x80b9ff } else { 0x1460d1 },
+                name: "HyperOS",
+                accent: if dark { 0x69acff } else { 0x1061d9 },
                 destructive: if dark { 0xff8585 } else { 0xb81724 },
-                background: if dark { 0x101114 } else { 0xf6f6f8 },
-                cover_radius: 7.0,
-                group_radius: 16.0,
+                background: if dark { 0x08090b } else { 0xf3f4f6 },
+                cover_radius: 12.0,
+                group_radius: 22.0,
                 dock_radius: 40.0,
                 blur: 28.0,
                 dock: Dock {
                     play: MiniPlay::Rounded,
-                    surface: if dark { 0x28282d } else { 0xffffff },
+                    surface: if dark { 0x1c1d21 } else { 0xffffff },
                     opacity: if dark { 0.6 } else { 0.74 },
                     saturation: 1.8,
-                    mini_radius: 24.0,
-                    art_size: 52.0,
+                    mini_radius: 28.0,
+                    art_size: 48.0,
                     art_inset: 8.0,
-                    art_corners: [16.0; 4],
+                    art_corners: [20.0; 4],
                     bounce: 0.04,
                 },
                 player: PlayerTokens {
@@ -226,12 +226,11 @@ impl Style {
 #[derive(Clone, Copy)]
 pub struct Artwork {
     highlight: u32,
-    shade: u32,
     vivid: u32,
     dominant: u32,
-    liquid: PlayerColors,
+    seed: Seed,
     sheet: [PlayerColors; 2],
-    collection: [PlayerColors; 2],
+    surfaces: [PlayerColors; 2],
     pub header_scrim: f32,
 }
 
@@ -293,7 +292,7 @@ impl HueBucket {
         )
     }
 
-    fn sheet(self, dark: bool, edge: Option<u32>) -> PlayerColors {
+    fn sheet(self, dark: bool, edge: Option<u32>, strength: f32) -> PlayerColors {
         let dark = match edge.map(luminance) {
             Some(y) if y < 0.12 => true,
             Some(y) if y > 0.45 => false,
@@ -303,24 +302,20 @@ impl HueBucket {
             let channels = [rgb >> 16, (rgb >> 8) & 255, rgb & 255];
             (*channels.iter().max().unwrap() + *channels.iter().min().unwrap()) as f32 / 510.
         });
-        let max = *self.channels.iter().max().unwrap() as f32;
-        let min = *self.channels.iter().min().unwrap() as f32;
-        let range = self.count as f32 * 255.;
-        let saturation = (max - min) / (range - (range - max - min).abs()).max(1.);
         let (base, mut lightness, ink_saturation) = if dark {
             let level = edge_lightness.unwrap_or(0.15).clamp(0.05, 0.2);
             let scale = edge_lightness.map_or(1., |l| (l / 0.2).clamp(0.35, 1.));
             (
-                self.hsl(saturation.min(0.55) * 0.75 * scale, level),
+                self.hsl(strength.min(0.55) * 0.75 * scale, level),
                 0.80,
-                (saturation * 0.9 + 0.15).min(0.75),
+                (strength * 1.15).min(0.75),
             )
         } else {
             let level = edge_lightness.unwrap_or(0.90).clamp(0.82, 0.95);
             (
-                self.hsl(saturation.min(0.6) * 0.65, level),
+                self.hsl(strength.min(0.6) * 0.65, level),
                 0.24,
-                (saturation * 0.9 + 0.2).min(0.8),
+                (strength * 1.20).min(0.8),
             )
         };
         let background = luminance(base) + 0.05;
@@ -345,13 +340,36 @@ impl HueBucket {
         }
     }
 
-    fn liquid_colors(self) -> PlayerColors {
-        PlayerColors {
-            base: self.tone(30, 72),
-            top: self.tone(35, 80),
-            primary: self.tone(221, 255),
-            secondary: self.tone(185, 229),
-            accent: self.tone(169, 255),
+    fn strength(self, samples: usize) -> f32 {
+        let [r, g, b] = self.channels;
+        let hi = r.max(g).max(b);
+        let lo = r.min(g).min(b);
+        let range = self.count * 255;
+        let saturation = (hi - lo) as f32 / (hi + lo).min(2 * range - hi - lo).max(1) as f32;
+        // A hue covering less than a sixteenth of the sleeve may only be a reflection.
+        let weight = (self.count as f32 * 16. / samples.max(1) as f32).min(1.);
+        saturation.min(0.9) * weight
+    }
+
+    // Bound the ramp for readable controls at both ends of a gradient.
+    fn surface(self, dark: bool, strength: f32) -> PlayerColors {
+        let tone = |amount, light| self.hsl(strength * amount, light);
+        if dark {
+            PlayerColors {
+                base: tone(0.50, 0.118),
+                top: tone(0.68, 0.19),
+                primary: tone(0.65, 0.965),
+                secondary: tone(0.30, 0.815),
+                accent: tone(1., 0.825),
+            }
+        } else {
+            PlayerColors {
+                base: tone(0.57, 0.95),
+                top: tone(0.65, 0.885),
+                primary: tone(0.54, 0.13),
+                secondary: tone(0.32, 0.29),
+                accent: tone(1., 0.21),
+            }
         }
     }
 }
@@ -360,7 +378,7 @@ impl Artwork {
     /// The winning hue bucket covers a broad area of the sleeve. The most
     /// saturated single pixel can be a tiny reflection of a different color.
     pub fn dominant_seed(self) -> Seed {
-        seed(self.dominant)
+        self.seed
     }
 
     /// Raw cover colours for the record and its reflections, away from text.
@@ -395,8 +413,10 @@ impl Artwork {
         artwork
     }
 
-    pub fn collection_colors(self, dark: bool) -> PlayerColors {
-        self.collection[dark as usize]
+    /// Cached artwork tones for controls, queue, and collection pages.
+    /// These follow the interface appearance even on very light sleeves.
+    pub fn surface_colors(self, dark: bool) -> PlayerColors {
+        self.surfaces[dark as usize]
     }
 
     pub fn from_rgba(rgba: &[u8]) -> Self {
@@ -407,13 +427,12 @@ impl Artwork {
 
     fn sample<'a>(pixels: impl ExactSizeIterator<Item = &'a [u8; 4]>) -> Self {
         let mut highlight = 0xb6a6ff;
-        let mut shade = 0x211f29;
         let mut best = 0;
         let mut vivid = 0x6441dc;
         let mut saturation = 0;
-        let mut darkest = u32::MAX;
         let mut hues = [HueBucket::default(); 24];
-        let bottom_start = pixels.len() * 3 / 4;
+        let samples = pixels.len();
+        let bottom_start = samples * 3 / 4;
         let mut bottom = [0u32; 3];
         let mut count = 0;
         for (index, pixel) in pixels.enumerate() {
@@ -436,13 +455,9 @@ impl Artwork {
                 saturation = chroma;
                 vivid = rgb;
             }
-            if score > best {
+            if score >= best {
                 highlight = rgb;
                 best = score;
-            }
-            if light < darkest {
-                shade = rgb;
-                darkest = light;
             }
         }
         let dominant = hues.into_iter().fold(HueBucket::default(), |best, sample| {
@@ -456,15 +471,15 @@ impl Artwork {
             let [r, g, b] = bottom.map(|sum| sum / count);
             r << 16 | g << 8 | b
         });
+        let strength = dominant.strength(samples);
+        let surfaces = [false, true].map(|dark| dominant.surface(dark, strength));
         Self {
             highlight,
-            shade,
-            vivid,
+            vivid: if saturation == 0 { highlight } else { vivid },
             dominant: dominant.tone(5, 206),
-            liquid: dominant.liquid_colors(),
-            sheet: [false, true].map(|dark| dominant.sheet(dark, edge)),
-            // Collection pages follow system appearance even on very bright covers.
-            collection: [false, true].map(|dark| dominant.sheet(dark, None)),
+            seed: seed(surfaces[1].accent),
+            sheet: [false, true].map(|dark| dominant.sheet(dark, edge, strength)),
+            surfaces,
             header_scrim: 0.,
         }
     }
@@ -546,14 +561,20 @@ impl PlayerColors {
 }
 
 fn luminance(rgb: u32) -> f32 {
-    let linear = |shift: u32| {
-        let value = ((rgb >> shift) & 255) as f32 / 255.;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
+    // Hundreds of controls can ask for contrast against the same palette.
+    // The transfer function has only 256 possible inputs per channel.
+    static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|channel| {
+            let value = channel as f32 / 255.;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    let table = &*LINEAR;
+    let linear = |shift: u32| table[((rgb >> shift) & 255) as usize];
     0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
 }
 
@@ -600,47 +621,78 @@ impl Style {
     }
 
     pub fn player_colors(self, art: Artwork, dark: bool) -> PlayerColors {
-        let Artwork {
-            highlight,
-            shade,
-            vivid,
-            liquid,
-            ..
-        } = art;
-        let ink = mix(shade, 0x080812, 0.82);
-        let deep = mix(vivid, shade, 0.25);
-        // Bound the brightest channel of the foreground on light surfaces.
-        let peak = (deep >> 16).max((deep >> 8) & 255).max(deep & 255);
-        let accent = mix(0, deep, (109.0 / peak.max(1) as f32).min(1.0));
-        let (base, top, primary, accent) = match self {
-            Self::Liquid => return liquid,
-            _ if dark => (
-                ink,
-                mix(ink, highlight, 0.15),
-                0xffffff,
-                mix(highlight, 0xffffff, 0.55),
-            ),
-            Self::Material => (
-                mix(highlight, 0xfffafa, 0.82),
-                mix(highlight, 0xfffafa, 0.75),
-                ink,
-                mix(accent, ink, 0.13),
-            ),
-            Self::Miuix => (0xf8f8fa, mix(highlight, 0xffffff, 0.76), 0x1a1921, accent),
-        };
-        PlayerColors {
-            base,
-            top,
-            primary,
-            secondary: mix(primary, base, 0.20),
-            accent,
+        // Liquid's immersive player has a dark stage. Its full-bleed
+        // alternative follows the edge of the artwork in sheet_colors.
+        let mut colors = art.surface_colors(dark || self == Self::Liquid);
+        if self == Self::Miuix {
+            let neutral = if dark { 0x0d0e11 } else { 0xf8f8fa };
+            colors.base = mix(colors.base, neutral, 0.45);
+            colors.top = mix(colors.top, neutral, 0.26);
         }
+        colors
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artwork_ink_reads_on_the_player_and_controls() {
+        for hue in (0..360).step_by(5) {
+            for saturation in [0, 15, 50, 75, 100] {
+                let [_, r, g, b] = hsl(hue, saturation, 50).to_be_bytes();
+                let art = Artwork::from_rgba(&[r, g, b, 255]);
+                for dark in [false, true] {
+                    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+                        let c = style.player_colors(art, dark);
+                        for bg in [c.base, c.top]
+                            .into_iter()
+                            .chain(style.player_lights(art, dark))
+                        {
+                            for ink in [c.primary, c.secondary, c.accent] {
+                                assert!(
+                                    contrast(ink, bg) >= 4.5,
+                                    "{style:?}, dark={dark}, {ink:06x} on {bg:06x}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_bright_pixel_does_not_recolor_a_grayscale_cover() {
+        let mut pixels = [128, 128, 128, 255].repeat(256);
+        pixels[..4].copy_from_slice(&[255, 0, 0, 255]);
+        let artwork = Artwork::from_image(16, 16, &pixels);
+        for dark in [false, true] {
+            for colors in [
+                artwork.surface_colors(dark),
+                Style::Liquid.sheet_colors(artwork, dark, true),
+            ] {
+                assert!(seed(colors.accent)[1] < 10);
+                assert!(seed(colors.top)[1] < 10);
+            }
+        }
+    }
+
+    #[test]
+    fn default_accents_are_readable_on_the_page_and_dock() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for dark in [false, true] {
+                let tokens = style.tokens(dark);
+                for surface in [tokens.background, tokens.dock.surface] {
+                    assert!(
+                        contrast(tokens.accent, surface) >= 4.5,
+                        "{style:?}, dark={dark}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_theme_keeps_its_accent_and_text_readable() {

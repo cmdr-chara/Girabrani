@@ -105,6 +105,9 @@ To switch to **Classic**, **Vinyl** or **Full-screen artwork**, open **Player vi
 ![Apertura by Luce in Classic view with the current line highlighted beside its cover.](docs/images/desktop.webp)
 
 Import an LRC file to follow the current line and individual words when the file includes their timing.
+If the file includes a translation or note at the same timestamp as a line, it appears beneath that line.
+Use **Lyric translations and notes** in the player or desktop lyrics panel to hide it or bring it back. Girabrani remembers your choice on this device.
+
 **Search → Lyrics** looks through imported lyrics, embedded tags, enabled desktop sidecar files and allowed cached lyrics.
 The search phrase stays on your device. Select a result to play the song.
 
@@ -159,7 +162,12 @@ On Windows and Linux, use Ctrl instead of ⌘.
 | ⌘F | Search |
 | ⌘, | Settings |
 | ⌘⇧M | Open or focus the mini player |
+| ⌘⇧L | Show or hide the queue and lyrics panel when the window is wide enough |
+| ← and → on the sidebar handle | Adjust the playlist sidebar width |
+| Enter on the sidebar handle | Restore automatic width |
 | Esc in the mini player | Close the mini player |
+
+Drag the handle on the right edge of the playlist sidebar to resize it. Double-click the handle to restore automatic width. Use the arrow beside the queue and lyrics panel to close or reopen it.
 
 Start a song and click **Mini player** in the title bar to keep controls above other windows. Click the cover to return to the full player.
 Media keys work even when Girabrani is in the background.

@@ -580,8 +580,10 @@ pub(super) fn layer(
     let reduced = cx.is_reduced_motion();
     let dock = DockLayout::new(cx, l, window[0], &s.settings);
     let track = matches!(open.target, Target::Track(_));
-    let width = (if track { 322. } else { 252. } * l.scale).min(window[0] - left - right - 24.);
-    let (menu, height) = menu(s, open, dock, t, width, reduced);
+    let available = (window[0] - left - right - 24.).max(1.);
+    let room = (window[1] - top - bottom).max(1.);
+    let width = (if track { 322. } else { 340. } * l.scale.clamp(1., 1.4)).min(available);
+    let menu = menu(s, open, dock, t, width, reduced);
     let dismiss = |s: &mut State| s.release(true);
     let scrim = enters(el(), reduced, Transition::opacity())
         .key("held-scrim")
@@ -609,32 +611,38 @@ pub(super) fn layer(
         && matches!(open.target, Target::Track(i) if i != s.selected);
     let drop_height = 64. * l.scale.max(1.);
     let reserve = if can_drop { drop_height + 24. } else { 0. };
-    let room = window[1] - top - bottom;
     layer = if let Some(preview) = &open.preview {
         let gap = 12.;
-        let tall = (room - height - gap - 32.).min(window[0] - left - right - 56.);
-        let beside = tall < 190. && window[0] > width + 260.;
-        let side = if beside { room - 48. } else { tall }.clamp(96., 340.);
-        // A cover this small has no room for words, so they sit next to it.
-        let aside = if !beside && side < 170. {
-            (window[0] - left - right - 32. - side).min(230.)
+        let space = (room - 24.).max(1.);
+        // Keep the artwork and the menu aligned. If a square would crowd
+        // the actions, use a thumbnail with the caption to its right.
+        let square = width.min(340.);
+        let tight = square + gap + menu.height > space;
+        let beside = tight && available >= width + gap + 190.;
+        let side = if beside {
+            square.min(available - width - gap).min(space)
+        } else if tight || width > square {
+            (width * 0.34)
+                .max(64. * l.scale)
+                .min(width * 0.46)
+                .min(space * 0.44)
         } else {
-            0.
+            square
         };
+        let aside = if beside { 0. } else { width - side };
+        let budget = if beside { space } else { space - side - gap };
+        let height = menu.height.min(budget.max(1.));
+        let center = left + (window[0] - left - right) / 2.;
         let (card, spot) = if beside {
-            let x = (window[0] - side - gap - width) / 2.;
+            let x = center - (side + gap + width) / 2.;
             (
                 [x, top + (room - side) / 2.],
                 [x + side + gap, top + (room - height).max(0.) / 2.],
             )
         } else {
             let y = top + (room - side - gap - height).max(0.) / 2.;
-            let x = (window[0] - side - aside) / 2.;
-            // Line the menu up with the card, unless it is the wider of the two.
-            (
-                [x, y],
-                [x.min(window[0] - right - 16. - width), y + side + gap],
-            )
+            let x = center - width / 2.;
+            ([x, y], [x, y + side + gap])
         };
         let caption = (aside == 0.).then(|| {
             preview
@@ -661,19 +669,23 @@ pub(super) fn layer(
         }
         layer
             .child(preview.card(s, open, t, [card[0], card[1], side], caption, reduced))
-            .child(place(menu, spot, [0., 0.], reduced))
+            .child(menu.place(spot, height, [0., 0.], reduced))
     } else {
         let [x, y, w, h] = open.rect;
+        let height = menu.height.min((room - reserve - 16.).max(1.));
         let below = y + h + 10. + height <= window[1] - bottom - reserve - 8.;
         let above = y - 10. - height >= top + 8.;
         let highest = top + 8.;
         let lowest = (window[1] - bottom - reserve - 8. - height).max(highest);
         let edge = (window[0] - right - 8. - width).max(left + 8.);
         let (spot, origin) = match open.at {
-            Some([px, py]) => (
-                [px.min(edge), py.clamp(highest, lowest)],
-                [((px - px.min(edge)) / width).clamp(0., 1.), 0.],
-            ),
+            Some([px, py]) => {
+                let start = px.clamp(left + 8., edge);
+                (
+                    [start, py.clamp(highest, lowest)],
+                    [((px - start) / width).clamp(0., 1.), 0.],
+                )
+            }
             None => {
                 let start = if x + w / 2. > window[0] / 2. && w < window[0] * 0.6 {
                     x + w - width
@@ -685,13 +697,20 @@ pub(super) fn layer(
                 if below || !above {
                     ([start, (y + h + 10.).clamp(highest, lowest)], [from, 0.])
                 } else {
-                    ([start, y - 10. - height], [from, 1.])
+                    (
+                        [start, (y - 10. - height).clamp(highest, lowest)],
+                        [from, 1.],
+                    )
                 }
             }
         };
-        layer
-            .child(lifted(s, open, l, t, reduced))
-            .child(place(menu, spot, origin, reduced))
+        // Avoid drawing a duplicate of the source row through a short menu.
+        if (below || above || open.at.is_some()) && y + h > top && y < window[1] - bottom {
+            let width = w.min(available);
+            let start = x.clamp(left + 12., left + 12. + (available - width));
+            layer = layer.child(lifted(s, open, [start, y, width, h], l, t, reduced));
+        }
+        layer.child(menu.place(spot, height, origin, reduced))
     };
     if can_drop {
         let width = (window[0] - left - right - 24.).min(480.);
@@ -721,7 +740,12 @@ pub(super) fn layer(
                         Color::TRANSPARENT
                     })
                     .child(icon(symbol, 19.).color(ink))
-                    .child(l.home_label(label, 14., 620., ink).truncate())
+                    .child(
+                        l.home_label(label, 14., 620., ink)
+                            .w_full()
+                            .align(rune::Align::Center)
+                            .max_lines(2),
+                    )
             }),
         );
         layer = layer.child(dock.menu_surface(targets, 23.).absolute(x, y));
@@ -744,18 +768,53 @@ pub(super) fn layer(
     root.child(layer)
 }
 
-fn place(menu: El, [x, y]: [f32; 2], origin: [f32; 2], reduced: bool) -> El {
-    let grow = Transition::scale_anchor(0.88, rune::Vec2::new(origin[0], origin[1]))
-        .combined(Transition::opacity());
-    enters(el(), reduced, grow)
-        .key("held-menu")
-        .absolute(x, y)
-        .child(menu)
+struct Menu {
+    dock: DockLayout,
+    panel: El,
+    width: f32,
+    height: f32,
+    radius: f32,
+}
+
+impl Menu {
+    fn place(self, [x, y]: [f32; 2], height: f32, origin: [f32; 2], reduced: bool) -> El {
+        // Keep the focus pill and the rows in the same scroll coordinates.
+        // A menu that already fits needs no extra scroll recognizer.
+        let panel = if height < self.height {
+            col()
+                .key("held-scroll")
+                .size(self.width, height)
+                .clip_rounded(self.radius)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .scroll_edge_fade(9.)
+                .child(self.panel)
+        } else {
+            self.panel
+        };
+        let menu =
+            self.dock
+                .menu_surface(panel, self.radius)
+                .shadow(12., 36., Color::BLACK.alpha(0.28));
+        let grow = Transition::scale_anchor(0.88, rune::Vec2::new(origin[0], origin[1]))
+            .combined(Transition::opacity());
+        enters(el(), reduced, grow)
+            .key("held-menu")
+            .absolute(x, y)
+            .child(menu)
+    }
 }
 
 /// The pressed item, drawn again above the dimmed page.
-fn lifted(s: &State, open: &Open, l: Layout, t: &Strings, reduced: bool) -> El {
-    let [x, y, w, h] = open.rect;
+fn lifted(
+    s: &State,
+    open: &Open,
+    [x, y, w, h]: [f32; 4],
+    l: Layout,
+    t: &Strings,
+    reduced: bool,
+) -> El {
     if w <= 0. || h <= 0. {
         return el().inert();
     }
@@ -814,10 +873,11 @@ fn menu(
     t: &'static Strings,
     width: f32,
     reduced: bool,
-) -> (El, f32) {
+) -> Menu {
     const DIVIDER: f32 = 9.;
     let l = dock.layout;
-    let line = 42. * l.scale.max(1.);
+    let line = (42. * l.scale.max(1.)).max(if l.dense { 42. } else { 44. });
+    let label_width = (width - 2. * PAD - 2. * 14. - 20. - 14.).max(1.);
     let mut rows = col()
         .w_full()
         .role("menu")
@@ -858,12 +918,25 @@ fn menu(
             y += DIVIDER;
         }
         for action in group {
-            if open.choice == Some(Choice::Row(at)) {
-                chosen = Some(y);
-            }
             let (name, symbol) = action.label(s, open.target, t);
+            let size = if action == Action::SuggestLess {
+                15.
+            } else {
+                16.
+            };
+            // Only measure when the available width might need multiple lines.
+            let line = if label_width < 238. * l.scale {
+                let font = l.home_font(rune::TextStyle::new(size * l.scale, 500.));
+                let (_, height) = rune::text::measure(name, &[], font, Some(label_width));
+                line.max(height.ceil() + 10.)
+            } else {
+                line
+            };
+            if open.choice == Some(Choice::Row(at)) {
+                chosen = Some((y, line));
+            }
             let ink = if action == Action::Delete {
-                Color::srgb(if l.dark { 0xff6b6b } else { 0xc9252d })
+                Color::srgb(l.tokens().destructive)
             } else {
                 l.primary
             };
@@ -880,23 +953,20 @@ fn menu(
                     .press_on_return()
                     .focusable(true)
                     .label(name)
+                    .radius(12.)
+                    .hover_fill(l.primary.alpha(0.07))
+                    .press_fill(ink.alpha(0.12))
                     .focus_highlight(Color::TRANSPARENT)
                     .no_focus_ring()
                     .on_focus_change(move |s: &mut State, focused, tx| {
                         if focused {
                             s.choose(Some(Choice::Row(at)), tx);
+                            tx.scroll_into_view_in("held-scroll", action.key());
                         }
                     })
                     .on_press(move |s: &mut State, tx: &mut Tx| s.pick(at, tx))
                     .child(icon(symbol, 20.).color(ink))
-                    .child(if action == Action::SuggestLess {
-                        l.home_label(name, 15., 500., ink)
-                            .min_w(0.)
-                            .grow(1.)
-                            .max_lines(2)
-                    } else {
-                        l.home_label(name, 16., 500., ink).truncate()
-                    }),
+                    .child(l.home_label(name, size, 500., ink).min_w(0.).grow(1.)),
             );
             y += line;
             at += 1;
@@ -909,7 +979,7 @@ fn menu(
         Style::Miuix => 22.,
     };
     let mut panel = el().w(width).h(height);
-    if let Some(y) = chosen {
+    if let Some((y, line)) = chosen {
         // One pill slides between the rows, whether a finger, pointer or key moves it.
         let motion = if reduced {
             Spring::NONE
@@ -931,11 +1001,13 @@ fn menu(
         );
     }
     let panel = panel.child(rows.absolute(0., 0.).py(PAD).px(PAD));
-    (
-        dock.menu_surface(panel, radius)
-            .shadow(12., 36., Color::BLACK.alpha(0.28)),
+    Menu {
+        dock,
+        panel,
+        width,
         height,
-    )
+        radius,
+    }
 }
 
 /// Opens a menu for a screenshot, as if an item halfway down the page were pressed.
@@ -1057,20 +1129,14 @@ mod tests {
             s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
         });
         rt.frame(0.016);
-        let (x, y) = hold(&mut rt, "recent-6");
+        let (x, y) = hold(&mut rt, "rediscover-6");
         rt.pointer_up(x, y);
         rt.frame(0.016);
         tap(&mut rt, "held-suggestless");
-        assert_eq!(
-            rt.find("recent-3").unwrap().1,
-            rt.find("recent-0").unwrap().1
-        );
+        assert!(rt.find("rediscover-3").unwrap().1 > rt.find("recent-0").unwrap().1);
         tap(&mut rt, "undo-artist");
-        assert_eq!(
-            rt.find("recent-6").unwrap().1,
-            rt.find("recent-0").unwrap().1
-        );
-        let (x, y) = hold(&mut rt, "recent-6");
+        assert!(rt.find("rediscover-6").unwrap().1 > rt.find("recent-0").unwrap().1);
+        let (x, y) = hold(&mut rt, "rediscover-6");
         rt.pointer_up(x, y);
         rt.frame(0.016);
         tap(&mut rt, "held-radio");
@@ -1175,6 +1241,42 @@ mod tests {
         rt.pointer_up(4., 4.);
         rt.frame(0.016);
         assert!(rt.state.held.open.is_none());
+    }
+
+    #[test]
+    fn short_menus_keep_drop_targets_clear_and_scroll_to_keyboard_focus() {
+        for (width, height, scale, source_y) in [
+            (320., 700., 2., 100.),
+            (844., 390., 1., 100.),
+            (844., 390., 1.6, 500.),
+        ] {
+            let mut rt = album_runtime(width, height, scale);
+            rt.update(move |s, tx| {
+                s.player.has_session = true;
+                s.hold(Target::Track(4), [16., source_y, 280., 60.], None, tx);
+            });
+            rt.frame(0.016);
+            let [_, y, _, h] = rt.presented("held-scroll").unwrap().0;
+            let [_, drop_y, _, _] = rt.presented("drop-next").unwrap().0;
+            assert!(y >= 0. && y + h <= drop_y);
+            rt.update(|s, _| s.held.open.as_mut().unwrap().held = false);
+            rt.frame(0.016);
+            rt.frame(0.016);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Up,
+                mods: Default::default(),
+            });
+            for _ in 0..4 {
+                rt.frame(0.016);
+            }
+            let [_, top, _, h] = rt.presented("held-scroll").unwrap().0;
+            assert!(top >= 0. && top + h <= height);
+            let [_, y, _, line] = rt.presented("held-details").unwrap().0;
+            assert!(
+                y >= top - 1. && y + line <= top + h + 1.,
+                "{width}: {y} + {line} outside {top} + {h}"
+            );
+        }
     }
 
     #[test]

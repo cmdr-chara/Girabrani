@@ -17,6 +17,21 @@ updates exceeded 8.33 ms, plus the median, 95th percentile and maximum duration.
 These times cover input, view construction, layout and scene updates. The GPU
 and compositor still need time to present the frame.
 
+## Large libraries
+
+Use the phone viewport (430 × 932) to compare typing, scrolling, opening and
+closing the player, and steady playback. Run the library benchmark separately
+to isolate the time spent on exact and fuzzy search and duplicate detection.
+
+```sh
+cargo run --locked --release -p girabrani-ui --features capture -- --bench-library
+cargo test --locked --release -p girabrani-library --test search -- --ignored --nocapture
+```
+
+The second command uses a fixed fixture of 50,000 tracks. The first fuzzy
+query includes index construction. Subsequent queries reuse that index.
+The duplicate scan takes 10,000 tracks in a reproducible mixed order.
+
 ## Native window
 
 In PowerShell, run the capture build from the previous step.
@@ -93,3 +108,36 @@ exits. Each row gives nanoseconds since UI startup and the track count.
 Check the count before using a sample. Both timestamps can be identical
 when the catalog is ready before the first frame. Background checks of the
 audio files may still be running.
+
+## Adaptive layout
+
+Capture the same paused song, library and playlist shortcuts at phone, tablet
+and desktop widths. The filenames include the viewport for non-default sizes.
+Repeat `--size` to check all three styles, both appearances and two text scales
+at each size with one test run and one build.
+
+```sh
+python3 bench/screens.py --size 430x840 --size 960x800 --size 1360x820 recent-playing search library
+```
+
+To compare the account forms and playlist dialogs, capture the same routes at
+both widths. The account scenes open the form without starting authorization.
+The YouTube scene reflects whether Google sign-in is configured.
+
+```sh
+python3 bench/screens.py --size 320x700 --size 1440x900 services account-youtube account-apple account-tidal add delete
+```
+
+The navigation rail appears at 840 × 500 usable points. Starting at 1080
+points wide, the sidebar can expand and the queue can appear alongside it.
+Below 448 points of usable height, wide windows keep the compact rail.
+Larger text raises the width thresholds. Use different `--out` folders to
+compare revisions.
+
+In a Sixel terminal such as Foot, ImageMagick can show the phone and desktop
+captures together without opening a browser.
+
+```sh
+magick target/screens/recent-playing-liquid-dark-1.png \
+  target/screens/recent-playing-liquid-dark-1-1360x820.png -resize x480 +append sixel:-
+```

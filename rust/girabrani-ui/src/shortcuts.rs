@@ -15,13 +15,19 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let first = !tx.key_repeat();
     let online = s.youtube_active();
-    if event.mods.cmd
-        && event.mods.shift
-        && !event.mods.alt
-        && event.is_command('m')
-        && s.player.has_session
-        && !online
+    let shifted_command = event.mods.cmd && event.mods.shift && !event.mods.alt;
+    if shifted_command
+        && event.is_command('l')
+        && s.sidebar.queue_handle
+        && !s.player.open
+        && !tx.text_focused()
     {
+        if first {
+            crate::desktop::toggle_queue(s);
+        }
+        return true;
+    }
+    if shifted_command && event.is_command('m') && s.player.has_session && !online {
         if first {
             crate::desktop::mini::open(s, tx);
         }
@@ -135,6 +141,56 @@ mod tests {
             rt.key(event);
         }
         rt.frame(0.016);
+    }
+
+    #[test]
+    fn resize_keys_leave_the_playhead_alone_and_enter_restores_automatic_width() {
+        let mut rt = runtime();
+        let initial = rt.presented("desktop-sidebar").unwrap().0[2].round() as usize;
+        rt.update(|_, tx| tx.focus("desktop-sidebar-resize", true));
+        rt.frame(0.016);
+        press(&mut rt, Key::Right, false);
+        assert_eq!(rt.state.settings.sidebar_width, initial + 8);
+        press(&mut rt, Key::Left, false);
+        assert_eq!(rt.state.settings.sidebar_width, initial);
+        assert_eq!(rt.state.player.elapsed(), 8_000);
+        press(&mut rt, Key::Enter, false);
+        assert_eq!(rt.state.settings.sidebar_width, 0);
+    }
+
+    #[test]
+    fn queue_shortcut_only_toggles_a_panel_that_fits() {
+        let mut rt = runtime();
+        let toggle = |rt: &mut rune::Runtime<State>| {
+            rt.update(|s, tx| {
+                let key = KeyEvent {
+                    key: Key::Command('l'),
+                    mods: Mods {
+                        cmd: true,
+                        shift: true,
+                        ..Mods::default()
+                    },
+                };
+                capture(s, &key, tx);
+            });
+            rt.frame(0.016);
+        };
+        toggle(&mut rt);
+        assert!(rt.state.settings.hide_queue);
+        rt.set_viewport((900., 820.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("desktop-queue-handle").is_none());
+        assert!(rt.state.settings.hide_queue);
+        toggle(&mut rt);
+        assert!(rt.state.settings.hide_queue);
+        rt.set_viewport((1360., 820.), 1.);
+        rt.frame(0.016);
+        toggle(&mut rt);
+        assert!(rt.find("desktop-panel").is_some());
+        rt.update(|_, tx| tx.focus("desktop-queue-handle", true));
+        rt.frame(0.016);
+        press(&mut rt, Key::Enter, false);
+        assert!(rt.state.settings.hide_queue);
     }
 
     #[test]

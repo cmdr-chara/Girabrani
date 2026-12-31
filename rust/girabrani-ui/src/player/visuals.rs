@@ -96,7 +96,11 @@ pub(super) fn transport(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 }
 
 pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bool) -> El {
-    let [vivid, light, dominant] = art::palette(id).vinyl_colors().map(Color::srgb);
+    let palette = art::palette(id);
+    let [vivid, light, _] = palette.vinyl_colors().map(Color::srgb);
+    let colors = palette.surface_colors(true);
+    let dominant = Color::srgb(colors.top);
+    let ground = Color::srgb(colors.base);
     if cfg!(target_os = "android") && vinyl {
         // Fold the dark overlay into the record's light. The outside of the
         // radial gradient is already dark where the transport sits.
@@ -106,7 +110,7 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
             [
                 (0., light.mix(vivid, 0.55).mix(Color::BLACK, 0.30)),
                 (0.36, vivid.mix(Color::BLACK, 0.73)),
-                (1., dominant.mix(Color::BLACK, 0.98)),
+                (1., ground),
             ],
         );
     }
@@ -117,11 +121,11 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
             [
                 (0., light.mix(vivid, 0.55)),
                 (0.36, vivid.mix(Color::BLACK, 0.55)),
-                (1., dominant.mix(Color::BLACK, 0.94)),
+                (1., ground.mix(dominant, 0.60)),
             ],
         )
     } else {
-        base.gradient(dominant, dominant.mix(Color::BLACK, 0.78))
+        base.gradient(dominant, ground)
     };
     if blurred && !vinyl {
         field = field.child(
@@ -138,8 +142,8 @@ pub(super) fn backdrop(base: El, id: usize, vinyl: bool, width: f32, blurred: bo
         [
             (0., Color::BLACK.alpha(0.58)),
             (0.33, Color::BLACK.alpha(0.22)),
-            (0.68, Color::BLACK.alpha(0.62)),
-            (1., Color::BLACK.alpha(0.85)),
+            (0.68, ground.alpha(0.68)),
+            (1., ground.mix(Color::BLACK, 0.36).alpha(0.96)),
         ],
     ))
 }
@@ -265,20 +269,8 @@ impl Player {
         }
     }
 
-    pub(crate) fn mini_record(&self, cover_id: usize) -> rune::Pixels {
-        // Draw the prepared record in the dock so its first texture upload
-        // happens before the sheet starts moving. Ignore late pressings.
-        #[cfg(target_os = "android")]
-        if let Some((colors, pixels)) = &self.record
-            && *colors == art::palette(cover_id).vinyl_colors()
-        {
-            return pixels.clone();
-        }
-        art::sleeve_record(cover_id)
-    }
-
-    // Never wait for a full pressing in a frame. Use the mini player's disc
-    // until the matching full-size one lands, even after rapid skips.
+    // Never wait for a full pressing in a frame. Use a small disc until
+    // the matching full-size one lands, even after rapid skips.
     fn platter(&self, colors: [u32; 3]) -> ([u32; 3], rune::Pixels) {
         self.request_record(colors);
         if let Some(record) = &self.record

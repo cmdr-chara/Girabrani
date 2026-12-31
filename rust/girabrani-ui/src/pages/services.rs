@@ -12,6 +12,25 @@ pub(super) struct Panel {
     pub(super) failed: bool,
 }
 
+fn service_cover(
+    l: Layout,
+    image: Option<&art::Sleeve>,
+    side: f32,
+    symbol: &'static rune::Icon,
+) -> El {
+    let tile = el()
+        .size(side, side)
+        .radius(l.tokens().cover_radius.min(side * 0.14))
+        .continuous_corners()
+        .center();
+    match image {
+        Some(image) => tile.pixels_fit(&image.pixels, rune::SurfaceFit::Fill),
+        None => tile
+            .fill(l.accent.alpha(0.12))
+            .child(rune::icon(symbol, side * 0.46).color(l.accent)),
+    }
+}
+
 fn match_playlist(s: &mut State, tx: &mut Tx) {
     let Some(stream) = Stream::parse(&s.pages.services.link.text) else {
         return;
@@ -119,13 +138,31 @@ fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>)
     };
 }
 
+fn notice(message: &str, l: Layout, error: bool) -> El {
+    let color = if error {
+        rune::Color::srgb(l.tokens().destructive)
+    } else {
+        l.secondary
+    };
+    row()
+        .w_full()
+        .gap(10.)
+        .px(12.)
+        .py(6.)
+        .center_y()
+        .child(rune::icon(&INFO, 19.).color(color))
+        .child(
+            l.preference_label(message, 14., 490., color)
+                .w(0.)
+                .min_w(0.)
+                .grow(1.),
+        )
+}
+
 pub(super) fn page(s: &State, l: Layout, t: &Strings) -> El {
     let panel = &s.pages.services;
     let input = rune::text_input(&panel.link, l.search_font())
-        .key("service-link")
-        .label(t.shared_link)
         .single_line()
-        .color(l.primary)
         .placeholder("https://", l.secondary)
         .on_edit(|s: &mut State| {
             s.pages.services.failed = false;
@@ -137,8 +174,7 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings) -> El {
         .gap(12.)
         .child(section(t.accounts, l))
         .child(accounts::links(s, l, t))
-        .child(section(t.shared_link, l))
-        .child(l.input_field(input, false).w_full());
+        .child(form_field("service-link", t.shared_link, input, l).pt(6.));
     let stream = Stream::parse(&panel.link.text);
     if let Some(stream) = &stream {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
@@ -150,20 +186,20 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings) -> El {
         }
         let name = t.external_player.replace("%s", stream.name());
         body = body.child(
-            action("service-external", &name, l)
+            l.primary_action("service-external", &videos::EXTERNAL, &name)
                 .on_press(|s: &mut State, tx: &mut Tx| open(s, tx, false)),
         );
         if panel.failed {
-            body = body.child(note(t.service_failed, l));
+            body = body.child(notice(t.service_failed, l, true));
         }
     } else if !panel.link.text.trim().is_empty() {
-        body = body.child(note(t.invalid_link, l).key("service-invalid"));
+        body = body.child(notice(t.invalid_link, l, true).key("service-invalid"));
     }
     body = body
-        .child(note(t.service_hint, l))
+        .child(field_hint(t.service_hint, l))
         .child(section(t.playlists, l));
     if girabrani_library::local_count() == 0 {
-        return body.child(note(t.playlist_needs_music, l));
+        return body.child(field_hint(t.playlist_needs_music, l));
     }
     if let Some(playlist) = stream.as_ref().and_then(Stream::playlist) {
         body = if playlist.configured() {

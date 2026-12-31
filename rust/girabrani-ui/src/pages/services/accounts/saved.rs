@@ -1,6 +1,8 @@
 use super::*;
 use girabrani_platform::services::YouTubeImport;
 
+const COLLECTION_URL: &str = "https://music.youtube.com/library/playlists";
+
 #[derive(Default)]
 pub(super) enum Panel {
     #[default]
@@ -12,12 +14,19 @@ pub(super) enum Panel {
     Skipped(usize),
 }
 
+impl Panel {
+    pub(super) fn is_open(&self) -> bool {
+        !matches!(self, Self::Closed | Self::Skipped(_))
+    }
+}
+
 pub(in crate::pages::services) fn toggle_import(s: &mut State, _: &mut Tx) {
     let form = &mut s.pages.accounts.form;
     form.error = None;
-    form.saved = match form.saved {
-        Panel::Closed | Panel::Skipped(_) => Panel::Open,
-        _ => Panel::Closed,
+    form.saved = if form.saved.is_open() {
+        Panel::Closed
+    } else {
+        Panel::Open
     };
 }
 
@@ -79,10 +88,17 @@ fn paste(s: &mut State, tx: &mut Tx) {
     });
 }
 
-fn web_link(key: &str, title: &str, url: &'static str, l: Layout) -> El {
-    entry(key, title, l)
+fn web_link(
+    key: &str,
+    symbol: &'static rune::Icon,
+    title: &str,
+    url: &'static str,
+    l: Layout,
+    t: &Strings,
+) -> El {
+    command(row().key(key), symbol, title, l)
         .tab_always(true)
-        .press_on_return()
+        .label(format!("{title} · {}", t.open_in_browser))
         .child(rune::icon(&videos::EXTERNAL, 16.).color(l.secondary))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.pages.services.failed = tx
@@ -96,36 +112,57 @@ fn web_link(key: &str, title: &str, url: &'static str, l: Layout) -> El {
 }
 
 pub(in crate::pages::services) fn web_library(l: Layout, t: &Strings) -> El {
-    commands(
-        vec![
+    account_links(&Panel::Closed, l, t)
+}
+
+pub(super) fn account_links(panel: &Panel, l: Layout, t: &Strings) -> El {
+    let mut links = Vec::with_capacity(3);
+    // While importing, keep the collection link next to the paste action.
+    if !panel.is_open() {
+        links.push(
             web_link(
                 "youtube-collection",
-                t.youtube_library,
-                "https://music.youtube.com/library/playlists",
+                &crate::navigation::LIBRARY,
+                t.collection_short,
+                COLLECTION_URL,
                 l,
-            ),
-            web_link(
-                "youtube-mixes",
-                t.youtube_mixes,
-                "https://music.youtube.com/mixed_for_you",
-                l,
-            ),
-            web_link(
-                "youtube-history",
-                t.youtube_history,
-                "https://music.youtube.com/history",
-                l,
-            ),
-        ],
+                t,
+            )
+            .help(t.youtube_library),
+        );
+    }
+    links.push(web_link(
+        "youtube-mixes",
+        &crate::look::SHUFFLE,
+        t.youtube_mixes,
+        "https://music.youtube.com/mixed_for_you",
         l,
-    )
+        t,
+    ));
+    links.push(
+        web_link(
+            "youtube-history",
+            &crate::look::RECENT,
+            t.history_short,
+            "https://music.youtube.com/history",
+            l,
+            t,
+        )
+        .help(t.youtube_history),
+    );
+    col()
+        .w_full()
+        .gap(9.)
+        .child(section(t.open_in_browser, l))
+        .child(commands(links, l))
 }
 
 pub(super) fn panel(panel: &Panel, l: Layout, t: &Strings) -> Option<El> {
     let message = match panel {
         Panel::Closed => return None,
         Panel::Skipped(n) => {
-            return Some(note(&t.youtube_skipped.replace("%d", &n.to_string()), l));
+            let message = t.youtube_skipped.replace("%d", &n.to_string());
+            return Some(notice(&message, l, false));
         }
         Panel::Open => t.youtube_import_hint,
         Panel::NoLinks => t.youtube_no_links,
@@ -135,19 +172,21 @@ pub(super) fn panel(panel: &Panel, l: Layout, t: &Strings) -> Option<El> {
     Some(
         col()
             .w_full()
-            .gap(6.)
-            .child(note(message, l))
+            .gap(8.)
+            .child(notice(message, l, matches!(panel, Panel::Inaccessible)))
             .child(commands(
                 vec![
                     web_link(
                         "youtube-library",
+                        &crate::navigation::LIBRARY,
                         t.youtube_library,
-                        "https://music.youtube.com/library/playlists",
+                        COLLECTION_URL,
                         l,
+                        t,
                     ),
-                    entry("youtube-paste", t.youtube_paste, l)
-                        .on_press(paste)
-                        .child(rune::icon(&crate::pages::COPY, 17.).color(l.accent)),
+                    command(row().key("youtube-paste"), &COPY, t.youtube_paste, l)
+                        .tab_always(true)
+                        .on_press(paste),
                 ],
                 l,
             )),

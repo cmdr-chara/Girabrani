@@ -5,7 +5,9 @@ use rune::Tx;
 /// A sleeve turns to face you and stops where it is stopped.
 const FLIP: rune::Spring = rune::Spring::new(0.30, 0.);
 /// How far the sleeves beside the front one turn away, in radians.
-const LEAN: f32 = 0.92;
+#[cfg(not(target_os = "android"))]
+const LEAN: f32 = 0.22;
+#[cfg(not(target_os = "android"))]
 const DEPTH: f32 = 1100.;
 /// A waiting sleeve and its record, against the sleeve alone.
 const WAITING_REACH: f32 = 1.34;
@@ -33,7 +35,6 @@ pub(crate) struct Crate {
 impl Crate {
     pub(crate) fn new(l: Layout, room: f32, wide: bool) -> Self {
         let side: f32 = if wide { 212. } else { 184. };
-        let room = room - if l.style == Style::Miuix { 28. } else { 0. };
         Self {
             side: side.min(room * 0.6),
             room,
@@ -42,10 +43,9 @@ impl Crate {
     }
 
     pub(crate) fn upcoming(l: Layout, width: f32, height: f32) -> Self {
-        let mut size = Self::new(l, width - 32., l.wide_home(width));
-        if !l.wide_home(width) {
-            // Reserve the header, credits, dock and gaps around the 30% feature.
-            // Liquid stacks the title below its record and needs another line.
+        let mut size = Self::new(l, width - 2. * PAGE_INSET, l.wide_content(width));
+        if !l.wide_content(width) {
+            // Reserve the header, listening card, credits and floating dock.
             let available = if l.short_home(width, height) {
                 height * 0.20
             } else if l.style == Style::Liquid {
@@ -53,9 +53,7 @@ impl Crate {
             } else {
                 (height * 0.23).min(height * 0.70 - 364.)
             };
-            // Leave the bottom of the Miuix card clear of the viewport fade.
-            let card = if l.style == Style::Miuix { 10. } else { 0. };
-            size.side = size.side.min((available - card).max(104.));
+            size.side = size.side.min(available.max(104.));
         }
         size
     }
@@ -65,14 +63,17 @@ impl Crate {
         if self.show_vinyl { self.side * 0.3 } else { 0. }
     }
 
-    /// Where a point beside the turned sleeve's middle lands.
-    fn near(self, x: f32) -> f32 {
-        x * LEAN.cos() / (1. - x * LEAN.sin() / DEPTH)
+    /// One slot includes the breathing room on either side of the jacket.
+    fn step(self) -> f32 {
+        self.side * 0.74
     }
 
-    /// The strip of a turned sleeve and its record that its neighbor leaves in view.
-    fn step(self) -> f32 {
-        self.side * 0.42
+    fn jacket(self, selected: bool) -> f32 {
+        if selected {
+            self.side
+        } else {
+            (self.step() - TILE_GAP).max(0.)
+        }
     }
 
     fn front(self) -> f32 {
@@ -99,6 +100,8 @@ fn every_pulled_sleeve_fits_the_visible_strip() {
             for count in 1..=18 {
                 let mut previous = 0.;
                 for at in 0..count {
+                    assert_eq!(size.jacket(true), side);
+                    assert!(size.jacket(false) + TILE_GAP <= size.step() + 0.001);
                     let offset = size.offset(at, count);
                     let left = at as f32 * size.step() - offset;
                     assert!(offset >= previous);
@@ -111,22 +114,6 @@ fn every_pulled_sleeve_fits_the_visible_strip() {
 }
 
 impl Layout {
-    /// A song's color, taken from its cover.
-    pub(crate) fn card(self, cover: usize) -> (Color, Color) {
-        let [vivid, light, dark] = art::palette(cover).vinyl_colors().map(Color::srgb);
-        let paper = match self.style {
-            Style::Liquid => vivid.mix(dark, 0.42),
-            Style::Material => vivid.mix(light, 0.22),
-            Style::Miuix => vivid.mix(dark, 0.18),
-        };
-        let ink = if paper.luminance() > 0.18 {
-            Color::srgb(0x111116)
-        } else {
-            Color::WHITE
-        };
-        (paper, ink)
-    }
-
     pub(crate) fn small_disc(self, cover: usize, side: f32) -> El {
         let label = side * 0.36;
         el().size(side, side)
@@ -211,20 +198,12 @@ impl Layout {
         if self.show_vinyl { PLAYING_REACH } else { 1. }
     }
 
-    /// One record of a crate. The front one faces you, the others lean away from it with
-    /// their records pointing toward the next sleeve.
+    /// Only the selected record slides out. The rest remain in their jackets.
     pub(crate) fn record(self, size: Crate, sleeve: &Sleeve, at: usize, front: usize) -> El {
         let Crate { side, room, .. } = size;
         let (peek, step) = (size.peek(), size.step());
-        let away = at as f32 - front as f32;
-        let turn = away.clamp(-1., 1.);
-        let slot = if at == front { size.front() } else { step };
-        let edge = size.near(side * 0.5 + peek);
-        let middle = match at.cmp(&front) {
-            std::cmp::Ordering::Less => -size.near(-side * 0.5),
-            std::cmp::Ordering::Equal => side * 0.5,
-            std::cmp::Ordering::Greater => step - edge,
-        };
+        let selected = at == front;
+        let slot = if selected { size.front() } else { step };
         let place = el()
             // Commit the new hit area once. Animate its presentation without
             // reflowing every sibling on each frame of the turn.
@@ -248,67 +227,28 @@ impl Layout {
             Style::Material => 24.,
             Style::Miuix => 16.,
         };
-        // Keep the vinyl on the same side throughout the turn. Crossing
-        // behind its own jacket used to leave a hole between the two covers.
-        // On Android a perspective transform renders an extra texture for
-        // every sleeve on every frame. Project the two horizontal edges once
-        // and let the compositor interpolate the rectangles in the main pass.
-        let project = |x: f32| {
-            if cfg!(target_os = "android") && turn != 0. {
-                turn * size.near(turn * x)
-            } else {
-                x
-            }
-        };
-        let half = side * 0.5;
-        let left = project(-half);
-        let width = project(half) - left;
-        let record = size.show_vinyl.then(|| {
+        let record = (size.show_vinyl && selected).then(|| {
             let disc = side * 0.94;
-            let disc_left = project(half + peek - disc);
-            let disc_width = project(half + peek) - disc_left;
-            el().absolute(half + peek + disc_left, (side - disc) * 0.5)
-                .size(disc_width, disc)
-                .frame_motion(FLIP)
+            el().key("vinyl")
+                .absolute(side + peek - disc, (side - disc) * 0.5)
+                .size(disc, disc)
+                .inert()
                 .pixels(&art::sleeve_record(sleeve.cover))
         });
-        // Round the two paints directly. Clipping the whole subtree adds a
-        // second mask inside the perspective layer on every moving sleeve.
-        let jacket = || {
-            el().size(width, side)
-                .frame_motion(FLIP)
-                .radius(radius)
-                .continuous_corners()
-        };
-        let (dy, blur) = if cfg!(target_os = "android") {
-            (2., 6.)
-        } else {
-            (4., 14.)
-        };
-        let mut cover = jacket()
-            .absolute(half + peek + left, 0.)
-            .shadow(dy, blur, Color::BLACK.alpha(0.28))
+        let jacket = size.jacket(selected);
+        let x = if selected { 0. } else { (slot - jacket) * 0.5 };
+        let mut cover = el()
+            .key("sleeve")
+            .absolute(x, (side - jacket) * 0.5)
+            .size(jacket, jacket)
+            .frame_motion(FLIP)
+            .radius(radius)
+            .continuous_corners()
+            .inert()
             .pixels(&art::record_image(sleeve.cover, at.abs_diff(front)));
-        if self.style == Style::Liquid && (!cfg!(target_os = "android") || at == front) {
-            cover = cover.child(if cfg!(target_os = "android") {
-                jacket()
-                    .absolute(0., 0.)
-                    .gradient(Color::WHITE.alpha(0.18), Color::WHITE.alpha(0.))
-            } else {
-                jacket().absolute(0., 0.).linear_gradient(
-                    std::f32::consts::FRAC_PI_4 * 3.,
-                    [
-                        (0., Color::WHITE.alpha(0.26)),
-                        (0.34, Color::WHITE.alpha(0.05)),
-                        (0.35, Color::WHITE.alpha(0.)),
-                        (1., Color::WHITE.alpha(0.)),
-                    ],
-                )
-            });
-        }
         if at == front {
             cover = self.release_source(cover, sleeve.release);
-            let (paper, ink) = self.card(sleeve.cover);
+            cover = cover.shadow(3., 8., Color::BLACK.alpha(0.18));
             cover = cover.child(
                 el().key("action")
                     .transition(rune::Transition::opacity())
@@ -319,24 +259,19 @@ impl Layout {
                     } else {
                         23.
                     })
-                    .fill(paper)
+                    .fill(Color::BLACK.alpha(0.62))
                     .center()
-                    .child(icon(sleeve.action, 22.).color(ink)),
+                    .child(icon(sleeve.action, 22.).color(Color::WHITE)),
             );
         }
-        let sleeve = el()
-            .key("sleeve")
-            .absolute(0., 0.)
-            .size(side + peek * 2., side)
-            .inert()
-            .offset(middle - side * 0.5 - peek, 0.)
-            .offset_motion(FLIP);
+        // A slight turn reinforces focus. Android keeps both sides flat to
+        // avoid rendering a texture per sleeve during the gesture.
         #[cfg(not(target_os = "android"))]
-        let sleeve = sleeve
+        let cover = cover
             .perspective(DEPTH)
-            .rotate_y(-turn * LEAN)
+            .rotate_y((front as f32 - at as f32).clamp(-1., 1.) * LEAN)
             .rotate_y_motion(FLIP);
-        place.child(sleeve.children(record).child(cover))
+        place.children(record).child(cover)
     }
 
     /// A crate you flip through: scrolling brings each record to the front in turn.
@@ -377,7 +312,7 @@ impl Layout {
             .w_full()
             .child(shelf)
             .child(
-                self.home_label(sleeve.title, 18., 700., self.primary)
+                self.home_label(sleeve.title, 17., 600., self.primary)
                     .truncate(),
             )
             .child(

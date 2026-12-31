@@ -101,6 +101,14 @@ fn choose(s: &mut State, tx: &mut Tx, source: Source) {
     tx.scroll_to_instant("viewport", 0., 0.);
 }
 
+pub(super) fn search_service(s: &mut State, tx: &mut Tx, service: Service) {
+    s.close_settings();
+    s.pages.clear();
+    choose(s, tx, Source::Online(service));
+    s.search_filter = Filter::All;
+    Tab::Search.select(s, tx);
+}
+
 fn picker(s: &State, l: Layout, t: &Strings) -> El {
     let selected = s.pages.sources.selected;
     let mut options = vec![];
@@ -151,43 +159,34 @@ pub(crate) fn source_button(s: &State, l: Layout, t: &Strings, width: f32, headi
         .center_y()
         .gap(8.)
         .radius(source_radius(l))
+        .expanded(src.picker)
         .press_fill(l.accent.alpha(0.22))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.pages.sources.picker ^= true;
-            if s.pages.sources.picker && s.pages.sources.local_only() && s.tab == Tab::Home {
+            if s.pages.sources.picker && (s.pages.sources.local_only() || s.tab == Tab::Search) {
                 tx.scroll_to_instant("viewport", 0., 0.);
             }
             tx.blur();
         });
-    let toggle = if heading {
-        let size = if compact {
-            17.
-        } else if width < 400. * l.scale {
-            19.
-        } else {
-            25.
-        };
+    let beside_title = heading && (src.local_only() || s.tab == Tab::Search);
+    let toggle = if beside_title {
+        // Wrap the source and its chevron together when large type fills the header.
         toggle
-            .gap(if compact { 5. } else { 8. })
+            .gap(6.)
             .shrink()
-            .child(
-                el().size(32., 32.)
-                    .radius(16.)
-                    .center()
-                    .fill(l.accent)
-                    .child(rune::icon(&library::NOTE, 18.).color(l.background)),
-            )
-            .child(l.home_label(name, size, 710., l.primary).min_w(0.))
+            .flex_wrap()
+            .child(l.home_page_title(s.tab.title(t)).pr(6.))
+    } else if heading {
+        let size = if compact { 18. } else { 24. };
+        toggle
+            .shrink()
+            .child(l.home_label(name, size, 640., l.primary).min_w(0.))
     } else {
         toggle
-            .px(14.)
-            .fill(if l.style == Style::Miuix {
-                l.surface()
-            } else {
-                l.accent.alpha(0.13)
-            })
-            .child(rune::icon(&library::NOTE, 16.).color(l.accent))
-            .child(l.home_label(name, 15., 600., l.primary).min_w(0.))
+            .gap(6.)
+            .px(6.)
+            .hover_fill(l.primary.alpha(0.06))
+            .child(l.home_label(name, 15., 540., l.secondary).min_w(0.))
     };
     const CHEVRON_DOWN: rune::Icon = rune::Icon {
         name: "source-chevron-down",
@@ -199,17 +198,32 @@ pub(crate) fn source_button(s: &State, l: Layout, t: &Strings, width: f32, headi
         view: 24.0,
         body: r#"<path d="M5 15l7-7 7 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none"/>"#,
     };
-    toggle.child(
-        rune::icon(
-            if src.picker {
-                &CHEVRON_UP
-            } else {
-                &CHEVRON_DOWN
-            },
-            12.,
-        )
-        .color(l.secondary),
+    let chevron = rune::icon(
+        if src.picker {
+            &CHEVRON_UP
+        } else {
+            &CHEVRON_DOWN
+        },
+        12.,
     )
+    .color(l.secondary);
+    if beside_title {
+        toggle.child(
+            row()
+                .key("source-name")
+                .gap(6.)
+                .min_w(0.)
+                .center_y()
+                .child(
+                    l.home_label(name, 15., 500., l.secondary)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(chevron),
+        )
+    } else {
+        toggle.child(chevron)
+    }
 }
 
 fn source_radius(l: Layout) -> f32 {
@@ -227,34 +241,18 @@ pub(crate) fn panel(
     width: f32,
     settings: Option<El>,
     short: bool,
-) -> El {
+) -> Option<El> {
     let src = &s.pages.sources;
     let selected = src.selected;
     let search = s.tab == Tab::Search;
     let music_home = !search && src.youtube_only();
     let compact = music_home && width < 340. * l.scale;
-    let online = selected != Source::Local && (!search || s.search_filter != Filter::Lyrics);
-    if !search && src.local_only() {
-        return if src.picker {
-            col()
-                .w_full()
-                .px(6.)
-                .gap(8.)
-                .pb(12.)
-                .child(picker(s, l, t))
-                .child(note(t.mixed_hint, l))
-        } else {
-            el().h(0.)
-        };
+    // Local results and lyrics need no extra row below the search field.
+    let online = !src.local_only() && (!search || s.search_filter != Filter::Lyrics);
+    if !online && !src.picker {
+        return None;
     }
     let radius = source_radius(l);
-    let toggle = source_button(s, l, t, width, music_home);
-    let mut bar = row()
-        .w_full()
-        .center_y()
-        .gap(if compact { 2. } else { 8. })
-        .child(toggle)
-        .child(el().grow(1.));
     let term = s.search_query.text.trim();
     #[cfg(target_os = "android")]
     let youtube_link = search
@@ -262,8 +260,7 @@ pub(crate) fn panel(
         && Stream::parse(term).is_some_and(|stream| stream.youtube_id().is_some());
     #[cfg(not(target_os = "android"))]
     let youtube_link = false;
-    if online
-        && !youtube_link
+    let show_action = !youtube_link
         && !src.picker
         && (!search
             || (!term.is_empty()
@@ -274,57 +271,67 @@ pub(crate) fn panel(
                         .iter()
                         .any(|p| p.service == *service)
                         || service.public_search_configured()
-                })))
-    {
-        let title = if search {
-            t.search_online
-        } else {
-            t.search_short
-        };
-        let mut go = row()
-            .key("source-search")
-            .role("button")
-            .label(title)
-            .focusable(true)
-            .tab_always(music_home)
-            .press_on_return()
-            .min_h(44.)
-            .min_w(44.)
-            .center()
-            .disabled(search && src.busy())
-            .radius(radius)
-            .gap(6.)
-            .press_fill(l.accent.alpha(0.14))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if search {
-                    submit(s, tx);
-                } else {
-                    Tab::Search.select(s, tx);
-                }
-            })
-            .child(rune::icon(&SEARCH, 19.).color(l.accent));
-        if width > 350. * l.scale || selected == Source::Mixed {
-            go = go.child(l.home_label(title, 15., 560., l.accent));
-        }
-        bar = bar.child(go);
-    }
+                })));
     let mut body = col()
+        .key(if src.picker {
+            "source-options"
+        } else {
+            "source-content"
+        })
         .w_full()
         .gap(if short { 4. } else { 8. })
         .px(6.)
-        .pb(12.)
-        .child(bar.children(settings));
-    if src.picker {
-        return body.child(picker(s, l, t)).child(note(t.mixed_hint, l));
+        .pb(12.);
+    if (!search && online) || show_action {
+        let mut bar = row()
+            .w_full()
+            .center_y()
+            .gap(if compact { 2. } else { 8. })
+            .children((!search).then(|| source_button(s, l, t, width, music_home)))
+            .child(el().grow(1.));
+        if show_action {
+            let title = if search {
+                t.search_online
+            } else {
+                t.search_short
+            };
+            let mut go = row()
+                .key("source-search")
+                .role("button")
+                .label(title)
+                .focusable(true)
+                .tab_always(music_home)
+                .press_on_return()
+                .min_h(44.)
+                .min_w(44.)
+                .center()
+                .disabled(search && src.busy())
+                .radius(radius)
+                .gap(6.)
+                .press_fill(l.accent.alpha(0.14))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if search {
+                        submit(s, tx);
+                    } else {
+                        Tab::Search.select(s, tx);
+                    }
+                })
+                .child(rune::icon(&SEARCH, 19.).color(l.accent));
+            if width > 350. * l.scale || selected == Source::Mixed {
+                go = go.child(l.home_label(title, 15., 560., l.accent));
+            }
+            bar = bar.child(go);
+        }
+        body = body.child(bar.children(settings));
     }
-    if !online {
-        return body;
+    if src.picker {
+        return Some(body.child(picker(s, l, t)).child(note(t.mixed_hint, l)));
     }
     if s.pages.services.failed && src.link.is_some() {
         body = body.child(note(t.service_failed, l));
     }
     if youtube_link {
-        return body.child(action("youtube-link-play", t.embed_player, l).on_press(submit));
+        return Some(body.child(action("youtube-link-play", t.embed_player, l).on_press(submit)));
     }
     let submitted = search && !term.is_empty() && src.term == term;
     if submitted && selected == Source::Mixed {
@@ -468,7 +475,7 @@ pub(crate) fn panel(
             let tile = |name: &str, cover: Option<&art::Sleeve>, icon: &'static rune::Icon| {
                 if music_home {
                     l.image_shortcut(name, cover.map(|c| c.palette), |side, _| {
-                        youtube_home::artwork(l, cover, side, icon)
+                        service_cover(l, cover, side, icon)
                     })
                     .tab_always(true)
                 } else if l.style == Style::Liquid {
@@ -548,7 +555,7 @@ pub(crate) fn panel(
     if selected == Source::Mixed {
         body = body.child(l.home_title(t.local_source).pt(8.));
     }
-    body
+    Some(body)
 }
 
 fn web_action(service: Service, term: &str, l: Layout, t: &Strings) -> Option<El> {
@@ -1273,6 +1280,35 @@ mod tests {
         assert_eq!(rt.take_url_requests().len(), 1);
         assert_eq!(rt.state.queue, queue);
         assert!(rt.state.status == status);
+    }
+
+    #[test]
+    fn youtube_guest_can_search_from_home_without_connecting_or_pausing() {
+        for (width, height) in [(390., 844.), (1440., 900.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, _| {
+                s.tab = Tab::Home;
+                s.queue = vec![3, 1, 0];
+                s.status = girabrani_platform::Status::Playing;
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "source-picker");
+            tap(&mut rt, "source-Online(YouTube)");
+            assert!(rt.find("source-account-YouTube").is_some());
+            tap(&mut rt, "source-search");
+            assert!(rt.state.tab == Tab::Search);
+            rt.update(|s, _| s.search_query = TextEdit::new("Blue & Gold"));
+            rt.frame(0.016);
+            assert!(rt.state.pages.sources.request.is_none());
+            assert!(rt.take_url_requests().is_empty());
+            tap(&mut rt, "source-web-YouTube");
+            assert_eq!(
+                rt.take_url_requests(),
+                ["https://music.youtube.com/search?q=Blue+%26+Gold"]
+            );
+            assert_eq!(rt.state.queue, [3, 1, 0]);
+            assert!(rt.state.status == girabrani_platform::Status::Playing);
+        }
     }
 
     #[test]

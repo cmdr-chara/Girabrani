@@ -133,9 +133,15 @@ pub(super) fn page(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> E
         row()
             .key("format-tier")
             .center_y()
+            .min_w(0.)
+            .shrink()
             .gap(6.)
             .child(rune::icon(&LOSSLESS, 18. * l.scale).color(l.accent))
-            .child(l.preference_label(tier, 14., 620., l.accent))
+            .child(
+                l.preference_label(tier, 14., 620., l.accent)
+                    .min_w(0.)
+                    .shrink(),
+            )
     });
     let fields = fields(s, i, t);
     let mut text = format!("{} · {}", s.catalog.tracks()[i].title, s.track_credit(i));
@@ -161,7 +167,7 @@ pub(super) fn page(s: &State, i: usize, l: Layout, t: &Strings, width: f32) -> E
         );
         let details = fields
             .iter()
-            .map(|(name, value)| fact(name, value, l.primary, l))
+            .map(|(name, value)| tools::audio_detail(name, value, false, l, width))
             .collect();
         col()
             .w_full()

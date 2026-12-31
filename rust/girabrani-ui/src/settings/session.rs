@@ -54,6 +54,8 @@ fn shared(key: &str) -> bool {
             | "cover-cache"
             | "video-covers-v1"
             | "page-designs-v1"
+            | "page-titles-v1"
+            | "page-credits-v1"
             | SESSION
             | "queue-playlist"
             | "last-radio-v1"
@@ -145,6 +147,37 @@ pub(super) fn take_lyrics(data: &mut Snapshot) -> crate::PerTrack<TrackLyrics> {
         }
     }
     lyrics
+}
+
+// A splitter or keyboard step updates only shared preferences. Do not copy
+// the entire catalog, queue and lyrics to change two integers.
+pub(super) enum Update {
+    Full(Box<Save>),
+    Panels([(String, Value); 2]),
+}
+
+impl Update {
+    pub(super) fn enqueue(self, pending: &mut Option<Self>) {
+        match (pending.as_mut(), self) {
+            (Some(Self::Full(save)), Self::Panels(fields)) => save.data.extend(fields),
+            (_, update) => *pending = Some(update),
+        }
+    }
+
+    pub(super) fn write(self, prefs: &mut Prefs, key: &str, previous: &mut Snapshot) -> bool {
+        match self {
+            Self::Full(save) => save.write(prefs, key, previous),
+            Self::Panels(fields) => {
+                let mut common = previous.clone();
+                common.extend(fields);
+                if !publish_changes(prefs, previous, &common) {
+                    return false;
+                }
+                *previous = common;
+                true
+            }
+        }
+    }
 }
 
 // Text conversion and disk I/O happen only after coalescing pending writes.
@@ -443,6 +476,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn panel_changes_coalesce_without_overwriting_a_pending_playback_checkpoint() {
+        let mut prefs = Prefs::memory();
+        let mut state = State {
+            catalog: girabrani_library::Catalog::album(),
+            queue: vec![2, 1],
+            ..Default::default()
+        };
+        state.sync_playback(2, girabrani_platform::Status::Paused, 500);
+        let mut previous = common_settings(&Save::new(&state).into_snapshot());
+        let (wake, updates) = mpsc::channel();
+        let pending = Arc::default();
+        state.settings.writer = Some(Writer {
+            pending: Arc::clone(&pending),
+            wake,
+        });
+        let mut flush = || {
+            updates.try_recv().unwrap();
+            assert!(updates.try_recv().is_err());
+            let update = pending.lock().unwrap().take().unwrap();
+            assert!(update.write(&mut prefs, "library", &mut previous));
+            let (data, _) = load(&prefs, "library");
+            let mut restored = State::default();
+            restored.restore(&data);
+            restored.restore_session(&data);
+            restored
+        };
+        state.settings.sidebar_width = 225;
+        state.save_panels();
+        state.save_settings();
+        state.settings.hide_queue = true;
+        state.save_panels();
+        let restored = flush();
+        assert_eq!(restored.queue, [2, 1]);
+        assert!(restored.settings.hide_queue);
+        assert_eq!(restored.settings.sidebar_width, 225);
+
+        // A later layout-only update must leave the saved queue alone.
+        state.queue.clear();
+        for width in [245, 255, 265] {
+            state.settings.sidebar_width = width;
+            state.save_panels();
+        }
+        let restored = flush();
+        assert_eq!(restored.queue, [2, 1]);
+        assert!(restored.settings.hide_queue);
+        assert_eq!(restored.settings.sidebar_width, 265);
     }
 
     #[test]

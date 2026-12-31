@@ -1,0 +1,233 @@
+name: Girabrani 0.3.0 RC 1
+on:
+  push:
+    branches:
+      - release/v0.3.0-rc.1
+permissions:
+  contents: read
+concurrency:
+  group: girabrani-v030-rc1
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      GIRABRANI_UPDATE_PUBKEY: "RWQHVzzYOz+q4in2PyFxfGA4QXmOuXeMkch8+V+TW/SDDtzKJdvp6gqY"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build and verify macOS arm64 installer
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          rustup show active-toolchain
+          xcodebuild -version
+          python3 bench/setup.py
+          zip=target/Girabrani-Setup-macos-aarch64.zip
+          test -s "$zip"
+          unzip -tq "$zip"
+          verify="$(mktemp -d)"
+          ditto -x -k "$zip" "$verify"
+          app="$verify/Girabrani-Setup.app"
+          bin="$app/Contents/MacOS/Girabrani"
+          test "$(lipo -archs "$bin")" = arm64
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = 0.3.0
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun vtool -show-build "$bin"
+          shasum -a 256 "$zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-arm64
+          path: rust/target/Girabrani-Setup-macos-aarch64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile physical iPhone/iPad arm64 and package unsigned IPA
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          rustup target add aarch64-apple-ios
+          rustup show active-toolchain
+          xcodebuild -version
+          target=aarch64-apple-ios
+          cargo build --release --locked -p girabrani-ui --bin girabrani-ui --target "$target"
+          rune_dir=$(cargo metadata --locked --format-version 1 --filter-platform "$target" | python3 bench/mobile_assets.py ios)
+          bash "$rune_dir/../../scripts/ios-app" --manifest-path "$PWD/Cargo.toml" \
+            -p girabrani-ui --target device --no-sign --release \
+            --name Girabrani --bundle-id dev.cmdrchara.girabrani --version 0.3.0 \
+            --build-number 5 --deployment-target 15.0 --icon "$PWD/bench/AppIcon.png" \
+            --binary "$PWD/target/$target/release/girabrani-ui" --out "$PWD/target/ios"
+          app="$PWD/target/ios/Girabrani.app"
+          cp -R target/ios/assets/licenses "$app/"
+          rm -f "$app"/study_*.wav "$app/album.tsv"
+          python3 - "$app/Info.plist" <<'PY'
+          import plistlib, sys
+          path=sys.argv[1]
+          with open(path,"rb") as f: p=plistlib.load(f)
+          p.update(UIBackgroundModes=["audio"], CFBundleSupportedPlatforms=["iPhoneOS"],
+                   NSAppleMusicUsageDescription="Girabrani uses your Apple Music library to import your playlists and play music.")
+          with open(path,"wb") as f: plistlib.dump(p,f)
+          PY
+          bin="$app/girabrani-ui"
+          test "$(lipo -archs "$bin")" = arm64
+          xcrun vtool -show-build "$bin" | tee /tmp/girabrani-device-platform.txt
+          grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' /tmp/girabrani-device-platform.txt
+          ! grep -qi 'IOSSIMULATOR' /tmp/girabrani-device-platform.txt
+          if codesign -dv "$bin" >/dev/null 2>&1; then codesign --remove-signature "$bin"; fi
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = 0.3.0
+          test ! -f "$app/embedded.mobileprovision"
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/Payload"
+          ditto "$app" "$stage/Payload/Girabrani.app"
+          ipa="$PWD/target/Girabrani-0.3.0-rc.1-ios-arm64.ipa"
+          (cd "$stage" && zip -qry "$ipa" Payload)
+          unzip -tq "$ipa"
+          test -s "$ipa"
+          verify="$(mktemp -d)"
+          unzip -q "$ipa" -d "$verify"
+          test -x "$verify/Payload/Girabrani.app/girabrani-ui"
+          test "$(lipo -archs "$verify/Payload/Girabrani.app/girabrani-ui")" = arm64
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$verify/Payload/Girabrani.app/Info.plist")" = 0.3.0
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw -o - "$verify/Payload/Girabrani.app/Info.plist")" = iPhoneOS
+          shasum -a 256 "$ipa"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: iphone-arm64
+          path: rust/target/Girabrani-0.3.0-rc.1-ios-arm64.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            package: linux-x86_64
+          - os: windows-2025
+            package: windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python-is-python3 libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxkbcommon-x11-dev libgl1-mesa-dev libvulkan-dev libdbus-1-dev
+      - name: Build offline installer
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIRABRANI_UPDATE_PUBKEY="$(tail -1 bench/girabrani-update.pub | tr -d '\r')"
+          rustup show active-toolchain
+          python bench/setup.py
+          sha256sum target/Girabrani-Setup-${{ matrix.package }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.package }}
+          path: rust/target/Girabrani-Setup-${{ matrix.package }}
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Assemble and verify isolated Android preview
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/build-tools/37.0.0:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358"
+          rustup target add aarch64-linux-android
+          ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh --no-daemon
+          key="$RUNNER_TEMP/preview.p12"
+          export RC_PASS="$(openssl rand -hex 32)"
+          keytool -genkeypair -keystore "$key" -storepass:env RC_PASS -alias preview \
+            -keyalg RSA -keysize 3072 -dname "CN=Girabrani RC 1" -validity 3650
+          apk=target/Girabrani-0.3.0-rc.1-arm64.apk
+          apksigner sign --ks "$key" --ks-pass env:RC_PASS --out "$apk" android/build/outputs/apk/release/*-unsigned.apk
+          apksigner verify --verbose --print-certs "$apk"
+          aapt dump badging "$apk" | grep "^package: name='dev.cmdrchara.girabrani.rc' versionCode='5'"
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-arm64
+          path: rust/target/Girabrani-0.3.0-rc.1-arm64.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  openharmony:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            arch: aarch64
+            package: arm64
+          - abi: x86_64
+            arch: x86_64
+            package: x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build development HAP and verify the native library
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ONIRO_SDK_ROOT_DIR="$RUNNER_TEMP/ohos"
+          npm install --prefix "$RUNNER_TEMP/tools" @oniroproject/oniro-app@0.23.0
+          export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          oniro-app sdk install 6.1
+          oniro-app cmdtools install
+          export OHOS_SDK="$(find "$ONIRO_SDK_ROOT_DIR" -type d -path '*/23/native' -printf '%h\n' -quit)"
+          test -d "$OHOS_SDK/native"
+          rustup target add ${{ matrix.arch }}-unknown-linux-ohos
+          oniro-app sign harmony
+          bash bench/harmony.sh ${{ matrix.abi }}
+          hap=target/Girabrani-OpenHarmony-${{ matrix.package }}.hap
+          cp harmony/entry/build/default/outputs/default/*-signed.hap "$hap"
+          unzip -tq "$hap"
+          unzip -Z1 "$hap" | grep -Fx 'libs/${{ matrix.abi }}/libgirabrani_ui.so'
+          oniro-app app verify "$hap"
+          sha256sum "$hap"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: openharmony-${{ matrix.package }}
+          path: rust/target/Girabrani-OpenHarmony-${{ matrix.package }}.hap
+          if-no-files-found: error
+          retention-days: 7

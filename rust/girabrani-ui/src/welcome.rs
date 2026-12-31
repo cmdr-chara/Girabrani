@@ -137,6 +137,8 @@ fn primary(key: &str, title: &str, l: Layout, tone: Tone) -> El {
         .role("button")
         .label(title)
         .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
 }
 
 fn progress(step: Step, l: Layout, t: &Strings) -> El {
@@ -193,12 +195,13 @@ pub(super) fn turn(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.welcome_turn = None;
         return false;
     }
-    let due = *s.welcome_turn.get_or_insert(now + 2.4);
+    const DWELL: f64 = 4.5;
+    let due = *s.welcome_turn.get_or_insert(now + DWELL);
     if now < due {
         tx.wake_at(due);
         return false;
     }
-    s.welcome_turn = Some(now + 2.4);
+    s.welcome_turn = Some(now + DWELL);
     tx.wake_at(now + 2.4);
     if s.welcome_pull != 0. {
         return false;
@@ -208,7 +211,7 @@ pub(super) fn turn(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     true
 }
 
-fn wheel(s: &State, f: Frame, height: f32, center: f32, side: f32) -> El {
+fn wheel(s: &State, t: &Strings, f: Frame, height: f32, center: f32, side: f32) -> El {
     let count = cover_count(s) as isize;
     // Keys need distinct sleeves, so small libraries show fewer of them.
     let reach = ((count - 1) / 2).min(3);
@@ -218,7 +221,14 @@ fn wheel(s: &State, f: Frame, height: f32, center: f32, side: f32) -> El {
         covers.push((slot, index, cover(s, index)));
     }
     let turn = (s.welcome_pull / (side * 0.62)).clamp(-1., 1.);
-    let wheel = design::crate_wheel([f.art_width(), height], side, center, turn, covers);
+    let wheel = design::crate_wheel(
+        [f.art_width(), height],
+        side,
+        center,
+        turn,
+        covers,
+        credits(s, t, track(s)),
+    );
     if f.layer_masks {
         wheel.mask_fade_y(0.13, 0.12)
     } else {
@@ -234,6 +244,8 @@ fn wheel_controls(t: &Strings, center: f32, side: f32, height: f32) -> El {
             .role("button")
             .label(name)
             .focusable(true)
+            .press_on_return()
+            .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.welcome_turn = Some(tx.clock() + 7.);
                 roll(s, tx, delta);
@@ -269,7 +281,7 @@ fn wheel_size(f: Frame, l: Layout) -> [f32; 3] {
         let side = (f.height * 0.5).min(f.art_width() * 0.62);
         return [f.height, f.height * 0.5, side];
     }
-    let words = f.column() * 0.33 + 30. * l.scale + 60. + 70.;
+    let words = f.column() * 0.33 + 48. * l.scale + 60. + 70.;
     let height = (f.height - words).max(200.);
     let side = (height * 0.58).min(f.column() * 0.78);
     [height, height * 0.52, side]
@@ -305,10 +317,13 @@ fn intro(s: &State, l: Layout, t: &Strings, f: Frame) -> El {
     let [height, center, side] = wheel_size(f, l);
     let stage = el()
         .size(f.art_width(), height)
-        .child(wheel(s, f, height, center, side).absolute(0., 0.))
+        .child(wheel(s, t, f, height, center, side).absolute(0., 0.))
         .child(wheel_controls(t, center, side, height));
     if f.wide {
-        let words = col().child(words).child(el().h(34.)).child(start);
+        let words = col()
+            .child(words)
+            .child(el().h(30.))
+            .child(start.w((244. * l.scale).min(f.text_width())));
         return f.split(words, stage);
     }
     col()
@@ -432,7 +447,7 @@ fn header(s: &State, step: Step, l: Layout, t: &Strings, top: f32, f: Frame) -> 
         .px(if f.wide { 48. } else { 16. })
         .justify_between()
         .child(back)
-        .children((!intro || !f.wide && f.width >= 320.).then(|| {
+        .children((!intro || f.width >= 320.).then(|| {
             el().absolute(0., 0.)
                 .w_full()
                 .h_full()
@@ -532,8 +547,8 @@ fn preview(s: &State, l: Layout, t: &Strings, f: Frame, room: f32) -> El {
         let card = l
             .player_card(
                 (!mirrored).then_some((index, direction == 0)),
-                cover(s, index),
-                artwork(s, index),
+                (cover(s, index), artwork(s, index)),
+                &s.player,
                 credits(s, t, index),
                 [w, h],
                 f,
@@ -603,6 +618,8 @@ fn preview_controls(s: &State, t: &Strings, f: Frame, height: f32) -> El {
                     .key(key)
                     .role("button")
                     .focusable(true)
+                    .press_on_return()
+                    .cursor(rune::Cursor::Pointer)
                     .label(format!("{name}, {title}"))
                     .on_press(move |s: &mut State, tx: &mut Tx| roll(s, tx, direction)),
             );
@@ -617,12 +634,12 @@ fn compact_styles(l: Layout, f: Frame) -> bool {
 
 fn styles(l: Layout, t: &Strings, f: Frame) -> El {
     let compact = compact_styles(l, f);
-    let beside = f.text_width() >= 380. * l.scale;
-    let mut choices = if compact {
-        l.welcome_tray()
-    } else {
-        col().w_full().gap(8.)
-    };
+    let beside = f.text_width() >= 420. * l.scale;
+    let mut choices = if compact { row() } else { col() }
+        .w_full()
+        .gap(8.)
+        .role("radiogroup")
+        .label(t.choose_style);
     for (index, style) in settings::STYLES.into_iter().enumerate() {
         let hint = t.style_descriptions[index];
         let segment = compact.then_some(beside);
@@ -633,6 +650,8 @@ fn styles(l: Layout, t: &Strings, f: Frame) -> El {
                 .label(format!("{}. {hint}", style.tokens(l.dark).name))
                 .checked(l.style == style)
                 .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
                 .on_press(move |s: &mut State| s.style = style),
         );
     }
@@ -1060,7 +1079,7 @@ fn importing(_s: &State) -> bool {
     feature = "capture"
 ))]
 fn mobile_picker(s: &State, l: Layout, t: &Strings, width: f32) -> (&'static str, El) {
-    ("", crate::pages::imports::actions(s, l, t, Some(width)))
+    ("", crate::pages::imports::actions(s, l, t, width))
 }
 
 #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
@@ -1074,7 +1093,7 @@ fn music_picker(s: &State, l: Layout, t: &Strings, width: f32) -> (&'static str,
     }
     (
         t.music_source_hint,
-        crate::pages::music::actions(s, l, t, width, true),
+        crate::pages::music::actions(s, l, t, width),
     )
 }
 
@@ -1190,27 +1209,33 @@ fn heading(title: &str, hint: &str, l: Layout, f: Frame) -> El {
 }
 
 fn style_height(l: Layout, f: Frame) -> f32 {
-    let choices = if compact_styles(l, f) {
-        if f.text_width() >= 380. * l.scale {
+    let (title, choices, preview) = if compact_styles(l, f) {
+        let choices = if f.text_width() >= 420. * l.scale {
             74.
         } else {
             100.
-        }
+        };
+        (70., choices, 0.43)
     } else {
-        230. * l.scale
+        // Full rows scroll over the preview. Keep the sleeve visible above the credits.
+        (44., 230. * l.scale, 0.55)
     };
-    let sheet = 24. + 70. * l.scale + choices + 60. + 16. * 3.;
-    // The player always keeps part of the screen, and the sheet scrolls over it.
-    (f.height - sheet).max(f.height * 0.43)
+    let sheet = 24. + title * l.scale + choices + 60. + 16. * 3.;
+    (f.height - sheet).max(f.height * preview)
 }
 
 fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -> El {
     let style = step == Step::Style;
     let (words, controls) = if style {
-        let hint = settings::STYLES
-            .iter()
-            .position(|style| *style == l.style)
-            .map_or("", |i| t.style_descriptions[i]);
+        // Full rows already describe every style beside its sample.
+        let hint = if compact_styles(l, f) {
+            settings::STYLES
+                .iter()
+                .position(|style| *style == l.style)
+                .map_or("", |i| t.style_descriptions[i])
+        } else {
+            ""
+        };
         (heading(t.choose_style, hint, l, f), styles(l, t, f))
     } else {
         let (hint, picker) = music_picker(s, l, t, f.text_width());
@@ -1232,9 +1257,9 @@ fn setup(step: Step, s: &State, l: Layout, t: &Strings, f: Frame, bottom: f32) -
         };
         let words = col()
             .child(words)
-            .child(el().h(28.))
+            .child(el().h(20.))
             .child(controls)
-            .children(next.map(|next| el().w_full().pt(20.).child(next)));
+            .children(next.map(|next| el().w_full().pt(24.).child(next)));
         return f.split(words, art).pb(40.);
     }
     let mut sheet = l.welcome_sheet(
@@ -1275,7 +1300,10 @@ const HEADER: f32 = 56.;
 pub(super) fn page(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
     let top = crate::safe_area(cx)[0];
     let f = Frame::new(cx, l);
-    let bar = header(s, step, l, t, top, f).w(f.width).self_center();
+    let bar = header(s, step, l, t, top, f)
+        .key("welcome-header")
+        .w(f.width)
+        .self_center();
     let page = scene(step, s, cx, l, t, Some(bar));
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let page = if !s.catalog.tracks().is_empty() {
@@ -1332,13 +1360,18 @@ fn scene(step: Step, s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
         .w(f.width)
         .self_center()
         .key(format!("welcome-step-{}", step as usize))
-        .child(body);
+        .child(body.key(if f.wide {
+            "welcome-columns"
+        } else {
+            "welcome-stack"
+        }));
     let base = if opening {
         Color::srgb(0x08080d)
     } else {
         l.background
     };
     let mut backdrop = el()
+        .key("welcome-backdrop")
         .absolute(0., 0.)
         .w_full()
         .h_full()

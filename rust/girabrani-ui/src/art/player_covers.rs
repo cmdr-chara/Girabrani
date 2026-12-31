@@ -10,8 +10,13 @@ type Queue = [Option<usize>; AHEAD + 3];
 
 pub(super) fn window(s: &crate::State) -> Queue {
     use girabrani_core::Step;
-    let next =
-        girabrani_platform::queue_targets::<AHEAD>(&s.queue, s.selected, Step::Next, s.repeat);
+    let next = girabrani_platform::queue_targets_from::<AHEAD>(
+        &s.queue,
+        s.selected,
+        s.queue_position(s.selected),
+        Step::Next,
+        s.repeat,
+    );
     // Load visible images first. Browsing an album must not evict the
     // adjacent tracks or shorten playback lookahead.
     let mut tracks = Queue::default();
@@ -221,7 +226,7 @@ mod tests {
     #[test]
     fn album_outside_playback_refreshes_the_banner_and_keeps_the_queue() {
         let mut s = crate::State::default();
-        s.queue = (0..10).collect();
+        s.replace_queue((0..10).collect());
         let playback = window(&s);
         s.pages.stack.push((crate::pages::Route::Release(12), 0.));
         let mut cache = Cache::default();
@@ -240,7 +245,7 @@ mod tests {
         use girabrani_core::Repeat;
         let mut s = crate::State::default();
         for len in 1..=12 {
-            s.queue = (0..len).rev().collect();
+            s.replace_queue((0..len).rev().collect());
             for start in 0..len {
                 for repeat in [Repeat::Off, Repeat::One, Repeat::All] {
                     s.repeat = repeat;

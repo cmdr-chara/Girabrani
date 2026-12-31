@@ -55,8 +55,8 @@ def mac_setup(binary, output, version):
             CFBundleExecutable="Girabrani",
             CFBundlePackageType="APPL",
             CFBundleIconFile="Girabrani",
-            CFBundleVersion=version,
-            CFBundleShortVersionString=version,
+            CFBundleVersion=version.partition("-")[0],
+            CFBundleShortVersionString=version.partition("-")[0],
             NSHighResolutionCapable=True,
         )
         with (contents / "Info.plist").open("wb") as handle:

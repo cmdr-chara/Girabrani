@@ -68,6 +68,38 @@ fn secret(value: String) -> Result<Zeroizing<String>, AccountError> {
 }
 
 impl Account {
+    /// Offline playlists for UI tests and captures, using the normal provider link builders.
+    #[cfg(feature = "fixtures")]
+    pub fn fixture(service: Service, names: &[&str]) -> Self {
+        use serde_json::json;
+        let playlists = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let item = match service {
+                    Service::YouTube => json!({
+                        "id": format!("PLfixture{i}"), "snippet": { "title": name }
+                    }),
+                    Service::Apple => json!({
+                        "id": format!("p.fixture{i}"), "type": "library-playlists",
+                        "attributes": { "name": name }
+                    }),
+                    Service::Tidal => json!({
+                        "id": format!("fixture{i}"), "type": "playlists",
+                        "attributes": { "name": name }
+                    }),
+                };
+                service.playlist(&item).expect("valid fixture playlist")
+            })
+            .collect();
+        Self {
+            service,
+            bearer: Zeroizing::default(),
+            music_user: None,
+            playlists,
+        }
+    }
+
     pub fn playlist_artwork(&self, i: usize) -> Option<Vec<u8>> {
         super::thumbnails::artwork(self.service, self.playlists.get(i)?.artwork.as_deref()?)
     }
@@ -414,6 +446,11 @@ pub(super) fn fetch_pages<'a>(
     let start = Instant::now();
     let origin = Url::parse(service.endpoint()).unwrap().origin();
     move |url| {
+        // A simulated account has no bearer and must stay offline even on an explicit tap.
+        #[cfg(feature = "fixtures")]
+        if value.is_empty() {
+            return Err(Unauthorized);
+        }
         if url.origin() != origin || start.elapsed() > Duration::from_secs(60) {
             return Err(Unavailable);
         }
@@ -460,6 +497,19 @@ mod tests {
     }
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "fixtures")]
+    #[test]
+    fn account_fixtures_keep_playlist_order_and_never_fetch() {
+        for service in [Service::YouTube, Service::Apple, Service::Tidal] {
+            let account = Account::fixture(service, &["Sera", "Alba"]);
+            assert_eq!(account.playlists().collect::<Vec<_>>(), ["Sera", "Alba"]);
+            assert_ne!(account.link(0), account.link(1));
+            assert!(account.playlist_artwork(0).is_none());
+            let url = Url::parse(service.endpoint()).unwrap();
+            assert_eq!(account.fetch()(&url), Err(Unauthorized));
+        }
+    }
 
     #[test]
     fn youtube_distinguishes_quota_from_permissions() {
