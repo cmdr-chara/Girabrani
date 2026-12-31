@@ -14,11 +14,11 @@ android {
     namespace = "dev.cmdrchara.girabrani"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
     defaultConfig {
-        applicationId = "dev.cmdrchara.girabrani.rc"
+        applicationId = "dev.cmdrchara.girabrani"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = 5
-        versionName = "0.3.0-rc.1"
+        versionName = "0.3.0"
         // Never package a stale library left behind by a build for another device.
         ndk.abiFilters.add(probeAbi)
     }

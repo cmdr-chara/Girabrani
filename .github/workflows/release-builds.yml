@@ -1,12 +1,13 @@
-name: Girabrani 0.3.0 RC 1
+name: Girabrani 0.3.0 packages
 on:
+  workflow_dispatch:
   push:
     branches:
-      - release/v0.3.0-rc.1
+      - release/v0.3.0
 permissions:
   contents: read
 concurrency:
-  group: girabrani-v030-rc1
+  group: girabrani-v030
   cancel-in-progress: false
 
 jobs:
@@ -16,12 +17,14 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       MACOSX_DEPLOYMENT_TARGET: "11.0"
-      GIRABRANI_UPDATE_PUBKEY: "RWQHVzzYOz+q4in2PyFxfGA4QXmOuXeMkch8+V+TW/SDDtzKJdvp6gqY"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - name: Build and verify macOS arm64 installer
+        env:
+          GIRABRANI_YOUTUBE_CLIENT_ID: ${{ secrets.GIRABRANI_YOUTUBE_CLIENT_ID }}
+          GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET: ${{ secrets.GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET }}
         working-directory: rust
         shell: bash
         run: |
@@ -29,7 +32,7 @@ jobs:
           test "$(uname -m)" = arm64
           rustup show active-toolchain
           xcodebuild -version
-          python3 bench/setup.py
+          bash bench/ci-desktop.sh python3
           zip=target/Girabrani-Setup-macos-aarch64.zip
           test -s "$zip"
           unzip -tq "$zip"
@@ -99,7 +102,7 @@ jobs:
           stage="$(mktemp -d)"
           mkdir -p "$stage/Payload"
           ditto "$app" "$stage/Payload/Girabrani.app"
-          ipa="$PWD/target/Girabrani-0.3.0-rc.1-ios-arm64.ipa"
+          ipa="$PWD/target/Girabrani-0.3.0-ios-arm64.ipa"
           (cd "$stage" && zip -qry "$ipa" Payload)
           unzip -tq "$ipa"
           test -s "$ipa"
@@ -113,7 +116,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: iphone-arm64
-          path: rust/target/Girabrani-0.3.0-rc.1-ios-arm64.ipa
+          path: rust/target/Girabrani-0.3.0-ios-arm64.ipa
           if-no-files-found: error
           retention-days: 7
 
@@ -138,13 +141,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python-is-python3 libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxkbcommon-x11-dev libgl1-mesa-dev libvulkan-dev libdbus-1-dev
       - name: Build offline installer
+        env:
+          GIRABRANI_YOUTUBE_CLIENT_ID: ${{ secrets.GIRABRANI_YOUTUBE_CLIENT_ID }}
+          GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET: ${{ secrets.GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET }}
         working-directory: rust
         shell: bash
         run: |
           set -euo pipefail
-          export GIRABRANI_UPDATE_PUBKEY="$(tail -1 bench/girabrani-update.pub | tr -d '\r')"
           rustup show active-toolchain
-          python bench/setup.py
+          bash bench/ci-desktop.sh python
           sha256sum target/Girabrani-Setup-${{ matrix.package }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -160,7 +165,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Assemble and verify isolated Android preview
+      - name: Build unsigned Android package for offline signing
         working-directory: rust
         shell: bash
         run: |
@@ -171,19 +176,16 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
           rustup target add aarch64-linux-android
           ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh --no-daemon
-          key="$RUNNER_TEMP/preview.p12"
-          export RC_PASS="$(openssl rand -hex 32)"
-          keytool -genkeypair -keystore "$key" -storepass:env RC_PASS -alias preview \
-            -keyalg RSA -keysize 3072 -dname "CN=Girabrani RC 1" -validity 3650
-          apk=target/Girabrani-0.3.0-rc.1-arm64.apk
-          apksigner sign --ks "$key" --ks-pass env:RC_PASS --out "$apk" android/build/outputs/apk/release/*-unsigned.apk
-          apksigner verify --verbose --print-certs "$apk"
-          aapt dump badging "$apk" | grep "^package: name='dev.cmdrchara.girabrani.rc' versionCode='5'"
+          apk=target/Girabrani-0.3.0-arm64-unsigned.apk
+          cp android/build/outputs/apk/release/*-unsigned.apk "$apk"
+          unzip -tq "$apk"
+          aapt dump badging "$apk" | grep "^package: name='dev.cmdrchara.girabrani' versionCode='5' versionName='0.3.0'"
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libgirabrani_ui.so'
           sha256sum "$apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-arm64
-          path: rust/target/Girabrani-0.3.0-rc.1-arm64.apk
+          path: rust/target/Girabrani-0.3.0-arm64-unsigned.apk
           if-no-files-found: error
           retention-days: 7
 
