@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build packages only. The signed update manifest is created offline after review.
+# The signing job collects the installers from all three desktop builds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python=${1:-python3}

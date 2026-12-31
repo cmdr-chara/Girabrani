@@ -158,6 +158,60 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  sign-updates:
+    needs: [desktop, macos]
+    if: github.repository == 'cmdr-chara/Girabrani' && github.ref == 'refs/heads/release/v0.3.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x86_64
+          path: rust/target
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x86_64.exe
+          path: rust/target
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-arm64
+          path: rust/target
+      - name: Install Minisign 2.0.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz -o minisign.tar.gz
+          echo 'a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  minisign.tar.gz' | sha256sum -c -
+          tar -xzf minisign.tar.gz minisign-linux/x86_64/minisign
+          echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
+      - name: Sign and verify all three desktop installers in one manifest
+        working-directory: rust
+        env:
+          GIRABRANI_MINISIGN_KEY_BASE64: ${{ secrets.GIRABRANI_MINISIGN_KEY_BASE64 }}
+          GIRABRANI_MINISIGN_PASSWORD: ${{ secrets.GIRABRANI_MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          key=$(mktemp /dev/shm/girabrani.XXXXXXXX)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "${GIRABRANI_MINISIGN_KEY_BASE64:?}" | base64 --decode > "$key"
+          unset GIRABRANI_MINISIGN_KEY_BASE64
+          export -n GIRABRANI_MINISIGN_PASSWORD
+          printf '%s\n' "${GIRABRANI_MINISIGN_PASSWORD:?}" | python3 bench/setup.py --stable --sign "$key" --manifest \
+            target/Girabrani-Setup-linux-x86_64 \
+            target/Girabrani-Setup-windows-x86_64.exe \
+            target/Girabrani-Setup-macos-aarch64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-updates
+          path: |
+            rust/target/Girabrani-updates.json
+            rust/target/Girabrani-updates.json.minisig
+          if-no-files-found: error
+          retention-days: 7
+
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
@@ -165,7 +219,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Build unsigned Android package for offline signing
+      - name: Build and check unsigned Android package
         working-directory: rust
         shell: bash
         run: |
@@ -184,8 +238,50 @@ jobs:
           sha256sum "$apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: android-arm64
+          name: android-arm64-unsigned
           path: rust/target/Girabrani-0.3.0-arm64-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-android:
+    needs: android
+    if: github.repository == 'cmdr-chara/Girabrani' && github.ref == 'refs/heads/release/v0.3.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-arm64-unsigned
+      - name: Align native libraries for 16 KB pages
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
+          echo "$ANDROID_HOME/build-tools/37.0.0" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -P 16 4 Girabrani-0.3.0-arm64-unsigned.apk aligned.apk
+      - name: Sign Android release
+        env:
+          GIRABRANI_KEYSTORE_BASE64: ${{ secrets.GIRABRANI_KEYSTORE_BASE64 }}
+          GIRABRANI_KEYSTORE_PASSWORD: ${{ secrets.GIRABRANI_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keystore=$(mktemp /dev/shm/girabrani.XXXXXXXX)
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "${GIRABRANI_KEYSTORE_BASE64:?}" | base64 --decode > "$keystore"
+          unset GIRABRANI_KEYSTORE_BASE64
+          apksigner sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias girabrani \
+            --ks-pass env:GIRABRANI_KEYSTORE_PASSWORD --key-pass env:GIRABRANI_KEYSTORE_PASSWORD \
+            --out Girabrani-0.3.0-arm64.apk aligned.apk
+      - name: Verify alignment and the 0.2.0 release certificate
+        run: |
+          set -euo pipefail
+          apk=Girabrani-0.3.0-arm64.apk
+          zipalign -c -P 16 4 "$apk"
+          apksigner verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 8285e8b3dbad45de40d0355d64a573d12a6ffb2f0da06bf2f63c0886f3f696db'
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-arm64
+          path: Girabrani-0.3.0-arm64.apk
           if-no-files-found: error
           retention-days: 7
 
