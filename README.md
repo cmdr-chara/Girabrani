@@ -97,7 +97,9 @@ To switch to **Classic**, **Vinyl** or **Full-screen artwork**, open **Player vi
 - **Library** · Build smart playlists from ratings and saved searches. Select an artist to see local tracks and results from [connected services](#music-services).
 - **Replay** · Compare listening habits month by month and save your most played songs as a playlist.
 
-<sub>The screenshots use fictional artists and releases. The cover art and portraits are AI-generated.</sub>
+<p align="center">
+  <sub>The screenshots use fictional artists and releases. The cover art and portraits are AI-generated.</sub>
+</p>
 
 <details>
 <summary><strong>Find a lyric and sync it to the music</strong></summary>
