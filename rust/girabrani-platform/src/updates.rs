@@ -6,7 +6,7 @@ use std::{io, time::Duration};
 
 pub const RELEASES: &str = "https://github.com/cmdr-chara/Girabrani/releases/latest";
 const API: &str = "https://api.github.com/repos/cmdr-chara/Girabrani/releases/latest";
-// Minisign public key of the offline release key. Without it, no package is ever installed.
+// Minisign public key of the release key. Without it, no package is ever installed.
 const PUBLIC_KEY: Option<&str> = option_env!("GIRABRANI_UPDATE_PUBKEY");
 
 #[derive(Debug)]
