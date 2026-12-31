@@ -21,7 +21,7 @@
 
 | Download | Install |
 | :--- | :--- |
-| [macOS · Apple Silicon](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-macos-aarch64.zip) | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed and lacks Apple notarization. |
+| [macOS · Apple Silicon · 0.1.0](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-Setup-macos-aarch64.zip) | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed and lacks Apple notarization. |
 | [Windows · x64](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-windows-x86_64.exe) | Run the EXE, then open Girabrani from Start. |
 | [Linux · x86-64](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-linux-x86_64) | Make the installer executable and run it. Requires glibc 2.35+ and ALSA. |
 | [Android 13+ · ARM64](https://github.com/cmdr-chara/Girabrani/releases/latest) | Download the ARM64 APK from **Assets**. Open the signed APK on your phone and choose **Install**. |
@@ -41,7 +41,7 @@ chmod +x Girabrani-Setup-linux-x86_64
 <details>
 <summary><strong>Experimental builds for iOS Simulator and OpenHarmony</strong></summary>
 
-- **iOS Simulator on Apple Silicon** · Extract the [simulator ZIP](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-iOS-Simulator-aarch64.zip) and drag Girabrani onto a running Simulator. Use **Choose folder** to copy songs into the app.
+- **iOS Simulator on Apple Silicon · 0.1.0** · Extract the [simulator ZIP](https://github.com/cmdr-chara/Girabrani/releases/download/v0.1.0/Girabrani-iOS-Simulator-aarch64.zip) and drag Girabrani onto a running Simulator. Use **Choose folder** to copy songs into the app.
 - **OpenHarmony on Oniro x86-64** · Install the [development-signed HAP](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-OpenHarmony-x86_64.hap) on the emulator. Import files with the system picker. Keyboard input, background playback and system media controls are unavailable.
 
 </details>
