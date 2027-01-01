@@ -21,7 +21,7 @@
 
 | Download | Install |
 | :--- | :--- |
-| [macOS · Apple Silicon · 0.2.0](https://github.com/cmdr-chara/Girabrani/releases/download/v0.2.0/Girabrani-Setup-macos-aarch64.zip) | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed and lacks Apple notarization. |
+| [macOS · Apple Silicon](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-macos-aarch64.zip) | Extract the ZIP and open **Girabrani-Setup**. The app is ad hoc signed and lacks Apple notarization. |
 | [Windows · x64](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-windows-x86_64.exe) | Run the EXE, then open Girabrani from Start. |
 | [Linux · x86-64](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-Setup-linux-x86_64) | Make the installer executable and run it. Requires glibc 2.35+ and ALSA. |
 | [Android 13+ · ARM64](https://github.com/cmdr-chara/Girabrani/releases/latest) | Download the ARM64 APK from **Assets**. Open the signed APK on your phone and choose **Install**. |
@@ -41,7 +41,7 @@ chmod +x Girabrani-Setup-linux-x86_64
 <details>
 <summary><strong>iOS and experimental OpenHarmony builds</strong></summary>
 
-- **iOS 15+ · iPhone/iPad ARM64 · 0.2.0** · Download the [device IPA](https://github.com/cmdr-chara/Girabrani/releases/download/v0.2.0/Girabrani-0.2.0-ios-arm64.ipa). The IPA is unsigned and must be signed for your device before sideloading. Installation on physical hardware has not been tested.
+- **iOS 15+ · iPhone/iPad ARM64 · 0.3.0** · Download the [device IPA](https://github.com/cmdr-chara/Girabrani/releases/download/v0.3.0/Girabrani-0.3.0-ios-arm64.ipa). The IPA is unsigned and must be signed for your device before sideloading. Installation on physical hardware has not been tested.
 - **OpenHarmony on Oniro x86-64** · Install the [development-signed HAP](https://github.com/cmdr-chara/Girabrani/releases/latest/download/Girabrani-OpenHarmony-x86_64.hap) on the emulator. Import files with the system picker. Keyboard input, background playback and system media controls are unavailable.
 
 </details>
@@ -50,11 +50,11 @@ chmod +x Girabrani-Setup-linux-x86_64
 <summary><strong>Choose an install folder or update an existing copy</strong></summary>
 
 On desktop, select **Change** in the installer to choose a parent folder. Setup creates **Girabrani** inside it (**Girabrani.app** on macOS).
-To replace an earlier build, run setup again and choose the same parent folder. If you installed the Windows preview marked **1.1.0**, close Girabrani and run the **0.2.0** installer manually because the preview considers 0.2.0 an older version.
+To replace an earlier build, run setup again and choose the same parent folder. If you installed the Windows preview marked **1.1.0**, close Girabrani and run the latest stable installer manually because the preview considers the 0.x releases older versions.
 
 Girabrani checks for newer stable versions at startup. To check manually, open **Settings → About Girabrani**.
 On desktop, **Install** checks the minisign signature of the release manifest, downloads the update, checks its size and SHA-256 digest from that manifest, and updates the running copy for the next launch.
-The macOS 0.2.0 installer is a manual download; the existing signed update manifest covers Windows and Linux. Mobile and source builds link to the [release page](https://github.com/cmdr-chara/Girabrani/releases/latest).
+The signed update manifest for 0.3.0 covers Windows, Linux and macOS. If your copy opens GitHub instead of offering **Install**, use the installer above. Mobile and source builds link to the [release page](https://github.com/cmdr-chara/Girabrani/releases/latest).
 
 </details>
 
