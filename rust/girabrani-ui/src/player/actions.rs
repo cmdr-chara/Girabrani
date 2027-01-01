@@ -213,16 +213,15 @@ pub(crate) fn utilities(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         let route = el().center().child(super::visuals::route_button(s, l, t));
         return l
             .utility_row(width)
-            .child(l.player_utility(timer.0, 0, timer.1))
-            .child(l.player_utility(lyrics.0, 1, lyrics.1))
-            .child(l.player_utility(route, 2, false))
-            .child(l.player_utility(audio.0, 4, false));
+            .child(l.player_utility(timer.0, timer.1))
+            .child(l.player_utility(lyrics.0, lyrics.1))
+            .child(l.player_utility(route, false))
+            .child(l.player_utility(audio.0, false));
     }
     l.utility_row(width).children(
         tools_of(s, l, t)
             .into_iter()
-            .enumerate()
-            .map(|(index, (button, active))| l.player_utility(button, index, active)),
+            .map(|(button, active)| l.player_utility(button, active)),
     )
 }
 

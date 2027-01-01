@@ -51,8 +51,20 @@ pub fn queue_targets<const N: usize>(
     step: girabrani_core::Step,
     repeat: girabrani_core::Repeat,
 ) -> [Option<usize>; N] {
-    use girabrani_core::{Slot, navigate_queue};
     let current = order.iter().position(|&id| id == index);
+    queue_targets_from(order, index, current, step, repeat)
+}
+
+/// Walk from a known position in the same order. When the playing song is
+/// absent, use its index in the native album, just like `queue_targets`.
+pub fn queue_targets_from<const N: usize>(
+    order: &[usize],
+    index: usize,
+    current: Option<usize>,
+    step: girabrani_core::Step,
+    repeat: girabrani_core::Repeat,
+) -> [Option<usize>; N] {
+    use girabrani_core::{Slot, navigate_queue};
     let (len, at) = match current {
         Some(at) => (order.len(), at),
         None => (girabrani_library::track_count(), index),

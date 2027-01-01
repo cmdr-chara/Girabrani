@@ -86,7 +86,9 @@ pub(crate) fn field(s: &State, l: Layout, t: &Strings, width: f32) -> El {
 }
 
 fn preview(s: &State, dock: DockLayout) -> El {
-    let l = dock.layout;
+    let playback = dock.layout.playback(s);
+    let l = playback.unwrap_or(dock.layout);
+    let theme = dock.mini_theme();
     let cover = art::PreviewCover::current(s);
     let title = s
         .catalog
@@ -106,7 +108,11 @@ fn preview(s: &State, dock: DockLayout) -> El {
                 .min_w(0.)
                 .grow(1.),
         )
-        .child(el().size(30., 30.).radius(15.).fill(l.accent));
+        .child(
+            crate::controls::mini_play(l, theme.play, false)
+                .key("preview-play-face")
+                .inert(),
+        );
     el().key("theme-preview")
         .w_full()
         .h(190.)
@@ -114,10 +120,14 @@ fn preview(s: &State, dock: DockLayout) -> El {
         .pixels_fit(cover.large(), rune::SurfaceFit::Fill)
         .justify_end()
         .padding(14.)
-        .child(dock.surface(bar, 30.))
+        .child(DockLayout { layout: l, ..dock }.mini_surface(
+            bar,
+            theme.mini_radius,
+            playback.map(|l| l.background),
+        ))
 }
 
-fn swatches(s: &State, l: Layout, t: &Strings) -> El {
+fn swatches(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let draft = s.settings.theme_draft;
     let song = s.song_theme(draft.style);
     let choice = |key: String, name: String, theme: Option<Seed>| {
@@ -159,7 +169,7 @@ fn swatches(s: &State, l: Layout, t: &Strings) -> El {
             })
             .child(swatch)
     };
-    let mut colors = row().w_full().flex_wrap().gap(6.).child(choice(
+    let default = choice(
         "theme-style".into(),
         if song.is_some() {
             t.song_color
@@ -168,15 +178,36 @@ fn swatches(s: &State, l: Layout, t: &Strings) -> El {
         }
         .into(),
         None,
-    ));
-    for (i, seed) in SEEDS.into_iter().enumerate() {
-        colors = colors.child(choice(
-            format!("theme-{i}"),
-            format!("{} {}", t.app_color, i + 1),
-            Some(seed),
-        ));
-    }
-    colors
+    );
+    // Keep equal rows of swatches without shrinking any touch target.
+    let columns = if width >= 48. * SEEDS.len() as f32 {
+        SEEDS.len()
+    } else {
+        SEEDS.len() / 2
+    };
+    let header = row()
+        .w_full()
+        .center_y()
+        .child(l.preference_section(t.app_color).pt(0.).grow(1.).min_w(0.))
+        .child(default);
+    col()
+        .w_full()
+        .gap(4.)
+        .child(header)
+        .children(SEEDS.chunks(columns).enumerate().map(|(line, colors)| {
+            row()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .children(colors.iter().enumerate().map(|(offset, &seed)| {
+                    let i = line * columns + offset;
+                    choice(
+                        format!("theme-{i}"),
+                        format!("{} {}", t.app_color, i + 1),
+                        Some(seed),
+                    )
+                }))
+        }))
 }
 
 pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, width: f32) -> El {
@@ -185,7 +216,10 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
     // stacking threshold as the real dock, especially on narrow phones.
     let [_, right, _, left] = crate::safe_area(cx);
     let dock = draft.dock(s, cx, l, cx.window_width() - left - right);
-    let [hue, saturation] = dock.layout.theme.unwrap_or(SEEDS[0]);
+    let [hue, saturation] = dock
+        .layout
+        .theme
+        .unwrap_or_else(|| girabrani_themes::seed(draft.style.tokens(l.dark).accent));
     let styles = STYLES.into_iter().enumerate().map(|(i, style)| {
         l.segment(
             "trial-style",
@@ -198,11 +232,9 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
         .min_h(44.)
         .on_press(move |s: &mut State| s.settings.theme_draft.style = style)
     });
-    let cancel = crate::settings::button("theme-cancel", t.theme_cancel, l, rune::Align::Center)
-        .press_on_return()
-        .on_press(State::leave);
-    let save = action("theme-save", t.save, l)
-        .press_on_return()
+    let cancel = text_action("theme-cancel", t.cancel, l).on_press(State::leave);
+    let save = l
+        .primary_action("theme-save", &crate::look::CHECK, t.save)
         .on_press(Draft::save);
     let buttons = if width < 236. * l.scale {
         col().w_full().child(save.w_full()).child(cancel)
@@ -218,6 +250,21 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
         .map(|i| hsl(i * 30, saturation.max(40), 50))
         .collect();
     let strengths: Vec<_> = (0..=10).map(|i| hsl(hue, i * 10, 50)).collect();
+    let control = |title: &str, value: String, slider: El| {
+        let caption = row()
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .px(4.)
+            .child(
+                l.preference_label(title, 14., 540., l.primary)
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .child(l.preference_label(&value, 14., 540., l.secondary))
+            .inert();
+        col().w_full().child(caption).child(slider)
+    };
     let mut body = col()
         .w_full()
         .gap(12.)
@@ -231,31 +278,32 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
                 .gap(6.)
                 .children(styles),
         )
-        .child(l.preference_section(t.app_color))
-        .child(swatches(s, l, t))
-        .child(design::slider(
-            l,
-            "theme-hue",
+        .child(swatches(s, l, t, width))
+        .child(control(
             t.hue,
-            hue,
-            360,
-            &hues,
-            move |s, hue| s.settings.theme_draft.theme = Some([hue, saturation.max(20)]),
+            format!("{hue}°"),
+            design::slider(l, "theme-hue", t.hue, hue, 360, &hues, move |s, hue| {
+                s.settings.theme_draft.theme = Some([hue, saturation.max(20)])
+            }),
         ))
-        .child(design::slider(
-            l,
-            "theme-saturation",
+        .child(control(
             t.saturation,
-            saturation,
-            100,
-            &strengths,
-            move |s, saturation| s.settings.theme_draft.theme = Some([hue, saturation]),
+            format!("{saturation}%"),
+            design::slider(
+                l,
+                "theme-saturation",
+                t.saturation,
+                saturation,
+                100,
+                &strengths,
+                move |s, saturation| s.settings.theme_draft.theme = Some([hue, saturation]),
+            ),
         ));
     if !s.catalog.tracks().is_empty() {
         body = body.child(l.settings_group(
             vec![entry("theme-from-song", t.theme_from_song, l).on_press(
                 |s: &mut State, tx: &mut Tx| {
-                    s.settings.theme_draft.theme = Some(s.cover_seed(s.settings.theme_draft.style));
+                    s.settings.theme_draft.theme = Some(s.cover_seed());
                     tx.scroll_into_view("theme-preview");
                 },
             )],
@@ -267,16 +315,19 @@ pub(super) fn page(s: &State, cx: &rune::Cx<State>, l: Layout, t: &Strings, widt
         let ends =
             [sample.background, sample.surface()].map(|color| color.mix(sample.accent, 0.35));
         body = body
-            .child(l.preference_section(t.glass))
-            .child(design::slider_between(
-                l,
-                "glass-density",
+            .child(control(
                 t.glass,
-                draft.glass,
-                GLASS.end().to_owned(),
-                vec![(0., ends[0].alpha(0.15)), (1., ends[1])],
-                l.surface(),
-                |s, value| s.settings.theme_draft.glass = value,
+                format!("{}%", draft.glass),
+                design::slider_between(
+                    l,
+                    "glass-density",
+                    t.glass,
+                    draft.glass,
+                    GLASS.end().to_owned(),
+                    vec![(0., ends[0].alpha(0.15)), (1., ends[1])],
+                    l.surface(),
+                    |s, value| s.settings.theme_draft.glass = value,
+                ),
             ))
             .child(
                 row()
@@ -319,6 +370,15 @@ mod tests {
             tap(&mut rt, "theme-3");
             assert_eq!(rt.state.settings.theme_draft.theme, Some(super::SEEDS[3]));
             assert_eq!(rt.state.settings.theme, None);
+            assert!(rt.find("preview-play-face").is_some());
+            let elements = rt.elements();
+            for value in ["142°", "52%"] {
+                assert!(
+                    elements
+                        .iter()
+                        .any(|e| !e.exiting && e.text.as_deref() == Some(value))
+                );
+            }
             rt.update(|s, tx| {
                 s.settings.theme_draft.glass = 20;
                 tx.scroll_center_in("page-body", "theme-save");
@@ -341,7 +401,7 @@ mod tests {
             tap(&mut rt, "theme-from-song");
             assert_eq!(
                 rt.state.settings.theme_draft.theme,
-                Some(rt.state.cover_seed(style))
+                Some(rt.state.cover_seed())
             );
             rt.update(|_, tx| tx.scroll_center_in("page-body", "theme-style"));
             rt.frame(0.016);

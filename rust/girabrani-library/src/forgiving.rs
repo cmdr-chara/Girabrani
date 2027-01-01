@@ -43,9 +43,17 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+// Each edit can remove at most one distinct letter. Collisions only admit
+// extra candidates, which still go through the full distance check.
+pub(super) fn letter_mask(word: &str) -> u64 {
+    word.chars()
+        .fold(0, |mask, c| mask | (1 << (c as u32 & 63)))
+}
+
 struct Word {
     text: String,
     letters: Vec<char>,
+    mask: u64,
     typos: usize,
     // Three distance rows, reused across every candidate in this query.
     scratch: Vec<usize>,
@@ -86,6 +94,7 @@ impl<'a> Forgiving<'a> {
                 Word {
                     text: word.into(),
                     letters,
+                    mask: letter_mask(word),
                     typos,
                     scratch: Vec::new(),
                 }
@@ -97,6 +106,15 @@ impl<'a> Forgiving<'a> {
         }
     }
 
+    /// A track must be able to supply every term. As in matches(), leave
+    /// terms beyond the first 32 for tracks that pass the initial check.
+    pub(super) fn possible(&self, mask: u64) -> bool {
+        self.words
+            .iter()
+            .take(u32::BITS as usize)
+            .all(|wanted| wanted.possible(mask))
+    }
+
     /// Whether folded `text` holds every word of the query.
     pub fn matches(&mut self, text: &'a str) -> bool {
         let cached = self.words.len().min(u32::BITS as usize);
@@ -104,6 +122,10 @@ impl<'a> Forgiving<'a> {
         let all = (1u64 << cached) - 1;
         let mut found = 0;
         for word in words(text) {
+            let mask = letter_mask(word);
+            if !first.iter().any(|wanted| wanted.possible(mask)) {
+                continue;
+            }
             let hits = *self.seen.entry(word).or_insert_with(|| {
                 first.iter_mut().enumerate().fold(0, |bits, (i, wanted)| {
                     bits | (u32::from(wanted.matches(word)) << i)
@@ -122,6 +144,10 @@ impl<'a> Forgiving<'a> {
 }
 
 impl Word {
+    fn possible(&self, mask: u64) -> bool {
+        (self.mask & !mask).count_ones() as usize <= self.typos
+    }
+
     fn matches(&mut self, word: &str) -> bool {
         // Short words match from the start, or "a" would match nearly everything.
         if word.starts_with(&self.text) || self.typos > 0 && word.contains(&self.text) {
@@ -197,6 +223,17 @@ mod tests {
             let reversed = terms.into_iter().rev().collect::<Vec<_>>().join(" ");
             assert!(Forgiving::new(&query).matches(&reversed));
         }
+    }
+
+    #[test]
+    fn impossible_words_skip_the_cache_without_changing_multi_term_matches() {
+        let text = (0..1000).map(|id| format!("{id} ")).collect::<String>();
+        let mut query = Forgiving::new("harbor 東京");
+        assert!(!query.matches(&text));
+        assert!(query.seen.is_empty());
+        assert!(query.matches("東京都 habror"));
+        // These distinct letters collide under the 6-bit mask.
+        assert!(!Forgiving::new("ab").matches("ġĢ"));
     }
 
     #[test]

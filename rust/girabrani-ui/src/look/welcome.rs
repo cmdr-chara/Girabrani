@@ -78,10 +78,9 @@ pub(crate) fn stage_paint(artwork: girabrani_themes::Artwork, base: Color, cente
         .w_full()
         .h_full()
         .inert()
-        .fill(base.mix(dominant.mix(vivid, 0.4), 0.2))
-        .child(light([0.5, center], [620., 520.], vivid, 0.54))
-        .child(light([0.12, center + 0.22], [420., 420.], dominant, 0.44))
-        .child(light([0.9, center - 0.2], [380., 340.], bright, 0.24))
+        .fill(base.mix(dominant, 0.08))
+        .child(light([0.65, center], [680., 560.], vivid, 0.42))
+        .child(light([0.84, center - 0.2], [420., 360.], bright, 0.16))
         .child(
             el().absolute(0., 0.)
                 .w_full()
@@ -98,6 +97,7 @@ pub(crate) fn crate_wheel(
     center: f32,
     turn: f32,
     covers: Vec<(isize, usize, &'static rune::Pixels)>,
+    [title, artist]: [&str; 2],
 ) -> El {
     let motion = if turn == 0. {
         rune::Spring::new(0.55, 0.14)
@@ -142,7 +142,31 @@ pub(crate) fn crate_wheel(
                             Color::BLACK.alpha((lean * 0.16 + (away - 1.).max(0.) * 0.13).min(0.8)),
                         )
                         .motion(motion),
-                ),
+                )
+                .children((slot == 0 && side >= 190.).then(|| {
+                    let unit = (side / 340.).clamp(0.78, 1.25);
+                    col()
+                        .key("sleeve-caption")
+                        .absolute(0., 0.)
+                        .size(side, side)
+                        .radius(side * 0.035)
+                        .justify_end()
+                        .linear_gradient(
+                            PI,
+                            [
+                                (0., Color::BLACK.alpha(0.)),
+                                (0.58, Color::BLACK.alpha(0.)),
+                                (1., Color::BLACK.alpha(0.83)),
+                            ],
+                        )
+                        .padding(22. * unit)
+                        .gap(3. * unit)
+                        .child(crate::label(title, 24. * unit, 690., Color::WHITE).truncate())
+                        .child(
+                            crate::label(artist, 16. * unit, 490., Color::WHITE.alpha(0.84))
+                                .truncate(),
+                        )
+                })),
         );
     }
     wheel
@@ -193,20 +217,22 @@ impl Layout {
             Tone::Ink => (self.primary, self.background),
             Tone::Accent => (self.accent, self.on_accent()),
         };
-        let radius = if tone == Tone::Cream {
-            34.
-        } else {
-            self.tokens().dock_radius
+        let radius = match self.style {
+            Style::Liquid => 16.,
+            Style::Material => 28.,
+            Style::Miuix => 14.,
         };
         row()
             .w_full()
-            .min_h(60.)
-            .px(22.)
+            .min_h(56.)
+            .px(20.)
             .py(14.)
             .gap(12.)
             .center_y()
             .radius(radius)
             .fill(bg)
+            .hover_fill(bg.mix(ink, 0.08))
+            .press_fill(bg.mix(ink, 0.14))
             .pressed(self, 0.98)
             .press_scale_snap_reduced_motion(true)
             .child(
@@ -284,21 +310,9 @@ impl Layout {
         dots
     }
 
-    /// The segments share one surface, so the three looks read as a single choice.
-    pub fn welcome_tray(self) -> El {
-        row()
-            .w_full()
-            .padding(5.)
-            .gap(4.)
-            .radius(self.option_radius() + 5.)
-            .continuous_corners()
-            .fill(self.surface().alpha(0.86))
-            .border(1., self.primary.alpha(0.07))
-    }
-
     fn option_radius(self) -> f32 {
         match self.style {
-            Style::Liquid => 19.,
+            Style::Liquid => 14.,
             Style::Material => 26.,
             Style::Miuix => 14.,
         }
@@ -309,9 +323,19 @@ impl Layout {
         let selected = self.style == style;
         let name = style.tokens(self.dark).name;
         let ink = self.accent;
-        let fill = self.surface();
+        let fill = if selected {
+            self.accent.alpha(0.13)
+        } else {
+            self.primary.alpha(0.045)
+        };
         let radius = self.option_radius();
         if let Some(beside) = segment {
+            // Keep the version number with the design system's name.
+            let lines = match style {
+                Style::Material => "Material 3\nExpressive",
+                Style::Liquid => "Liquid\nGlass",
+                Style::Miuix => name,
+            };
             return if beside { row() } else { col() }
                 .w(0.)
                 .grow(1.)
@@ -322,8 +346,9 @@ impl Layout {
                 .gap(8.)
                 .radius(radius)
                 .continuous_corners()
-                .fill(ink.alpha(if selected { 0.17 } else { 0. }))
-                .border(1.6, ink.alpha(if selected { 1. } else { 0. }))
+                .fill(fill)
+                .hover_fill(ink.alpha(0.18))
+                .border(1.5, ink.alpha(if selected { 0.72 } else { 0. }))
                 .pressed(self, 0.97)
                 .press_scale_snap_reduced_motion(true)
                 .child(
@@ -333,7 +358,7 @@ impl Layout {
                 )
                 .child(
                     self.preference_label(
-                        &name.replace(' ', "\n"),
+                        lines,
                         14.,
                         if selected { 680. } else { 560. },
                         self.primary,
@@ -368,8 +393,9 @@ impl Layout {
             .gap(13.)
             .radius(radius)
             .continuous_corners()
-            .fill(if selected { fill.mix(ink, 0.09) } else { fill })
-            .border(1.5, ink.alpha(if selected { 1. } else { 0. }))
+            .fill(fill)
+            .hover_fill(ink.alpha(0.18))
+            .border(1.5, ink.alpha(if selected { 0.72 } else { 0. }))
             .pressed(self, 0.98)
             .press_scale_snap_reduced_motion(true)
             .children((self.scale <= 1.45).then(|| self.style_sample(style, false)))
@@ -377,12 +403,51 @@ impl Layout {
             .child(mark)
     }
 
+    // Scale the group as a whole so the gaps and corners follow the player keys.
+    fn welcome_transport(self, width: f32, scale: f32) -> El {
+        let tokens = self.tokens().player;
+        let (side, play, gap) = match self.style {
+            Style::Material => (77., 126., 3.),
+            Style::Miuix => (56., Self::TRANSPORT_HEIGHT, 18.),
+            Style::Liquid => (tokens.side_size, tokens.play_width, 18.),
+        };
+        let button = |symbol: &'static Icon, place: usize| {
+            let primary = place == 1;
+            let size = if primary { play } else { side };
+            let (face, ink, glyph) = if self.style == Style::Liquid {
+                let key = el().size(size, size).radius(size * 0.5);
+                if primary {
+                    (key.fill(self.primary), self.background, tokens.play_icon)
+                } else {
+                    (key, self.primary, 24.)
+                }
+            } else {
+                let (key, ink) = self.player_transport_key(el(), size, place, false, true);
+                (key, ink, if primary { 36. } else { 27. })
+            };
+            face.center().child(icon(symbol, glyph).color(ink))
+        };
+        let span = 2. * (side + gap) + play;
+        let height = Self::TRANSPORT_HEIGHT;
+        el().w_full().h(height * scale).child(
+            row()
+                .absolute((width - span) * 0.5, (scale - 1.) * height * 0.5)
+                .size(span, height)
+                .scale(scale)
+                .center_y()
+                .gap(gap)
+                .child(button(&controls::SKIP_BACK, 0))
+                .child(button(&controls::PLAYER_PLAY, 1))
+                .child(button(&controls::SKIP_FORWARD, 2)),
+        )
+    }
+
     /// A miniature of the real player. It reads the same tokens and artwork colors.
     pub fn player_card(
         self,
         flight: Option<(usize, bool)>,
-        cover: &'static rune::Pixels,
-        artwork: girabrani_themes::Artwork,
+        (cover, artwork): (&'static rune::Pixels, girabrani_themes::Artwork),
+        player: &player::Player,
         [title, artist]: [&str; 2],
         [w, h]: [f32; 2],
         frame: crate::welcome::Frame,
@@ -403,6 +468,7 @@ impl Layout {
             accent: Color::srgb(colors.accent),
             scale: 1.,
             metal: false,
+            pressed_key: None,
             ..self
         };
         let pad = 22. * k;
@@ -459,24 +525,7 @@ impl Layout {
                 .size(w, art_height)
                 .corners([radius, radius, 0., 0.]),
         };
-        let button = |symbol: &'static Icon, primary: bool| {
-            let side = tokens.side_size * k;
-            let play = tokens.play_width * k;
-            let (size, radius, fill, ink, glyph) = if !primary {
-                let fill = l.accent.alpha(tokens.side_fill);
-                ([side, side], side * 0.5, fill, l.primary, 24.)
-            } else if tokens.immersive {
-                ([play, play], play * 0.5, l.primary, base, tokens.play_icon)
-            } else {
-                let radius = tokens.play_radius * k;
-                ([play, 60. * k], radius, l.accent, base, tokens.play_icon)
-            };
-            el().size(size[0], size[1])
-                .radius(radius)
-                .center()
-                .fill(fill)
-                .child(icon(symbol, glyph * k).color(ink))
-        };
+        let content = w - pad * 2.;
         let info = col()
             .absolute(0., art_height)
             .size(w, panel)
@@ -495,16 +544,8 @@ impl Layout {
                     ))
                     .child(crate::label(artist, 14.5 * k, 470., l.secondary)),
             )
-            .child(player::progress_wave(l, w - pad * 2., 0.42, 0.8))
-            .child(
-                row()
-                    .w_full()
-                    .center()
-                    .gap(18. * k)
-                    .child(button(&controls::SKIP_BACK, false))
-                    .child(button(&controls::PLAYER_PLAY, true))
-                    .child(button(&controls::SKIP_FORWARD, false)),
-            );
+            .child(player::rail(l, content, 0.42, player, 0.8))
+            .child(l.welcome_transport(content, k));
         el().size(w, h)
             .radius(radius)
             .fill(base)
@@ -594,92 +635,8 @@ impl Layout {
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
-    pub fn desktop_source(
-        self,
-        name: &str,
-        hint: Option<&str>,
-        symbol: &'static Icon,
-        unit: f32,
-        tiled: bool,
-    ) -> El {
-        let accent = self.accent;
-        let ink = self.on_accent();
-        let radius = match self.style {
-            Style::Liquid => 20.,
-            Style::Material => 32.,
-            Style::Miuix => 16.,
-        } * unit;
-        let line = row()
-            .center_y()
-            .radius(radius)
-            .continuous_corners()
-            .focus_ring(2., 4., self.primary)
-            .cursor(rune::Cursor::Pointer)
-            .pressed(self, 0.978)
-            .press_scale_snap_reduced_motion(true);
-        let label = |text, size, weight, tint| {
-            Self::panel_text(
-                text,
-                self.home_font(TextStyle::new(size * unit, weight)),
-                tint,
-            )
-            .wrap_anywhere()
-        };
-        if let Some(hint) = hint {
-            let face = el()
-                .size(62. * unit, 62. * unit)
-                .radius(17. * unit)
-                .fill(ink.alpha(0.13))
-                .center()
-                .child(icon(symbol, 35. * unit).color(ink));
-            let words = col()
-                .min_w(0.)
-                .grow(1.)
-                .gap(3. * unit)
-                .child(label(name, 26., 660., ink))
-                .child(label(hint, 19., 460., ink));
-            return line
-                .w_full()
-                .min_h(98. * unit)
-                .px(17. * unit)
-                .py(12. * unit)
-                .gap(16. * unit)
-                .gradient(accent, accent.mix(Color::BLACK, 0.12))
-                .hover_fill(Color::WHITE.alpha(0.08))
-                .press_fill(ink.alpha(0.09))
-                .children((self.scale <= 1.35).then_some(face))
-                .child(words)
-                .children(
-                    (self.scale <= 1.35).then(|| icon(&library::CHEVRON, 22. * unit).color(ink)),
-                );
-        }
-        let line = if tiled {
-            line.w(0.).grow(1.)
-        } else {
-            line.w_full()
-        };
-        line.min_h(70. * unit)
-            .px(12. * unit)
-            .py(10. * unit)
-            .gap(17. * unit)
-            .center()
-            .border(1., self.primary.alpha(0.25))
-            .fill(self.primary.alpha(0.025))
-            .hover_fill(self.primary.alpha(0.07))
-            .press_fill(accent.alpha(0.15))
-            .child(icon(symbol, 31. * unit).color(accent))
-            .child(label(name, 21., 620., self.primary).min_w(0.))
-    }
-
-    /// The first source leads with a full row. Tiles hold the two smaller choices.
-    #[cfg(any(
-        target_os = "ios",
-        target_os = "android",
-        target_env = "ohos",
-        feature = "capture"
-    ))]
-    pub fn welcome_source(
+    /// One source control for first run, the library and the file review.
+    pub fn music_source(
         self,
         name: &str,
         hint: &str,
@@ -687,61 +644,75 @@ impl Layout {
         main: bool,
         tiled: bool,
     ) -> El {
-        let (bg, ink, secondary) = if main {
-            (self.accent, self.on_accent(), self.on_accent())
-        } else {
-            (self.surface().alpha(0.88), self.primary, self.secondary)
-        };
         let radius = match self.style {
-            Style::Liquid => 22.,
-            Style::Material => 28.,
+            Style::Liquid => 14.,
+            Style::Material => 22.,
             Style::Miuix => 16.,
         };
-        let side = if tiled { 32. } else { 40. };
-        let face = el()
-            .size(side, side)
-            .radius(side * 0.32)
-            .center()
-            .fill(if main {
-                ink.alpha(0.14)
-            } else {
-                self.accent.alpha(0.13)
-            })
-            .child(icon(symbol, side * 0.54).color(if main { ink } else { self.accent }));
+        let accent = self.selection_ink();
+        let fill = if main {
+            self.accent.alpha(0.13)
+        } else {
+            self.primary.alpha(0.055)
+        };
         let line = row()
             .center_y()
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(name)
+            .cursor(rune::Cursor::Pointer)
+            .focus_ring(2., 3., self.primary)
             .radius(radius)
             .continuous_corners()
-            .fill(bg)
+            .fill(fill)
+            .hover_fill(self.accent.alpha(0.18))
+            .press_fill(self.accent.alpha(0.24))
             .pressed(self, 0.98)
             .press_scale_snap_reduced_motion(true);
         if tiled {
             return line
                 .w(0.)
                 .grow(1.)
-                .min_h(56.)
+                .min_h(52.)
                 .center()
                 .px(8.)
-                .py(8.)
+                .py(10.)
                 .gap(8.)
-                .child(face)
-                .child(self.preference_label(name, 14., 640., ink).min_w(0.));
+                .child(icon(symbol, 20.).color(accent))
+                .child(
+                    self.preference_label(name, 15., 580., self.primary)
+                        .min_w(0.)
+                        .shrink(),
+                );
         }
-        let text = col()
+        let face = el()
+            .size(38., 38.)
+            .radius(12.)
+            .center()
+            .fill(if main {
+                self.accent
+            } else {
+                self.accent.alpha(0.1)
+            })
+            .child(icon(symbol, 21.).color(if main { self.on_accent() } else { accent }));
+        let words = col()
             .min_w(0.)
             .grow(1.)
             .gap(3.)
-            .child(self.preference_label(name, 17., 680., ink))
+            .child(self.preference_label(name, 16., 620., self.primary))
             .children(
-                (!hint.is_empty()).then(|| self.preference_label(hint, 14., 470., secondary)),
+                (!hint.is_empty()).then(|| self.preference_label(hint, 14., 450., self.secondary)),
             );
         line.w_full()
-            .min_h(if main { 72. } else { 64. })
+            .min_h(if main { 76. } else { 56. })
             .px(14.)
-            .py(10.)
-            .gap(10.)
+            .py(11.)
+            .gap(12.)
             .children((self.scale <= 1.45).then_some(face))
-            .child(text)
-            .children((self.scale <= 1.45).then(|| icon(&library::CHEVRON, 15.).color(secondary)))
+            .child(words)
+            .children(
+                (self.scale <= 1.45).then(|| icon(&library::CHEVRON, 16.).color(self.secondary)),
+            )
     }
 }

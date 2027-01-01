@@ -32,26 +32,30 @@ pub(super) struct RowStamp {
 #[derive(Default)]
 pub(crate) struct Cache(RefCell<Parts>);
 
+type CachedRows<Key> = Option<(Key, Arc<[usize]>)>;
+
 #[derive(Default)]
 struct Parts {
-    text: Option<(TextStamp, Arc<TextIndex>)>,
-    all: Option<(RowStamp, Arc<[usize]>)>,
+    text: Option<(TextStamp, TextIndex)>,
+    all: CachedRows<RowStamp>,
     queries: Vec<(String, Arc<[usize]>)>,
     entries: Option<((RowStamp, *const Strings), Arc<Entries>)>,
     found: Option<(String, Arc<Found>)>,
     totals: Option<((RowStamp, u64), Totals)>,
     releases: Option<(RowStamp, Arc<[library::Release]>)>,
-    suggested: Option<((RowStamp, AlbumKey), Arc<[usize]>)>,
-    artists: Option<(RowStamp, Arc<[usize]>)>,
-    artist: Option<((RowStamp, library::Page), Arc<[usize]>)>,
-    genres: Option<(RowStamp, Arc<[usize]>)>,
+    suggested: CachedRows<(RowStamp, AlbumKey)>,
+    artists: CachedRows<RowStamp>,
+    artist: CachedRows<(RowStamp, library::Page)>,
+    genres: CachedRows<RowStamp>,
+    duplicates: CachedRows<RowStamp>,
     shortcuts: Vec<Option<PlaylistPreview>>,
+    // Share one history snapshot across every playlist using the Recent rule.
+    recent: (u64, Vec<usize>),
 }
 
 struct PlaylistPreview {
-    stamp: (RowStamp, u64, u64),
+    stamp: (RowStamp, u64, u64, u64),
     rule: Rule,
-    history: Vec<usize>,
     songs: (usize, Vec<usize>),
 }
 
@@ -220,7 +224,7 @@ impl State {
         }
     }
 
-    /// Only Home's six shortcuts need a count and at most four track IDs.
+    /// Home and the desktop sidebar need a count and at most four track IDs.
     /// Keep manual playlists live and never retain the full smart result.
     pub(crate) fn shortcut_tracks(&self, slot: usize, list: &Playlist) -> (usize, Vec<usize>) {
         fn preview(ids: &[usize]) -> (usize, Vec<usize>) {
@@ -236,23 +240,25 @@ impl State {
         let Some(rule) = &list.rule else {
             return preview(&list.tracks);
         };
-        if !cfg!(any(target_os = "android", test)) {
-            return preview(&self.playlist_ids(list));
-        }
+        let history = if uses_history(rule) {
+            let (revision, saved) = &mut self.search_cache.0.borrow_mut().recent;
+            if *saved != self.recently_played {
+                saved.clone_from(&self.recently_played);
+                *revision = girabrani_library::next_revision();
+            }
+            *revision
+        } else {
+            0
+        };
         let stamp = (
             self.row_stamp(),
             self.favorites.revision(),
             self.play_counts.revision(),
+            history,
         );
-        let history: &[usize] = if uses_history(rule) {
-            &self.recently_played
-        } else {
-            &[]
-        };
         if let Some(Some(saved)) = self.search_cache.0.borrow().shortcuts.get(slot)
             && saved.stamp == stamp
             && saved.rule == *rule
-            && saved.history == history
         {
             return saved.songs.clone();
         }
@@ -265,7 +271,6 @@ impl State {
         slots[slot] = Some(PlaylistPreview {
             stamp,
             rule: rule.clone(),
-            history: history.to_vec(),
             songs: songs.clone(),
         });
         songs
@@ -303,8 +308,13 @@ impl State {
             parts.queries.push(hit);
             return rows;
         }
-        let hits = self.text_index(parts).matches(query);
-        let rows: Arc<[usize]> = all.iter().copied().filter(|&i| hits[i]).collect();
+        let hits = self.text_index(parts).matches_incremental(query);
+        // A common first letter can match every file. Keep the existing display order.
+        let rows = if hits.iter().all(|&hit| hit) {
+            all
+        } else {
+            all.iter().copied().filter(|&i| hits[i]).collect()
+        };
         if parts.queries.len() == QUERIES {
             parts.queries.remove(0);
         }
@@ -316,24 +326,33 @@ impl State {
     pub(crate) fn filter_queue(&self, ids: &mut Vec<usize>, query: &str) {
         let hits = self
             .text_index(&mut self.search_cache.0.borrow_mut())
-            .matches(query);
+            .matches_incremental(query);
         ids.retain(|&i| hits[i]);
     }
 
-    fn text_index(&self, parts: &mut Parts) -> Arc<TextIndex> {
+    fn text_index<'a>(&self, parts: &'a mut Parts) -> &'a mut TextIndex {
         let stamp = self.text_stamp();
-        match &parts.text {
-            Some((held, text)) if *held == stamp => text.clone(),
-            _ => {
-                let text = Arc::new(TextIndex::new(
-                    &self.catalog,
-                    &self.pages.composers,
-                    &self.pages.years,
-                ));
-                parts.text = Some((stamp, text.clone()));
-                text
-            }
+        if parts.text.as_ref().is_some_and(|(held, _)| *held != stamp) {
+            parts.text = None;
         }
+        let (_, text) = parts.text.get_or_insert_with(|| {
+            let text = TextIndex::new(&self.catalog, &self.pages.composers, &self.pages.years);
+            (stamp, text)
+        });
+        text
+    }
+
+    pub(crate) fn duplicate_rows(&self) -> Arc<[usize]> {
+        let stamp = self.row_stamp();
+        let held = &mut self.search_cache.0.borrow_mut().duplicates;
+        if let Some((of, rows)) = held
+            && *of == stamp
+        {
+            return rows.clone();
+        }
+        let rows: Arc<[usize]> = self.catalog.possible_duplicates(self.library_ids()).into();
+        *held = Some((stamp, rows.clone()));
+        rows
     }
 
     /// The first visible song of each of the largest genres.
@@ -459,7 +478,7 @@ impl State {
         rows
     }
 
-    pub(super) fn found(&self, t: &'static Strings) -> (Arc<Entries>, Arc<Found>) {
+    pub(super) fn found(&self, t: &'static Strings, needle: &str) -> (Arc<Entries>, Arc<Found>) {
         let parts = &mut *self.search_cache.0.borrow_mut();
         let stamp = (self.row_stamp(), std::ptr::from_ref(t));
         let entries = match &parts.entries {
@@ -471,15 +490,28 @@ impl State {
                 entries
             }
         };
-        let needle = fold(self.search_query.text.trim());
         let found = match &parts.found {
-            Some((held, found)) if *held == needle => found.clone(),
+            Some((held, found)) if held == needle => found.clone(),
             _ => {
-                let found = Arc::new(entries.find(&needle));
-                parts.found = Some((needle, found.clone()));
+                let found = Arc::new(entries.find(needle));
+                parts.found = Some((needle.into(), found.clone()));
                 found
             }
         };
         (entries, found)
     }
+}
+
+#[test]
+fn full_match_reuses_rows_and_a_longer_query_narrows_them() {
+    let mut s = State {
+        catalog: girabrani_library::Catalog::album(),
+        ..State::default()
+    };
+    s.settings.reverse_sort = true;
+    let all = s.matching_rows("");
+    // Every demo song has an e in its title or artist.
+    assert!(Arc::ptr_eq(&all, &s.matching_rows("e")));
+    assert_eq!(&*s.matching_rows("echo"), &[6, 1]);
+    assert!(Arc::ptr_eq(&all, &s.matching_rows("e")));
 }

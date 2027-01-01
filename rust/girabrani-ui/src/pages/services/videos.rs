@@ -54,26 +54,6 @@ impl Browser {
     }
 }
 
-pub(super) fn destinations(l: Layout, t: &Strings) -> El {
-    let search = row()
-        .key("youtube-search")
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            s.show(Route::YouTube, tx);
-        });
-    let liked = row().key("youtube-liked").on_press(liked);
-    l.library_actions(vec![
-        (&crate::navigation::SEARCH, t.youtube_search, search),
-        (&player::HEART_FILLED, t.youtube_likes, liked),
-        (
-            &super::super::ADD,
-            t.youtube_import,
-            row()
-                .key("youtube-import")
-                .on_press(accounts::toggle_import),
-        ),
-    ])
-}
-
 pub(super) fn liked(s: &mut State, tx: &mut Tx) {
     s.show(Route::YouTube, tx);
     load(s, tx, VideoFeed::Liked, vec![]);

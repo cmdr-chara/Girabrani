@@ -105,6 +105,9 @@ To switch to **Classic**, **Vinyl** or **Full-screen artwork**, open **Player vi
 ![Apertura by Luce in Classic view with the current line highlighted beside its cover.](docs/images/desktop.webp)
 
 Import an LRC file to follow the current line and individual words when the file includes their timing.
+If the file includes a translation or note at the same timestamp as a line, it appears beneath that line.
+Use **Lyric translations and notes** in the player or desktop lyrics panel to hide it or bring it back. Girabrani remembers your choice on this device.
+
 **Search → Lyrics** looks through imported lyrics, embedded tags, enabled desktop sidecar files and allowed cached lyrics.
 The search phrase stays on your device. Select a result to play the song.
 
@@ -159,7 +162,12 @@ On Windows and Linux, use Ctrl instead of ⌘.
 | ⌘F | Search |
 | ⌘, | Settings |
 | ⌘⇧M | Open or focus the mini player |
+| ⌘⇧L | Show or hide the queue and lyrics panel when the window is wide enough |
+| ← and → on the sidebar handle | Adjust the playlist sidebar width |
+| Enter on the sidebar handle | Restore automatic width |
 | Esc in the mini player | Close the mini player |
+
+Drag the handle on the right edge of the playlist sidebar to resize it. Double-click the handle to restore automatic width. Use the arrow beside the queue and lyrics panel to close or reopen it.
 
 Start a song and click **Mini player** in the title bar to keep controls above other windows. Click the cover to return to the full player.
 Media keys work even when Girabrani is in the background.
@@ -260,8 +268,17 @@ Run `python3 bench/setup.py` from `rust/` to build the offline installer for you
 <details>
 <summary>Sign a stable release</summary>
 
-Desktop updates install only when `Girabrani-updates.json` carries a valid signature from the offline release key.
+Desktop updates install only when `Girabrani-updates.json` carries a valid signature from the release key.
 The public key is compiled into the binary from `GIRABRANI_UPDATE_PUBKEY`; builds without it link to the release page and never install updates.
+
+On `release/v0.3.0`, GitHub Actions runs separate signing jobs after the corresponding builds succeed.
+
+- `android-arm64` contains the signed APK. The job uses `GIRABRANI_KEYSTORE_BASE64` (PKCS12, alias `girabrani`) and `GIRABRANI_KEYSTORE_PASSWORD`, then checks the certificate and 16 KB alignment.
+- `desktop-updates` contains the manifest and its verified signature. The job uses `GIRABRANI_MINISIGN_KEY_BASE64` (base64 of the encrypted key file) and `GIRABRANI_MINISIGN_PASSWORD`.
+
+For publication, use the signed APK, the three desktop installers and both manifest files from the same run. Configure the two desktop OAuth secrets in step 2 before building for distribution.
+
+To build and sign manually:
 
 1. Stable builds use the Ed25519 public key in `bench/girabrani-update.pub`. Keep the matching private key and password in protected storage. For an independent distribution, generate a separate key once with `minisign -G -E -p girabrani-update.pub -s ~/.minisign/girabrani-update.key` (Minisign 2). With Minisign 0.12, omit `-E`. Export the second line of your public key as `GIRABRANI_UPDATE_PUBKEY` for both building and signing.
 2. On each build machine, set `GIRABRANI_YOUTUBE_CLIENT_ID` and `GIRABRANI_YOUTUBE_EMBED_CLIENT_SECRET` for the same Google **Desktop app** client. Both OAuth values will be recoverable from the installer. Run `python3 bench/setup.py --stable` to check these settings before compilation.

@@ -51,8 +51,14 @@ pub(super) enum CollectionArt<'a> {
 pub(super) enum Image {
     Playlist(Option<usize>),
     Song(usize, Option<std::ops::Range<usize>>),
-    Credit,
+    Metadata(&'static rune::Icon),
 }
+
+const YEAR: rune::Icon = rune::Icon {
+    name: "search-year",
+    view: 24.,
+    body: r#"<path d="M7 3v4m10-4v4M3 10h18M6 5h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
 
 pub(super) fn suggest_album(s: &State, layout: Layout, t: &Strings, width: f32) -> El {
     let first = if s.visible_in_library(s.selected) {
@@ -98,8 +104,7 @@ fn collection(
             )
         }
     };
-    let count = tracks.len();
-    let songs = format!("{count} {}", t.song_count[usize::from(count != 1)]);
+    let songs = library::song_count(tracks.len(), t);
     let credit = (artist.is_none() && girabrani_library::local_track(first).is_some())
         .then(|| library::album_credit(library::album_key(first), s, tracks, t));
     let description = format!("{} · {songs}", credit.unwrap_or(kind));
@@ -107,6 +112,7 @@ fn collection(
         .key(key.clone())
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(format!("{name}, {description}"))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.remember_search();
@@ -127,6 +133,7 @@ fn collection(
         .key(format!("play-{key}"))
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(format!("{}, {kind}, {name}", t.play))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.blur();
@@ -171,6 +178,7 @@ fn result(
         .key(key)
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(format!("{name}, {kind}"))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.remember_search();
@@ -188,9 +196,11 @@ pub(super) fn playback(tracks: &Arc<[usize]>, layout: Layout, t: &Strings) -> El
             .size(48., 48.)
             .center()
             .radius(24.)
+            .hover_fill(layout.primary.alpha(0.06))
             .press_fill(layout.accent.alpha(0.12))
             .role("button")
             .focusable(true)
+            .press_on_return()
             .label(format!("{name}, {} · {}", t.tracks, ids.len()))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.blur();
@@ -204,9 +214,11 @@ pub(super) fn playback(tracks: &Arc<[usize]>, layout: Layout, t: &Strings) -> El
         .size(48., 48.)
         .center()
         .radius(24.)
+        .hover_fill(layout.primary.alpha(0.06))
         .press_fill(layout.accent.alpha(0.12))
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(format!("{} · {}", t.smart, t.saved_query))
         .on_press(State::save_search_as_list)
         .child(rune::icon(&super::pages::ADD, 21.).color(layout.accent));
@@ -250,12 +262,16 @@ impl Matches {
         self.items.len()
     }
 
+    pub fn lyrics(&self) -> bool {
+        matches!(self.items.first(), Some(Match::Lyric { .. }))
+    }
+
     pub fn version(&self) -> impl std::hash::Hash + use<> {
         (self.entries.revision, self.items.clone())
     }
 
-    pub fn key(&self, at: usize) -> String {
-        format!("{:?}", self.items[at])
+    pub fn emit_key(&self, at: usize, emit: &mut dyn FnMut(&str)) {
+        crate::row_key(format_args!("{:?}", self.items[at]), emit);
     }
 
     pub fn row(&self, s: &State, at: usize) -> Option<El> {
@@ -307,17 +323,25 @@ impl Matches {
             Match::Metadata(i) => {
                 let entry = &self.entries.metadata[i];
                 let (kind, track) = (entry.kind, entry.track);
-                let (key, label) = match kind {
-                    1 => (format!("found-meta-1-{track}"), t.year),
-                    2 => (format!("found-meta-2-{track}"), t.composer),
-                    3 => (format!("found-folder-{track}"), t.folder),
-                    _ => (format!("found-genre-{track}"), t.genres),
+                let (key, label, symbol) = match kind {
+                    1 => (format!("found-meta-1-{track}"), t.year, &YEAR),
+                    2 => (
+                        format!("found-meta-2-{track}"),
+                        t.composer,
+                        &library::ARTIST,
+                    ),
+                    3 => (
+                        format!("found-folder-{track}"),
+                        t.folder,
+                        &crate::pages::FOLDER,
+                    ),
+                    _ => (format!("found-genre-{track}"), t.genres, &library::NOTE),
                 };
                 result(
                     &key,
                     &entry.name,
                     label,
-                    Image::Credit,
+                    Image::Metadata(symbol),
                     l,
                     None,
                     move |s, tx| s.show(Route::Group(kind, track), tx),
@@ -337,7 +361,7 @@ pub(super) fn groups(
 ) -> (El, bool) {
     use Filter::*;
     let query = girabrani_library::fold(s.search_query.text.trim());
-    let (entries, found) = s.found(t);
+    let (entries, found) = s.found(t, &query);
     let positions = |items: &[usize], kind: fn(usize) -> Match| -> Vec<Match> {
         items.iter().map(|&i| kind(i)).collect()
     };
@@ -371,29 +395,33 @@ pub(super) fn groups(
     } else {
         All
     };
-    let mut body = col().w_full().gap(12.);
-    let mut strip = row()
-        .key("search-filters")
-        .w_full()
-        .gap(4.)
-        .px(6.)
-        .scroll_x()
-        .scroll_mouse_drag(true);
+    let mut body = col().key("search-results").w_full().gap(8.);
+    let mut strip = l.filter_strip().key("search-filters").px(6.);
+    if l.style != crate::Style::Material {
+        strip = strip.scroll_edge_fade(16.);
+    }
+    let compact = l.style == crate::Style::Material && filters.len() >= 4 && width < 540. * l.scale;
+    let cell = if compact {
+        l.filter_cell(filters.iter().map(|(_, title)| *title), width)
+    } else {
+        None
+    };
+    if compact && cell.is_none() && filters.len() >= 5 {
+        strip = strip.justify_between();
+    }
     for (kind, title) in filters {
-        let selected = kind == active;
-        let chip = row()
+        let chip = l
+            .filter_tab(title, kind == active, compact)
             .key(format!("filter-{kind:?}"))
-            .role("radio")
-            .checked(selected)
-            .label(title)
-            .focusable(true)
-            .min_h(48.)
-            .center()
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.search_filter = kind;
                 tx.scroll_to_instant("viewport", 0., 0.);
             });
-        strip = strip.child(l.search_filter(chip, title, selected));
+        strip = strip.child(if let Some(size) = cell {
+            chip.w(size)
+        } else {
+            chip
+        });
     }
     body = body.child(strip);
     let empty = groups.is_empty() && !songs && active == All;
@@ -404,8 +432,7 @@ pub(super) fn groups(
         if search.scanning {
             body = body.child(crate::navigation::section(t.scanning_lyrics, l));
         } else if search.hits.is_empty() {
-            body =
-                body.child(l.empty_state(&crate::navigation::SEARCH, t.empty, t.lyric_search_hint));
+            body = body.child(l.empty_state(&crate::player::LYRICS, t.empty, t.lyric_search_hint));
         }
         details.extend((0..search.hits.len()).map(|at| Match::Lyric {
             search: search.id,
@@ -430,7 +457,10 @@ pub(super) fn groups(
             strings: t,
             width,
         };
-        body = body.child(l.search_matches(s, rows(highlights), rows(details), width));
+        body = body.child(
+            l.search_matches(s, rows(highlights), rows(details), width)
+                .key("search-matches"),
+        );
     }
     (body, empty || songs && matches!(active, All | Songs))
 }
@@ -440,10 +470,213 @@ mod tests {
     use super::*;
     use crate::{
         Style, Tab,
+        look::ACTION_TARGET,
         tests::{album_runtime, tap},
     };
     use girabrani_library::Playlist;
     use rune::TextEdit;
+
+    #[test]
+    fn long_recent_queries_stay_on_one_line_and_reopen_in_full() {
+        let query = ["Una città sul mare"; 10].join(" ");
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for (width, scale) in [(320., 2.), (390., 1.), (1440., 1.)] {
+                let mut rt = album_runtime(width, 900., scale);
+                let term = query.clone();
+                rt.update(move |s, tx| {
+                    tx.instant();
+                    s.style = style;
+                    s.tab = Tab::Search;
+                    s.pages.searches = vec![term, "Luce".into()];
+                });
+                rt.frame(0.016);
+                let [_, _, w, h] = rt.presented("history-0").unwrap().0;
+                let row = rt.presented("recent-queries").unwrap().0;
+                assert!(
+                    w < row[2] && (ACTION_TARGET..=60.).contains(&h),
+                    "{style:?}: {w} × {h}"
+                );
+                tap(&mut rt, "history-0");
+                assert_eq!(rt.state.search_query.text, query);
+            }
+        }
+    }
+
+    #[test]
+    fn material_lyrics_use_the_full_row_on_phones() {
+        let mut rt = album_runtime(390., 900., 1.);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.style = Style::Material;
+            s.tab = Tab::Search;
+            s.search_query = TextEdit::new("luce");
+            s.search_filter = Filter::Lyrics;
+            s.lyric_search.hits = [0, 2]
+                .map(|i| {
+                    (
+                        i,
+                        phrase::Snippet {
+                            text:
+                                "Luce e ombre, un estratto che occupa più di una riga sul telefono."
+                                    .to_owned(),
+                            highlight: Some(0..4),
+                        },
+                    )
+                })
+                .into();
+        });
+        rt.frame(0.016);
+        let [x, y, w, h] = rt.presented("found-lyric-0").unwrap().0;
+        let [left, top, width, _] = rt.presented("found-lyric-2").unwrap().0;
+        assert!(w >= 350. && h >= ACTION_TARGET);
+        assert_eq!([x, w], [left, width]);
+        assert!(y + h < top);
+    }
+
+    #[test]
+    fn material_filters_stay_visible_and_keyboard_accessible() {
+        for (width, scale) in [(390., 1.), (320., 1.), (320., 2.)] {
+            let mut rt = album_runtime(width, 960., scale);
+            rt.update(|s, tx| {
+                tx.instant();
+                s.style = Style::Material;
+                s.settings.language = 1;
+                s.tab = Tab::Search;
+                s.search_query = TextEdit::new("Luce");
+                s.pages.composers[2] = "Luce".into();
+                s.pages.lists.push(Playlist {
+                    name: "Luce".into(),
+                    ..Default::default()
+                });
+            });
+            rt.frame(0.016);
+            let mut rows = Vec::new();
+            for name in ["All", "Songs", "Lyrics", "Artists", "Playlists", "Metadata"] {
+                let [x, y, w, h] = rt.presented(&format!("filter-{name}")).unwrap().0;
+                assert!(
+                    x >= 0. && x + w <= width + 0.5,
+                    "{name} at {width} × {scale}"
+                );
+                assert!(w >= ACTION_TARGET && h >= ACTION_TARGET);
+                rows.push(y);
+            }
+            if width == 390. {
+                assert_eq!(rows[0], rows[5]);
+            } else {
+                assert!(rows[0] < rows[5]);
+                assert_eq!(rows[4], rows[5]);
+            }
+            rt.update(|_, tx| tx.focus("filter-Metadata", true));
+            rt.frame(0.016);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.016);
+            assert_eq!(rt.state.search_filter, Filter::Metadata);
+        }
+    }
+
+    #[test]
+    fn filters_and_collection_controls_keep_distinct_touch_targets() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for (width, scale) in [(390., 2.), (1360., 1.)] {
+                let mut rt = album_runtime(width, 844., scale);
+                rt.update(move |s, tx| {
+                    tx.instant();
+                    s.style = style;
+                    s.tab = Tab::Search;
+                    s.search_query = TextEdit::new("luce");
+                });
+                rt.frame(0.016);
+                let bounds = |key| {
+                    let rect = rt
+                        .presented(key)
+                        .unwrap_or_else(|| panic!("missing {key}"))
+                        .0;
+                    assert!(
+                        rect[2] >= ACTION_TARGET && rect[3] >= ACTION_TARGET,
+                        "{key}: {rect:?}"
+                    );
+                    rect
+                };
+                let all = bounds("filter-All");
+                let songs = bounds("filter-Songs");
+                let artist = bounds("found-artist-0");
+                let play = bounds("play-found-artist-0");
+                assert!(all[0] + all[2] <= songs[0]);
+                assert!(artist[0] + artist[2] <= play[0]);
+                assert!(play[0] + play[2] <= width);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_across_search_and_queue_keeps_hidden_literals_and_edited_titles() {
+        let mut s = State {
+            catalog: girabrani_library::Catalog::album(),
+            ..State::default()
+        };
+        s.catalog.rename(0, "Caffè".into());
+        s.catalog.rename(1, "Caffo".into());
+        s.settings.filter.minimum_rating = 4;
+        s.ratings[0] = 5;
+        assert_eq!(&*s.matching_rows("caf"), &[0]);
+        // Even a hidden literal match disables the fuzzy fallback.
+        assert!(s.matching_rows("caffo").is_empty());
+        let mut queue = vec![0, 1];
+        s.filter_queue(&mut queue, "caffo");
+        assert_eq!(queue, [1]);
+        assert_eq!(&*s.matching_rows("caffi"), &[0]);
+        s.catalog.rename(0, "Caffissimo".into());
+        assert_eq!(&*s.matching_rows("caffissimo"), &[0]);
+        s.ratings[1] = 4;
+        assert_eq!(&*s.matching_rows("caffo"), &[1]);
+    }
+
+    #[test]
+    fn sidebar_previews_follow_history_and_replaced_playlists() {
+        use girabrani_library::Rule;
+        let mut s = State {
+            catalog: girabrani_library::Catalog::album(),
+            recently_played: vec![1, 2, 3, 4, 5],
+            ..State::default()
+        };
+        let mut list = Playlist {
+            rule: Some(Rule::Recent),
+            ..Default::default()
+        };
+        for slot in [0, 9] {
+            assert_eq!(s.shortcut_tracks(slot, &list), (5, vec![1, 2, 3, 4]));
+        }
+        s.recently_played.swap(4, 1);
+        for slot in [9, 0] {
+            assert_eq!(s.shortcut_tracks(slot, &list), (5, vec![1, 5, 3, 4]));
+        }
+        list.rule = Some(Rule::Search("luce".into()));
+        assert_eq!(s.shortcut_tracks(9, &list), (2, vec![0, 2]));
+        list.rule = None;
+        list.tracks = vec![6];
+        assert_eq!(s.shortcut_tracks(9, &list), (1, vec![6]));
+    }
+
+    #[test]
+    fn duplicate_rows_refresh_after_title_rating_and_filter_changes() {
+        let mut s = State {
+            catalog: girabrani_library::Catalog::album(),
+            ..State::default()
+        };
+        assert!(s.duplicate_rows().is_empty());
+        s.catalog.rename(6, "Blue Hour".into());
+        let rows = s.duplicate_rows();
+        assert_eq!(&*rows, &[1, 6]);
+        assert!(Arc::ptr_eq(&rows, &s.duplicate_rows()));
+        s.settings.filter.minimum_rating = 1;
+        s.ratings[1] = 4;
+        assert!(s.duplicate_rows().is_empty());
+        s.ratings[6] = 4;
+        assert_eq!(&*s.duplicate_rows(), &[1, 6]);
+    }
 
     #[test]
     fn artist_and_album_rows_follow_visible_tracks_in_catalog_order() {

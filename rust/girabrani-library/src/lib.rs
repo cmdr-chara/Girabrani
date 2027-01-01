@@ -789,6 +789,30 @@ mod tests {
     }
 
     #[test]
+    fn duplicates_keep_visible_order_and_require_a_different_song_within_one_second() {
+        let mut catalog = Catalog::album();
+        for id in 0..5 {
+            catalog.rename(id, if id == 0 { "Halo" } else { "HALO" }.into());
+            catalog.tracks[id].artist_index = usize::from(id == 4);
+        }
+        // Fixture durations are 16, 17, 18, 19, 16 seconds respectively.
+        assert_eq!(
+            catalog.possible_duplicates([3, 0, 4, 2, 1].into_iter()),
+            [3, 0, 2, 1]
+        );
+        assert_eq!(
+            catalog.possible_duplicates([3, 0, 4, 2].into_iter()),
+            [3, 2]
+        );
+        assert!(
+            catalog
+                .possible_duplicates([0, 0, 2, 4].into_iter())
+                .is_empty()
+        );
+        assert!(catalog.possible_duplicates(std::iter::empty()).is_empty());
+    }
+
+    #[test]
     fn lookup_preserves_title_order_and_field_boundaries() {
         let library = Catalog::fixture(50_000);
         let hits = library.search("  TRIo 12 ");
@@ -915,16 +939,23 @@ impl Catalog {
     }
 
     pub fn possible_duplicates(&self, visible: impl Iterator<Item = usize> + Clone) -> Vec<usize> {
-        visible
-            .clone()
-            .filter(|&i| {
-                visible.clone().any(|j| {
-                    i != j
-                        && self.tracks[j].title_key == self.tracks[i].title_key
-                        && self.artist(i) == self.artist(j)
-                        && duration_ms(i).abs_diff(duration_ms(j)) <= 1000
-                })
-            })
-            .collect()
+        // Within each title and artist, a song's closest duration is a neighbor.
+        // Mark both ends of each matching pair, then return the original order.
+        let key = |i: usize| (&self.tracks[i].title_key, self.artist_index(i));
+        let mut sorted: Vec<_> = visible.clone().collect();
+        sorted.sort_unstable_by(|&a, &b| {
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| duration_ms(a).cmp(&duration_ms(b)))
+        });
+        let mut duplicate = vec![false; self.tracks.len()];
+        for pair in sorted.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a != b && key(a) == key(b) && duration_ms(a).abs_diff(duration_ms(b)) <= 1000 {
+                duplicate[a] = true;
+                duplicate[b] = true;
+            }
+        }
+        visible.filter(|&i| duplicate[i]).collect()
     }
 }

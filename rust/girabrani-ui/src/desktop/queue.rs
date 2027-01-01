@@ -1,31 +1,19 @@
 use super::*;
 use crate::knob::Press;
+use crate::queue::{Move, PlayerRows};
 use girabrani_library::duration_ms;
 use girabrani_themes::Style;
-use std::sync::Arc;
 
 const GAP: f32 = 4.;
-const ROW_HEIGHT: f32 = 44. + GAP;
 
-/// A song on its way to another place in the pile.
-#[derive(Clone, Copy, PartialEq, Debug, Hash)]
-pub(crate) struct Move {
-    id: usize,
-    to: usize,
+// Keep drag distances, the virtual list estimate and the two lines of text
+// on the same pitch, with a 44-point target even at reduced text sizes.
+fn row_height(l: Layout) -> f32 {
+    44. * l.scale.max(1.) + GAP
 }
 
-/// The playback queue revision changes even for same-length reorders and restores.
-pub(crate) struct QueueCache {
-    catalog: u64,
-    revision: u64,
-    selected: usize,
-    current_first: bool,
-    pile: Pile,
-}
-
-#[derive(Clone)]
 struct Pile {
-    ids: Arc<[usize]>,
+    ids: PlayerRows,
     current: Option<usize>,
     ahead: usize,
     remaining: u32,
@@ -35,79 +23,36 @@ struct Pile {
 
 /// The songs still to come, then the ones already heard.
 fn pile(s: &State) -> Pile {
-    let mut cache = s.desktop_queue.borrow_mut();
-    if let Some(saved) = cache.as_ref()
-        && saved.catalog == s.catalog.revision()
-        && saved.selected == s.selected
-        && saved.current_first == s.settings.current_first
-        && saved.revision == s.queue_revision
-    {
-        return saved.pile.clone();
-    }
-    let mut ids = s.queue_order();
-    let count = ids.len();
-    let mut ahead = count;
-    let mut current_ms = 0;
-    let current = ids.iter().position(|&i| i == s.selected);
-    if let Some(at) = current {
-        ids.rotate_left(at + 1);
-        ids.pop();
-        ahead = if s.settings.current_first {
-            ids.len()
-        } else {
-            ids.len() - at
-        };
-        current_ms = u64::from(duration_ms(s.selected));
-    }
-    let duration = |ids: &[usize]| ids.iter().map(|&i| u64::from(duration_ms(i))).sum::<u64>();
-    let remaining_ms = duration(&ids[..ahead]);
-    let total_ms = current_ms + remaining_ms + duration(&ids[ahead..]);
-    let pile = Pile {
-        ids: ids.into(),
-        current,
-        ahead,
-        remaining: (remaining_ms / 1000) as u32,
-        count,
-        seconds: (total_ms / 1000) as u32,
+    let queue = s.queue_snapshot();
+    let ids = queue.player_rows(true);
+    let count = queue.ids.len();
+    let total = queue.total_ms();
+    let (ahead, remaining) = match queue.current {
+        Some(at) if !s.settings.current_first => (count - at - 1, queue.after_ms(at)),
+        Some(at) => (ids.len(), total - queue.duration_at(at)),
+        None => (count, total),
     };
-    *cache = Some(QueueCache {
-        catalog: s.catalog.revision(),
-        revision: s.queue_revision,
-        selected: s.selected,
-        current_first: s.settings.current_first,
-        pile: pile.clone(),
-    });
-    pile
-}
-
-/// Where a song lands after its strip is dragged `dy` points past strips of these heights.
-pub(crate) fn landing(heights: &[f32], from: usize, dy: f32) -> usize {
-    let mut left = dy.abs();
-    let mut to = from;
-    loop {
-        let next = if dy > 0. {
-            Some(to + 1)
-        } else {
-            to.checked_sub(1)
-        };
-        match next.and_then(|n| heights.get(n).map(|h| (n, *h))) {
-            Some((n, height)) if left > height * 0.5 => {
-                left -= height;
-                to = n;
-            }
-            _ => return to,
-        }
+    Pile {
+        ids,
+        current: queue.current,
+        ahead,
+        remaining: (remaining / 1000) as u32,
+        count,
+        seconds: (total / 1000) as u32,
     }
 }
 
-fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
+fn drag(s: &mut State, id: usize, at: usize, height: f32, drag: &mut rune::Drag) {
     use rune::Phase;
     let pile = pile(s);
-    let ids = &pile.ids[..pile.ahead];
-    let Some(from) = ids.iter().position(|&i| i == id) else {
+    if drag.phase == Phase::Down {
+        drag.data = at as f32;
+    }
+    let from = drag.data as usize;
+    if from >= pile.ahead || pile.ids.id(from) != id {
         s.desktop_move = None;
         return;
-    };
+    }
     match drag.phase {
         Phase::Down => s.desktop_move = None,
         Phase::Move => {
@@ -115,13 +60,13 @@ fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
                 return;
             }
             // All upcoming rows have the same height. A tie stays on the nearer side.
-            let steps = ((drag.dy.abs() / ROW_HEIGHT - 0.5).ceil().max(0.)) as usize;
+            let steps = ((drag.dy.abs() / height - 0.5).ceil().max(0.)) as usize;
             let to = if drag.dy > 0. {
-                from.saturating_add(steps).min(ids.len() - 1)
+                from.saturating_add(steps).min(pile.ahead - 1)
             } else {
                 from.saturating_sub(steps)
             };
-            s.desktop_move = Some(Move { id, to });
+            s.desktop_move = Some(Move { id, from, to });
         }
         Phase::Up => {
             let Some(moved) = s.desktop_move.take().filter(|_| !drag.cancelled()) else {
@@ -131,9 +76,10 @@ fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
                 return;
             }
             // The pile can wrap around the playing song. Land beside a neighbor.
-            let Some(&neighbor) = ids.get(moved.to) else {
+            if moved.to >= pile.ahead {
                 return;
-            };
+            }
+            let neighbor = pile.ids.id(moved.to);
             s.reorder_queue(|queue| {
                 if let Some(at) = queue
                     .iter()
@@ -149,7 +95,7 @@ fn drag(s: &mut State, id: usize, drag: &mut rune::Drag) {
 
 pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
     let Pile {
-        mut ids,
+        ids,
         current,
         ahead,
         remaining,
@@ -157,16 +103,13 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
         seconds,
     } = pile(s);
     let left = player::total_time(remaining);
-    let moving = s.desktop_move;
-    if let Some(Move { id, to }) = moving
-        && let Some(from) = ids[..ahead].iter().position(|&i| i == id)
-    {
-        let to = to.min(ahead - 1);
-        if from < to {
-            Arc::make_mut(&mut ids)[from..=to].rotate_left(1);
-        } else if from > to {
-            Arc::make_mut(&mut ids)[to..=from].rotate_right(1);
-        }
+    let moving = s
+        .desktop_move
+        .filter(|m| m.from < ahead && m.to < ahead && ids.id(m.from) == m.id);
+    let origin = player::queue_origin(s, l, t, "desktop-queue-origin");
+    let mut songs = library::song_count(count, t);
+    if let Some(at) = current.filter(|_| origin.is_none()) {
+        songs = format!("{} {} {songs}", at + 1, t.queue_of);
     }
     let summary = row()
         .w_full()
@@ -174,13 +117,9 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
         .pl(8.)
         .child(
             l.home_label(
-                &format!(
-                    "{} · {}",
-                    library::song_count(count, t),
-                    player::total_time(seconds)
-                ),
+                &format!("{songs} · {}", player::total_time(seconds)),
                 13.,
-                530.,
+                470.,
                 l.secondary,
             )
             .grow(1.)
@@ -193,6 +132,7 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
                 .radius(14.)
                 .key("desktop-manage")
                 .role("button")
+                .press_on_return()
                 .focusable(true)
                 .label(t.manage)
                 .hover_fill(l.primary.alpha(0.07))
@@ -209,7 +149,9 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
             tx.live_only();
         });
     let total = ids.len();
-    let numbered = width >= 196. * l.scale + l.number_width(count);
+    // Short queues already show the current position above the list. Keep
+    // individual row numbers for navigating longer, virtualized queues.
+    let numbered = crate::queue::numbered(l, width, count, current);
     let list = if total == 0 {
         list.child(
             l.preference_label(t.queue_empty, 16., 500., l.secondary)
@@ -223,17 +165,11 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
     let list = library::track_rows_versioned(
         s,
         list,
-        ids,
-        ROW_HEIGHT,
-        (
-            s.catalog.revision(),
-            s.queue_revision,
-            s.selected,
-            s.settings.current_first,
-            moving,
-            numbered,
-        ),
-        move |group, s, at, ids: &Arc<[usize]>| {
+        total,
+        row_height(l),
+        (s.queue_revision, current, moving),
+        move |at| ids.id(moving.map_or(at, |m| m.source(at))),
+        move |group, s, at, i| {
             let heading = if at == 0 && ahead > 0 {
                 Some(("desktop-upcoming", t.upcoming, format!("{ahead} · {left}")))
             } else if at == ahead {
@@ -248,29 +184,28 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
                     .gap(8.)
                     .key(key)
                     .px(8.)
-                    .pt(if at == 0 { 4. } else { 12. })
-                    .pb(4.)
-                    .child(l.home_label(title, 16., 700., l.primary).grow(1.).min_w(0.))
-                    .child(l.home_label(&size, 13., 560., l.secondary))
+                    .pt(if at == 0 { 6. } else { 14. })
+                    .pb(8.)
+                    .child(l.home_label(title, 16., 650., l.primary).grow(1.).min_w(0.))
+                    .child(l.home_label(&size, 13., 470., l.secondary))
             });
-            let i = ids[at];
             // Drag previews and current-first mode rotate the visible rows only.
-            let number = if numbered {
-                let start = current.map_or(0, |index| index + 1);
-                Some(
-                    l.queue_number((start + at) % count + 1, count)
-                        .key(format!("desktop-number-{i}")),
-                )
-            } else {
-                None
-            };
+            let start = current.map_or(0, |index| index + 1);
+            let position = (start + at) % count + 1;
+            let number = numbered.then(|| {
+                l.queue_number(position, count)
+                    .key(format!("desktop-number-{i}"))
+            });
             group.child(
                 col()
                     .w_full()
                     .pb(GAP)
                     .key(format!("desktop-entry-{i}"))
                     .children(heading)
-                    .child(strip(s, l, t, i, at < ahead, number)),
+                    .child(
+                        strip(s, l, t, i, (at < ahead).then_some(at), number)
+                            .position_in_set(position, count),
+                    ),
             )
         },
     );
@@ -288,126 +223,128 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
             .device_pixels(l.pixel_scale);
         list.pr(style.strip()).scroll_bar_styled(style)
     };
-    let origin = player::queue_origin(s, l, t, "desktop-queue-origin");
-    let now = {
-        let position = current.filter(|_| origin.is_none()).map(|at| {
-            l.home_label(
-                &format!("{} {} {count}", at + 1, t.queue_of),
-                13.,
-                530.,
-                l.secondary,
-            )
-        });
-        row()
-            .key("desktop-now-playing")
-            .w_full()
-            .px(8.)
-            .pb(6.)
-            .center_y()
-            .child(
-                l.home_label(t.now_playing, 16., 700., l.primary)
-                    .grow(1.)
-                    .min_w(0.),
-            )
-            .children(position)
-    };
     col()
         .key("desktop-queue")
         .min_h(0.)
         .grow(1.)
         .w_full()
-        .child(now)
-        .child(stage(s, l, t))
         .children(origin)
         .child(list)
         .child(l.divider(8.))
         .child(summary)
 }
 
-fn stage(s: &State, l: Layout, t: &Strings) -> El {
+pub(super) fn stage_height(l: Layout) -> f32 {
+    (48. * l.scale).max(52.) + 16.
+}
+
+pub(super) fn stage(s: &State, l: Layout, t: &Strings) -> El {
     let i = s.selected;
     let cover = s.cover_id(i);
     let (name, artist) = controls::current_credit(s, t);
-    let side = 44.;
+    let height = stage_height(l);
+    let side = (height - 16.).min(76.);
     let artwork = l.playing_record(cover, side, |size| {
         el().key("desktop-record")
             .child(player::stage_record(s, size, false, true))
     });
-    let words = row()
-        .center_y()
-        .gap(4.)
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .gap(3.)
-                .child(l.home_label(name, 16., 680., l.accent).truncate())
-                .child(l.home_label(&artist, 14., 470., l.secondary).truncate()),
-        )
-        .child({
-            let more = pages::more(i, l, t).key(format!("desktop-more-{i}"));
-            more.size(40., 40.)
-        });
-    row()
-        .center_y()
-        .py(8.)
+    let words = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(3.)
+        .child(l.home_label(name, 16., 620., l.primary).truncate())
+        .child(l.home_label(&artist, 13., 450., l.secondary).truncate());
+    let track = row()
+        .key(format!("desktop-track-{i}"))
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
         .pl(8.)
-        .mb(8.)
-        .radius(match l.style {
-            Style::Liquid => 10.,
-            Style::Material => 20.,
-            Style::Miuix => 16.,
-        })
-        .fill(l.accent.alpha(0.10))
-        .w_full()
+        .gap(12.)
+        .center_y()
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(format!(
+            "{}: {}, {}",
+            t.now_playing,
+            s.catalog.tracks()[i].title,
+            s.playback_credit(i)
+        ))
+        .pressed(l, 0.98)
+        .press_scale_snap_reduced_motion(true)
+        .on_press(|s: &mut State| s.player.expand())
+        .child(artwork)
+        .child(words);
+    row()
         .key("desktop-current")
-        .gap(10.)
-        .child(
-            el().key(format!("desktop-track-{i}"))
-                .size(side * l.playing_reach(), side)
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .label(format!(
-                    "{}: {}, {}",
-                    t.now_playing,
-                    s.catalog.tracks()[i].title,
-                    s.playback_credit(i)
-                ))
-                .pressed(l, 0.98)
-                .press_scale_snap_reduced_motion(true)
-                .on_press(|s: &mut State| s.player.expand())
-                .child(artwork),
-        )
-        .child(words.w(0.).grow(1.).min_w(0.))
+        .w_full()
+        .h(height)
+        .shrink_by(0.)
+        .center_y()
+        .radius(l.sidebar_radius() + 2.)
+        .fill(l.accent.alpha(if l.dark { 0.105 } else { 0.075 }))
+        .child(track)
+        .child(more(l, t, i))
 }
 
-fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool, number: Option<El>) -> El {
+fn more(l: Layout, t: &Strings, i: usize) -> El {
+    pages::more(i, l, t)
+        .key(format!("desktop-more-{i}"))
+        .size(40., 40.)
+        .press_on_return()
+        .hover_fill(l.primary.alpha(0.08))
+        .help(t.more)
+}
+
+fn row_actions(l: Layout, t: &Strings, i: usize) -> El {
+    let length = player::time(duration_ms(i) / 1000);
+    let time = l
+        .home_label(&length, 13., 450., l.secondary)
+        .key(format!("desktop-duration-{i}"))
+        .shrink_by(0.);
+    let menu = more(l, t, i);
+    if cfg!(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos"
+    )) {
+        return row().center_y().child(time.pl(8.)).child(menu);
+    }
+    // Reserve the wider of the duration and the menu. Hover and keyboard
+    // focus swap them without changing the title width or the hit target.
+    el().min_w(40.)
+        .h(40.)
+        .center()
+        .shrink_by(0.)
+        .child(time.px(8.).group_opacity(1., 0.).inert())
+        .child(menu.w_full().absolute(0., 0.).group_opacity(0., 1.))
+}
+
+fn strip(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    i: usize,
+    movable: Option<usize>,
+    number: Option<El>,
+) -> El {
     let title = &s.catalog.tracks()[i].title;
     let credit = s.playback_credit(i);
-    let length = player::time(duration_ms(i) / 1000);
     let held = s.desktop_move.is_some_and(|m| m.id == i);
     let words = col()
         .grow(1.)
         .min_w(0.)
         .gap(2.)
-        .child(
-            l.home_label(
-                title,
-                15.,
-                if l.style == Style::Liquid { 610. } else { 640. },
-                l.primary,
-            )
-            .truncate(),
-        )
-        .child(l.home_label(credit, 13., 440., l.secondary).truncate());
+        .child(l.home_label(title, 14., 550., l.primary).truncate())
+        .child(l.home_label(credit, 12.5, 440., l.secondary).truncate());
     let cover = s.cover_id(i);
     let button = row()
         .grow(1.)
         .min_w(0.)
         .h_full()
         .center_y()
-        .gap(8.)
+        .gap(10.)
         .key(format!("desktop-track-{i}"))
         .role("button")
         .focusable(true)
@@ -415,11 +352,12 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool, number: Optio
         .label(format!("{title}, {credit}"))
         .on_press(move |s: &mut State| s.request(i, !s.settings.pause_on_select))
         .children(number)
-        .child(l.heard_record(cover, 36.))
+        .child(l.heard_record(cover, (36. * l.scale).clamp(36., 60.)))
         .child(words);
+    let height = row_height(l);
     let mut item = row()
         .w_full()
-        .h(ROW_HEIGHT - GAP)
+        .h(height - GAP)
         .center_y()
         .pl(8.)
         .radius(match l.style {
@@ -428,63 +366,115 @@ fn strip(s: &State, l: Layout, t: &Strings, i: usize, moves: bool, number: Optio
             Style::Miuix => 16.,
         })
         .hover_fill(l.primary.alpha(0.06))
+        .hover_group()
+        .role("listitem")
         .key(format!("desktop-item-{i}"))
         .child(button)
-        .child(
-            l.home_label(&length, 13., 500., l.secondary)
-                .shrink_by(0.)
-                .pl(8.)
-                .key(format!("desktop-duration-{i}")),
-        )
-        .child(
-            pages::more(i, l, t)
-                .size(40., 40.)
-                .key(format!("desktop-more-{i}")),
-        );
-    if l.style == Style::Material {
-        item = item.fill(l.primary.alpha(0.05));
-    }
+        .child(row_actions(l, t, i));
     if held {
         item = item
             .fill(l.background)
             .shadow(6., 18., Color::BLACK.alpha(0.30));
     }
-    if moves {
+    if let Some(at) = movable {
         item = item
             .claims_drag_axis(false)
-            .on_drag(move |s: &mut State, d, _| drag(s, i, d));
+            .on_drag(move |s: &mut State, d, _| drag(s, i, at, height, d));
     }
     item
 }
 
-/// Shows or hides the pile from the playback bar.
-pub(crate) fn toggle(s: &State, l: Layout, t: &Strings) -> El {
+pub(crate) fn toggle_queue(s: &mut State) {
+    s.settings.hide_queue ^= true;
+    s.save_panels();
+}
+
+fn button(s: &State, l: Layout, t: &Strings) -> El {
     let shown = !s.settings.hide_queue;
-    el().key("desktop-queue-toggle")
-        .size(48., 48.)
-        .radius(24.)
+    let action = if shown { t.hide_queue } else { t.show_queue };
+    let button = el()
         .center()
         .role("button")
         .focusable(true)
         .press_on_return()
-        .label(t.queue)
-        .a11y_selected(shown)
+        .cursor(rune::Cursor::Pointer)
+        .label_static(action)
+        .help(action)
+        .expanded(shown)
+        .controls("desktop-panel")
         .hover_fill(l.primary.alpha(0.09))
         .press_fill(l.accent.alpha(0.17))
-        .on_press(|s: &mut State| {
-            s.settings.hide_queue ^= true;
-            s.save_settings();
+        .on_press(toggle_queue);
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    let button = {
+        let shortcut = if cfg!(target_os = "macos") {
+            "⇧⌘L"
+        } else {
+            "Ctrl+Shift+L"
+        };
+        button.shortcut_hint(shortcut).help_keys([shortcut])
+    };
+    button
+}
+
+/// The same tab stays reachable when the panel folds away, even without a dock.
+pub(super) fn handle(s: &State, l: Layout, t: &Strings) -> El {
+    let angle = if s.settings.hide_queue {
+        std::f32::consts::PI
+    } else {
+        0.
+    };
+    button(s, l, t)
+        .key("desktop-queue-handle")
+        .tab_always(true)
+        // A disappearing handle can still have a layout during its exit.
+        // Only a mounted handle enables the keyboard shortcut.
+        .on_mount(|s: &mut State, tx| {
+            s.sidebar.queue_handle = true;
+            tx.live_only();
         })
-        .child(icon(&player::QUEUE, 23.).color(if shown { l.accent } else { l.primary }))
+        .on_unmount(|s: &mut State, tx| {
+            s.sidebar.queue_handle = false;
+            tx.live_only();
+        })
+        .size(24., 56.)
+        .radius(12.)
+        .fill(l.desktop_frame().mix(l.primary, 0.025))
+        .hover_fill(l.desktop_frame().mix(l.primary, 0.10))
+        .press_fill(l.desktop_frame().mix(l.accent, 0.18))
+        .child(
+            icon(&library::CHEVRON, 16.)
+                .color(l.secondary)
+                .rotate(angle),
+        )
+}
+
+pub(crate) fn toggle(s: &State, l: Layout, t: &Strings) -> El {
+    let ink = if s.settings.hide_queue {
+        l.primary
+    } else {
+        l.accent
+    };
+    button(s, l, t)
+        .key("desktop-queue-toggle")
+        .size(crate::look::ACTION_TARGET, crate::look::ACTION_TARGET)
+        .radius(crate::look::ACTION_TARGET / 2.)
+        .child(icon(&player::QUEUE, 23.).color(ink))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Route, landing, pile};
+    use super::{Route, pile};
     use crate::{
         Output, Tab,
+        queue::landing,
         tests::{album_runtime, tap},
     };
+
+    fn ids(s: &crate::State) -> Vec<usize> {
+        let ids = pile(s).ids;
+        (0..ids.len()).map(|at| ids.id(at)).collect()
+    }
 
     #[test]
     fn cached_pile_tracks_order_selection_and_wrap_without_rounding_each_song() {
@@ -495,29 +485,103 @@ mod tests {
         };
         s.settings.current_first = false;
         let initial = pile(&s);
-        assert!(std::sync::Arc::ptr_eq(&initial.ids, &pile(&s).ids));
-        assert_eq!(&*initial.ids, &[3, 4, 5, 6, 7, 0, 1]);
+        let original = s.queue_snapshot();
+        assert!(std::sync::Arc::ptr_eq(
+            &original.ids,
+            &s.queue_snapshot().ids
+        ));
+        assert_eq!(ids(&s), [3, 4, 5, 6, 7, 0, 1]);
         assert_eq!(initial.ahead, 5);
         s.replace_queue(vec![6, 2, 1, 4]);
         let sum = |ids: &[usize]| ids.iter().map(|&i| super::duration_ms(i)).sum::<u32>() / 1000;
         let before = pile(&s);
         assert_eq!(before.seconds, sum(&s.queue));
         assert_eq!(before.remaining, sum(&[1, 4]));
-        assert_eq!(&*before.ids, &[1, 4, 6]);
+        assert_eq!(ids(&s), [1, 4, 6]);
         s.reorder_queue(|order| order.swap(0, 3));
-        assert_eq!(&*pile(&s).ids, &[1, 6, 4]);
+        assert_eq!(ids(&s), [1, 6, 4]);
         s.settings.current_first = true;
         assert_eq!(pile(&s).ahead, 3);
         assert_eq!(pile(&s).remaining, sum(&[1, 6, 4]));
         s.selected = 6;
-        assert_eq!(&*pile(&s).ids, &[4, 2, 1]);
+        assert_eq!(ids(&s), [4, 2, 1]);
         s.selected = 0;
         let absent = pile(&s);
-        assert_eq!(&*absent.ids, &s.queue);
+        assert_eq!(ids(&s), s.queue);
         assert_eq!(absent.ahead, s.queue.len());
         assert_eq!(absent.remaining, absent.seconds);
+        let original = s.queue_snapshot();
         s.catalog.rename(0, "Renamed".to_owned());
-        assert!(!std::sync::Arc::ptr_eq(&absent.ids, &pile(&s).ids));
+        assert!(!std::sync::Arc::ptr_eq(
+            &original.ids,
+            &s.queue_snapshot().ids
+        ));
+    }
+
+    #[test]
+    fn large_text_stays_inside_the_desktop_queue_rows() {
+        let rt = album_runtime(2200., 1200., 2.);
+        let [_, y, _, h] = rt.presented("desktop-item-2").unwrap().0;
+        let elements = rt.elements();
+        let labels = elements
+            .iter()
+            .filter(|e| e.path.contains("desktop-track-2") && e.text.is_some());
+        assert!(labels.clone().count() >= 2);
+        for label in labels {
+            let [_, top, _, height] = label.rect;
+            assert!(
+                top >= y - 0.5 && top + height <= y + h + 0.5,
+                "row {y} + {h}, text {top} + {height}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    fn menu_replaces_duration_on_hover_and_focus_without_moving_the_row() {
+        use rune::{Key, KeyEvent, Mods};
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, _| s.set_queue(vec![1, 2, 3]));
+        rt.frame(0.016);
+        let row = rt.presented("desktop-track-2").unwrap().0;
+        let menu = rt.presented("desktop-more-2").unwrap().0;
+        assert!(menu[2] >= 40. && menu[3] >= 40.);
+        assert!(rt.find("desktop-number-2").is_none());
+        let shown = |rt: &rune::Runtime<crate::State>, key| rt.presented(key).unwrap().1 > 0.9;
+        assert!(shown(&rt, "desktop-duration-2"));
+        assert!(!shown(&rt, "desktop-more-2"));
+
+        let (x, y) = rt.find("desktop-track-2").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.5);
+        assert!(shown(&rt, "desktop-more-2"));
+        assert!(!shown(&rt, "desktop-duration-2"));
+        assert!(shown(&rt, "desktop-duration-3"));
+        assert_eq!(rt.presented("desktop-track-2").unwrap().0, row);
+        rt.pointer_move(0., 0.);
+        rt.frame(0.5);
+        assert!(shown(&rt, "desktop-duration-2"));
+
+        rt.update(|_, tx| tx.focus("desktop-more-2", true));
+        rt.frame(0.5);
+        assert!(shown(&rt, "desktop-more-2"));
+        assert!(!shown(&rt, "desktop-duration-2"));
+        assert_eq!(rt.presented("desktop-more-2").unwrap().0, menu);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.pages.current(), Some(Route::Track(2)));
+    }
+
+    #[test]
+    fn touch_opens_row_actions_without_a_prior_hover() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        rt.update(|s, _| s.set_queue(vec![1, 2, 3]));
+        rt.frame(0.016);
+        crate::tests::touch_edge(&mut rt, "desktop-more-2", 0.);
+        assert_eq!(rt.state.pages.current(), Some(Route::Track(2)));
     }
 
     #[test]
@@ -596,10 +660,11 @@ mod tests {
     #[test]
     fn a_strip_lands_past_the_middle_of_its_neighbors() {
         let heights = [40., 60., 40., 40.];
-        assert_eq!(landing(&heights, 0, 29.), 0);
-        assert_eq!(landing(&heights, 0, 31.), 1);
-        assert_eq!(landing(&heights, 0, 81.), 2);
-        assert_eq!(landing(&heights, 3, -900.), 0);
-        assert_eq!(landing(&heights, 1, 900.), 3);
+        let land = |from, dy| landing(heights.len(), from, dy, |i| heights[i]);
+        assert_eq!(land(0, 29.), 0);
+        assert_eq!(land(0, 31.), 1);
+        assert_eq!(land(0, 81.), 2);
+        assert_eq!(land(3, -900.), 0);
+        assert_eq!(land(1, 900.), 3);
     }
 }

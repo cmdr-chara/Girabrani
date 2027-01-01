@@ -9,14 +9,9 @@ fn entry(key: &str, label: &str, l: Layout) -> El {
         .press_on_return()
 }
 
-fn action(key: &str, label: &str, l: Layout) -> El {
-    crate::pages::action(key, label, l)
-        .tab_always(true)
-        .press_on_return()
-}
-
 #[derive(Default)]
 pub(super) struct Draft {
+    pub(super) return_start: usize,
     video: Option<Video>,
     liked: Option<bool>,
     naming: bool,
@@ -35,7 +30,8 @@ pub(crate) fn connected(s: &State) -> bool {
     s.pages.accounts.get(YOUTUBE).is_some()
 }
 
-fn show(s: &mut State, tx: &mut Tx, edit: Draft) {
+fn show(s: &mut State, tx: &mut Tx, mut edit: Draft) {
+    edit.return_start = s.pages.accounts.form.start;
     s.show(Route::Account(YOUTUBE), tx);
     s.pages.accounts.form = Form {
         edit,
@@ -299,33 +295,40 @@ fn confirm(
         let manual = !YOUTUBE.native_available();
         panel = panel.child(note(t.youtube_manage_hint, l));
         if manual {
-            let input = rune::secret_input(&accounts.form.token, l.search_font())
-                .key("yt-edit-token")
-                .label(t.youtube_edit_token)
-                .color(l.primary)
-                .placeholder(t.youtube_edit_token, l.secondary)
-                .on_secret_edit(|s: &mut State| &mut s.pages.accounts.form.token);
-            panel = panel.child(l.input_field(input, false).w_full());
+            panel = panel.child(secret_field(
+                "yt-edit-token",
+                t.youtube_edit_token,
+                &accounts.form.token,
+                l,
+                |s| &mut s.pages.accounts.form.token,
+            ));
         }
         panel = panel.child(
-            action(
+            l.submit(
                 "yt-grant",
+                &KEY,
                 if manual { t.connect } else { t.youtube_grant },
-                l,
+                !manual || !accounts.form.token.is_empty(),
             )
-            .disabled(manual && accounts.form.token.is_empty())
+            .tab_always(true)
             .on_press(grant),
         );
     } else {
-        panel = panel.child(action("yt-save", t.youtube_change, l).on_press(save));
+        panel = panel.child(
+            l.primary_action("yt-save", &crate::look::CHECK, t.youtube_change)
+                .tab_always(true)
+                .on_press(save),
+        );
     }
     panel.child(
-        action("yt-cancel", t.back, l).on_press(|s: &mut State, tx: &mut Tx| {
-            tx.blur();
-            s.pages.accounts.form.token.take_secret();
-            s.pages.accounts.form.edit.pending = None;
-            s.pages.accounts.form.error = None;
-        }),
+        text_action("yt-cancel", t.back, l)
+            .tab_always(true)
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                tx.blur();
+                s.pages.accounts.form.token.take_secret();
+                s.pages.accounts.form.edit.pending = None;
+                s.pages.accounts.form.error = None;
+            }),
     )
 }
 
@@ -358,23 +361,18 @@ pub(super) fn view(accounts: &Sessions, account: &Account, l: Layout, t: &String
         } else {
             t.youtube_private
         };
-        let field = rune::text_input(&draft.name, l.search_font())
-            .key("youtube-name")
+        let input = rune::text_input(&draft.name, l.search_font())
             .single_line()
-            .label(t.name)
-            .color(l.primary)
-            .placeholder(t.name, l.secondary)
             .on_edit(|s: &mut State| &mut s.pages.accounts.form.edit.name)
             .on_submit(title);
         let name = draft.name.text.trim();
+        let valid = !name.is_empty() && name.chars().count() <= 150 && !name.contains(['<', '>']);
         return body
             .child(section(label, l))
-            .child(l.input_field(field, false).w_full())
+            .child(form_field("youtube-name", t.name, input, l))
             .child(
-                action("yt-title", t.save, l)
-                    .disabled(
-                        name.is_empty() || name.chars().count() > 150 || name.contains(['<', '>']),
-                    )
+                l.submit("yt-title", &crate::look::CHECK, t.save, valid)
+                    .tab_always(true)
                     .on_press(title),
             );
     }

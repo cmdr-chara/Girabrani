@@ -361,6 +361,10 @@ pub(super) fn bubble(slider: bool, phone: bool) -> Table {
 }
 
 /// The same lens on iOS 27.3, where it splits no colors and its outline is softer.
+#[expect(
+    clippy::approx_constant,
+    reason = "0.318 is the measured lens coefficient"
+)]
 fn phone_bubble(slider: bool) -> ([f32; 16], [f32; 16], [f32; 8], [[f32; 4]; 5]) {
     if slider {
         (

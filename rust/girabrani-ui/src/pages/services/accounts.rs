@@ -2,9 +2,9 @@ use super::*;
 use girabrani_platform::services::{Account, AccountError};
 use std::sync::Arc;
 
+mod collection;
 pub(crate) mod edits;
 mod saved;
-pub(super) use saved::toggle_import;
 pub(super) use saved::web_library;
 
 const PAGE: usize = 10;
@@ -40,7 +40,14 @@ impl Sessions {
         self.form = Form::default();
     }
 
-    pub(super) fn get(&self, service: Service) -> Option<&Arc<Account>> {
+    pub(in crate::pages) fn leave_form(&mut self) {
+        // The YouTube editor shares the account route. Only restore the page index.
+        let start = self.form.edit.return_start;
+        self.reset_form();
+        self.form.start = start;
+    }
+
+    pub(in crate::pages) fn get(&self, service: Service) -> Option<&Arc<Account>> {
         self.connected.iter().find(|it| it.service() == service)
     }
 
@@ -59,27 +66,67 @@ impl Sessions {
     }
 }
 
+const DISC: rune::Icon = rune::Icon {
+    name: "service-disc",
+    view: 24.,
+    body: r#"<circle cx="12" cy="12" r="10.5" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M9 6.8 17.5 12 9 17.2Z" fill="currentColor"/>"#,
+};
+const DIAMONDS: rune::Icon = rune::Icon {
+    name: "service-diamonds",
+    view: 24.,
+    body: r#"<path d="m0 8 4-4 4 4-4 4Zm8 0 4-4 4 4-4 4Zm8 0 4-4 4 4-4 4Zm-8 8 4-4 4 4-4 4Z" fill="currentColor"/>"#,
+};
+const KEY: rune::Icon = rune::Icon {
+    name: "account-key",
+    view: 24.,
+    body: r#"<path d="M14 13a6 6 0 1 0-3-3l-8 8v3h4v-3h3v-2Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="17" cy="7" r="1.3" fill="currentColor"/>"#,
+};
+
+/// Use the same service mark in the chooser and the sign-in form.
+fn mark(service: Service, side: f32) -> El {
+    use rune::Color;
+    let tile = el()
+        .size(side, side)
+        .center()
+        .radius(side * 0.24)
+        .continuous_corners()
+        .inert();
+    let (tile, glyph) = match service {
+        Service::YouTube => (tile.radius(side / 2.).fill(Color::srgb(0xf50924)), &DISC),
+        Service::Apple => (
+            tile.gradient(Color::srgb(0xff6174), Color::srgb(0xf3224c)),
+            &library::NOTE,
+        ),
+        Service::Tidal => (
+            tile.fill(Color::srgb(0x08090a))
+                .border(1., Color::WHITE.alpha(0.13)),
+            &DIAMONDS,
+        ),
+    };
+    tile.child(rune::icon(glyph, side * 0.73).color(Color::WHITE))
+}
+
 pub(super) fn links(s: &State, l: Layout, t: &Strings) -> El {
-    commands(
-        [Service::YouTube, Service::Apple, Service::Tidal]
-            .into_iter()
-            .map(|service| {
-                let route = Route::Account(service);
-                let mut row = entry(&format!("account-{service:?}"), service.name(), l).on_press(
-                    move |s: &mut State, tx: &mut Tx| {
-                        s.pages.services.failed = false;
-                        s.pages.accounts.reset_form();
-                        s.show(route, tx);
-                    },
-                );
-                if s.pages.accounts.get(service).is_some() {
-                    row = row.child(l.preference_label(t.connected, 13., 560., l.secondary));
-                }
-                row.child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
-            })
-            .collect(),
-        l,
-    )
+    let services = [Service::YouTube, Service::Apple, Service::Tidal];
+    let rows = services.map(|service| {
+        let button = row().key(format!("account-{service:?}")).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.pages.services.failed = false;
+                s.pages.accounts.reset_form();
+                s.show(Route::Account(service), tx);
+            },
+        );
+        let value = if s.pages.accounts.get(service).is_some() {
+            t.connected
+        } else {
+            ""
+        };
+        l.tool_row_with_leading(button, mark(service, 32.), service.name(), value)
+            .px(14.)
+            .min_h(if l.dense { 54. } else { 62. })
+            .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
+    });
+    l.settings_group(rows.into(), 60.)
 }
 
 fn active(s: &State, service: Service, job: &Arc<()>) -> bool {
@@ -235,6 +282,55 @@ pub(super) fn match_local(s: &mut State, tx: &mut Tx, service: Service, index: u
     });
 }
 
+fn secret_field(
+    key: &str,
+    name: &str,
+    value: &rune::SecretInput,
+    l: Layout,
+    edit: fn(&mut State) -> &mut rune::SecretInput,
+) -> El {
+    let input = rune::secret_input(value, l.search_font()).on_secret_edit(edit);
+    form_field(key, name, input, l)
+}
+
+fn token_fields(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
+    let (hint, label) = match service {
+        Service::YouTube => (0, "YouTube OAuth"),
+        Service::Apple => (1, "Music User Token"),
+        Service::Tidal => (2, "TIDAL OAuth"),
+    };
+    let mut fields = col().w_full().gap(10.);
+    if service == Service::Apple {
+        fields = fields.child(secret_field(
+            "account-developer",
+            "Developer Token",
+            &form.developer,
+            l,
+            |s| &mut s.pages.accounts.form.developer,
+        ));
+    }
+    fields
+        .child(secret_field("account-token", label, &form.token, l, |s| {
+            &mut s.pages.accounts.form.token
+        }))
+        .child(field_hint(t.account_tokens[hint], l))
+}
+
+fn account_intro(service: Service, message: &str, l: Layout) -> El {
+    col()
+        .w_full()
+        .gap(14.)
+        .pt(12.)
+        .pb(4.)
+        .child(mark(service, 72.).self_center())
+        .child(
+            l.preference_label(message, 16., 500., l.primary)
+                .align(rune::Align::Center)
+                .w_full()
+                .px(12.),
+        )
+}
+
 fn sign_in(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
     let desktop_google = cfg!(not(any(
         target_os = "ios",
@@ -242,66 +338,59 @@ fn sign_in(form: &Form, service: Service, l: Layout, t: &Strings) -> El {
         target_env = "ohos"
     ))) && service == Service::YouTube;
     let available = service.native_available();
-    let native = (desktop_google || available) && !form.manual;
-    let mut body = col().w_full().gap(12.).child(note(t.account_hint, l));
-    if native && !available {
-        body = body.child(note(t.google_unavailable, l));
-    }
-    if !native {
-        let (hint, label) = match service {
-            Service::YouTube => (0, "YouTube OAuth"),
-            Service::Apple => (1, "Music User Token"),
-            Service::Tidal => (2, "TIDAL OAuth"),
-        };
-        body = body.child(note(t.account_tokens[hint], l));
-        if service == Service::Apple {
-            let input = rune::secret_input(&form.developer, l.search_font())
-                .key("account-developer")
-                .label("Developer Token")
-                .color(l.primary)
-                .placeholder("Developer Token", l.secondary)
-                .on_secret_edit(|s: &mut State| &mut s.pages.accounts.form.developer);
-            body = body.child(l.input_field(input, false).w_full());
-        }
-        let input = rune::secret_input(&form.token, l.search_font())
-            .key("account-token")
-            .label(label)
-            .color(l.primary)
-            .placeholder(label, l.secondary)
-            .on_secret_edit(|s: &mut State| &mut s.pages.accounts.form.token);
-        body = body.child(l.input_field(input, false).w_full());
-    }
-    let title = if native && service == Service::YouTube {
-        t.google_login
+    let can_toggle = desktop_google || available;
+    let native = can_toggle && !form.manual;
+    let enabled = if native {
+        available
     } else {
-        t.connect
+        !form.token.is_empty() && (service != Service::Apple || !form.developer.is_empty())
     };
-    body = body.child(
-        action("account-connect", title, l)
-            .disabled(if native {
-                !available
-            } else {
-                form.token.is_empty() || (service == Service::Apple && form.developer.is_empty())
-            })
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                connect(s, tx, service, native);
-            }),
+    let (title, symbol) = if native && service == Service::YouTube {
+        (t.google_login, &videos::EXTERNAL)
+    } else {
+        (t.connect, &crate::look::CHECK)
+    };
+    let mut body = col()
+        .w_full()
+        .max_w(440. * l.scale.max(1.))
+        .self_center()
+        .gap(20.)
+        .child(account_intro(service, t.account_hint, l));
+    if !native {
+        body = body.child(token_fields(form, service, l, t).key("account-credentials"));
+    }
+    let mut actions = col().w_full().gap(6.).child(
+        l.submit("account-connect", symbol, title, enabled)
+            .on_press(move |s: &mut State, tx: &mut Tx| connect(s, tx, service, native)),
     );
-    if available || desktop_google {
-        body = body.child(
-            action(
+    if can_toggle {
+        let toggle = if native && !available {
+            actions = actions.child(
+                notice(t.google_unavailable, l, false)
+                    .key("account-unavailable")
+                    .py(10.),
+            );
+            l.primary_action("account-toggle", &KEY, t.use_token)
+        } else {
+            text_action(
                 "account-toggle",
                 if native { t.use_token } else { t.use_login },
                 l,
             )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                tx.blur();
-                s.pages.accounts.reset_form();
-                s.pages.accounts.form.manual = native;
-            }),
-        );
+        };
+        actions = actions.child(toggle.on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.blur();
+            s.pages.accounts.reset_form();
+            s.pages.accounts.form.manual = native;
+            tx.scroll_to_instant("page-body", 0., 0.);
+        }));
     }
-    body
+    body.child(actions).child(
+        l.preference_label(t.account_player_hint, 14., 440., l.secondary)
+            .align(rune::Align::Center)
+            .px(12.)
+            .w_full(),
+    )
 }
 
 pub(super) fn select(s: &mut State, tx: &mut Tx, selected: Option<usize>, start: usize) {
@@ -315,131 +404,22 @@ pub(super) fn select(s: &mut State, tx: &mut Tx, selected: Option<usize>, start:
     tx.scroll_to_instant("page-body", 0., 0.);
 }
 
-fn library_page(s: &State, account: &Account, l: Layout, t: &Strings) -> El {
-    let service = account.service();
-    let form = &s.pages.accounts.form;
-    let start = form.start;
-    let mut body = col().w_full().gap(12.);
-    if service == Service::YouTube {
-        body = body
-            .child(videos::destinations(l, t))
-            .child(
-                entry("youtube-create", t.youtube_private, l)
-                    .tab_always(true)
-                    .press_on_return()
-                    .on_press(edits::create),
-            )
-            .children(saved::panel(&form.saved, l, t));
-        if s.pages.services.failed {
-            body = body.child(note(t.service_failed, l));
-        }
-    }
-    if let Some(index) = form.selected
-        && let Some(name) = account.playlists().nth(index)
-        && let Some(link) = account.link(index)
-    {
-        body = body
-            .child(
-                entry("account-lists", t.playlists, l)
-                    .on_press(move |s: &mut State, tx: &mut Tx| select(s, tx, None, start)),
-            )
-            .child(section(name, l));
-        let play_list = move |embedded| {
-            move |s: &mut State, tx: &mut Tx| {
-                if let Some(link) = s.pages.accounts.selected_link(service).map(str::to_owned) {
-                    play(s, tx, &link, embedded);
-                }
-            }
-        };
-        if cfg!(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "android"
-        )) && Stream::parse(link).is_some()
-        {
-            body = body.child(action("account-play", t.embed_player, l).on_press(play_list(true)));
-        }
-        body = body.child(
-            action(
-                "account-external",
-                &t.external_player.replace("%s", service.name()),
-                l,
-            )
-            .on_press(play_list(false)),
-        );
-        if s.pages.services.failed {
-            body = body.child(note(t.service_failed, l));
-        }
-        if service != Service::Tidal {
-            body =
-                if girabrani_library::local_count() > 0 {
-                    body.child(action("account-match", t.account_match, l).on_press(
-                        move |s: &mut State, tx: &mut Tx| match_local(s, tx, service, index),
-                    ))
-                } else {
-                    body.child(note(t.playlist_needs_music, l))
-                };
-        }
-        return body;
-    }
-    let count = account.playlists().len();
-    if count == 0 {
-        return body.child(note(t.account_empty, l));
-    }
-    let saved = account.saved_playlist_count();
-    let end = (start + PAGE).min(count);
-    for (range, title) in [
-        (start..end.min(saved), t.youtube_saved),
-        (start.max(saved)..end, t.playlists),
-    ] {
-        if range.is_empty() {
-            continue;
-        }
-        let total = if range.start < saved {
-            saved
-        } else {
-            count - saved
-        };
-        let rows = account
-            .playlists()
-            .enumerate()
-            .skip(range.start)
-            .take(range.len())
-            .map(|(i, name)| {
-                entry(&format!("account-list-{i}"), name, l)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if service == Service::YouTube {
-                            videos::playlist(s, tx, i);
-                        } else {
-                            select(s, tx, Some(i), start);
-                        }
-                    })
-                    .child(rune::icon(&library::CHEVRON, 16.).color(l.secondary))
-            })
-            .collect();
-        body = body
-            .child(section(&format!("{title} · {total}"), l))
-            .child(commands(rows, l));
-    }
-    if start > 0 {
-        body = body.child(action("account-previous", t.back, l).on_press(
-            move |s: &mut State, tx: &mut Tx| select(s, tx, None, start.saturating_sub(PAGE)),
-        ));
-    }
-    if start + PAGE < count {
-        body = body.child(
-            action("account-more", t.account_more, l)
-                .on_press(move |s: &mut State, tx: &mut Tx| select(s, tx, None, start + PAGE)),
-        );
-    }
-    body
-}
-
-pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings) -> El {
+pub(in crate::pages) fn page(
+    s: &State,
+    service: Service,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+) -> El {
     let accounts = &s.pages.accounts;
     let mut body = col().w_full().gap(12.);
+    if matches!(s.pages.playlist_transfer, Transfer::Busy(_)) && accounts.get(service).is_none() {
+        return body
+            .child(account_intro(service, t.loading, l))
+            .child(text_action("cancel-sign-in", t.cancel, l).on_press(State::leave));
+    }
     if let Some(error) = accounts.form.error {
-        body = body.child(note(
+        body = body.child(notice(
             match error {
                 AccountError::AlreadyAdded => t.youtube_present,
                 AccountError::Unauthorized if accounts.form.edit.active() => t.youtube_channel,
@@ -450,6 +430,7 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
                 AccountError::Quota => t.youtube_quota,
             },
             l,
+            true,
         ));
     }
     if let Some(message) = s.pages.playlist_transfer.message(t) {
@@ -467,115 +448,31 @@ pub(in crate::pages) fn page(s: &State, service: Service, l: Layout, t: &Strings
                 return body.child(edits::view(accounts, account, l, t));
             }
         }
-        let disconnect = action("account-disconnect", t.disconnect, l).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                s.pages.accounts.disconnect(service);
-                if service == Service::YouTube {
-                    s.pages.youtube_home = Default::default();
-                }
-                s.pages.sources.reset_results();
-                s.pages.artist_sources.reset_results();
-                sources::load_artist(s);
-                select(s, tx, None, 0);
-            },
-        );
-        let library = library_page(s, account, l, t);
-        if service == Service::YouTube {
-            body.child(library)
-                .child(saved::web_library(l, t))
-                .child(disconnect)
-        } else {
-            body.child(disconnect).child(library)
-        }
+        body.child(collection::view(s, account, l, t, width))
     } else {
-        body.child(sign_in(&accounts.form, service, l, t))
+        body.child(sign_in(&accounts.form, service, l, t).key("account-form"))
+    }
+}
+
+#[cfg(any(test, feature = "capture"))]
+impl Pages {
+    pub(crate) fn preview_account(&mut self, service: Service) {
+        let names = ["Onde notturne", "Acustica", "Voci italiane"];
+        let account = Account::fixture(service, &names);
+        let items = names
+            .into_iter()
+            .zip([1, 3, 4])
+            .map(|(name, i)| {
+                (
+                    name.to_owned(),
+                    Some(art::Sleeve::new(art::welcome_cover(i).clone())),
+                )
+            })
+            .collect();
+        self.accounts.shelves.push(Shelf { service, items });
+        self.accounts.connected.push(Arc::new(account));
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tests::{album_runtime, tap};
-
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    #[test]
-    fn unconfigured_google_sign_in_does_not_start_a_transfer() {
-        if Service::YouTube.native_available() {
-            return;
-        }
-        let mut rt = album_runtime(390., 844., 1.);
-        rt.update(|s, tx| s.show(Route::Services, tx));
-        rt.frame(0.016);
-        tap(&mut rt, "account-YouTube");
-        rt.frame(0.016);
-        tap(&mut rt, "account-connect");
-        rt.frame(0.016);
-        assert!(matches!(rt.state.pages.playlist_transfer, Transfer::Idle));
-        assert!(rt.find("account-token").is_none());
-        assert!(rt.take_url_requests().is_empty());
-    }
-
-    #[test]
-    fn manual_apple_credentials_are_not_reused_for_youtube() {
-        let mut rt = album_runtime(390., 844., 1.);
-        rt.update(|s, tx| s.show(Route::Services, tx));
-        rt.frame(0.016);
-        tap(&mut rt, "account-Apple");
-        rt.frame(0.016);
-        if rt.find("account-token").is_none() {
-            tap(&mut rt, "account-toggle");
-            rt.frame(0.016);
-        }
-        assert!(rt.find("account-developer").is_some());
-        rt.update(|s, tx| {
-            s.pages.accounts.form.developer.insert("sample");
-            s.pages.accounts.form.token.insert("sample");
-            s.leave(tx);
-        });
-        rt.frame(0.016);
-        tap(&mut rt, "account-YouTube");
-        rt.frame(0.016);
-        assert_eq!(
-            rt.state.pages.current(),
-            Some(Route::Account(Service::YouTube))
-        );
-        assert!(rt.state.pages.accounts.form.token.is_empty());
-        assert!(rt.state.pages.accounts.form.developer.is_empty());
-        assert!(rt.find("account-developer").is_none());
-        assert!(rt.find("account-token").is_none());
-        tap(&mut rt, "account-toggle");
-        rt.frame(0.016);
-        assert!(rt.find("account-token").is_some());
-        assert!(rt.take_url_requests().is_empty());
-    }
-
-    #[test]
-    fn leaving_token_form_clears_it_and_rejects_late_results() {
-        for style in [
-            crate::Style::Liquid,
-            crate::Style::Material,
-            crate::Style::Miuix,
-        ] {
-            let mut rt = album_runtime(320., 700., 1.);
-            rt.update(move |s, tx| {
-                s.style = style;
-                s.show(Route::Services, tx);
-            });
-            rt.frame(0.016);
-            tap(&mut rt, "account-Tidal");
-            rt.frame(0.016);
-            assert!(rt.find("account-token").is_some());
-            assert!(rt.find("account-developer").is_none());
-            let job = Arc::new(());
-            let pending = job.clone();
-            rt.update(move |s, tx| {
-                s.pages.accounts.form.token = rune::SecretInput::new("example");
-                s.pages.playlist_transfer = Transfer::Busy(pending);
-                s.leave(tx);
-            });
-            assert!(rt.state.pages.accounts.form.token.is_empty());
-            assert!(!active(&rt.state, Service::Tidal, &job));
-            assert!(rt.take_url_requests().is_empty());
-        }
-    }
-}
+mod tests;

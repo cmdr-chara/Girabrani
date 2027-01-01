@@ -1,7 +1,7 @@
 //! Desktop source chooser. The deck is a silent preview with no audio session.
 use super::{Deck, Frame, HEADER, NEEDLE_REST};
 use crate::{Layout, State, pages, player, strings::Strings};
-use rune::{Color, Cx, El, ScrollSpec, Tx, col, el, row};
+use rune::{Cx, El, ScrollSpec, Tx, col, el};
 
 const TURN: f64 = 3.6;
 const LOWERING: f64 = 0.30;
@@ -232,54 +232,22 @@ pub(crate) fn screen(s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
     let f = Frame::new(cx, l);
     let [top, right, bottom, left] = crate::safe_area(cx);
     let height = (f.height - HEADER).max(0.);
-    let span = (f.width * 0.755)
-        .max(780. * l.scale.max(1.))
-        .min(f.width - 48.)
-        .min(1460.);
-    let column = if f.wide {
-        span * 0.38
-    } else {
-        f.column() - 2. * Frame::MARGIN
-    };
+    let column = f.text_width();
     let side = if f.wide {
-        (span * 0.408).min(height * 0.76)
+        (f.art_width() * 0.68).min(height * 0.76)
     } else {
         (column * 0.84).min((height * 0.43).max(142.))
     };
-    let unit = (column / 492.).clamp(0.73, 1.1) * l.scale;
-    let size = (56. * unit).min(column * 0.118 * l.scale.max(1.));
-    let caption = Layout { scale: unit, ..l };
-    let actions = pages::music::actions(s, l, t, column, true);
-    let title_font = l.home_font(
-        rune::TextStyle::new(size, 760.)
-            .tracking(-size * 0.024)
-            .lh(size * 1.04),
-    );
+    let actions = pages::music::actions(s, l, t, column);
     let words = col()
         .w(column)
-        .gap(9. * unit)
-        .child(
-            rune::text(t.music_source)
-                .font(title_font)
-                .color(l.primary)
-                .w_full()
-                .wrap_anywhere(),
-        )
-        .child(caption.home_label(t.music_source_hint, 24., 460., l.secondary))
-        .child(el().h(20. * unit))
-        .child(actions);
+        .gap(20.)
+        .child(super::heading(t.music_source, t.music_source_hint, l, f))
+        .child(actions)
+        .key("music-choices");
     let deck = s.turntable.deck(l, t, side, cx.is_reduced_motion());
     let body = if f.wide {
-        row()
-            .w(span)
-            .min_h(height)
-            .self_center()
-            .center_y()
-            .pt(18.)
-            .pb(52.)
-            .gap(span * 0.05)
-            .child(words)
-            .child(deck)
+        Frame { height, ..f }.split(words, deck)
     } else {
         col()
             .w_full()
@@ -291,22 +259,10 @@ pub(crate) fn screen(s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
             .child(deck)
             .child(words)
     };
-    let (base, glow) = if l.style == crate::Style::Liquid && l.theme.is_none() {
-        if l.dark {
-            (0x010414, 0x103674)
-        } else {
-            (0xf9faff, 0xc3d8fb)
-        }
-    } else {
-        let tokens = l.tokens();
-        (
-            tokens.background,
-            girabrani_themes::mix(tokens.background, tokens.accent, 0.2),
-        )
-    };
-    let center = if f.wide { [0.60, 0.45] } else { [0.50, 0.24] };
-    let base = Color::srgb(base);
-    let glow = Color::srgb(glow);
+    let base = l.background;
+    let glow = base.mix(l.accent, if l.dark { 0.28 } else { 0.20 });
+    // The tonearm takes the right edge of the deck, so the record sits left of centre.
+    let center = if f.wide { [0.67, 0.5] } else { [0.44, 0.34] };
     let radius = side * 1.12;
     col()
         .key("welcome")
@@ -337,7 +293,7 @@ pub(crate) fn screen(s: &State, cx: &Cx<State>, l: Layout, t: &Strings, bar: Opt
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(body),
+                .child(body.key("music-stage")),
         )
 }
 
@@ -412,6 +368,8 @@ mod tests {
             assert!(next.find("welcome-skip").is_none());
             tap(&mut next, "empty-add-music");
             assert!(next.find("welcome-skip").is_none());
+            assert!(next.find("turntable-preview").is_none());
+            assert_eq!(next.find("desktop-tool").is_some(), w >= 1000.);
             tap(&mut next, "pick-folder");
             next.resolve_file_dialog(None).unwrap();
             next.frame(0.016);

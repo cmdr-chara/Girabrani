@@ -381,7 +381,7 @@ impl Session {
             .pb(bottom)
             .pl(left)
             .pr(right)
-            .child(self.header(l, t, width, (width - span) * 0.5, short))
+            .child(self.header(s, l, t, width, (width - span) * 0.5, short))
             .child(
                 col()
                     .key("youtube-body")

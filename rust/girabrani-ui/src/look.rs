@@ -4,7 +4,23 @@ use crate::knob::Press;
 use girabrani_themes::Style;
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row};
 
-pub(crate) use search::pairs;
+pub(crate) use search::{RECENT, pairs};
+
+// Logical points shared by page headers, the dock and the listening card.
+// Hit targets stay at least finger-sized even at a small text scale.
+pub(crate) const ACTION_TARGET: f32 = 48.;
+pub(crate) const ACTION_ICON: f32 = 24.;
+pub(crate) const PAGE_INSET: f32 = 16.;
+pub(crate) const TILE_GAP: f32 = 12.;
+
+// Pick the higher-contrast glyph on both artwork and user-selected colors.
+pub(crate) fn playback_ink(fill: Color) -> Color {
+    if fill.luminance() > 0.18 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
 
 /// An icon that trades places with another in the same button. Only the new one moves:
 /// two glyphs crossing in one spot read as a smudge.
@@ -15,6 +31,22 @@ pub(crate) fn swapped(symbol: &'static Icon, size: f32) -> El {
         .key(format!("glyph-{}", symbol.name))
         .transition(enter)
         .transition_motion(rune::Spring::new(0.24, 0.2), rune::Anim::INSTANT)
+}
+
+/// A skip replaces the whole track at once. Fading the old subtree would
+/// draw two sets of credits, even if the labels have their own transitions.
+pub(crate) fn mini_incoming(
+    part: El,
+    mut effect: rune::Transition,
+    opacity: f32,
+    reduced: bool,
+) -> El {
+    if reduced {
+        return part.mount_whole().transition(rune::Transition::none());
+    }
+    effect.insertion.opacity = opacity;
+    part.transition(effect)
+        .transition_motion(PANEL_SWITCH, rune::Anim::INSTANT)
 }
 
 /// Text about the current song, which rises softly into place when the song changes.
@@ -51,7 +83,9 @@ pub(crate) fn swapping(content: El, swapped: bool) -> El {
     }
 }
 
+mod actions;
 mod collection;
+pub(crate) mod title;
 pub(super) use collection::{EDIT, Heading, PIN};
 mod desktop;
 mod home;
@@ -104,6 +138,11 @@ impl Layout {
         text
     }
 
+    /// The content column can be narrow even in a three-pane window.
+    pub fn wide_content(self, width: f32) -> bool {
+        width >= 600. * self.scale.max(1.)
+    }
+
     pub fn tokens(self) -> girabrani_themes::Tokens {
         self.style.palette(self.dark, self.theme, self.dynamic)
     }
@@ -111,7 +150,7 @@ impl Layout {
     pub fn surface(self) -> Color {
         self.tone(match self.style {
             Style::Material if self.theme.is_none() => {
-                Color::srgb(if self.dark { 0x192940 } else { 0xffffff })
+                Color::srgb(if self.dark { 0x24212c } else { 0xffffff })
             }
             _ => Color::srgb(self.tokens().dock.surface),
         })
@@ -121,9 +160,28 @@ impl Layout {
         self.tone(if self.theme.is_some() {
             let tokens = self.tokens();
             Color::srgb(tokens.dock.surface).mix(Color::srgb(tokens.accent), 0.2)
+        } else if self.style == Style::Material {
+            Color::srgb(if self.dark { 0x493869 } else { 0xe8dcff })
         } else {
             Color::srgb(if self.dark { 0x30456e } else { 0xdbe3ff })
         })
+    }
+
+    /// A second tonal pair for prominent actions. A saved theme takes precedence.
+    pub fn expressive_secondary(self) -> Color {
+        if self.theme.is_some() {
+            self.container()
+        } else {
+            self.tone(Color::srgb(if self.dark { 0x24544c } else { 0xbff4e2 }))
+        }
+    }
+
+    pub fn expressive_on_secondary(self) -> Color {
+        if self.theme.is_some() || self.tint.is_some() {
+            self.primary
+        } else {
+            Color::srgb(if self.dark { 0xc3fae8 } else { 0x083f36 })
+        }
     }
 
     /// On a page with its own color, surfaces are a shade of it.
@@ -134,27 +192,27 @@ impl Layout {
     pub fn page_font(self, nested: bool) -> TextStyle {
         let (size, weight) = match (self.style, nested) {
             (Style::Liquid, true) => (18., 650.),
-            (Style::Liquid, false) => (34., 740.),
+            (Style::Liquid, false) => (30., 680.),
             (Style::Material, true) => (26., 600.),
-            (Style::Material, false) => (32., 580.),
+            (Style::Material, false) => (34., 710.),
             (Style::Miuix, true) => (26., 480.),
-            (Style::Miuix, false) => (32., 460.),
+            (Style::Miuix, false) => (33., 420.),
         };
         TextStyle::new(size * self.scale, weight)
     }
 
     pub fn section_font(self) -> TextStyle {
         let (size, weight) = match self.style {
-            Style::Liquid => (22., 700.),
-            Style::Material => (21., 590.),
-            Style::Miuix => (18., 540.),
+            Style::Liquid => (20., 630.),
+            Style::Material => (22., 650.),
+            Style::Miuix => (19., 530.),
         };
         TextStyle::new(size * self.scale, weight)
     }
 
     pub fn action(self, button: El, symbol: &'static Icon) -> El {
         let button = button
-            .size(48., 48.)
+            .size(ACTION_TARGET, ACTION_TARGET)
             .center()
             .press_scale_snap_reduced_motion(true);
         let button = match self.style {
@@ -167,7 +225,7 @@ impl Layout {
                 .fill(self.surface())
                 .border(0.8, self.primary.alpha(0.13))
                 .shadow(1., 5., Color::BLACK.alpha(0.06))
-                .press_scale(self.glass_press(48.)),
+                .press_scale(self.glass_press(ACTION_TARGET)),
             Style::Material => button
                 .radius(24.)
                 .fill(self.primary.alpha(0.))
@@ -183,7 +241,7 @@ impl Layout {
         } else {
             button
         };
-        button.child(icon(symbol, 22.).color(self.primary))
+        button.child(icon(symbol, ACTION_ICON).color(self.primary))
     }
 
     pub fn back_button(self, t: &Strings) -> El {
@@ -200,11 +258,11 @@ impl Layout {
 
     pub fn search_font(self) -> TextStyle {
         let size = if self.style == Style::Material {
-            20.
+            17.
         } else {
             16.
         };
-        TextStyle::new(size * self.scale, 450.)
+        self.home_font(TextStyle::new(size * self.scale, 450.))
     }
 
     pub fn search_field(self, field: El) -> El {
@@ -214,19 +272,30 @@ impl Layout {
     pub fn input_field(self, field: El, search: bool) -> El {
         let base = row().gap(9.).center_y();
         let shell = match self.style {
+            Style::Liquid if search => base
+                .px(14.)
+                .radius(14.)
+                .continuous_corners()
+                .fill(self.primary.alpha(0.065)),
             Style::Liquid => base
                 .px(14.)
-                .radius(24.)
-                .fill(self.primary.alpha(0.085))
-                .border_gradient(1., self.primary.alpha(0.18), self.primary.alpha(0.055)),
+                .radius(12.)
+                .continuous_corners()
+                .fill(self.primary.alpha(0.035))
+                .border(1., self.primary.alpha(0.16))
+                .hover_fill(self.primary.alpha(0.065)),
+            Style::Material if search => base.px(18.).gap(12.).radius(56.).fill(
+                self.surface()
+                    .mix(self.accent, if self.dark { 0.035 } else { 0.15 }),
+            ),
             Style::Material => base
-                .px(22.)
-                .radius(48.)
+                .px(16.)
+                .radius(16.)
                 .fill(self.surface())
-                .border(1., self.primary.alpha(0.10)),
+                .border(1., self.primary.alpha(0.16)),
             Style::Miuix => base
                 .px(16.)
-                .radius(28.)
+                .radius(if search { 28. } else { 14. })
                 .continuous_corners()
                 .fill(self.secondary.alpha(0.08)),
         };
@@ -235,10 +304,10 @@ impl Layout {
         } else {
             shell
         };
-        let min_height = if self.style == Style::Material {
-            60.
-        } else {
-            48.
+        let min_height = match (self.style, search) {
+            (Style::Material, false) => 60.,
+            (Style::Material, true) if !self.dense => 54.,
+            _ => ACTION_TARGET,
         };
         let height = (22. + 26. * self.scale).max(min_height);
         shell.child(
@@ -284,95 +353,166 @@ impl Layout {
         line.child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.7)))
     }
 
-    /// Ways into the library. iOS lists them, Pixel builds a connected block with big
-    /// numbers, and HyperOS lines up colored icons in one card.
-    pub fn category(
+    /// Material uses a different silhouette for each collection, even when the
+    /// listener has chosen a single accent for the whole library.
+    fn material_category(
         self,
+        page: crate::library::Page,
         symbol: &'static Icon,
         name: &str,
-        total: usize,
-        color: u32,
+        count: &str,
         place: Place,
     ) -> El {
-        let count = total.to_string();
-        let ink = if self.dark {
-            Color::srgb(color)
+        use crate::library::Page;
+
+        let (tone, ink) = if matches!(page, Page::Albums | Page::Songs) {
+            (self.expressive_secondary(), self.expressive_on_secondary())
         } else {
-            Color::srgb(girabrani_themes::mix(color, 0, 0.46))
+            (self.container(), self.accent)
+        };
+        let face = self
+            .home_surface()
+            .mix(tone, if self.dark { 0.38 } else { 0.72 });
+        let side = 48.;
+        let badge = el()
+            .size(side, side)
+            .center()
+            .fill(ink)
+            .child(icon(symbol, 27.).color(playback_ink(ink)));
+        let badge = match page {
+            Page::Artists => self.cookie(badge, side, face),
+            Page::Albums => badge.radius(side / 2.),
+            Page::Songs => badge.corners([24., 9., 24., 9.]),
+            _ => badge.radius(15.),
+        };
+        row()
+            .center_y()
+            .min_h(82.)
+            .gap(10.)
+            .padding(14.)
+            .corners(place.corners(28., 8.))
+            .fill(face)
+            .hover_group()
+            .pressed(self, 0.97)
+            .press_scale_snap_reduced_motion(true)
+            .child(
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .gap(1.)
+                    .child(self.home_label(
+                        count,
+                        if count.len() > 4 { 19. } else { 26. },
+                        650.,
+                        self.primary,
+                    ))
+                    .child(self.home_label(name, 14., 530., self.primary)),
+            )
+            .child(badge.group_scale(1.08))
+    }
+
+    /// The graphic and its caption are one target, as on a HyperOS home screen.
+    fn miuix_category(
+        self,
+        page: crate::library::Page,
+        symbol: &'static Icon,
+        name: &str,
+        count: &str,
+    ) -> El {
+        use crate::library::Page;
+        let tint = if self.own_color() {
+            self.accent
+        } else {
+            Color::srgb(match page {
+                Page::Artists => 0x5279f5,
+                Page::Albums => 0xf47819,
+                Page::Favorites => 0xf34468,
+                _ => 0x0aa58f,
+            })
+        };
+        let ink = if self.own_color() {
+            playback_ink(tint)
+        } else {
+            Color::WHITE
+        };
+        let badge = el()
+            .size(44., 44.)
+            .radius(15.)
+            .continuous_corners()
+            .center()
+            .gradient(tint.mix(Color::WHITE, 0.19), tint.mix(Color::BLACK, 0.08))
+            .border_gradient(0.7, Color::WHITE.alpha(0.33), Color::WHITE.alpha(0.04))
+            .child(icon(symbol, 26.).color(ink));
+        col()
+            .center()
+            .gap(6.)
+            .py(4.)
+            .radius(16.)
+            .continuous_corners()
+            .hover_fill(self.primary.alpha(0.05))
+            .pressed(self, 0.95)
+            .press_scale_snap_reduced_motion(true)
+            .child(badge)
+            .child(
+                col()
+                    .center()
+                    .child(
+                        self.home_label(name, 14., 500., self.primary)
+                            .align(rune::Align::Center),
+                    )
+                    .child(self.home_label(count, 13., 400., self.secondary)),
+            )
+    }
+
+    pub fn category(
+        self,
+        page: crate::library::Page,
+        name: &str,
+        total: usize,
+        place: Place,
+    ) -> El {
+        use crate::{
+            library::{ALBUM, ARTIST, NOTE, Page},
+            player,
+        };
+        let count = total.to_string();
+        let symbol = match page {
+            Page::Artists => &ARTIST,
+            Page::Albums => &ALBUM,
+            Page::Favorites if self.style == Style::Liquid => &player::HEART,
+            Page::Favorites => &player::HEART_FILLED,
+            _ => &NOTE,
         };
         match self.style {
-            _ if place.line == 1 => self.library_row(row(), symbol, name, Some(&count)),
-            Style::Material => {
-                let fill = Color::srgb(girabrani_themes::mix(
-                    self.tokens().background,
-                    color,
-                    if self.dark { 0.24 } else { 0.27 },
-                ));
-                let labels = col()
-                    .min_w(0.)
-                    .child(self.home_label(&count, 32., 620., ink))
-                    .child(self.home_label(name, 16., 560., self.primary));
-                col()
-                    .min_h(118. * self.scale.min(1.4))
-                    .padding(16.)
-                    .corners(place.corners(34., 10.))
-                    .fill(fill)
-                    .pressed(self, 0.97)
-                    .press_scale_snap_reduced_motion(true)
-                    .child(
-                        row()
-                            .w_full()
-                            .child(el().grow(1.))
-                            .child(icon(symbol, 26.).color(ink)),
-                    )
-                    .child(el().grow(1.))
-                    .child(labels)
-            }
-            Style::Miuix => col()
+            Style::Material => self.material_category(page, symbol, name, &count, place),
+            Style::Miuix if place.line == 1 => self.library_row(row(), symbol, name, Some(&count)),
+            Style::Miuix => self.miuix_category(page, symbol, name, &count),
+            Style::Liquid => col()
                 .center()
-                .gap(7.)
-                .py(4.)
-                .pressed(self, 0.95)
-                .press_scale_snap_reduced_motion(true)
-                .child(
-                    el().size(48., 48.)
-                        .radius(17.)
-                        .continuous_corners()
-                        .center()
-                        .fill(Color::srgb(color).mix(Color::BLACK, 0.08))
-                        .child(icon(symbol, 25.).color(Color::WHITE)),
-                )
-                .child(
-                    col()
-                        .center()
-                        .child(
-                            self.home_label(name, 13.5, 500., self.primary)
-                                .align(rune::Align::Center),
-                        )
-                        .child(self.home_label(&count, 13., 400., self.secondary)),
-                ),
-            Style::Liquid => row()
-                .center_y()
-                .min_h(64.)
-                .px(14.)
-                .gap(10.)
-                .radius(18.)
-                .fill(self.home_surface())
+                .min_h(68.)
+                .gap(5.)
+                .py(8.)
+                .radius(14.)
                 .hover_fill(self.primary.alpha(0.06))
+                .press_fill(self.primary.alpha(0.08))
                 .pressed(self, 0.97)
                 .press_scale_snap_reduced_motion(true)
-                .child(icon(symbol, 23.).color(self.accent))
                 .child(
-                    self.home_label(name, 16., 570., self.primary)
-                        .min_w(0.)
-                        .grow(1.),
+                    row()
+                        .center_y()
+                        .gap(6.)
+                        .child(icon(symbol, 21.).color(self.accent))
+                        .child(self.home_label(&count, 16., 600., self.primary).min_w(0.)),
                 )
-                .child(self.home_label(&count, 14., 430., self.secondary)),
+                .child(
+                    self.home_label(name, 14., 510., self.secondary)
+                        .align(rune::Align::Center),
+                ),
         }
     }
 
     pub fn categories(self, items: Vec<El>, line: usize) -> El {
-        if line == 1 {
+        if self.style == Style::Miuix && line == 1 {
             let mut list = col().w_full();
             for (i, item) in items.into_iter().enumerate() {
                 if i > 0 {
@@ -380,19 +520,16 @@ impl Layout {
                 }
                 list = list.child(item);
             }
-            return if self.style == Style::Liquid {
-                list
-            } else {
-                list.px(10.)
-                    .py(6.)
-                    .radius(self.tokens().group_radius)
-                    .fill(self.home_surface())
-            };
+            return list
+                .px(10.)
+                .py(6.)
+                .radius(self.tokens().group_radius)
+                .fill(self.home_surface());
         }
-        let gap = if self.style == Style::Material {
-            4.
-        } else {
-            12.
+        let gap = match self.style {
+            Style::Material => 3.,
+            Style::Liquid => 4.,
+            Style::Miuix => TILE_GAP,
         };
         let mut grid = col().w_full().gap(gap);
         let mut items = items.into_iter().peekable();
@@ -408,9 +545,9 @@ impl Layout {
         }
         if self.style == Style::Miuix {
             return grid
-                .px(8.)
-                .py(14.)
-                .radius(20.)
+                .px(10.)
+                .py(12.)
+                .radius(22.)
                 .continuous_corners()
                 .fill(self.home_surface());
         }
@@ -418,14 +555,18 @@ impl Layout {
     }
 
     /// How many categories share a line. Large type always gets more room.
-    pub fn category_line(self, width: f32) -> usize {
-        let roomy = width >= 600. * self.scale.max(1.);
+    pub fn category_line(self, width: f32, tracks: usize) -> usize {
         match self.style {
-            Style::Liquid if roomy && width < 720. * self.scale.max(1.) => 2,
-            _ if roomy => 4,
-            Style::Liquid => 1,
-            Style::Miuix if width >= 330. * self.scale => 4,
-            _ if width < 270. * self.scale => 1,
+            Style::Liquid => {
+                // All totals fit within the song count. Leave room for its icon and digits.
+                let digits = tracks.max(1).ilog10() + 1;
+                let cell = (27. + 11. * digits as f32 * self.scale).max(76. * self.scale);
+                if width >= 4. * cell + 24. { 4 } else { 2 }
+            }
+            Style::Material if width >= 660. * self.scale.max(1.) => 4,
+            Style::Material if width < 316. * self.scale.max(1.) => 1,
+            Style::Miuix if width >= 340. * self.scale => 4,
+            Style::Miuix if width < 168. * self.scale => 1,
             _ => 2,
         }
     }
@@ -456,30 +597,62 @@ impl Layout {
         link.child(icon(&super::library::CHEVRON, 14.).color(self.secondary.alpha(0.76)))
     }
 
-    /// Adding music follows the categories. It is needed often, but never comes first.
-    pub fn add_music(self, link: El) -> El {
-        el().w_full().px(6.).pb(20.).child(link)
-    }
-
-    /// Actions below the categories share their row on iOS, and sit in a card elsewhere.
-    pub fn library_actions(self, items: Vec<(&'static Icon, &str, El)>) -> El {
-        if self.style != Style::Liquid {
-            let links = items
-                .into_iter()
-                .map(|(symbol, name, item)| {
-                    item.child(self.library_link(symbol, name, None).grow(1.))
-                })
-                .collect();
-            return self.library_links(links);
+    /// Music import stays visible below the shortcuts in single-column windows.
+    pub fn music_actions(self, items: Vec<(&'static Icon, &str, El)>) -> El {
+        let (fill, tint, text, radius) = match self.style {
+            Style::Liquid => (
+                self.accent.alpha(0.12),
+                self.accent,
+                self.primary,
+                self.tokens().group_radius,
+            ),
+            Style::Material => {
+                let ink = self.expressive_on_secondary();
+                (self.expressive_secondary(), ink, ink, 28.)
+            }
+            Style::Miuix => (
+                self.accent.alpha(0.13),
+                self.accent,
+                self.accent.mix(self.primary, 0.14),
+                18.,
+            ),
+        };
+        let mut actions = col().w_full().px(6.).gap(8.).pb(12.);
+        for (symbol, name, button) in items {
+            let button = button
+                .w_full()
+                .min_h(ACTION_TARGET)
+                .py(8.)
+                .px(12.)
+                .gap(9.)
+                .center()
+                .radius(radius)
+                .fill(fill)
+                .press_on_return()
+                .child(icon(symbol, 20.).color(tint))
+                .child(self.home_label(name, 15., 580., text).min_w(0.));
+            let button = match self.style {
+                Style::Liquid => button
+                    .hover_fill(self.accent.alpha(0.18))
+                    .press_fill(self.accent.alpha(0.25)),
+                Style::Miuix => button
+                    .continuous_corners()
+                    .hover_fill(self.accent.alpha(0.18))
+                    .press_fill(self.accent.alpha(0.25))
+                    .pressed(self, 0.95)
+                    .press_scale_snap_reduced_motion(true),
+                Style::Material => button
+                    .hover_fill(fill.mix(tint, 0.08))
+                    .press_fill(fill.mix(tint, 0.15))
+                    .pressed(self, 0.97)
+                    .press_scale_snap_reduced_motion(true),
+            };
+            actions = actions.child(button);
         }
-        items
-            .into_iter()
-            .fold(col().w_full(), |list, (symbol, name, item)| {
-                let line = self.library_row(item, symbol, name, None);
-                list.child(self.divider(48.)).child(line)
-            })
+        actions
     }
 
+    /// Secondary destinations use the platform's list style.
     pub fn library_links(self, items: Vec<El>) -> El {
         match self.style {
             Style::Liquid => self.preference_group(items, 47.),
@@ -496,9 +669,20 @@ impl Layout {
     pub fn song_group(self) -> El {
         let group = col().w_full();
         match self.style {
-            Style::Liquid => group,
-            Style::Material => group.gap(3.),
+            Style::Liquid | Style::Material => group,
             Style::Miuix => group.radius(22.).continuous_corners().fill(self.surface()),
+        }
+    }
+
+    /// The playing song is the only persistent highlight, including on touch.
+    pub fn song_line(self, line: El, selected: bool) -> El {
+        let line = line.radius(14.);
+        if selected {
+            line.fill(self.accent.alpha(0.14))
+                .hover_fill(self.accent.alpha(0.20))
+                .a11y_selected(true)
+        } else {
+            line.hover_fill(self.primary.alpha(0.06))
         }
     }
 
@@ -506,14 +690,9 @@ impl Layout {
         if self.style == Style::Liquid && position > 0 {
             group = group.child(self.divider(74.));
         }
-        let line = if self.style == Style::Material {
-            line.radius(18.).fill(self.surface())
-        } else {
-            line
-        };
         group.child(line)
     }
 }
 
 mod preferences;
-pub(super) use preferences::{CHECK, Field, PALETTE};
+pub(super) use preferences::{CHECK, Field, IconTone, PALETTE, SettingsIcon};

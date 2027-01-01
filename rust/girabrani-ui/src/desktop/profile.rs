@@ -12,6 +12,9 @@ const PANEL: rune::Icon = rune::Icon {
 #[derive(Default)]
 pub(crate) struct Sidebar {
     pub(super) collapsed: bool,
+    pub(super) library_folded: bool,
+    pub(super) width_preview: Option<usize>,
+    pub(crate) queue_handle: bool,
     open: bool,
     phase: f32,
     last_tick: Option<f64>,
@@ -71,29 +74,56 @@ pub(crate) fn palette(s: &State, l: Layout) -> Layout {
     }
 }
 
+/// Only playback colors the rail. Browsing another album must not change it.
+pub(super) fn wash(s: &State, dark: bool) -> [Color; 2] {
+    if s.settings.theme.is_some()
+        || s.style == Style::Miuix
+        || !s.player.has_session
+        || s.catalog.tracks().get(s.selected).is_none()
+    {
+        return [Color::TRANSPARENT; 2];
+    }
+    let colors = crate::art::palette(s.cover_id(s.selected)).surface_colors(dark);
+    let tint = Color::srgb(colors.top).mix(Color::srgb(colors.accent), 0.38);
+    let strength = if dark { 0.34 } else { 0.24 };
+    [tint.alpha(strength), tint.alpha(strength * 0.18)]
+}
+
+fn open_preferences(s: &mut State, tx: &mut Tx) {
+    Sidebar::close(s, tx);
+    s.pages.clear();
+    settings::show_overview(s, tx);
+}
+
 pub(super) fn rail(
     s: &State,
     l: Layout,
     t: &Strings,
     search: El,
     links: El,
+    columns: Columns,
     bar: Option<&mut WindowBar>,
 ) -> El {
     let toggle = if s.sidebar.collapsed {
-        t.expand
+        t.show_playlists
     } else {
-        t.collapse
+        t.hide_playlists
     };
-    let toggle = (!s.settings.hide_lists).then(|| {
-        let label = format!("{toggle} · {}", t.playlists);
-        l.desktop_shortcut("toggle-playlists", &label, &PANEL, false)
+    let toggle = (columns == Columns::Expanded && !s.settings.hide_lists).then(|| {
+        l.desktop_shortcut("toggle-playlists", toggle, &PANEL, false)
+            .expanded(!s.sidebar.collapsed)
+            .controls("desktop-playlists")
+            .tab_always(true)
             .on_press(|s: &mut State| s.sidebar.collapsed = !s.sidebar.collapsed)
     });
+    let expanded = columns.sidebar(s) == Columns::Expanded;
     let reduced = l.reduced_motion || s.settings.reduce_dock_motion;
     let rail = col()
         .key("desktop-rail")
-        .w(RAIL)
-        .px(7.)
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .px(if expanded { 9. } else { 7. })
         .gap(4.)
         .on_unmount(|s: &mut State, _| {
             s.sidebar.open = false;
@@ -111,26 +141,77 @@ pub(super) fn rail(
                 .child(history::arrow(s, l, t, false))
                 .child(history::arrow(s, l, t, true)),
         );
-        rail
+        rail.child(search)
+    } else if expanded {
+        rail.child(
+            row()
+                .key("desktop-search-row")
+                .w_full()
+                .gap(4.)
+                .center_y()
+                .child(search.w(0.).grow(1.).min_w(0.))
+                .children(toggle.map(|item| item.size(34., 34.).min_h(34.).radius(8.))),
+        )
     } else {
-        rail.children(toggle)
+        rail.children(toggle).child(search)
     };
-    rail.child(search).child(links).child(
-        el().key("desktop-profile")
-            .size(42., 42.)
-            .center()
-            .radius(21.)
-            .role("button")
-            .label(t.profile)
-            .help(t.profile)
-            .focusable(true)
-            .press_on_return()
-            .hover_fill(l.primary.alpha(0.08))
-            .child(s.pages.listener.avatar(34., l.accent))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.sidebar.reduced = reduced;
-                Sidebar::toggle(s, tx);
-            }),
+    let preferences = l
+        .desktop_shortcut(
+            "rail-settings",
+            t.settings,
+            &navigation::SETTINGS,
+            s.settings.open,
+        )
+        .on_press(open_preferences);
+    let listener = &s.pages.listener;
+    let profile = row()
+        .key("desktop-profile")
+        .h(42.)
+        .center_y()
+        .role("button")
+        .label_static(t.profile)
+        .help(t.profile)
+        .focusable(true)
+        .press_on_return()
+        .hover_fill(l.primary.alpha(0.08))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.sidebar.reduced = reduced;
+            Sidebar::toggle(s, tx);
+        });
+    let rail = rail.child(links);
+    if !expanded {
+        return rail.child(preferences).child(
+            profile
+                .w(42.)
+                .center()
+                .radius(21.)
+                .child(listener.avatar(34., l.accent)),
+        );
+    }
+    let profile = profile
+        .w(0.)
+        .min_w(0.)
+        .grow(1.)
+        .px(6.)
+        .gap(9.)
+        .radius(12.)
+        .child(listener.avatar(26., l.accent))
+        .child(
+            l.home_label(t.profile, 14., 520., l.primary)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        );
+    rail.child(
+        row()
+            .key("desktop-footer")
+            .w_full()
+            .radius(10.)
+            .fill(l.primary.alpha(if l.dark { 0.055 } else { 0.045 }))
+            .center_y()
+            .gap(4.)
+            .child(profile)
+            .child(preferences.size(42., 42.)),
     )
 }
 
@@ -178,6 +259,12 @@ impl Reveal {
             return None;
         }
         let [top, _, bottom, left] = crate::safe_area(cx);
+        // Keep the entire profile trigger clear of its menu in the wide sidebar.
+        let clearance = if Columns::for_window(s, cx).sidebar(s) == Columns::Expanded {
+            clearance.max(16. + 42. + GAP)
+        } else {
+            clearance
+        };
         let height = (cx.window_height() - top - bottom - clearance - GAP).max(1.);
         let plays = s.sidebar.plays;
         let summary = format!("{plays} {}", t.plays_count[usize::from(plays != 1)]);
@@ -264,15 +351,7 @@ impl Reveal {
                     .opacity(if plays == 0 { 0.45 } else { 1. }),
             )
             .child(divider())
-            .child(
-                entry("settings", t.settings, &navigation::SETTINGS).on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        Sidebar::close(s, tx);
-                        s.pages.clear();
-                        settings::show_overview(s, tx);
-                    },
-                ),
-            )
+            .child(entry("settings", t.settings, &navigation::SETTINGS).on_press(open_preferences))
             .child(page("profile-about", Route::About, &pages::INFO))
             .offset(-self.remaining, 0.)
             .offset_motion(rune::Spring::NONE);
@@ -326,6 +405,38 @@ mod tests {
     use rune::{Key, KeyEvent};
 
     #[test]
+    fn sidebar_wash_follows_playback_unless_a_fixed_color_is_selected() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        assert_eq!(wash(&rt.state, true), [Color::TRANSPARENT; 2]);
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            rt.update(move |s, _| {
+                s.style = style;
+                s.settings.theme = None;
+                s.sync_playback(0, girabrani_platform::Status::Paused, 0);
+            });
+            rt.frame(0.016);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("sidebar-wash"))
+            );
+            let first = [false, true].map(|dark| wash(&rt.state, dark));
+            rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 0));
+            for (dark, before) in [false, true].into_iter().zip(first) {
+                let after = wash(&rt.state, dark);
+                if style == Style::Miuix {
+                    assert_eq!(after, [Color::TRANSPARENT; 2]);
+                } else {
+                    assert_ne!(before[0], after[0]);
+                    assert_ne!(before[1], after[1]);
+                }
+            }
+            rt.update(|s, _| s.settings.theme = Some([142, 52]));
+            assert_eq!(wash(&rt.state, true), [Color::TRANSPARENT; 2]);
+        }
+    }
+
+    #[test]
     fn profile_slide_reverses_without_covering_the_player() {
         for compact in [false, true] {
             let mut rt = album_runtime(1360., 820., 1.);
@@ -375,8 +486,10 @@ mod tests {
     fn profile_keyboard_return_escape_and_tint() {
         let mut rt = album_runtime(1080., 540., 1.);
         let top = rt.find("toggle-playlists").unwrap().1;
-        assert_eq!(rt.find("desktop-lists").unwrap().1, top);
-        assert_eq!(rt.find("desktop-new-list").unwrap().1, top);
+        let lists = rt.find("desktop-lists").unwrap().1;
+        assert_eq!(rt.find("tab-search").unwrap().1, top);
+        assert!(lists > rt.find("desktop-favorites").unwrap().1);
+        assert_eq!(rt.find("desktop-new-list").unwrap().1, lists);
         rt.update(|s, _| s.play_counts.fill(0));
         let press = |rt: &mut rune::Runtime<State>, key| {
             rt.key(KeyEvent {

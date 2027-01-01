@@ -331,6 +331,53 @@ impl State {
     }
 }
 
+/// A second line at the same timestamp can be a translation or an annotation.
+/// Generated readings have a separate control and never replace the supplied text.
+fn notes_button(s: &State, l: Layout, t: &Strings) -> Option<(El, El)> {
+    const TRANSLATE: Icon = Icon {
+        name: "lyric-translation",
+        view: 24.,
+        body: r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M2 5h13M8.5 2.5V5M12 5Q10 13 3 16M5 8q2 4 6 6M12 21l5-12 5 12M14 17h6"/>"#,
+    };
+    if !displayed_lyrics(s).1.iter().any(|line| line.note.is_some()) {
+        return None;
+    }
+    let shown = !s.settings.hide_lyric_notes;
+    let button = el()
+        .key("lyric-notes")
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(t.lyric_notes)
+        .help(t.lyric_notes)
+        .checked(shown)
+        .on_press(|s: &mut State| {
+            s.settings.hide_lyric_notes ^= true;
+            s.desktop_verse = None;
+            s.save_settings();
+        });
+    let mark = el()
+        .size(34., 34.)
+        .center()
+        .radius(17.)
+        .fill(l.primary.alpha(if shown { 0.16 } else { 0. }))
+        .child(icon(&TRANSLATE, 22.).color(if shown { l.accent } else { l.primary }));
+    Some((button, mark))
+}
+
+pub(super) fn notes_toggle(s: &State, l: Layout, t: &Strings) -> Option<El> {
+    let (button, mark) = notes_button(s, l, t)?;
+    Some(
+        button
+            .size(44., 44.)
+            .radius(22.)
+            .center()
+            .hover_fill(l.primary.alpha(0.08))
+            .press_fill(l.primary.alpha(0.15))
+            .child(mark),
+    )
+}
+
 /// The switch for pronunciations, and whether they show. Songs without any have none.
 pub(super) fn romaji(s: &State, t: &Strings) -> Option<(El, bool)> {
     let lacking = s.lacks_readings();
@@ -381,6 +428,7 @@ pub(super) fn actions(
     let mut actions = vec![expand];
     let track = &s.lyrics[s.selected];
     if !s.lines().is_empty() || track.local_pending() {
+        actions.extend(notes_button(s, layout, strings));
         if let Some((sync, synced)) = words::action(s, strings) {
             actions.push((sync, symbol(&words::SYNC, synced)));
         }
@@ -489,6 +537,7 @@ pub(super) struct ScrollPosition {
     track: usize,
     revision: u64,
     cue: Option<usize>,
+    viewport: [f32; 3],
     offset: f64,
 }
 
@@ -619,6 +668,10 @@ fn displayed_lyrics(s: &State) -> (&TrackLyrics, &[Line], usize) {
     (&s.lyrics[s.selected], s.lines(), s.selected)
 }
 
+pub(super) fn has_verses(s: &State) -> bool {
+    !displayed_lyrics(s).1.is_empty()
+}
+
 pub(crate) fn verses(
     s: &State,
     layout: Layout,
@@ -708,8 +761,18 @@ pub(crate) fn verses(
     let countdown = current.and_then(|i| interlude(lines, i, position));
     let show_countdown = countdown.is_some();
     let mut verse_layout = layout;
+    if !layout.dense && width < 480. {
+        // Leave space for two display lines and their translation on short phones.
+        // Apply the listener's own lyrics zoom on top of this responsive size.
+        let fit = (width / 200.).min((height - 16.) / 114.).max(1.);
+        verse_layout.scale = verse_layout.scale.min(fit);
+    }
     verse_layout.scale *= s.settings.lyric_scale();
-    if width >= 480. && height >= 520. && verse_layout.scale <= 1. {
+    if layout.dense {
+        // Only the verses use smaller type in the listening sidebar. Keep
+        // notices and the empty state's controls at the user's text size.
+        verse_layout.scale *= 0.66;
+    } else if width >= 480. && height >= 520. && verse_layout.scale <= 1. {
         verse_layout.scale *= (width / 510.).clamp(1.18, 1.45);
     }
     let view = if s.player.open && !s.youtube_active() {
@@ -738,13 +801,16 @@ pub(crate) fn verses(
         })
         .scroll_fade(verse_layout.verse_fade(height));
     let rows = col()
-        .key(format!("verse-{index}-{}", track.revision))
+        .key(format!(
+            "verse-{index}-{}-{}",
+            track.revision, s.settings.hide_lyric_notes
+        ))
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             lines.len(),
             line_height,
-            |_: &State, i| format!("lyric-{i}").into(),
+            |_: &State, i, emit| crate::row_key(format_args!("lyric-{i}"), emit),
             move |s: &State, i| {
                 let Some(line) = displayed_lyrics(s).1.get(i) else {
                     return el().h(line_height);
@@ -777,8 +843,9 @@ pub(crate) fn verses(
         )
         .virtual_overscan(0.5, 0.25);
     // The trigger lives outside the virtual rows so distant seeks can mount their target.
-    // Only cue changes recenter the list. Word changes preserve manual scrolling.
+    // Word changes preserve manual scrolling. Reflow or a new cue can recenter the list.
     let desktop = !s.player.open && s.desktop_lyrics && !s.youtube_active();
+    let viewport = [width, height, verse_layout.scale];
     if desktop {
         let revision = track.revision;
         let track = s.selected;
@@ -787,6 +854,7 @@ pub(crate) fn verses(
                 track,
                 revision,
                 cue: current,
+                viewport,
                 offset: pos.offset[1].into(),
             });
             tx.live_only();
@@ -797,6 +865,7 @@ pub(crate) fn verses(
             && saved.track == s.selected
             && saved.revision == track.revision
             && saved.cue == current
+            && saved.viewport == viewport
     }) {
         list = list.on_mount_any(move |tx| tx.scroll_to_y_f64("lyrics-list", saved.offset));
     } else if let Some(i) = current.filter(|&i| show_countdown || !lines[i].text.is_empty()) {
@@ -804,18 +873,27 @@ pub(crate) fn verses(
         // A tapped line should glide to the same focus point even while paused.
         let follow =
             s.following_lyrics() || (s.player.preview.is_none() && s.player.tapped_lyric.is_some());
+        let trigger = el()
+            .key(format!("active-{index}-{i}-{}", track.revision))
+            .absolute(0.0, 0.0)
+            .size(0.0, 0.0)
+            .on_mount_any(move |tx| {
+                let key = format!("lyric-{i}");
+                if follow {
+                    tx.scroll_center_in("lyrics-list", key);
+                } else {
+                    tx.scroll_center_in_instant("lyrics-list", key);
+                }
+            });
+        // A change of type size or secondary text moves the same cue on screen.
         list = list.child(
-            el().key(format!("active-{index}-{i}-{}", track.revision))
-                .absolute(0.0, 0.0)
-                .size(0.0, 0.0)
-                .on_mount_any(move |tx| {
-                    let key = format!("lyric-{i}");
-                    if follow {
-                        tx.scroll_center_in("lyrics-list", key);
-                    } else {
-                        tx.scroll_center_in_instant("lyrics-list", key);
-                    }
-                }),
+            el().absolute(0., 0.)
+                .key(format!(
+                    "verse-size-{}-{}",
+                    verse_layout.scale.to_bits(),
+                    s.settings.hide_lyric_notes
+                ))
+                .child(trigger),
         );
     } else if current.is_none() {
         list = list.child(
@@ -918,7 +996,10 @@ fn offer(s: &State, l: Layout, t: &Strings) -> El {
 /// The line under a verse: the file's own, or its reading.
 fn note<'a>(s: &State, line: &'a Line) -> Option<&'a str> {
     let reading = line.reading.as_deref().filter(|_| !s.settings.hide_romaji);
-    line.note.as_deref().or(reading)
+    line.note
+        .as_deref()
+        .filter(|_| !s.settings.hide_lyric_notes)
+        .or(reading)
 }
 
 fn lyric_row(
@@ -960,6 +1041,11 @@ fn lyric_button(
     if !line.text.is_empty()
         && let Some(ms) = line.start_ms.and_then(|ms| u32::try_from(ms).ok())
     {
+        if layout.dense {
+            item = item
+                .press_on_return()
+                .hover_fill(layout.primary.alpha(0.06));
+        }
         item = item
             .role("button")
             .focusable(true)
@@ -984,6 +1070,82 @@ fn lyric_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapped_bilingual_cue_fits_the_short_phone_viewport() {
+        for style in [
+            crate::Style::Liquid,
+            crate::Style::Material,
+            crate::Style::Miuix,
+        ] {
+            let mut rt = crate::tests::album_runtime(320., 700., 2.);
+            rt.update(move |s, _| {
+                s.lyrics_scene(style);
+                let cues =
+                    "[00:00]Before\n[00:08]the whole city\n[00:08]la città intera\n[00:12]After";
+                s.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+            });
+            for _ in 0..10 {
+                rt.frame(0.064);
+            }
+            let [_, y, _, h] = rt.presented("lyric-1").unwrap().0;
+            let [_, top, _, height] = rt.presented("lyrics-list").unwrap().0;
+            assert!(
+                y >= top - 1. && y + h <= top + height + 1.,
+                "{style:?}: {y} + {h} in {top} + {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn bilingual_lyrics_toggle_without_losing_the_current_cue_or_seeking() {
+        use crate::tests::{album_runtime, tap};
+        for (width, height) in [(320., 690.), (440., 956.), (1360., 820.)] {
+            let mut rt = album_runtime(width, height, 1.);
+            rt.update(|s, _| {
+                s.lyrics_scene(crate::Style::Liquid);
+                s.desktop_lyrics = width > 800.;
+                s.player.open = !s.desktop_lyrics;
+                let cues = "[00:00]One\n[00:00]Uno\n[00:02]Two\n[00:02]Due\n\
+                    [00:04]Three\n[00:04]Tre\n[00:06]Four\n[00:06]Quattro\n\
+                    [00:08]Five\n[00:08]Cinque\n[00:10]Six\n[00:10]Sei\n\
+                    [00:12]Seven\n[00:12]Sette\n[00:14]Eight\n[00:14]Otto";
+                s.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+            });
+            for frame in 0..3 {
+                if frame > 0 {
+                    tap(&mut rt, "lyric-notes");
+                }
+                assert_eq!(rt.state.settings.hide_lyric_notes, frame == 1, "{width}");
+                // Rune retains the outgoing line until its exit transition finishes.
+                for _ in 0..10 {
+                    rt.frame(0.064);
+                }
+                let has_text = |text| {
+                    rt.elements()
+                        .iter()
+                        .any(|e| e.text.as_deref() == Some(text))
+                };
+                assert!(has_text("Five"));
+                assert_eq!(has_text("Cinque"), frame != 1, "{width}");
+                assert_eq!(rt.state.player.elapsed(), 8850);
+                let center = |key| rt.find(key).unwrap().1;
+                assert!(
+                    (center("lyric-4") - center("lyrics-list")).abs() <= 2.,
+                    "{width}, {frame}"
+                );
+                if frame == 1 {
+                    let mut restored = State::default();
+                    restored.restore(&rt.state.snapshot());
+                    assert!(restored.settings.hide_lyric_notes);
+                    assert!(!restored.settings.hide_romaji);
+                }
+            }
+            rt.update(|s, _| s.lyrics[0].replace(None));
+            rt.frame(0.016);
+            assert!(rt.find("lyric-notes").is_none());
+        }
+    }
 
     #[test]
     fn grooves_keep_the_record_in_place_while_skipping_between_local_tracks() {

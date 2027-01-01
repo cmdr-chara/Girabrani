@@ -135,8 +135,14 @@ impl Home {
     }
 
     pub(crate) fn mini(&self, dock: DockLayout, t: &Strings) -> El {
-        let l = dock.layout;
         let last = &self.recent[0];
+        let l = dock.layout;
+        let playback = last
+            .image
+            .as_ref()
+            .filter(|_| !l.own_color() && l.tint.is_none())
+            .map(|image| l.artwork_surface(image.palette));
+        let l = playback.unwrap_or(l);
         let time = player::time(last.elapsed / 1000);
         let button = row()
             .key("youtube-resume")
@@ -151,7 +157,7 @@ impl Home {
             .press_on_return()
             .label(format!("{} · {} · {time}", t.play, last.video.title))
             .on_press(resume)
-            .child(artwork(l, last.image.as_ref(), 44., &library::NOTE))
+            .child(service_cover(l, last.image.as_ref(), 44., &library::NOTE))
             .child(
                 col()
                     .min_w(0.)
@@ -178,7 +184,11 @@ impl Home {
                     .fill(l.primary)
                     .child(icon(&PLAYER_PLAY, 21.).color(l.background)),
             );
-        dock.surface(button, l.tokens().group_radius)
+        DockLayout { layout: l, ..dock }.mini_surface(
+            button,
+            l.tokens().group_radius,
+            playback.map(|l| l.background),
+        )
     }
 }
 
@@ -282,25 +292,6 @@ fn play(s: &mut State, tx: &mut Tx, filter: Filter, index: usize) {
     let link = stream.link().to_owned();
     s.pages.sources.link = Some(link.clone());
     play_stream(s, tx, &link, embedded.then_some(stream));
-}
-
-pub(super) fn artwork(
-    l: Layout,
-    image: Option<&art::Sleeve>,
-    side: f32,
-    symbol: &'static rune::Icon,
-) -> El {
-    let tile = el()
-        .size(side, side)
-        .radius(l.tokens().cover_radius.min(side * 0.14))
-        .continuous_corners()
-        .center();
-    match image {
-        Some(image) => tile.pixels_fit(&image.pixels, SurfaceFit::Fill),
-        None => tile
-            .fill(l.accent.alpha(0.12))
-            .child(icon(symbol, side * 0.46).color(l.accent)),
-    }
 }
 
 fn track_button(base: El, filter: Filter, index: usize, video: &Video) -> El {
@@ -499,7 +490,7 @@ fn recent_row(l: Layout, index: usize, item: &Listen) -> El {
         .pr(8.)
         .radius(12.)
         .hover_fill(l.home_surface())
-        .child(artwork(l, item.image.as_ref(), 48., &library::NOTE))
+        .child(service_cover(l, item.image.as_ref(), 48., &library::NOTE))
         .child(
             col()
                 .grow(1.)
@@ -639,11 +630,12 @@ pub(super) fn sections(s: &State, l: Layout, t: &Strings, width: f32, short: boo
         if let Some(page) = picks {
             let scale = l.scale.max(1.);
             let order = home.picks(page, s.settings.private_session);
-            if !l.wide_home(width) {
+            if !l.wide_content(width) {
                 let side = l.shelf_side(width);
                 let cards = order.iter().enumerate().map(|(index, &i)| {
                     let video = &page.videos[i];
-                    let image = artwork(l, home.liked.images[i].as_ref(), side, &library::NOTE);
+                    let image =
+                        service_cover(l, home.liked.images[i].as_ref(), side, &library::NOTE);
                     let tile =
                         l.cover_tile(image, side, video.display_title(), video.display_channel());
                     track_button(tile, Filter::Picks, index, video)

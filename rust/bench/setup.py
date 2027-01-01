@@ -55,8 +55,8 @@ def mac_setup(binary, output, version):
             CFBundleExecutable="Girabrani",
             CFBundlePackageType="APPL",
             CFBundleIconFile="Girabrani",
-            CFBundleVersion=version,
-            CFBundleShortVersionString=version,
+            CFBundleVersion=version.partition("-")[0],
+            CFBundleShortVersionString=version.partition("-")[0],
             NSHighResolutionCapable=True,
         )
         with (contents / "Info.plist").open("wb") as handle:
@@ -116,7 +116,7 @@ def main():
     parser.add_argument("--manifest", nargs="+", type=Path, metavar="SETUP",
                         help="Generate the update manifest from the final desktop setup files")
     parser.add_argument("--sign", type=Path, metavar="KEY",
-                        help="Sign the update manifest with this offline minisign secret key")
+                        help="Sign the update manifest with this Minisign secret key")
     args = parser.parse_args()
     if args.sign and not args.manifest:
         parser.error("--sign requires --manifest")

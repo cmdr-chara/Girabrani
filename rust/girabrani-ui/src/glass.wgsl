@@ -9,7 +9,7 @@ struct Glass {
     viewport: vec4f, // target extent, scale, sRGB blend
     region: vec4f,   // valid backdrop pixels in the target: min, max
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
-    finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light), opacity
+    finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light, ±2 tinted tab lens), opacity
     extra: vec4f,    // target origin, density, blur scale (negative if cache lost)
     lens: vec4f,     // push, reach, corner room, pill (held tabs carry accent RGB and lift)
     body: vec4f,     // share of big glass, unused, extra shade, sharp view radius (tab lens: row origin, pitch, flex)
@@ -187,17 +187,24 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
     let p = window - u.rect.xy - half_size;
     let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
     let scale = u.viewport.z;
-    let radius = min(half_size.x, half_size.y);
+    // The mini player has continuous corners. Tabs and the moving lens
+    // retain their semicircular ends as the lens stretches.
+    let radius = select(min(half_size.x, half_size.y), -u.shape.x, u.shape.x < 0.0);
     let spine = half_size - radius;
     let radial = p - clamp(p, -spine, spine);
     let r = length(radial);
-    let depth = (radius - r) / scale;
+    var depth = (radius - r) / scale;
+    if (u.shape.x < 0.0) {
+        depth = -sd_rounded(p, half_size, vec4f(u.shape.x)) / scale;
+    }
     let coverage = clamp(depth * scale + 0.5, 0.0, 1.0);
     let light = u.finish.z > 0.0;
-    // As the lens settles, compress the reflection against its outline
-    // and let the neutral selection underneath show through.
+    // Let the smaller Material bubble take over before its rim can
+    // show through the larger, settling lens as a second outline.
     let lift = u.lens.w;
-    let opacity = visible * select(1.0, smoothstep(0.0, 0.32, lift), held);
+    let tinted = abs(u.finish.z) > 1.0;
+    let fade = select(smoothstep(0.0, 0.32, lift), smoothstep(0.32, 0.94, lift), tinted);
+    let opacity = visible * select(1.0, fade, held);
     let shadow = select(select(0.16, 0.09, light), 0.04 * lift, held)
         * smoothstep(-u.shape.z, 0.0, depth * scale);
     if (coverage <= 0.0) { return vec4f(0.0, 0.0, 0.0, shadow * opacity); }
@@ -218,7 +225,9 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         // Both sides of a tab boundary must sample the same background.
         let taper = 1.0 - smoothstep(0.30, 0.50, abs(column));
         let local_x = select(p.x, column * pitch * taper, u.body.y > 0.0);
-        let zoom = vec2f(local_x, p.y) * (0.08 * lift / (1.0 + 0.08 * lift));
+        // Align the letters with the underlying label before crossfading.
+        let magnification = 0.08 * lift * select(1.0, smoothstep(0.65, 1.0, lift), tinted);
+        let zoom = vec2f(local_x, p.y) * (magnification / (1.0 + magnification));
         // Bow the ink towards the nearest curved edge. Ramp up from zero
         // on both sides of the bevel to keep strokes connected across it.
         let bevel = normal * (scale * lift * lip * 1.2);
@@ -226,8 +235,7 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         let fold = smoothstep(0.76, 1.0, abs(p.y) / half_size.y);
         let center = at - inside * (zoom + bevel) - vec2f(0.0, p.y * fold * lift * 0.20);
         let sample = sharp_at(center);
-        // Only ink inside the moving lens takes on the accent. The rest of
-        // each symbol retains the page's foreground as the rim passes it.
+        // Separate ink from glass so the tint never washes out the label.
         let contrast = select(luma(sample), 1.0 - luma(sample), light);
         let ink = smoothstep(0.40, 0.81, contrast);
         // The highlight follows the outline. Sampling a strip of sharp
@@ -238,12 +246,18 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         let shoulder = smoothstep(0.36, 1.0, abs(vertical + flex * normal.x));
         let shade = (1.0 - shoulder) * edge * select(0.18, 0.06, light);
         let glass = mix(sample, vec3f(1.0), select(0.05, 0.12, light) * lift);
-        rgb = mix(glass, u.lens.rgb, ink * smoothstep(0.0, 0.55, lift)) * (1.0 - shade * lift);
+        var tint = ink * smoothstep(0.0, 0.55, lift);
+        if (tinted) {
+            let depth_tint = select(0.60, 0.23, light) * (1.0 + 0.45 * lip);
+            tint = (1.0 - ink) * lift * depth_tint;
+        }
+        rgb = mix(glass, u.lens.rgb, tint) * (1.0 - shade * lift);
         shine = lift * edge * shoulder * rim;
     } else {
-        // A broad, curved shoulder bends the page into the resting strip.
-        let shoulder = clamp(depth, 0.0, 24.0);
-        let bend = 24.0 - sqrt(shoulder * (48.0 - shoulder));
+        // Let the bend reach zero before the normal vanishes in the flat centre.
+        let reach = min(radius / scale, 24.0);
+        let shoulder = clamp(depth, 0.0, reach);
+        let bend = reach - sqrt(shoulder * (2.0 * reach - shoulder));
         if (u.extra.w < 0.0) {
             let alpha = coverage * u.extra.z * opacity;
             let ground = vec3f(select(0.14, 1.0, light));

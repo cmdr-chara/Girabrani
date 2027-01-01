@@ -9,8 +9,114 @@ const REORDER: Icon = Icon {
 };
 
 impl Layout {
+    /// Scoped to playback. A page may be about a different album or own its colors.
+    pub(crate) fn playback(self, s: &crate::State) -> Option<Self> {
+        if self.own_color()
+            || self.tint.is_some()
+            || !s.player.has_session
+            || s.catalog.tracks().get(s.selected).is_none()
+        {
+            return None;
+        }
+        Some(self.artwork_surface(crate::art::palette(s.cover_id(s.selected))))
+    }
+
+    pub(crate) fn artwork_surface(self, art: girabrani_themes::Artwork) -> Self {
+        let c = art.surface_colors(self.dark);
+        let strength = match self.style {
+            Style::Liquid => 0.78,
+            Style::Material => 0.65,
+            Style::Miuix => 0.40,
+        };
+        let background = Color::srgb(c.base).mix(Color::srgb(c.top), strength);
+        Self {
+            background,
+            tint: Some(background),
+            primary: Color::srgb(c.primary),
+            secondary: Color::srgb(c.secondary),
+            accent: Color::srgb(c.accent),
+            ..self
+        }
+    }
+
+    /// A page about one song, independent of the currently playing track.
+    pub fn song_sheet(self, id: usize) -> Self {
+        if self.own_color() {
+            return Self {
+                background: self.surface(),
+                ..self
+            };
+        }
+        self.artwork_surface(crate::art::palette(id))
+    }
+
+    /// Fade the queue into the same quiet background on a page or in the player.
+    pub(crate) fn queue_base(self) -> Color {
+        if self.own_color() || self.tint.is_none() {
+            return self.background;
+        }
+        let neutral = Color::srgb(self.style.tokens(self.dark).background);
+        self.background.mix(neutral, 0.44)
+    }
+
     pub fn player_text(value: &str, size: f32, weight: f32, color: Color) -> El {
         Self::panel_text(value, TextStyle::new(size, weight), color)
+    }
+
+    pub const MINI_ART_GAP: f32 = 12.;
+    pub const MINI_TITLE_SIZE: f32 = 16.;
+
+    pub fn mini_title(self, title: &str) -> El {
+        Self::player_text(
+            title,
+            Self::MINI_TITLE_SIZE * self.scale,
+            660.,
+            self.primary,
+        )
+        .min_w(0.)
+        .truncate()
+    }
+
+    pub fn mini_artist(self, artist: &str, ink: Color) -> El {
+        Self::player_text(artist, 13. * self.scale, 500., ink).truncate()
+    }
+
+    /// Stretch with the metadata during a lift. Only seekable rails have a
+    /// thumb, so the phone keeps its whole strip available for song swipes.
+    pub fn mini_progress(self, fraction: f32, seekable: bool) -> El {
+        let height = 3.;
+        let radius = if seekable { 5. } else { 0. };
+        // Reserve half a thumb at either end. Its centre sits directly on
+        // the end of the fill without cutting a notch in the rail.
+        let thumb = seekable.then(|| {
+            el().key("mini-thumb")
+                .pin(None, Some(height * 0.5 - radius), Some(-radius), None)
+                .size(2. * radius, 2. * radius)
+                .radius(radius)
+                .fill(self.primary)
+        });
+        row()
+            .key("mini-progress")
+            .w_full()
+            .h(height)
+            .center_y()
+            .radius(height * 0.5)
+            .fill(self.primary.alpha(if self.style == Style::Material {
+                0.15
+            } else {
+                0.20
+            }))
+            .inert()
+            .child(
+                el().key("mini-progress-value")
+                    .min_w(radius)
+                    .grow(fraction)
+                    .h(height)
+                    .radius(height * 0.5)
+                    .fill(self.accent)
+                    .children(thumb),
+            )
+            .child(el().min_w(radius).grow(1. - fraction))
     }
 
     pub fn player_secondary(self) -> Color {
@@ -206,7 +312,7 @@ impl Layout {
         let (first, second, strength) = match self.style {
             Style::Liquid => return base,
             Style::Material => ([0.92, 0.57], [0.06, 0.82], 0.66),
-            Style::Miuix => ([0.5, 0.48], [0.5, 0.70], 0.14),
+            Style::Miuix => ([0.78, 0.60], [0.16, 0.78], 0.30),
         };
         let [vivid, highlight, shadow] = self
             .style
@@ -223,8 +329,9 @@ impl Layout {
                 ],
             )
         };
-        let shadow = if self.style == Style::Miuix && self.dark {
-            Color::srgb(0x101011)
+        let shadow = if self.style == Style::Miuix {
+            self.background
+                .mix(self.accent, if self.dark { 0.018 } else { 0.055 })
         } else {
             shadow
         };
@@ -237,12 +344,17 @@ impl Layout {
         if active && self.style == Style::Liquid && self.player_blur > 0. {
             return self.button_face(button, radius);
         }
+        let tint = if self.style == Style::Material {
+            self.accent
+        } else {
+            self.primary
+        };
         button
             .radius(radius)
-            .fill(self.primary.alpha(if active { alpha } else { 0. }))
+            .fill(tint.alpha(if active { alpha } else { 0. }))
     }
 
-    pub fn player_utility(self, button: El, index: usize, active: bool) -> El {
+    pub fn player_utility(self, button: El, active: bool) -> El {
         let button = button
             .w(0.)
             .grow(1.)
@@ -254,20 +366,18 @@ impl Layout {
         match self.style {
             Style::Liquid if self.inline_buttons() => self.press_lens(button.h(48.).radius(24.)),
             Style::Liquid => self.player_selection(button.h(48.), active, 16., 0.14),
-            Style::Material => {
-                let left = if index == 0 || active { 22. } else { 6. };
-                let right = if index == 4 || active { 22. } else { 6. };
-                button
-                    .corners([left, right, right, left])
-                    .fill(self.accent.alpha(if active { 0.27 } else { 0.12 }))
-            }
-            Style::Miuix => button.radius(16.).continuous_corners().fill(if active {
-                self.accent.alpha(0.24)
-            } else if self.dark {
-                Color::srgb(0x303035)
-            } else {
-                self.primary.alpha(0.08)
-            }),
+            Style::Material => self
+                .player_selection(button, active, 25., 0.17)
+                .hover_fill(self.primary.alpha(if active { 0.22 } else { 0.09 })),
+            Style::Miuix => button
+                .radius(22.)
+                .continuous_corners()
+                .hover_fill(self.primary.alpha(0.07))
+                .fill(if active {
+                    self.accent.alpha(0.16)
+                } else {
+                    Color::TRANSPARENT
+                }),
         }
     }
 
@@ -323,12 +433,27 @@ impl Layout {
     }
 
     pub fn utility_row(self, width: f32) -> El {
-        let gap: f32 = match self.style {
-            Style::Liquid => 4.,
-            Style::Material => 3.,
-            Style::Miuix => 8.,
-        };
-        row().w_full().gap(gap.min(((width - 240.) / 4.).max(0.)))
+        // Keep the secondary actions on one quiet surface like the desktop rail.
+        if self.style == Style::Material {
+            return row().w_full().radius(25.).fill(self.primary.alpha(0.07));
+        }
+        if self.style == Style::Miuix {
+            let face = self.background.mix(self.accent, 0.09);
+            return row()
+                .w_full()
+                .radius(25.)
+                .continuous_corners()
+                .gradient(
+                    face.mix(Color::WHITE, if self.dark { 0.08 } else { 0.56 }),
+                    face,
+                )
+                .border_gradient(
+                    1.,
+                    Color::WHITE.alpha(if self.dark { 0.15 } else { 0.78 }),
+                    self.primary.alpha(0.06),
+                );
+        }
+        row().w_full().gap(((width - 240.) / 4.).clamp(0., 4.))
     }
 
     pub fn listening_background(
@@ -401,6 +526,74 @@ impl Layout {
             .child(mark)
             .fill(Color::BLACK.alpha(0.32))
             .border_gradient(0.8, self.primary.alpha(0.22), self.primary.alpha(0.05))
+    }
+
+    pub(crate) const TRANSPORT_HEIGHT: f32 = 68.;
+
+    /// The cover transport keeps the same hit boxes and animation keys as
+    /// the other player panels. Material shares space between adjacent keys.
+    pub fn player_transport_key(
+        self,
+        key: El,
+        width: f32,
+        place: usize,
+        playing: bool,
+        cover: bool,
+    ) -> (El, Color) {
+        let primary = place == 1;
+        if self.style == Style::Miuix {
+            if !primary {
+                return (
+                    key.size(width, width)
+                        .radius(width * 0.5)
+                        .hover_fill(self.primary.alpha(0.08)),
+                    self.primary,
+                );
+            }
+            let face = self.accent;
+            let key = key
+                .size(width, width)
+                .radius(width * 0.5)
+                .gradient(
+                    face.mix(Color::WHITE, if self.dark { 0.10 } else { 0.045 }),
+                    face,
+                )
+                .shadow(4., 14., face.alpha(0.20));
+            return (key, super::playback_ink(face));
+        }
+        let height = Self::TRANSPORT_HEIGHT;
+        let held = self.pressed_key == Some(place);
+        let outer = height * 0.5;
+        let inside = if held { 20. } else { 9. };
+        let corners = match place {
+            0 => [outer, inside, inside, outer],
+            2 => [inside, outer, outer, inside],
+            _ if held => [10.; 4],
+            _ if playing => [outer; 4],
+            _ => [19.; 4],
+        };
+        let face = if primary {
+            self.accent
+        } else {
+            self.background
+                .mix(self.accent, if self.dark { 0.14 } else { 0.19 })
+        };
+        let key = key
+            .size(width, height)
+            .motion(rune::Spring::new(0.34, 0.24));
+        let key = if !cover && self.tonal {
+            // The glass has a uniform radius. Keep the outside ends of the
+            // connected controls round when switching to lyrics or the queue.
+            let glass = self.tonal_glass(key, corners[0].min(corners[1]), face);
+            if primary {
+                glass
+            } else {
+                glass.clip_corners(corners)
+            }
+        } else {
+            key.corners(corners).fill(face)
+        };
+        (key, super::playback_ink(face))
     }
 
     pub fn fullscreen_button(self, base: El, width: f32, primary: bool) -> El {
@@ -634,6 +827,9 @@ impl Layout {
         let ink = match distance {
             None => self.primary,
             Some(0) if sung_end.is_none() => sung,
+            Some(0) if self.dense => self.primary.alpha(0.86),
+            Some(1) if self.dense => self.primary.alpha(0.66),
+            Some(_) if self.dense => self.primary.alpha(0.49),
             Some(0) if effects => self.primary.alpha(0.64),
             Some(0) => self.secondary,
             Some(1) if effects => self.primary.alpha(0.56),
@@ -671,19 +867,28 @@ impl Layout {
         }
         let mut words = rune::col().grow(1.).min_w(0.).child(words.w_full());
         if let Some(note) = note {
+            let size = if self.dense { 21. } else { 18. };
             let mut note = rune::text(note)
-                .font(self.verse_font(size * 0.46 * self.scale, 560.))
+                .font(self.verse_font(size * self.scale, if active { 560. } else { 470. }))
                 .wrap_anywhere()
                 .w_full()
-                .color(if active {
-                    self.primary.alpha(0.82)
+                .color(if active || distance.is_none() {
+                    self.primary.alpha(0.86)
                 } else {
                     ink
                 });
             if centered {
                 note = note.align(rune::Align::Center);
             }
-            words = words.gap(2.).child(note);
+            words = words.gap(4.).child(note);
+        }
+        if self.dense {
+            let tint = if active { 0.10 } else { 0. };
+            return item
+                .px(10.)
+                .radius(14.)
+                .fill(self.accent.alpha(tint))
+                .child(words);
         }
         match self.style {
             Style::Liquid => item.px(6.).radius(20.).child(words),
@@ -777,17 +982,20 @@ impl Layout {
         } else {
             art
         };
+        let start = Self::MINI_ART_GAP;
         let gap = if self.scale > 1.5 { 6. } else { 12. };
         let info = row()
             .w_full()
             .center_y()
-            .gap(10. + (gap - 10.) * lift)
+            .gap(start + (gap - start) * lift)
             .child(art)
             .child(
                 col()
                     .grow(1.)
                     .min_w(0.)
                     .gap(1. + 2. * lift)
+                    // Match the space occupied by the progress rail at rest.
+                    .pb(8. * (1. - lift))
                     .child(title)
                     .child(artist),
             );
@@ -813,6 +1021,13 @@ impl Layout {
     }
 
     pub fn rating_stars(self, score: u8, over_art: bool) -> El {
+        if self.style == Style::Material && over_art {
+            let face = self.background.mix(self.accent, 0.11);
+            return Self::stars(score, self.primary, 17., 2.)
+                .h(38.)
+                .radius(19.)
+                .fill(face.alpha(0.94));
+        }
         let (bg, ink) = if over_art {
             (Color::BLACK.alpha(0.54), Color::WHITE)
         } else {

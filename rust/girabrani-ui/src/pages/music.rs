@@ -222,10 +222,10 @@ pub(crate) fn first_import(s: &State, l: Layout, t: &Strings) -> Option<El> {
     )
 }
 
-pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool) -> El {
+pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let p = &s.pages.music;
-    let unit = (width / 492.).clamp(0.73, 1.1) * l.scale;
-    let tiled = width >= 390. * unit;
+    let review = !p.files.is_empty();
+    let tiled = width >= (if review { 460. } else { 320. }) * l.scale;
     let [files, folder, ..] = t.music_picker;
     let show_picker = |s: &mut State, tx: &mut Tx| {
         s.turntable = Default::default();
@@ -241,22 +241,17 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
         }
     };
     let choose = |key: &str, name: &'static str, short, symbol| {
-        if !setup {
-            return source(key, name, short, symbol, l).disabled(p.busy);
-        }
-        let main = key == "pick-folder";
-        l.desktop_source(
+        let main = key == "pick-folder" && !review;
+        let hint = if main { t.music_picker[3] } else { "" };
+        l.music_source(
             if main { name } else { short },
-            main.then_some(t.music_picker[3]),
+            hint,
             symbol,
-            unit,
-            tiled,
+            main,
+            tiled && !main,
         )
         .key(key)
-        .role("button")
         .label(name)
-        .focusable(true)
-        .press_on_return()
         .disabled(p.busy)
     };
     let playlist = t.open_playlist;
@@ -313,58 +308,26 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32, setup: bool
             });
         }),
     ];
-    if !setup {
-        return row()
+    let line = if tiled { row() } else { col() }.w_full().gap(10.);
+    if review {
+        line.child(folder).child(music).child(playlist)
+    } else {
+        col()
             .w_full()
             .gap(10.)
             .child(folder)
-            .child(music)
-            .child(playlist);
+            .child(line.child(music).child(playlist))
     }
-    let files = if tiled { row() } else { col() };
-    col()
-        .w_full()
-        .gap(24. * unit)
-        .child(folder)
-        .child(files.w_full().gap(18. * unit).child(music).child(playlist))
 }
 
-/// The places to look in, then what they hold. A wide panel keeps the record beside them.
 pub(super) fn picker(s: &State, l: Layout, t: &Strings, width: f32) -> El {
-    if width < 600. * l.scale {
-        return files(s, l, t, width, true);
-    }
-    let side = (width * 0.3).clamp(220., 280.);
-    row()
-        .w_full()
-        .gap(32.)
-        .pt(8.)
-        .child(
-            col()
-                .w(side)
-                .gap(18.)
-                .child(blank_record(side, l))
-                .children(s.pages.music.folder.as_ref().map(|folder| {
-                    l.home_label(folder, 22., 700., l.primary)
-                        .w_full()
-                        .align(rune::Align::Center)
-                        .max_lines(2)
-                })),
-        )
-        .child(
-            col()
-                .w(0.)
-                .min_w(0.)
-                .grow(1.)
-                .child(files(s, l, t, width - side - 32., false)),
-        )
-}
-
-fn files(s: &State, l: Layout, t: &Strings, width: f32, record: bool) -> El {
     let p = &s.pages.music;
     let compact = width < 300. * l.scale;
-    let [_, _, _, hint, empty] = t.music_picker;
-    let mut body = col().w_full().child(actions(s, l, t, width, false));
+    let mut body = col().w_full();
+    if p.files.is_empty() {
+        body = body.child(l.section_intro(t.music_source_hint).px(2.).pb(18.));
+    }
+    body = body.child(actions(s, l, t, width));
     if p.skipped > 0 && !p.busy && p.error.is_none() {
         body = body.child(note(
             &t.playlist_skipped.replace("%1$d", &p.skipped.to_string()),
@@ -377,19 +340,11 @@ fn files(s: &State, l: Layout, t: &Strings, width: f32, record: bool) -> El {
         } else if p.error.is_some() {
             t.file_failed
         } else if p.empty {
-            empty
+            t.music_picker[4]
         } else {
-            hint
+            return body;
         };
-        let message = note(message, l);
-        if !record {
-            let place = (!p.busy && p.error.is_none()).then(|| note(t.music_source_hint, l));
-            return body.child(col().w_full().mt(12.).children(place).child(message));
-        }
-        let side = (width * 0.62).min(260.);
-        return body
-            .child(blank_record(side, l).self_center().mt(44.))
-            .child(message.align(rune::Align::Center).mt(24.));
+        return body.child(note(message, l).mt(10.));
     }
     if p.files.len() > 8 {
         let input = rune::text_input(&p.query, l.search_font())
@@ -403,10 +358,10 @@ fn files(s: &State, l: Layout, t: &Strings, width: f32, record: bool) -> El {
                 s.pages.music.results.take();
                 &mut s.pages.music.query
             });
-        body = body.child(l.input_field(input, false).w_full().mt(12.));
+        body = body.child(l.input_field(input, true).w_full().mt(12.));
     }
     let ids = p.matches();
-    if let Some(folder) = p.folder.as_ref().filter(|_| record) {
+    if let Some(folder) = p.folder.as_ref() {
         body = body.child(
             l.preference_label(folder, 14., 450., l.secondary)
                 .w_full()
@@ -565,14 +520,23 @@ pub(super) fn footer(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         footer = footer.child(note(&message, l));
     }
     footer.child(
-        action("open-selection", if p.busy { t.loading } else { &title }, l)
-            .mt(8.)
-            .disabled(count == 0 || p.busy)
-            .on_press(State::open_selection),
+        l.submit(
+            "open-selection",
+            &crate::look::CHECK,
+            if p.busy { t.loading } else { &title },
+            count > 0 && !p.busy,
+        )
+        .mt(8.)
+        .on_press(State::open_selection),
     )
 }
 
-pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool, active: Option<Route>) -> El {
+pub(crate) fn link(
+    l: Layout,
+    t: &Strings,
+    columns: crate::desktop::Columns,
+    active: Option<Route>,
+) -> El {
     let mut links = vec![];
     if girabrani_library::local_track(0).is_some() {
         links.push((
@@ -583,12 +547,12 @@ pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool, active: Option<Route>)
         ));
     }
     links.push(("open-music", t.open_music, &FOLDER, Route::OpenMusic));
-    if sidebar {
+    if columns != crate::desktop::Columns::Single {
         return links.into_iter().fold(
             col().w_full().gap(3.),
             |list, (key, title, symbol, route)| {
                 list.child(
-                    l.desktop_link(key, title, symbol, active == Some(route))
+                    l.desktop_link(key, title, symbol, active == Some(route), columns)
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             crate::desktop::show(s, route, tx)
                         }),
@@ -608,7 +572,7 @@ pub(crate) fn link(l: Layout, t: &Strings, sidebar: bool, active: Option<Route>)
             (symbol, title, item)
         })
         .collect();
-    l.library_actions(items)
+    l.music_actions(items)
 }
 
 #[cfg(test)]
@@ -680,6 +644,29 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("import-progress").is_none());
         assert!(rt.panic_report().is_none());
+    }
+
+    #[test]
+    fn narrow_picker_gives_each_source_a_full_row_at_large_text_sizes() {
+        let mut rt = album_runtime(320., 720., 2.);
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            rt.update(move |s, tx| {
+                tx.instant();
+                s.style = style;
+                if s.pages.current() != Some(Route::OpenMusic) {
+                    s.show(Route::OpenMusic, tx);
+                }
+            });
+            rt.frame(0.016);
+            let mut bottom = 0.;
+            for key in ["pick-folder", "pick-music", "pick-playlist"] {
+                let [x, y, w, h] = rt.presented(key).unwrap().0;
+                assert!(x >= 0. && w >= 260. && x + w <= 320., "{style:?} {key}");
+                assert!(y >= bottom && h >= 48., "{style:?} {key}");
+                bottom = y + h;
+            }
+            assert!(bottom <= 720.);
+        }
     }
 
     #[test]

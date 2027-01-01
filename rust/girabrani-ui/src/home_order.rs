@@ -57,10 +57,6 @@ impl HomeOrder {
         self.order
     }
 
-    pub fn is_default(&self) -> bool {
-        self.order == DEFAULT
-    }
-
     fn shift(&mut self, section: Section, to: usize) {
         let from = self.order.iter().position(|&s| s == section).unwrap();
         let to = to.min(COUNT - 1);
@@ -299,7 +295,7 @@ mod tests {
     #[test]
     fn older_saves_keep_what_explore_used_to_hide() {
         let home = HomeOrder::restore(|_| 0, true);
-        assert!(home.is_default());
+        assert_eq!(home.sections(), DEFAULT);
         assert!(home.hidden[Section::Albums as usize] && home.hidden[Section::Artists as usize]);
         assert_eq!(HomeOrder::restore(|_| 0, false), HomeOrder::default());
     }

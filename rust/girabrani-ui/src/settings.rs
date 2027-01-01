@@ -1,4 +1,4 @@
-use super::look::PALETTE;
+use super::look::{IconTone, PALETTE, SettingsIcon};
 use super::{Layout, State, art::PreviewCover, look::Field, navigation, strings::Strings};
 use crate::readings::Status;
 use girabrani_library::Sort;
@@ -218,6 +218,8 @@ pub(super) struct Settings {
     pub hide_frequent: bool,
     pub hide_lists: bool,
     pub hide_queue: bool,
+    /// Zero follows the window. Explicit widths are stored before text scaling.
+    pub sidebar_width: usize,
     pub home: super::home_order::HomeOrder,
     pub gains: [i8; 10],
     pub preamp: i8,
@@ -244,6 +246,7 @@ pub(super) struct Settings {
     pub offset_ms: i32,
     pub line_only: bool,
     pub hide_romaji: bool,
+    pub hide_lyric_notes: bool,
     pub pause_on_select: bool,
     pub current_first: bool,
     pub track_action: usize,
@@ -303,6 +306,14 @@ impl Settings {
 
     pub fn lyric_scale(&self) -> f32 {
         [1., 1.25, 1.5, 1.75, 2.][self.lyric_size]
+    }
+
+    pub(crate) fn adjust_lyric_size(s: &mut State, delta: i32) {
+        s.settings.lyric_size = s
+            .settings
+            .lyric_size
+            .saturating_add_signed(delta as isize)
+            .min(4);
     }
 
     #[cfg(feature = "capture")]
@@ -409,14 +420,16 @@ impl State {
 
 // Keep only the newest pending library snapshot while a write is in flight.
 struct Writer {
-    pending: Arc<Mutex<Option<session::Save>>>,
+    pending: Arc<Mutex<Option<session::Update>>>,
     wake: mpsc::Sender<()>,
 }
 
 impl Writer {
-    fn send(&self, save: session::Save) -> Result<(), mpsc::SendError<()>> {
-        let previous = self.pending.lock().unwrap().replace(save);
-        if previous.is_none() {
+    fn send(&self, update: session::Update) -> Result<(), mpsc::SendError<()>> {
+        let mut pending = self.pending.lock().unwrap();
+        let wake = pending.is_none();
+        update.enqueue(&mut pending);
+        if wake {
             self.wake.send(())?;
         }
         Ok(())
@@ -548,6 +561,14 @@ impl State {
             .filter(|&key| key != self.order);
     }
 
+    fn panel_settings(&self) -> [(String, Value); 2] {
+        let p = &self.settings;
+        [
+            ("hide_queue".into(), Value::Int(i64::from(p.hide_queue))),
+            ("sidebar_width".into(), Value::Int(p.sidebar_width as i64)),
+        ]
+    }
+
     pub(super) fn snapshot(&self) -> Snapshot {
         let mut data = BTreeMap::<String, usize>::from([
             ("music_deferred".into(), self.music_deferred as usize),
@@ -555,7 +576,6 @@ impl State {
             ("hide_discover".into(), self.settings.hide_discover as usize),
             ("hide_frequent".into(), self.settings.hide_frequent as usize),
             ("hide_lists".into(), self.settings.hide_lists as usize),
-            ("hide_queue".into(), self.settings.hide_queue as usize),
             ("style".into(), self.style as usize),
             ("language".into(), self.settings.language),
             (
@@ -618,6 +638,10 @@ impl State {
             ("line_only".into(), self.settings.line_only as usize),
             ("hide_romaji".into(), self.settings.hide_romaji as usize),
             (
+                "hide_lyric_notes".into(),
+                self.settings.hide_lyric_notes as usize,
+            ),
+            (
                 "pause_on_select".into(),
                 self.settings.pause_on_select as usize,
             ),
@@ -670,6 +694,7 @@ impl State {
             .chain(self.settings.home.save())
             .map(|(k, n)| (k, Value::Int(n as i64)))
             .collect();
+        snapshot.extend(self.panel_settings());
         snapshot.insert("library-v1".into(), self.library_snapshot());
         let p = &self.settings;
         snapshot.insert(
@@ -717,6 +742,7 @@ impl State {
         self.settings.hide_discover = get("hide_discover") == 1;
         self.settings.hide_lists = get("hide_lists") == 1;
         self.settings.hide_queue = get("hide_queue") == 1;
+        self.settings.sidebar_width = get("sidebar_width");
         self.settings.home =
             super::home_order::HomeOrder::restore(get, self.settings.hide_discover);
         if let Some(library) = data.get("library-v1") {
@@ -816,6 +842,7 @@ impl State {
         self.settings.hide_recent = get("hide_recent") == 1;
         self.settings.line_only = get("line_only") == 1;
         self.settings.hide_romaji = get("hide_romaji") == 1;
+        self.settings.hide_lyric_notes = get("hide_lyric_notes") == 1;
         self.settings.pause_on_select = get("pause_on_select") == 1;
         self.settings.current_first = get("current_first") == 1;
         self.settings.track_action = get("track_action").min(2);
@@ -901,7 +928,19 @@ impl State {
         self.load_online_lyrics();
         self.apply_audio_settings();
         if let Some(writer) = &self.settings.writer
-            && writer.send(session::Save::new(self)).is_err()
+            && writer
+                .send(session::Update::Full(Box::new(session::Save::new(self))))
+                .is_err()
+        {
+            self.settings.failed = true;
+        }
+    }
+
+    pub(super) fn save_panels(&mut self) {
+        if let Some(writer) = &self.settings.writer
+            && writer
+                .send(session::Update::Panels(self.panel_settings()))
+                .is_err()
         {
             self.settings.failed = true;
         }
@@ -960,6 +999,7 @@ impl State {
                     p.hide_frequent = false;
                     p.hide_discover = false;
                     p.hide_lists = false;
+                    p.sidebar_width = 0;
                     p.home = Default::default();
                 }
                 Pane::Sound => {
@@ -998,6 +1038,7 @@ impl State {
                     p.offset_ms = 0;
                     p.line_only = false;
                     p.hide_romaji = false;
+                    p.hide_lyric_notes = false;
                     p.lyric_size = 0;
                     p.lyric_style = 0;
                     p.lyric_view = LyricView::default();
@@ -1094,14 +1135,45 @@ impl Pane {
         }
     }
 
-    fn mark(self) -> (&'static rune::Icon, u32) {
+    const INDEX: [(Self, &'static str, SettingsIcon); 5] = [
+        (
+            Self::Appearance,
+            "appearance",
+            SettingsIcon(&PALETTE, IconTone::Violet),
+        ),
+        (
+            Self::Library,
+            "library",
+            SettingsIcon(&navigation::LIBRARY, IconTone::Rose),
+        ),
+        (
+            Self::Sound,
+            "sound",
+            SettingsIcon(&super::library::NOTE, IconTone::Mint),
+        ),
+        (
+            Self::Player,
+            "player",
+            SettingsIcon(&super::controls::PLAY, IconTone::Blue),
+        ),
+        (
+            Self::Queue,
+            "queue",
+            SettingsIcon(&super::player::LIST, IconTone::Orange),
+        ),
+    ];
+
+    fn summary(self, s: &State, layout: Layout, t: &Strings) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::Appearance => (&PALETTE, 0x7150df),
-            Self::Library => (&navigation::LIBRARY, 0x3282ee),
-            Self::Sound => (&TUNE, 0xef5345),
-            Self::Player => (&super::controls::PLAY, 0x24a96b),
-            Self::Queue => (&super::player::LIST, 0xee912f),
+            Self::Appearance => layout.tokens().name,
+            Self::Library => return s.sort_label(t),
+            Self::Sound if s.catalog.tracks().is_empty() => t.audio_format,
+            Self::Sound => t.track_quality(s.selected),
+            Self::Player => t.player_views[s.settings.player_view as usize],
+            Self::Queue if s.settings.current_first => t.current_first,
+            Self::Queue => t.album_order,
         }
+        .into()
     }
 }
 
@@ -1114,6 +1186,14 @@ pub(super) fn entry(key: &str, title: &str, layout: Layout) -> El {
 }
 
 pub(super) fn button(key: &str, title: &str, layout: Layout, align: rune::Align) -> El {
+    button_row(key, title, layout, align, 590.)
+}
+
+fn option_row(key: &str, title: &str, layout: Layout) -> El {
+    button_row(key, title, layout, rune::Align::Start, 470.).hover_fill(layout.primary.alpha(0.06))
+}
+
+fn button_row(key: &str, title: &str, layout: Layout, align: rune::Align, weight: f32) -> El {
     row()
         .w_full()
         .min_h(layout.row_height())
@@ -1124,11 +1204,13 @@ pub(super) fn button(key: &str, title: &str, layout: Layout, align: rune::Align)
         .key(key)
         .role("button")
         .focusable(true)
+        .press_on_return()
         .label(title)
         .radius(layout.tokens().group_radius)
         .press_fill(layout.accent.alpha(0.14))
         .child(
-            caption(title, layout.row_font(16.), layout, layout.primary)
+            layout
+                .preference_label(title, layout.row_font(16.), weight, layout.primary)
                 .align(align)
                 .align_y(rune::Align::Center)
                 .grow(1.0)
@@ -1144,7 +1226,7 @@ pub(super) fn toggle(
     change: fn(&mut Settings),
 ) -> El {
     layout
-        .holds_knob(entry(key, title, layout), key)
+        .holds_knob(option_row(key, title, layout), key)
         .role("switch")
         .checked(active)
         .on_press(move |s: &mut State| {
@@ -1155,7 +1237,7 @@ pub(super) fn toggle(
 }
 
 fn choice(key: &str, title: &str, selected: bool, layout: Layout) -> El {
-    entry(key, title, layout)
+    option_row(key, title, layout)
         .role("radio")
         .checked(selected)
         .child(layout.radio(selected))
@@ -1387,11 +1469,13 @@ impl Picker {
             Self::Start => ("queue-start", t.added_when.len()),
             _ => return None,
         };
-        // Use the same control and row height when switching language in place.
-        // Budget for the widest translation, including the row label.
+        // Keep the same compact layout when switching language in place.
+        // Use the same breakpoints across styles, then check the actual font
+        // before committing to a fixed-height Material button group.
         let free = width - 68.;
         let mut stacked = false;
-        for strings in [&crate::strings::IT, &crate::strings::EN] {
+        let languages = [&crate::strings::IT, &crate::strings::EN];
+        for strings in languages {
             let letters: usize = (0..count)
                 .map(|i| self.value(i, strings).chars().count())
                 .sum();
@@ -1402,19 +1486,44 @@ impl Picker {
                 return None;
             }
         }
+        let split_pair = stacked && count == 2;
+        if l.style == Style::Material {
+            let font = l.home_font(rune::TextStyle::new(l.row_font(16.) * l.scale, 470.));
+            for strings in languages {
+                let widths = (0..count)
+                    .map(|i| l.material_segment_width(self.value(i, strings), split_pair));
+                let buttons = if split_pair {
+                    2. * widths.fold(0., f32::max)
+                } else {
+                    widths.sum::<f32>()
+                };
+                let title = if stacked {
+                    0.
+                } else {
+                    rune::text::measure(self.title(strings), &[], font, None)
+                        .0
+                        .ceil()
+                        + 16.
+                };
+                if buttons + Layout::SEGMENT_GAP * (count - 1) as f32 + title > free {
+                    return None;
+                }
+            }
+        }
         let current = self.current(s);
         let choices = (0..count).map(|i| {
-            let choice = l.segment(prefix, self.value(i, t), [i, count], i == current);
-            let choice = if matches!(self, Self::ReplayGain) {
+            let name = self.value(i, t);
+            let choice = l.segment(prefix, name, [i, count], i == current);
+            let choice = if l.style == Style::Material {
+                // Grow only inside the row's padding, away from adjacent options.
+                choice
+                    .min_w(l.material_segment_width(name, split_pair))
+                    .hit_slop_xy(0., 4.)
+            } else if matches!(self, Self::ReplayGain) {
                 choice.h(44.).min_w(44.)
             } else {
-                // Extend to a 44-point touch target within the row's vertical
-                // padding. Horizontal hit areas stay inside their own segment.
-                let extra = match l.style {
-                    Style::Liquid => 8.,
-                    Style::Material => 2.,
-                    Style::Miuix => 5.,
-                };
+                // The other styles use a 44-point touch target.
+                let extra = if l.style == Style::Liquid { 6. } else { 5. };
                 choice.hit_slop_xy(0., extra)
             };
             let choice = match (stacked, count) {
@@ -1430,13 +1539,13 @@ impl Picker {
         let line = if stacked {
             col()
                 .gap(8.)
-                .py(12.)
+                .py(if l.dense { 8. } else { 10. })
                 .child(name)
                 .child(l.segments(choices.collect()).w_full())
         } else {
             row()
-                .min_h(58.)
-                .py(8.)
+                .min_h(if l.dense { 48. } else { 56. })
+                .py(if l.dense { 4. } else { 8. })
                 .gap(16.)
                 .center_y()
                 .child(name.grow(1.).min_w(0.))
@@ -1818,15 +1927,9 @@ fn index(s: &State, l: Layout, t: &Strings) -> El {
         .scroll_edge_fade(12.)
         .gap(2.)
         .pb(12.);
-    for (pane, key, symbol, color) in [
-        (Pane::Appearance, "appearance", &PALETTE, 0x7150df),
-        (Pane::Library, "library", &navigation::LIBRARY, 0x3282ee),
-        (Pane::Sound, "sound", &super::library::NOTE, 0xef5345),
-        (Pane::Player, "player", &super::controls::PLAY, 0x24a96b),
-        (Pane::Queue, "queue", &super::player::LIST, 0xee912f),
-    ] {
+    for (pane, key, symbol) in Pane::INDEX {
         let link = l
-            .index_link(pane.title(t), symbol, color, shown == Some(pane), true)
+            .index_link(pane.title(t), symbol, shown == Some(pane))
             .key(format!("pane-{key}"))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 if s.pages.in_settings > 0 {
@@ -1837,10 +1940,10 @@ fn index(s: &State, l: Layout, t: &Strings) -> El {
         list = list.child(link);
     }
     for group in super::pages::DESTINATIONS {
-        list = list.child(l.divider(12.).py(8.));
-        for &(route, symbol, color) in *group {
+        list = list.child(l.divider(10.).py(5.));
+        for &(route, symbol) in *group {
             let link = l
-                .index_link(route.title(t), symbol, color, page == Some(route), true)
+                .index_link(route.title(t), symbol, page == Some(route))
                 .key(format!("settings-{route:?}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.pages.clear();
@@ -1853,34 +1956,42 @@ fn index(s: &State, l: Layout, t: &Strings) -> El {
         }
     }
     let asking = s.settings.confirming_reset && s.settings.pane.is_none();
-    list = list.child(l.divider(12.).py(8.));
+    list = list.child(l.divider(10.).py(5.));
     list.children(if asking {
         vec![
             caption(t.reset_question, 14., l, l.secondary)
                 .px(12.)
                 .py(6.),
-            l.index_link(t.reset, &super::held::TRASH, 0xc9433f, false, true)
-                .key("confirm-reset")
-                .on_press(State::reset_settings),
-            l.index_link(t.close, &CLOSE, 0x74757d, false, true)
+            l.index_link(
+                t.reset,
+                SettingsIcon(&super::held::TRASH, IconTone::Rose),
+                false,
+            )
+            .key("confirm-reset")
+            .on_press(State::reset_settings),
+            l.index_link(t.close, SettingsIcon(&CLOSE, IconTone::Neutral), false)
                 .key("cancel-reset")
                 .on_press(|s: &mut State| s.settings.confirming_reset = false),
         ]
     } else {
         vec![
-            l.index_link(t.reset, &super::held::TRASH, 0xc9433f, false, true)
-                .key("reset")
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    s.settings.pane = None;
-                    s.settings.confirming_reset = true;
-                    tx.scroll_into_view("cancel-reset");
-                }),
+            l.index_link(
+                t.reset,
+                SettingsIcon(&super::held::TRASH, IconTone::Rose),
+                false,
+            )
+            .key("reset")
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.settings.pane = None;
+                s.settings.confirming_reset = true;
+                tx.scroll_into_view("cancel-reset");
+            }),
         ]
     })
 }
 
 fn looks(s: &State, l: Layout, width: f32) -> El {
-    let side = ((width - 36. - 24. - 28.) / 3.).clamp(64., 132.);
+    let side = ((width - 16.) / 3.).clamp(44., 88.);
     let cover = PreviewCover::current(s);
     let choices = STYLES
         .into_iter()
@@ -1895,35 +2006,25 @@ fn looks(s: &State, l: Layout, width: f32) -> El {
 }
 
 fn search(s: &State, layout: Layout, t: &Strings) -> El {
-    let field = rune::text_input(&s.settings.query, layout.search_font())
+    // The global search sits immediately beside this field in a window.
+    let mut font = layout.search_font();
+    let placeholder = if layout.dense {
+        font.size = 15. * layout.scale;
+        t.settings
+    } else {
+        t.search_short
+    };
+    let field = rune::text_input(&s.settings.query, font)
         .key("settings-query")
-        .label(t.search_short)
+        .label(format!("{}, {}", t.search_short, t.settings))
         .single_line()
         .color(layout.primary)
-        .placeholder(t.search_short, layout.secondary)
+        .placeholder(placeholder, layout.secondary)
         .on_edit(|s: &mut State| {
             s.settings.confirming_reset = false;
             &mut s.settings.query
         });
     layout.search_field(field).key("settings-search").w_full()
-}
-
-/// Rows on cards. One with an explanation closes its card, so the text is clearly its own.
-fn explained(rows: Vec<(El, Option<&str>)>, layout: Layout) -> El {
-    let mut body = col().w_full().gap(8.);
-    let mut card = Vec::new();
-    for (row, note) in rows {
-        card.push(row);
-        if let Some(note) = note {
-            body = body
-                .child(layout.settings_group(std::mem::take(&mut card), 16.))
-                .child(layout.footnote(note));
-        }
-    }
-    if card.is_empty() {
-        return body;
-    }
-    body.child(layout.settings_group(card, 16.))
 }
 
 fn sections(
@@ -1945,58 +2046,32 @@ fn sections(
         })
         .px(if part == Part::Detail { 0. } else { 18. })
         .scroll_edge_fade(12.)
-        .gap(if pane.is_none() { 16. } else { 10. })
+        .gap(10.)
         .pb(12.);
     if pane.is_none() && part != Part::Detail {
-        body = body.child(search(s, layout, t));
+        body = body
+            .gap(layout.settings_index_gap())
+            .child(search(s, layout, t));
     }
     if s.settings.failed {
         body = body.child(caption(t.save_failed, 15.0, layout, layout.primary).key("save-failed"));
     }
     if let Some(pane) = pane.filter(|_| part == Part::Whole && layout.style == Style::Liquid) {
-        let (symbol, color) = pane.mark();
-        body = body.child(
-            layout
-                .section_intro(symbol, color, pane.title(t), pane.about(t))
-                .key("section-intro"),
-        );
+        body = body.child(layout.section_intro(pane.about(t)));
     }
     let query = s.settings.query.text.trim().to_lowercase();
     let overview = pane.is_none() && query.is_empty();
     let mut found = false;
     let mut links = Vec::new();
-    let sort_label = s.sort_label(t);
-    for (group, key, summary) in [
-        (Pane::Appearance, "appearance", layout.tokens().name),
-        (Pane::Library, "library", sort_label.as_ref()),
-        (
-            Pane::Sound,
-            "sound",
-            if s.catalog.tracks().is_empty() {
-                t.audio_format
-            } else {
-                t.track_quality(s.selected)
-            },
-        ),
-        (Pane::Player, "player", t.lyrics),
-        (
-            Pane::Queue,
-            "queue",
-            if s.settings.current_first {
-                t.current_first
-            } else {
-                t.album_order
-            },
-        ),
-    ] {
+    for (group, key, symbol) in Pane::INDEX {
         if pane.is_some_and(|p| p != group) {
             continue;
         }
         let name = group.title(t);
         if overview {
-            let (symbol, color) = group.mark();
+            let summary = group.summary(s, layout, t);
             let open = layout
-                .preference(name, summary, Field::Destination(symbol, color), width)
+                .preference(name, &summary, Field::Destination(symbol), width)
                 .key(format!("pane-{key}"))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.read_scroll_offset("preferences-list", |s: &mut State, pos, _| {
@@ -2010,9 +2085,8 @@ fn sections(
         let mut options = Vec::new();
         // Which heading the next options go under.
         let under = std::cell::Cell::new(0);
-        // What explains the next option. Liquid writes it below the card, as iOS does.
+        // Keep the explanation beside its control even in filtered results.
         let note = std::cell::Cell::new(None::<&'static str>);
-        let footnotes = layout.style == Style::Liquid;
         let destinations: &[super::pages::Route] = {
             use super::pages::Route::*;
             match group {
@@ -2036,16 +2110,16 @@ fn sections(
             let explained = note.is_some_and(|note| note.to_lowercase().contains(&query));
             if all || label.to_lowercase().contains(&query) || explained {
                 let item = match note {
-                    Some(note) if !footnotes => col().w_full().child(item).child(
+                    Some(note) => col().w_full().child(item).child(
                         layout
-                            .preference_label(note, 14., 440., layout.secondary)
+                            .preference_label(note, 13., 430., layout.secondary)
                             .w_full()
                             .px(16.)
                             .pb(12.),
                     ),
                     _ => item,
                 };
-                options.push((under.get(), item, note.filter(|_| footnotes)));
+                options.push((under.get(), item));
             }
         };
         match group {
@@ -2054,36 +2128,25 @@ fn sections(
                 if part == Part::Detail {
                     body = body.child(looks(s, layout, width));
                 }
-                let look = if part == Part::Detail {
-                    // The previews above already choose the style in a window.
-                    let pickers = [
-                        Picker::Mode,
-                        Picker::Finish,
-                        Picker::Artwork,
-                        Picker::Artist,
-                    ];
-                    let rows = pickers
-                        .into_iter()
-                        .filter(|&p| p != Picker::Finish || layout.style.offers_finish())
-                        .map(|picker| picker.field(s, layout, t, width))
-                        .chain([show_vinyl(t, layout)])
-                        .collect();
-                    layout.settings_group(rows, 16.)
-                } else {
-                    layout.appearance_group(
-                        Some(Picker::Style.field(s, layout, t, width)),
-                        Picker::Mode.field(s, layout, t, width),
-                        layout
-                            .style
-                            .offers_finish()
-                            .then(|| Picker::Finish.field(s, layout, t, width)),
-                        Picker::Artwork.field(s, layout, t, width),
-                        Picker::Artist.field(s, layout, t, width),
-                        show_vinyl(t, layout),
-                    )
-                };
+                let rows = [
+                    Picker::Style,
+                    Picker::Mode,
+                    Picker::Finish,
+                    Picker::Artwork,
+                    Picker::Artist,
+                ]
+                .into_iter()
+                .filter(|&p| p != Picker::Style || part == Part::Whole)
+                .filter(|&p| p != Picker::Finish || layout.style.offers_finish())
+                .map(|picker| picker.field(s, layout, t, width))
+                .chain([show_vinyl(t, layout)])
+                .collect();
                 body = body
-                    .child(look.key(format!("appearance-{:?}", layout.style)))
+                    .child(
+                        layout
+                            .settings_group(rows, 16.)
+                            .key(format!("appearance-{:?}", layout.style)),
+                    )
                     .child(layout.settings_heading(t.display))
                     .child(layout.settings_group(
                         vec![
@@ -2494,13 +2557,13 @@ fn sections(
                 let size = format!("{} · {:.0}%", t.lyric_size, s.settings.lyric_scale() * 100.);
                 add(
                     t.lyric_size,
-                    super::pages::tools::adjust(layout, t, "lyric-size", &size, |s, delta| {
-                        s.settings.lyric_size = s
-                            .settings
-                            .lyric_size
-                            .saturating_add_signed(delta as isize)
-                            .min(4);
-                    }),
+                    super::pages::tools::adjust(
+                        layout,
+                        t,
+                        "lyric-size",
+                        &size,
+                        Settings::adjust_lyric_size,
+                    ),
                 );
                 if pane.is_some() {
                     add(t.lyric_view, Picker::LyricView.field(s, layout, t, width));
@@ -2667,11 +2730,7 @@ fn sections(
                     .iter()
                     .any(|value| value.to_lowercase().contains(&query))
             {
-                options.push((
-                    3,
-                    route.link(&format!("settings-{route:?}"), layout, t),
-                    None,
-                ));
+                options.push((3, route.link(&format!("settings-{route:?}"), layout, t)));
             }
         }
         if options.is_empty() {
@@ -2691,7 +2750,7 @@ fn sections(
             for (at, heading) in headings.into_iter().enumerate() {
                 let rows: Vec<_> = options
                     .extract_if(.., |(under, ..)| *under == at)
-                    .map(|(_, row, note)| (row, note))
+                    .map(|(_, row)| row)
                     .collect();
                 if rows.is_empty() {
                     continue;
@@ -2699,15 +2758,20 @@ fn sections(
                 if !heading.is_empty() {
                     body = body.child(layout.settings_heading(heading));
                 }
-                body = body.child(explained(rows, layout).key(format!("options-{key}-{at}")));
+                body = body.child(
+                    layout
+                        .settings_group(rows, 16.)
+                        .key(format!("options-{key}-{at}")),
+                );
             }
             continue;
         }
-        let rows = options
-            .into_iter()
-            .map(|(_, row, note)| (row, note))
-            .collect();
-        body = body.child(explained(rows, layout).key(format!("options-{key}")));
+        let rows = options.into_iter().map(|(_, row)| row).collect();
+        body = body.child(
+            layout
+                .settings_group(rows, 16.)
+                .key(format!("options-{key}")),
+        );
     }
     if overview {
         use super::pages::updates::Status;
@@ -2717,9 +2781,7 @@ fn sections(
         ) {
             body = body.child(super::pages::updates::panel(s, layout, t));
         }
-        body = body
-            .child(looks(s, layout, width))
-            .child(layout.settings_links(links).key("settings-links"));
+        body = body.child(layout.settings_destinations(links).key("settings-links"));
     }
     if pane.is_none()
         && let Some(extra) = super::pages::settings_links(layout, t, &query, width)
@@ -2750,18 +2812,13 @@ fn sections(
             } else {
                 "reset"
             };
-            let row = entry(key, reset, layout).on_press(move |s: &mut State, tx: &mut Tx| {
+            entry(key, reset, layout).on_press(move |s: &mut State, tx: &mut Tx| {
                 if part == Part::Detail {
                     s.settings.pane = pane;
                 }
                 s.settings.confirming_reset = true;
                 tx.scroll_into_view("cancel-reset");
-            });
-            if layout.style == Style::Liquid {
-                layout.settings_group(vec![row], 16.).mt(8.)
-            } else {
-                row
-            }
+            })
         };
         body = body.child(control);
     } else if !found {
@@ -2779,10 +2836,10 @@ pub(super) fn page(
     reserved: f32,
     dock: navigation::DockLayout,
 ) -> El {
-    let [top, _, bottom, left] = crate::safe_area(cx);
+    let [top, right, bottom, left] = crate::safe_area(cx);
     let pane = s.settings.pane;
     let title = pane.map_or(t.settings, |p| p.title(t));
-    let margin = ((cx.window_width() - 760.0) / 2.0).max(0.0);
+    let margin = ((cx.window_width() - left - right - width) / 2.).max(0.);
     let mut body = sections(s, layout, t, width, pane, Part::Whole, cx.window_width());
     let floats = dock.shrinks() && (dock.floats() || dock.frosted());
     if floats {
@@ -2792,10 +2849,12 @@ pub(super) fn page(
     }
     let body = dock.watch_scroll(body);
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
-    let button = layout.back_button(t).key("settings-back").on_press(back);
-    // The card below names the section in Liquid.
-    let named = pane.is_some() && layout.style == Style::Liquid;
-    let heading = layout.preferences_header(if named { "" } else { title }, button, pane.is_some());
+    let button = layout
+        .back_button(t)
+        .key("settings-back")
+        .press_on_return()
+        .on_press(back);
+    let heading = layout.preferences_header(title, button, pane.is_some(), width);
     let content = col()
         .key(if pane.is_some() {
             "preferences-detail"
@@ -2813,7 +2872,11 @@ pub(super) fn page(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .pt(top + 6.0)
+        .pt(if layout.style == Style::Miuix && pane.is_none() {
+            top
+        } else {
+            top + 6.
+        })
         .pb(if floats { 0. } else { bottom + reserved + 8. })
         .pl(left + margin)
         .pr(cx.window_width() - left - margin - width)
@@ -2841,9 +2904,8 @@ pub(super) fn desktop(
     reserved: f32,
 ) -> El {
     let [top, _, bottom, _] = crate::safe_area(cx);
-    let liquid = layout.style == Style::Liquid;
     let layout = Layout {
-        dense: liquid,
+        dense: true,
         ..layout
     };
     let back = |s: &mut State, tx: &mut Tx| {
@@ -2882,13 +2944,6 @@ pub(super) fn desktop(
         .h_full()
         .px(12.)
         .gap(12.)
-        .children((!liquid).then(|| {
-            layout
-                .settings_title(t.settings)
-                .px(6.)
-                .h(48.)
-                .align_y(rune::Align::Center)
-        }))
         .child(search(s, layout, t))
         .child(viewport(index(s, layout, t)));
     let content = if let Some(route) = page {
@@ -2902,12 +2957,13 @@ pub(super) fn desktop(
             ))
             .w(column)
             .h_full()
-            .gap(14.)
-            .child(row().min_h(48.).center_y().child(if liquid {
-                layout.preference_label(title, 17., 680., layout.primary)
-            } else {
-                layout.home_page_title(title)
-            }))
+            .gap(8.)
+            .child(
+                row()
+                    .min_h(48.)
+                    .center_y()
+                    .child(layout.settings_title(title).grow(1.).min_w(0.)),
+            )
             .child(viewport(sections(
                 s,
                 layout,
@@ -3113,6 +3169,94 @@ mod tests {
     }
 
     #[test]
+    fn overview_reports_current_preferences_in_both_languages() {
+        let mut rt = album_runtime(440., 956., 1.);
+        for (language, t, view, current_first) in [
+            (1, &crate::strings::IT, PlayerView::Turntable, false),
+            (2, &crate::strings::EN, PlayerView::Fullscreen, true),
+        ] {
+            rt.update(move |s, tx| {
+                s.style = Style::Material;
+                s.settings.language = language;
+                s.settings.player_view = view;
+                s.settings.current_first = current_first;
+                show_overview(s, tx);
+            });
+            rt.frame(0.016);
+            let tree = rt.accessibility_tree();
+            for (key, title, summary) in [
+                (
+                    "pane-appearance",
+                    t.appearance,
+                    Style::Material.tokens(false).name,
+                ),
+                ("pane-library", t.library, rt.state.sort_label(t).as_ref()),
+                ("pane-sound", t.sound, t.track_quality(rt.state.selected)),
+                ("pane-player", t.player, t.player_views[view as usize]),
+                (
+                    "pane-queue",
+                    t.queue,
+                    if current_first {
+                        t.current_first
+                    } else {
+                        t.album_order
+                    },
+                ),
+            ] {
+                let (_, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.author_id() == Some(key))
+                    .unwrap();
+                assert_eq!(
+                    node.label().unwrap(),
+                    format!("{title}, {summary}"),
+                    "{key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn material_segments_fit_both_languages_and_keep_selection_stable() {
+        for width in [440., 1440.] {
+            let mut rt = album_runtime(width, 956., 1.);
+            for language in [1, 2] {
+                rt.update(move |s, _| {
+                    Settings::appearance_scene(s, Style::Material);
+                    s.settings.language = language;
+                    s.settings.dark = None;
+                });
+                rt.frame(0.016);
+                let elements = rt.elements();
+                for key in ["blur-0", "blur-1", "blur-2", "blur-3"] {
+                    let [x, _, w, h] = rt.presented(key).unwrap().0;
+                    let label = elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some("segment-name") && e.path.contains(key))
+                        .unwrap();
+                    let [left, _, text_width, text_height] = label.rect;
+                    assert!(left >= x + 10. && left + text_width <= x + w - 10., "{key}");
+                    assert!(text_height < 24. && h == 40., "{key}");
+                }
+                let positions = |rt: &rune::Runtime<State>| {
+                    ["mode-0", "mode-1", "mode-2"].map(|key| rt.presented(key).unwrap().0)
+                };
+                let before = positions(&rt);
+                crate::tests::touch_edge(&mut rt, "mode-2", 23.);
+                assert_eq!(rt.state.settings.dark, Some(true));
+                assert_eq!(positions(&rt), before);
+            }
+        }
+        let mut rt = album_runtime(320., 820., 2.);
+        rt.update(|s, _| Settings::appearance_scene(s, Style::Material));
+        rt.frame(0.016);
+        assert!(rt.find("mode-0").is_none());
+        tap(&mut rt, "choose-mode");
+        assert!(rt.state.settings.picker == Some(Picker::Mode));
+    }
+
+    #[test]
     fn stacked_artwork_buttons_split_the_row_evenly() {
         for style in STYLES {
             let mut rt = album_runtime(320., 640., 1.);
@@ -3209,6 +3353,78 @@ mod tests {
                 style.offers_detached_search()
             );
             assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8500));
+        }
+    }
+
+    #[test]
+    fn narrow_settings_title_fits_beside_back_at_large_text_sizes() {
+        for style in STYLES {
+            let mut rt = album_runtime(320., 820., 2.);
+            rt.update(move |s, _| {
+                Settings::appearance_scene(s, style);
+                s.settings.language = 2;
+            });
+            rt.frame(0.016);
+            let [_, y, _, _] = rt.presented("preferences-list").unwrap().0;
+            assert!(y < 90., "wrapped Appearance heading in {style:?}: {y}");
+        }
+    }
+
+    #[test]
+    fn phone_index_opens_style_previews_on_demand_at_both_text_sizes() {
+        for style in STYLES {
+            for (width, height, scale) in [(440., 956., 1.), (360., 840., 2.)] {
+                let mut rt = album_runtime(width, height, scale);
+                rt.update(move |s, tx| {
+                    s.style = style;
+                    s.settings.language = 1;
+                    show_overview(s, tx);
+                });
+                rt.frame(0.016);
+                assert!(rt.find("settings-looks").is_none());
+                assert!(rt.find("choose-style").is_none());
+                let [_, y, _, h] = rt.presented("settings-search").unwrap().0;
+                assert!(
+                    y < 100.,
+                    "oversized fixed heading for {style:?} at {scale}×: {y}"
+                );
+                let mut bottom = y + h;
+                for (_, key, _) in Pane::INDEX {
+                    let [x, y, w, h] = rt.presented(&format!("pane-{key}")).unwrap().0;
+                    assert!(
+                        x >= 0. && x + w <= width && y >= bottom && h >= 48.,
+                        "{key}"
+                    );
+                    bottom = y + h;
+                }
+                if scale == 1. {
+                    assert!(bottom <= rt.presented("dock").unwrap().0[1]);
+                    let frame = |key| rt.presented(key).unwrap().0;
+                    let [_, first, _, _] = frame("settings-Home");
+                    let [_, stats, _, height] = frame("settings-Stats");
+                    let [_, audio, _, _] = frame("settings-Eq");
+                    let gap = match style {
+                        Style::Material => 18.,
+                        Style::Liquid => 16.,
+                        Style::Miuix => 12.,
+                    };
+                    assert!(first - bottom >= gap && audio - (stats + height) >= gap);
+                    let [_, back, _, back_height] = frame("settings-back");
+                    assert!(back + back_height <= y);
+                }
+                crate::tests::touch_edge(&mut rt, "pane-appearance", 0.);
+                rt.update(|_, tx| tx.focus("choose-style", true));
+                rt.frame(0.016);
+                rt.key(rune::KeyEvent {
+                    key: rune::Key::Enter,
+                    mods: Default::default(),
+                });
+                rt.frame(0.016);
+                assert!(rt.state.settings.picker == Some(Picker::Style));
+                for i in 0..STYLES.len() {
+                    assert!(rt.find(&format!("theme-{i}")).is_some());
+                }
+            }
         }
     }
 

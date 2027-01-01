@@ -1,10 +1,16 @@
 use super::*;
 use crate::knob::Press;
 use crate::{
-    State, art, label, library, player,
+    State, art, library, player,
     search::{CollectionArt, Image, Matches},
 };
 use rune::{Align, SurfaceFit};
+
+pub(crate) const RECENT: Icon = Icon {
+    name: "recent-query",
+    view: 24.,
+    body: r#"<path d="M3 5v5h5M3.3 10a9 9 0 1 1 1.4 7M12 7v5l3.5 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 pub(super) fn columns(items: Vec<El>, two: bool) -> El {
     let mut grid = col().w_full().gap(10.);
@@ -47,10 +53,10 @@ fn mounted(
     }
     list.growth(rune::GrowthSpec::default())
         .virtual_rows_version(version)
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             height,
-            move |_: &State, i| items.key(i * per_row).into(),
+            move |_: &State, i, emit| items.emit_key(i * per_row, emit),
             build,
         )
         .virtual_overscan(0.5, 0.25)
@@ -78,6 +84,7 @@ impl Layout {
             .child(
                 self.preference_label(hint, 16., 440., self.secondary)
                     .w_full()
+                    .max_w(440. * self.scale)
                     .align(Align::Center),
             )
     }
@@ -93,75 +100,126 @@ impl Layout {
         })
     }
 
-    pub fn media_heading(
-        self,
-        title: El,
-        switch: El,
-        name: &str,
-        searching: bool,
-    ) -> (El, Option<El>) {
-        let line = row().key("heading").w_full().center_y().px(18.);
-        match self.style {
-            Style::Liquid => (line.pb(10.).child(title.grow(1.)).child(switch), None),
-            Style::Material if searching => (line.h(4.), Some(switch)),
-            Style::Material => (line.pb(16.).child(title.grow(1.)).child(switch), None),
-            Style::Miuix => {
-                let name = rune::text(name)
-                    .align(Align::Center)
-                    .wrap_anywhere()
-                    .min_w(0.)
-                    .grow(1.)
-                    .font(TextStyle::new(19. * self.scale, 560.))
-                    .color(self.primary);
-                (
-                    line.pb(8.).child(el().w(48.)).child(name).child(switch),
-                    None,
-                )
-            }
+    pub fn filter_strip(self) -> El {
+        let strip = row().role("radiogroup").w_full();
+        if self.style == Style::Material {
+            strip.gap(Self::SEGMENT_GAP).flex_wrap()
+        } else {
+            strip.gap(4.).scroll_x().scroll_mouse_drag(true)
         }
     }
 
-    pub fn search_filter(self, button: El, title: &str, active: bool) -> El {
-        let color = if active { self.accent } else { self.secondary };
-        let size = 14. * self.scale;
-        let content = match self.style {
-            Style::Liquid => {
-                let chip = row().px(10.).py(7.).radius(22.);
-                let chip = if active { chip.fill(self.accent) } else { chip };
-                chip.child(label(
-                    title,
-                    size,
-                    570.,
-                    if active {
-                        self.media_background()
-                    } else {
-                        self.primary
-                    },
-                ))
-            }
+    const FILTER_PADDING: f32 = 5.;
+
+    /// Keep a full row compact. If the labels need more space, balance the rows
+    /// instead of leaving just the last filter on a line of its own.
+    pub fn filter_cell(
+        self,
+        titles: impl ExactSizeIterator<Item = &'static str>,
+        width: f32,
+    ) -> Option<f32> {
+        let font = self.home_font(TextStyle::new(14. * self.scale, 590.));
+        let gap = Self::SEGMENT_GAP;
+        let room = width - 2. * PAGE_INSET + gap;
+        let mut total = 0.;
+        let mut widest = ACTION_TARGET;
+        let count = titles.len();
+        for title in titles {
+            let label = rune::text::measure(title, &[], font, None).0.ceil();
+            let cell = (label + 2. * Self::FILTER_PADDING).max(ACTION_TARGET) + gap;
+            widest = widest.max(cell);
+            total += cell;
+        }
+        if count <= 1 || total <= room {
+            return None;
+        }
+        let columns = ((room / widest) as usize).max(1);
+        let rows = count.div_ceil(columns);
+        Some((room / count.div_ceil(rows) as f32 - gap).floor())
+    }
+
+    /// The same single-choice controls switch the shelf, album layout and search results.
+    pub fn filter_tab(self, title: &str, active: bool, compact: bool) -> El {
+        let tab = row()
+            .role("radio")
+            .label(title)
+            .checked(active)
+            .focusable(true)
+            .press_on_return()
+            .min_w(ACTION_TARGET)
+            .min_h(ACTION_TARGET)
+            .center();
+        match self.style {
             Style::Material => {
-                let chip = row().px(10.).py(8.).radius(12.);
-                let chip = if active {
-                    chip.fill(self.container())
+                // Keep the touch target full size while the visible pill hugs the label.
+                let (fill, ink) = if active {
+                    (self.accent, playback_ink(self.accent))
                 } else {
-                    chip.border(1., self.secondary.alpha(0.32))
+                    (Color::TRANSPARENT, self.secondary)
                 };
-                chip.child(label(title, size, 530., self.primary))
+                let chip = row()
+                    .min_w(ACTION_TARGET)
+                    .min_h(36.)
+                    .px(if compact { Self::FILTER_PADDING } else { 14. })
+                    .py(6.)
+                    .center()
+                    .radius(28.)
+                    .fill(fill)
+                    .group_fill(if active {
+                        fill.mix(ink, 0.08)
+                    } else {
+                        self.primary.alpha(0.06)
+                    })
+                    .child(self.home_label(title, if compact { 14. } else { 15. }, 590., ink));
+                tab.hover_group()
+                    .radius(24.)
+                    .press_fill(self.accent.alpha(0.10))
+                    .pressed(self, 0.96)
+                    .press_scale_snap_reduced_motion(true)
+                    .child(chip)
             }
             Style::Miuix => {
-                let tab = col()
-                    .px(9.)
-                    .gap(6.)
-                    .center()
-                    .child(label(title, size, 560., color));
-                tab.child(el().size(20., 3.).radius(2.).fill(color.alpha(if active {
-                    1.
+                let ink = if active {
+                    self.accent.mix(self.primary, 0.14)
                 } else {
-                    0.
-                })))
+                    self.secondary
+                };
+                let chip = row()
+                    .px(if self.scale > 1.5 { 8. } else { 15. })
+                    .py(8.)
+                    .center()
+                    .radius(14.)
+                    .continuous_corners()
+                    .motion(crate::knob::SOFT)
+                    .fill(self.accent.alpha(if active { 0.13 } else { 0. }))
+                    .child(self.home_label(title, 15., 560., ink));
+                tab.radius(16.)
+                    .continuous_corners()
+                    .hover_fill(self.primary.alpha(0.04))
+                    .press_fill(self.accent.alpha(0.08))
+                    .pressed(self, 0.95)
+                    .press_scale_snap_reduced_motion(true)
+                    .child(chip)
             }
-        };
-        button.child(content)
+            Style::Liquid => {
+                let color = if active { self.primary } else { self.secondary };
+                tab.radius(12.)
+                    .hover_fill(self.primary.alpha(0.05))
+                    .press_fill(self.primary.alpha(0.08))
+                    .child(
+                        col()
+                            .px(9.)
+                            .gap(6.)
+                            .center()
+                            .child(self.home_label(title, 15., 560., color))
+                            .child(el().size(24., 2.5).radius(1.25).fill(if active {
+                                self.accent
+                            } else {
+                                Color::TRANSPARENT
+                            })),
+                    )
+            }
+        }
     }
 
     pub fn clearable_search(self, field: El, clear: El) -> El {
@@ -179,6 +237,7 @@ impl Layout {
                 .size(48., 48.)
                 .radius(24.)
                 .center()
+                .hover_fill(self.primary.alpha(0.06))
                 .press_fill(self.primary.alpha(0.08))
                 .child(glyph),
         )
@@ -190,21 +249,30 @@ impl Layout {
         } else {
             24.
         };
-        button.min_h(48.).center().child(
-            row()
-                .center_y()
-                .gap(8.)
-                .px(14.)
-                .py(9.)
-                .radius(radius)
-                .max_w(width - 32.)
-                .fill(self.surface())
-                .child(icon(&SEARCH, 16.).color(self.secondary))
-                .child(
-                    self.preference_label(term, 15., 500., self.primary)
-                        .min_w(0.),
-                ),
-        )
+        // A pasted phrase should not push the whole suggestions shelf down.
+        // The button keeps the full accessible label and restores the original query.
+        let surface = self.surface();
+        button
+            .min_h(ACTION_TARGET)
+            .center()
+            .hover_group()
+            .help(term)
+            .child(
+                row()
+                    .center_y()
+                    .gap(8.)
+                    .px(14.)
+                    .py(9.)
+                    .radius(radius)
+                    .max_w((width - 32.).min(320. * self.scale))
+                    .fill(surface)
+                    .group_fill(surface.mix(self.primary, 0.05))
+                    .child(icon(&RECENT, 16.).color(self.secondary))
+                    .child(
+                        self.preference_label(term, 15., 500., self.primary)
+                            .truncate(),
+                    ),
+            )
     }
 
     pub fn search_collection(
@@ -217,134 +285,96 @@ impl Layout {
         width: f32,
     ) -> El {
         let compact = width < 300. * self.scale;
-        let miuix = self.style == Style::Miuix;
-        let liquid = self.style == Style::Liquid;
-        let (palette, symbol) = match image {
-            CollectionArt::Artist(i) => (Some(art::portrait_palette(i)), &crate::controls::PLAY),
-            CollectionArt::Cover(i, _) => (Some(art::palette(i)), &crate::controls::PLAY),
-            CollectionArt::Catalog(cover, symbol) => (cover.map(|c| c.palette), symbol),
-        };
-        let (bg, primary, secondary, accent) = if let Some(palette) = palette.filter(|_| !miuix) {
-            let colors = self.style.player_colors(palette, self.dark);
-            (
-                Color::srgb(colors.top),
-                Color::srgb(colors.primary),
-                Color::srgb(colors.secondary),
-                Color::srgb(colors.accent),
-            )
-        } else {
-            (self.surface(), self.primary, self.secondary, self.accent)
-        };
-        let side = match self.style {
-            _ if compact => 48.,
-            Style::Miuix => 60.,
-            Style::Liquid if matches!(image, CollectionArt::Artist(_)) => 104.,
-            Style::Liquid => 80.,
-            Style::Material => 88.,
-        };
+        let material = self.style == Style::Material;
+        let side = if compact { 48. } else { 60. };
         let photo = el().size(side, side);
-        let portrait = matches!(image, CollectionArt::Artist(_));
-        let edge = portrait && liquid && !compact;
-        let photo = match image {
-            CollectionArt::Artist(i) if edge => {
-                photo
-                    .pixels(art::portrait(i))
-                    .child(el().w_full().h_full().linear_gradient(
-                        std::f32::consts::FRAC_PI_2,
-                        [(0.40, bg.alpha(0.)), (1., bg)],
-                    ))
-            }
+        let (photo, symbol) = match image {
             CollectionArt::Artist(i) => {
-                let photo = if self.style == Style::Material && !compact {
-                    photo.corners([22., 44., 22., 44.])
+                let photo = if material {
+                    photo.corners(Self::artist_corners(i, side))
                 } else {
                     photo.radius(side / 2.)
                 };
-                photo.pixels(art::portrait(i))
+                (photo.pixels(art::portrait(i)), &crate::controls::PLAY)
             }
-            CollectionArt::Cover(i, source) => self.release_image(photo.radius(12.), i, source),
-            CollectionArt::Catalog(cover, _) => match cover {
-                Some(cover) => photo.radius(12.).pixels_fit(&cover.pixels, SurfaceFit::Fit),
-                None => photo
-                    .radius(12.)
-                    .fill(accent.alpha(0.12))
-                    .center()
-                    .child(icon(&library::NOTE, 24.).color(accent)),
-            },
+            CollectionArt::Cover(i, source) => (
+                self.release_image(photo.radius(10.), i, source),
+                &crate::controls::PLAY,
+            ),
+            CollectionArt::Catalog(cover, symbol) => {
+                let photo = photo.radius(10.);
+                let photo = match cover {
+                    Some(cover) => photo.pixels_fit(&cover.pixels, SurfaceFit::Fit),
+                    None => photo
+                        .fill(self.primary.alpha(0.06))
+                        .center()
+                        .child(icon(&library::NOTE, 24.).color(self.accent)),
+                };
+                (photo, symbol)
+            }
         };
-        let title_size = if compact {
-            16.
-        } else if miuix {
-            18.
-        } else {
-            22.
-        };
+        let size = if compact { 16. } else { 18. };
         let labels = col()
             .grow(1.)
             .min_w(0.)
-            .gap(4.)
-            .child(self.preference_label(
-                name,
-                title_size,
-                if miuix { 540. } else { 680. },
-                primary,
-            ))
-            .child(self.preference_label(description, 14., 440., secondary));
+            .gap(3.)
+            .child(self.preference_label(name, size, 600., self.primary))
+            .child(self.preference_label(description, 14., 440., self.secondary));
+        let inset = if self.style == Style::Liquid { 6. } else { 12. };
         let open = open
             .grow(1.)
             .min_w(0.)
             .center_y()
             .gap(if compact { 8. } else { 12. })
-            .press_fill(primary.alpha(0.09))
+            .pl(inset)
+            .py(10.)
+            .hover_fill(self.primary.alpha(0.04))
+            .press_fill(self.primary.alpha(0.09))
             .child(photo)
             .child(labels);
+        // Keep a full touch target around the smaller visual control.
         let play = play
-            .size(48., 48.)
+            .size(ACTION_TARGET, ACTION_TARGET)
             .center()
-            .radius(if self.style == Style::Material {
-                16.
-            } else {
-                24.
-            })
-            .fill(if miuix {
-                accent.alpha(0.13)
-            } else if liquid {
-                Color::WHITE
-            } else {
-                accent
-            })
+            .radius(24.)
+            .hover_fill(self.primary.alpha(0.06))
             .pressed(self, 0.94)
             .press_scale_snap_reduced_motion(true)
-            .child(icon(symbol, 24.).color(if miuix {
-                accent
-            } else if liquid && palette.is_none() {
-                Color::BLACK
-            } else {
-                bg
-            }));
-        let inset = if compact { 8. } else { 12. };
-        row()
+            .child(
+                el().size(38., 38.)
+                    .center()
+                    .radius(if material { 13. } else { 19. })
+                    .fill(self.accent.alpha(0.12))
+                    .child(icon(symbol, 21.).color(self.accent)),
+            );
+        let line = row()
             .w_full()
             .center_y()
             .gap(8.)
-            .clip_rounded(if self.style == Style::Material {
-                30.
-            } else {
-                20.
-            })
-            .fill(bg)
+            .clip_rounded(if material { 22. } else { 16. })
             .pr(inset)
-            .child(if edge { open } else { open.pl(inset).py(inset) })
-            .child(play)
+            .child(open)
+            .child(play);
+        if material {
+            line.fill(self.surface())
+        } else {
+            line
+        }
     }
 
     pub fn search_result(self, button: El, name: &str, kind: &str, image: Image) -> El {
+        let lyric = matches!(image, Image::Song(..));
         let (side, inset, gap) = match self.style {
-            Style::Liquid => (44., 6., 12.),
-            Style::Material => (36., 10., 8.),
-            Style::Miuix => (36., 14., 12.),
+            Style::Liquid => (48., 6., 12.),
+            Style::Material if lyric => (48., 12., 12.),
+            Style::Material => (40., 12., 10.),
+            Style::Miuix => (40., 12., 12.),
         };
         let tile = el().size(side, side).radius(10.).center();
+        let badge = |tile: El, symbol| {
+            tile.fill(self.primary.alpha(0.06))
+                .child(icon(symbol, side * 0.56).color(self.accent))
+        };
         let mut subtitle = self.preference_label(kind, 14., 440., self.secondary);
         let leading = match image {
             Image::Song(i, highlight) => {
@@ -358,33 +388,33 @@ impl Layout {
                 tile.pixels(art::sleeve(i))
             }
             Image::Playlist(Some(i)) => tile.pixels(art::sleeve(i)),
-            other => {
-                let (symbol, tint) = if matches!(other, Image::Playlist(_)) {
-                    (&player::LIST, 0xff5449)
-                } else {
-                    (&library::ARTIST, 0x3385ff)
-                };
-                let (bg, fg) = match self.style {
-                    Style::Miuix => (Color::srgb(tint), Color::WHITE),
-                    _ => (self.accent.alpha(0.12), self.accent),
-                };
-                tile.fill(bg).child(icon(symbol, side * 0.60).color(fg))
-            }
+            Image::Playlist(None) => badge(tile, &player::LIST),
+            Image::Metadata(symbol) => badge(tile, symbol),
         };
         let title = self.preference_label(name, 16., 540., self.primary);
         let mut line = button
             .center_y()
             .gap(gap)
             .px(inset)
-            .py(10.)
+            .py(8.)
+            .min_h(56.)
+            .radius(12.)
+            .hover_fill(self.primary.alpha(0.05))
             .press_fill(self.accent.alpha(0.12))
             .child(leading);
-        if self.style == Style::Material {
-            line = line.radius(18.).fill(self.surface());
-        } else {
+        if self.style == Style::Material && lyric {
+            let surface = self.surface();
+            line = line
+                .py(12.)
+                .radius(20.)
+                .fill(surface)
+                .hover_fill(surface.mix(self.primary, 0.04))
+                .press_fill(surface.mix(self.accent, 0.12));
+        } else if self.style != Style::Material {
             line = line.w_full();
         }
         if self.style == Style::Miuix
+            && !lyric
             && self.scale <= 1.2
             && name.chars().count() + kind.chars().count() < 22
         {
@@ -406,78 +436,69 @@ impl Layout {
     }
 
     pub fn search_matches(self, s: &State, featured: Matches, details: Matches, width: f32) -> El {
-        let two = self.style == Style::Material && width >= 380. * self.scale;
-        let mut group = col().w_full().px(6.).gap(12.);
+        let mut group = col().w_full().gap(6.);
         if featured.len() > 0 {
-            let height = if self.style == Style::Material {
-                112.
-            } else {
-                104.
-            };
+            let height = 86. * self.scale.max(1.);
             group = group.child(mounted(
                 s,
                 "found-collections",
                 featured,
                 1,
                 height,
-                |i, row| {
-                    col()
-                        .w_full()
-                        .pt(if i > 0 { 12. } else { 0. })
-                        .children(row)
+                |i, row| col().w_full().pt(if i > 0 { 6. } else { 0. }).children(row),
+            ));
+        }
+        if details.len() > 0 {
+            // A verse needs enough space to show the context around the match.
+            let lyrics = details.lyrics();
+            let pair_width = if lyrics { 800. } else { 380. };
+            let two = self.style == Style::Material && width >= pair_width * self.scale;
+            let per_row = if two { 2 } else { 1 };
+            let height = if lyrics { 94. } else { 64. };
+            group = group.child(mounted(
+                s,
+                "found-details",
+                details,
+                per_row,
+                height * self.scale.max(1.),
+                move |i, items| match self.style {
+                    Style::Material if lyrics && i > 0 => columns(items, two).pt(6.),
+                    Style::Material => columns(items, two),
+                    Style::Liquid if i > 0 => {
+                        col().w_full().child(self.divider(66.)).children(items)
+                    }
+                    _ => col().w_full().children(items),
                 },
             ));
         }
-        if details.len() == 0 {
-            return group;
-        }
-        let per_row = if two { 2 } else { 1 };
-        let rows = mounted(
-            s,
-            "found-details",
-            details,
-            per_row,
-            64.,
-            move |i, items| match self.style {
-                Style::Material => columns(items, two).pt(if i > 0 { 10. } else { 0. }),
-                Style::Liquid if i > 0 => col().w_full().child(self.divider(62.)).children(items),
-                _ => col().w_full().children(items),
-            },
-        );
-        group.child(if self.style == Style::Miuix {
-            self.preference_group(vec![rows], 0.)
+        let group = if self.style == Style::Miuix {
+            self.preference_group(vec![group], 0.)
         } else {
-            rows
-        })
-    }
-
-    pub fn artist_shelf(self, artists: Vec<El>, width: f32) -> El {
-        if self.style == Style::Material && width < 600. * self.scale.max(1.) {
-            return columns(artists, width >= 352. * self.scale).px(6.);
-        }
-        let mut strip = row()
-            .key("artist-strip")
-            .w_full()
-            .gap(12.)
-            .px(6.)
-            .scroll_x()
-            .scroll_edge_fade(20.)
-            .scroll_mouse_drag(true);
-        for artist in artists {
-            strip = strip.child(artist);
-        }
-        strip
+            group
+        };
+        col().w_full().px(6.).child(group)
     }
 
     pub fn genre_tiles(self, tiles: Vec<El>, width: f32) -> El {
-        if width >= 600. * self.scale.max(1.) {
-            let mut line = row().w_full().gap(10.).px(6.);
-            for tile in tiles {
+        // A single strip of six genres used to leave less than 70 points for
+        // each name when the desktop queue was open. Keep both rows balanced.
+        let unit = self.scale.max(1.);
+        let capacity = ((width - 32. + 10.) / (148. * unit + 10.)).floor().max(1.) as usize;
+        let count = tiles.len();
+        if capacity <= 2 || count <= 2 {
+            return columns(tiles, width >= 300. * self.scale).px(6.);
+        }
+        let per_row = count.div_ceil(count.div_ceil(capacity));
+        let mut grid = col().w_full().gap(10.).px(6.);
+        let mut tiles = tiles.into_iter();
+        while tiles.len() > 0 {
+            let mut line = row().w_full().gap(10.);
+            for tile in tiles.by_ref().take(per_row) {
                 line = line.child(tile.flex_basis(0.).grow(1.).min_w(0.));
             }
-            return line;
+            grid = grid.child(line);
         }
-        columns(tiles, width >= 300. * self.scale).px(6.)
+        grid
     }
 
     /// The cover printed in one of its own colors, with the genre over it.
@@ -531,79 +552,6 @@ impl Layout {
             )
     }
 
-    pub fn artist_suggestion(self, tile: El, name: &str, credit: usize, width: f32) -> El {
-        let portrait = art::portrait(credit);
-        let wide = width >= 600. * self.scale.max(1.);
-        let four = (width - 32. - 36.) / 4.;
-        match self.style {
-            Style::Liquid => {
-                let side = if wide {
-                    four
-                } else {
-                    ((width - 32. - 24.) / 3.).clamp(112. * self.scale.min(1.5), 168.)
-                };
-                let shade = col()
-                    .w_full()
-                    .h_full()
-                    .padding(10.)
-                    .linear_gradient(
-                        std::f32::consts::PI,
-                        [
-                            (0., Color::BLACK.alpha(0.)),
-                            (0.42, Color::BLACK.alpha(0.04)),
-                            (1., Color::BLACK.alpha(0.90)),
-                        ],
-                    )
-                    .child(el().grow(1.))
-                    .child(self.preference_label(name, 16., 660., Color::WHITE));
-                tile.size(side, side * 1.06)
-                    .clip_rounded(16.)
-                    .pixels_fit(portrait, SurfaceFit::Fill)
-                    .child(shade)
-            }
-            Style::Material => {
-                let colors = self
-                    .style
-                    .player_colors(art::portrait_palette(credit), self.dark);
-                let tile = tile
-                    .radius(26.)
-                    .fill(Color::srgb(colors.top).mix(self.surface(), 0.35));
-                let name = self.preference_label(name, 16., 540., self.primary);
-                if wide {
-                    tile.child(
-                        col()
-                            .w(four)
-                            .center()
-                            .gap(8.)
-                            .py(12.)
-                            .child(el().size(76., 76.).radius(38.).pixels(portrait))
-                            .child(name.align(Align::Center)),
-                    )
-                } else {
-                    tile.center_y()
-                        .gap(10.)
-                        .padding(8.)
-                        .child(el().size(56., 56.).radius(28.).pixels(portrait))
-                        .child(name.min_w(0.).grow(1.))
-                }
-            }
-            Style::Miuix => {
-                let side = four.clamp(76., 96.) * self.scale.min(1.5);
-                tile.child(
-                    col()
-                        .w(side)
-                        .gap(8.)
-                        .child(el().size(side, side).radius(side / 2.).pixels(portrait))
-                        .child(
-                            self.preference_label(name, 14., 530., self.primary)
-                                .w_full()
-                                .align(Align::Center),
-                        ),
-                )
-            }
-        }
-    }
-
     pub fn album_suggestion(
         self,
         tile: El,
@@ -649,10 +597,20 @@ impl Layout {
     pub fn song_suggestions(self, songs: Vec<El>, width: f32) -> El {
         let group = match self.style {
             Style::Material => columns(songs, width >= 380. * self.scale),
+            _ if self.wide_content(width) => {
+                let mut lines = Vec::with_capacity(songs.len().div_ceil(2));
+                let mut songs = songs.into_iter();
+                while let Some(left) = songs.next() {
+                    let right = songs.next().unwrap_or_else(|| el().inert());
+                    let cell = |item: El| item.flex_basis(0.).grow(1.).min_w(0.);
+                    lines.push(row().w_full().gap(12.).child(cell(left)).child(cell(right)));
+                }
+                self.preference_group(lines, 0.)
+            }
             Style::Miuix => self.preference_group(songs, 0.),
-            Style::Liquid => self.preference_group(songs, 70.),
+            Style::Liquid => self.preference_group(songs, 66.),
         };
-        el().w_full().px(8.).child(group)
+        el().w_full().px(6.).child(group)
     }
 
     pub fn song_suggestion(self, tile: El, name: &str, artist: &str, cover: &rune::Pixels) -> El {
@@ -660,11 +618,16 @@ impl Layout {
             .center_y()
             .gap(12.)
             .py(10.)
+            .hover_fill(self.primary.alpha(0.05))
             .press_fill(self.accent.alpha(0.10));
         let tile = match self.style {
-            Style::Liquid => tile.w_full().px(10.),
-            Style::Material => tile.px(10.).radius(20.).fill(self.surface()),
-            Style::Miuix => tile.px(14.).w_full(),
+            Style::Liquid => tile.w_full().px(6.).radius(12.),
+            Style::Material => tile
+                .px(12.)
+                .radius(20.)
+                .fill(self.surface())
+                .hover_fill(self.surface().mix(self.primary, 0.04)),
+            Style::Miuix => tile.px(12.).w_full().radius(12.),
         };
         tile.child(el().size(48., 48.).radius(10.).pixels(cover))
             .child(

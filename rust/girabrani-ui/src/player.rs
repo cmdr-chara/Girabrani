@@ -156,8 +156,12 @@ impl State {
         }
     }
 
-    pub(super) fn plain_player(&self) -> bool {
+    pub(super) fn player_cover(&self) -> bool {
         self.player.panel == Panel::Cover
+    }
+
+    pub(super) fn plain_player(&self) -> bool {
+        self.player_cover()
             && self.settings.player_view == PlayerView::Fullscreen
             && self.settings.hide_controls_panel
     }
@@ -317,7 +321,7 @@ impl State {
         }
         self.listening
             .tick(status == Status::Playing && !self.settings.private_session);
-        if !self.queue.is_empty() && !self.queue.contains(&index) {
+        if !self.queue.is_empty() && self.queue_position(index).is_none() {
             self.additions.clear();
             self.set_queue(Vec::new());
             self.before_shuffle = None;
@@ -694,7 +698,7 @@ pub(super) fn queue_origin(
     key: &'static str,
 ) -> Option<El> {
     let name = s.player.queue_playlist.as_deref()?;
-    let index = s.queue.iter().position(|&id| id == s.selected)?;
+    let index = s.queue_position(s.selected)?;
     let position = format!("{} {} {}", index + 1, t.queue_of, s.queue.len());
     let title = format!("{} {name}", t.queue_from);
     let mut matching = s
@@ -787,15 +791,21 @@ fn queue_heading(
     }
 }
 
-fn reorder_buttons(layout: Layout, t: &Strings, ids: &[usize], at: usize, title: &str) -> El {
+fn reorder_buttons(
+    layout: Layout,
+    t: &Strings,
+    ids: &crate::queue::PlayerRows,
+    at: usize,
+    title: &str,
+) -> El {
     use super::pages::tools::{MOVE_DOWN, MOVE_UP};
-    let index = ids[at];
+    let index = ids.id(at);
     let mut actions = row().key("move-actions").center_y();
     for (name, delta, symbol) in [(t.up, -1, &MOVE_UP), (t.down, 1, &MOVE_DOWN)] {
         let target = at
             .checked_add_signed(delta)
-            .and_then(|to| ids.get(to))
-            .copied();
+            .filter(|&to| to < ids.len())
+            .map(|to| ids.id(to));
         let button = layout
             .queue_action(format!("shift-{index}-{delta}"), symbol)
             .role("button")
@@ -842,11 +852,12 @@ fn media(
         } else {
             (28. * layout.scale).max(48.)
         };
-        let (mut ids, start) = s.displayed_queue();
-        let count = ids.len();
-        let current = ids.iter().position(|&id| id == s.selected);
-        ids.retain(|&id| id != s.selected);
-        let divider = current.filter(|&at| at > 0 && at < ids.len());
+        let queue = s.queue_snapshot();
+        let count = queue.ids.len();
+        let ids = queue.player_rows(s.settings.current_first);
+        let divider = queue
+            .current
+            .filter(|&at| !s.settings.current_first && at > 0 && at < ids.len());
         let divider_height = 24. * layout.scale + 8.;
         let origin = queue_origin(s, layout, strings, "queue-origin");
         let available = side - heading_height - if origin.is_some() { 44. } else { 0. };
@@ -877,35 +888,29 @@ fn media(
             .scroll(ScrollSpec {
                 stick_bottom: false,
             });
-        let heading = queue_heading(
-            s,
-            layout,
-            strings,
-            width,
-            ids.len(),
-            current.map(|at| at + start),
-        )
-        .h(heading_height);
-        if ids.is_empty() {
+        let heading =
+            queue_heading(s, layout, strings, width, ids.len(), queue.current).h(heading_height);
+        if ids.len() == 0 {
             list = list.child(
                 layout
                     .preference_label(strings.queue_empty, 16., 500., layout.secondary)
                     .pt(16.),
             );
         } else {
-            let ids: std::sync::Arc<[usize]> = ids.into();
             let keys = ids.clone();
             let rows = col()
                 .key("queue-rows")
                 .w_full()
                 .growth(rune::GrowthSpec::default())
-                .virtual_rows_version(&ids)
-                .virtual_rows(
+                .virtual_rows_version((s.queue_revision, queue.current, s.settings.current_first))
+                .virtual_rows_key_with(
                     ids.len(),
                     layout.height + 4.,
-                    move |_: &State, at| format!("queue-item-{}", keys[at]).into(),
+                    move |_: &State, at, emit| {
+                        crate::row_key(format_args!("queue-item-{}", keys.id(at)), emit)
+                    },
                     move |s: &State, at| {
-                        let index = ids[at];
+                        let index = ids.id(at);
                         let actions = if s.player.reordering && ids.len() > 1 {
                             reorder_buttons(
                                 layout,
@@ -932,8 +937,7 @@ fn media(
                             && !s.player.reordering;
                         let art = if numbered {
                             // The playing track already has its own header above this list.
-                            let slot = at + usize::from(current.is_some_and(|i| at >= i));
-                            let number = (start + slot) % count + 1;
+                            let number = ids.slot(at) + 1;
                             row()
                                 .center_y()
                                 .gap(8.)
@@ -1004,6 +1008,75 @@ fn dock_wakes_for_the_clock_and_short_tracks() {
     assert_eq!(player.dock_delay(600_000, 400.), 125);
     player.tempo_delta = -50;
     assert_eq!(player.dock_delay(600_000, 400.), 500);
+}
+
+#[test]
+fn player_transport_fits_phone_widths_and_large_text() {
+    use crate::Style;
+    for (width, height, scale) in [(320., 640., 1.), (390., 844., 2.), (440., 956., 1.)] {
+        let mut rt = crate::tests::album_runtime(width, height, scale);
+        for style in [Style::Material, Style::Miuix] {
+            rt.update(move |s, tx| {
+                tx.instant();
+                s.style = style;
+                s.settings.artwork = crate::settings::ArtworkStyle::FullBleed;
+                s.settings.player_view = PlayerView::Classic;
+                s.sync_playback(1, Status::Paused, 8_500);
+                s.player.open = true;
+            });
+            rt.frame(0.016);
+            let rect = |key| rt.presented(key).unwrap().0;
+            let [prev, play, next] = ["player-previous", "player-play", "player-next"].map(rect);
+            for [x, y, w, h] in [prev, play, next] {
+                assert!(x >= 0. && x + w <= width + 0.5);
+                assert!(w >= 48. && h >= 48. && y + h <= rect("utilities")[1]);
+            }
+            assert!((play[0] + play[2] * 0.5 - width * 0.5).abs() <= 1.);
+            assert!(prev[0] + prev[2] <= play[0] + 0.5);
+            assert!(next[0] + 0.5 >= play[0] + play[2]);
+            if style == Style::Material {
+                assert!(play[2] > prev[2] && play[3] == prev[3]);
+                assert!((play[0] - prev[0] - prev[2] - 3.).abs() <= 1.);
+                if width == 440. {
+                    // The corners belong to the visible photo, even on a tall screen.
+                    assert!((rect("player-art")[2] - width).abs() <= 1.);
+                }
+            } else {
+                assert_eq!(play[2], play[3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn fullscreen_queue_source_keeps_player_controls_in_view() {
+    for (width, height, scale) in [(440., 956., 1.), (320., 640., 1.), (390., 956., 2.)] {
+        let mut rt = crate::tests::album_runtime(width, height, scale);
+        rt.update(|s, tx| {
+            tx.instant();
+            s.style = crate::Style::Material;
+            s.settings.language = 1;
+            s.settings.player_view = PlayerView::Fullscreen;
+            s.settings.hide_controls_panel = false;
+            s.sync_playback(1, Status::Paused, 8_500);
+            s.player.queue_scene();
+        });
+        rt.frame(0.016);
+        let panel = rt.presented("queue-panel").unwrap().0;
+        let play = rt.find("player-play").unwrap();
+        rt.update(|s, tx| {
+            tx.instant();
+            s.settings.hide_controls_panel = true;
+        });
+        rt.frame(0.016);
+        let rect = |key| rt.presented(key).unwrap().0;
+        let source = rect("queue-source")[3];
+        let [_, top, _, body] = rect("player-body");
+        let [_, y, _, tools] = rect("utilities");
+        assert!(y + tools <= top + body + 1., "{width}×{height} at {scale}×");
+        assert!((rect("queue-panel")[3] + source - panel[3]).abs() <= 1.);
+        assert!((rt.find("player-play").unwrap().1 - play.1).abs() <= 1.);
+    }
 }
 
 #[test]
@@ -1131,7 +1204,13 @@ pub(super) fn progress_wave(layout: Layout, width: f32, fraction: f32, expansion
     let height = 7. + expansion * 21.;
     let mid = height * 0.5;
     let gap = 2. + expansion * 5.;
-    let stroke = 1.6 + expansion * 1.4;
+    let stroke = 1.6
+        + expansion
+            * if layout.style == crate::Style::Material {
+                2.4
+            } else {
+                1.4
+            };
     let wavelength = 16. + expansion * 16.;
     let amplitude = 2.2 + expansion * 3.2;
     let ink = if layout.tokens().player.immersive {
@@ -1170,6 +1249,28 @@ pub(super) fn rail(
     player: &Player,
     expansion: f32,
 ) -> El {
+    if layout.style == crate::Style::Miuix {
+        let height = 3. + expansion * 2.;
+        let diameter = if player.preview.is_some() { 18. } else { 12. };
+        let edge = width * fraction;
+        let left = (edge - diameter / 2.).clamp(0., (width - diameter).max(0.));
+        return el()
+            .size(width, height)
+            .radius(height * 0.5)
+            .fill(layout.primary.alpha(0.16))
+            .inert()
+            .child(
+                el().size(edge, height)
+                    .radius(height * 0.5)
+                    .fill(layout.accent),
+            )
+            .child(
+                el().absolute(left, (height - diameter) * 0.5)
+                    .size(diameter, diameter)
+                    .radius(diameter * 0.5)
+                    .fill(layout.accent),
+            );
+    }
     let tokens = layout.tokens().player;
     let (w, h) = if player.preview.is_some() {
         (8., 28.)
@@ -1178,12 +1279,15 @@ pub(super) fn rail(
     } else {
         (tokens.thumb.0.min(5.), 24.)
     };
-    progress_wave(layout, width, fraction, expansion).child(
-        layout.seek_thumb(player, w, h).absolute(
-            (width * fraction - w / 2.).clamp(0., (width - w).max(0.)),
-            (7. + expansion * 21. - h) / 2.,
-        ),
-    )
+    let thumb = if layout.style == crate::Style::Material {
+        el().size(w, h).radius(w * 0.5).fill(layout.accent).inert()
+    } else {
+        layout.seek_thumb(player, w, h)
+    };
+    progress_wave(layout, width, fraction, expansion).child(thumb.absolute(
+        (width * fraction - w / 2.).clamp(0., (width - w).max(0.)),
+        (7. + expansion * 21. - h) / 2.,
+    ))
 }
 
 fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El> {
@@ -1218,6 +1322,8 @@ fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El>
     )
 }
 
+pub(super) const POPOUT_SEEK: &str = "popout-seek";
+
 struct SeekHint {
     key: &'static str,
     point: [f32; 2],
@@ -1231,7 +1337,7 @@ impl SeekHint {
         let [x, top] = point;
         let lift = match key {
             "mini-seek" => 40.,
-            "window-progress" => 0.,
+            "window-progress" | POPOUT_SEEK => 0.,
             _ if touch => 88.,
             _ => 12.,
         };
@@ -1249,10 +1355,18 @@ impl Player {
         self.seek_hint.take_if(|hint| hint.key == key);
     }
 
-    pub(super) fn seek_hint(&self, layout: Layout) -> Option<El> {
+    pub(super) fn seek_hint(&self, layout: Layout, popout: bool) -> Option<El> {
         let hint = self.seek_hint.as_ref()?;
+        // Both windows share playback state, but pointer coordinates are window-local.
+        if (hint.key == POPOUT_SEEK) != popout {
+            return None;
+        }
         let [x, y] = hint.point;
-        let stamp = format!("{} / {}", time(hint.ms / 1000), time(hint.total / 1000));
+        let stamp = format!(
+            "{} / {}",
+            total_time(hint.ms / 1000),
+            total_time(hint.total / 1000)
+        );
         Some(
             el().key("seek-hint")
                 .anchored_rect([x, y, 1., 1.], rune::Side::Top, rune::Align::Center, 10.)
@@ -1629,14 +1743,35 @@ fn details(
         24.
     } else if alternate {
         29.
+    } else if !panel_header
+        && layout.style == crate::Style::Material
+        && width >= 320. * layout.scale
+    {
+        32.
     } else {
         full_size
     };
-    let title_size = (15. + (full_size - 15.) * motion.lift) * layout.scale;
-    let title = Layout::player_text(song, title_size, 700.0, layout.primary)
-        .max_lines(2)
-        .wrap_anywhere();
+    let start = Layout::MINI_TITLE_SIZE;
+    let title_size = (start + (full_size - start) * motion.lift) * layout.scale;
+    let weight = match layout.style {
+        crate::Style::Material if !panel_header => 760.,
+        crate::Style::Miuix if !panel_header => 600.,
+        _ => 700.,
+    };
+    let title = Layout::player_text(
+        song,
+        title_size,
+        660. + (weight - 660.) * motion.lift,
+        layout.primary,
+    )
+    .max_lines(2)
+    .wrap_anywhere();
     let title = super::look::arriving(title, "song-title", selected);
+    let title = if motion.lift < 1. {
+        title.transition(rune::Transition::none())
+    } else {
+        title
+    };
     let artist = if panel_header
         || alternate && !roomy_title
         || song == super::library::track_album(selected)
@@ -1644,7 +1779,7 @@ fn details(
         Layout::player_text(
             &credit,
             (13. + 3. * motion.lift) * layout.scale,
-            480.,
+            500. - 20. * motion.lift,
             layout.secondary,
         )
         .truncate()
@@ -1715,7 +1850,8 @@ fn details(
             let source = format!("{} {}", strings.playing_from, s.queue_source());
             info = info.child(
                 Layout::player_text(&source, 14. * layout.scale, 500., layout.secondary)
-                    .mt(6.)
+                    .key("queue-source")
+                    .pt(6.)
                     .wrap_anywhere()
                     .max_lines(2),
             );
@@ -1929,7 +2065,7 @@ pub(super) fn sheet(
         layout.dark = true;
         layout.primary = Color::WHITE;
         layout.secondary = Color::WHITE.alpha(0.83);
-        layout.accent = Color::srgb(palette.vinyl_colors()[1]).mix(Color::WHITE, 0.68);
+        layout.accent = Color::srgb(palette.surface_colors(true).accent);
         layout.background = if turntable {
             Color::srgb(palette.vinyl_colors()[2]).mix(Color::BLACK, 0.8)
         } else {
@@ -1937,17 +2073,15 @@ pub(super) fn sheet(
         };
     }
     let mut tint = Color::srgb(colors.top);
-    // The split player keeps its wallpaper mounted as the side panel changes.
-    let queue_background = !wide
-        && s.player.panel == Panel::Queue
-        && layout.style == crate::Style::Liquid
-        && !video_controls;
+    // A wide player keeps its wallpaper. A sideways phone can still show
+    // the dark turntable behind the queue even when the app theme is light.
+    let queue_background = !wide && s.player.panel == Panel::Queue && !turntable && !video_controls;
     if queue_background {
-        let base = dock.layout.media_background();
         let sheet = dock.layout.song_sheet(cover_id);
-        tint = base.mix(sheet.background, 0.18);
+        tint = sheet.background;
         layout = Layout {
-            background: base.mix(sheet.background, 0.05),
+            background: sheet.queue_base(),
+            dark: sheet.dark,
             primary: sheet.primary,
             secondary: sheet.secondary,
             accent: sheet.accent,
@@ -1991,6 +2125,10 @@ pub(super) fn sheet(
         .then_some(beside);
     let stacked_actions = pane < 200. * layout.scale;
     let mut controls = 284.0 + 76.0 * layout.scale;
+    // Reserve the same row for the transport on the cover, lyrics and queue.
+    if layout.style != crate::Style::Liquid {
+        controls += Layout::TRANSPORT_HEIGHT - 60.;
+    }
     if beside.is_some() {
         controls -= 88.;
     }
@@ -2099,7 +2237,13 @@ pub(super) fn sheet(
         extent
     };
     // Crop the top and bottom on shorter phones, keeping the photo edge-to-edge.
-    let art_width = extent.max(width);
+    // SurfaceFit::Fill already crops the square sleeve to the window. Keep
+    // both of Material's asymmetric bottom corners inside the viewport.
+    let art_width = if material_cover {
+        width
+    } else {
+        extent.max(width)
+    };
     // The sheet and mini-player track the same distance, including on reversal.
     let remaining = 1.0 - progress;
     let offset = travel * remaining;
@@ -2158,11 +2302,16 @@ pub(super) fn sheet(
     let below = centered && lyric_view == LyricView::Verses;
     let grows = panel_header && !below && stage.is_none();
     let handoff = if showing_panel { 0.11 } else { 0.23 };
-    let ink = Layout {
-        primary: dock.layout.primary.mix(layout.primary, surface),
-        secondary: dock.layout.secondary.mix(layout.secondary, surface),
-        accent: dock.layout.accent.mix(layout.accent, surface),
-        ..layout
+    let ink = if surface < 1. {
+        let mini = dock.layout.playback(s).unwrap_or(dock.layout);
+        Layout {
+            primary: mini.primary.mix(layout.primary, surface),
+            secondary: mini.secondary.mix(layout.secondary, surface),
+            accent: mini.accent.mix(layout.accent, surface),
+            ..layout
+        }
+    } else {
+        layout
     };
     let motion = DetailMotion {
         title: if grows {
@@ -2176,12 +2325,8 @@ pub(super) fn sheet(
         relaxed,
         railed,
     };
-    let body_y = (tokens.dock.art_inset - top - 48. - record_inset) * compact;
-    let mini_y = if dock.stacked {
-        tokens.dock.art_inset
-    } else {
-        (dock.mini_height - tokens.dock.art_size) * 0.5
-    };
+    let mini_y = (dock.mini_row() - tokens.dock.art_size) * 0.5;
+    let body_y = (mini_y - top - 48. - record_inset) * compact;
     let expanded_y = top + 48. + (height - side).max(0.) * 0.5;
     let height = if compact_card {
         // Leave room inside the rounded lower corners for the action row.
@@ -2262,7 +2407,15 @@ pub(super) fn sheet(
             } else {
                 166.
             };
-            let panel_height = (height - controls - picker).max(minimum);
+            // The fullscreen queue can add a two-line source below the title.
+            // Measure just that row, including its padding, independent of the sheet lift.
+            let source = if listening {
+                0.
+            } else {
+                cx.layout_with("queue-source", |[_, _, _, h]| h)
+                    .unwrap_or_default()
+            };
+            let panel_height = (height - controls - picker - source).max(minimum);
             if compact_card {
                 super::lyrics::current(
                     s,
@@ -2453,12 +2606,21 @@ pub(super) fn sheet(
             if material_cover {
                 controls = controls.key("material-player-controls");
             }
+            // The mini sleeve starts at the top of its row. Introduce the
+            // player's spare room gradually, otherwise centred artwork jumps
+            // down as soon as the sheet takes over on tall screens.
+            let slot = col().w_full().center();
+            let slot = if alternate || immersive {
+                slot.grow(1.)
+            } else {
+                slot.grow(lift).flex_basis(sleeve).min_h(sleeve)
+            };
             col()
                 .w(pane)
                 .min_h(height)
                 .self_center()
                 .gap(if alternate { 8. } else { ART_GAP })
-                .child(col().w_full().grow(1.0).center().child(visual))
+                .child(slot.child(visual))
                 .child(controls)
         };
         let body = if matches!(arrangement, LyricView::Center | LyricView::Card) {
@@ -2657,7 +2819,7 @@ pub(super) fn sheet(
         root = root
             .child(
                 el().size(art_width, extent)
-                    .absolute(x, tokens.dock.art_inset * compact)
+                    .absolute(x, mini_y * compact)
                     .clip_fade(0., 0., 0., fade)
                     .child(artwork(s, strings, extent).w(art_width).corners(corners))
                     .child(layout.cover_fade(bg, progress)),

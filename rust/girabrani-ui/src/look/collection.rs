@@ -12,13 +12,22 @@ pub(crate) const PIN: Icon = Icon {
 pub struct Heading<'a> {
     pub name: &'a str,
     pub font: Option<rune::Family>,
-    pub logo: Option<(&'a rune::Pixels, f32)>,
+    pub logo: Option<(&'a crate::pages::design::Logo, f32, bool)>,
     pub centered: bool,
+    pub credit: Option<&'a str>,
+    pub credit_font: Option<rune::Family>,
+    pub credit_effect: title::Effect,
+    pub effect: title::Effect,
+    pub active: Option<&'a crate::State>,
 }
 
 impl Heading<'_> {
     pub fn is_custom(&self) -> bool {
-        self.font.is_some() || self.logo.is_some() || self.centered
+        self.font.is_some()
+            || self.logo.is_some()
+            || self.centered
+            || self.credit.is_some()
+            || self.effect != title::Effect::Still
     }
 }
 
@@ -94,9 +103,26 @@ impl Layout {
         tile
     }
 
+    /// One grid for imported albums and the sample album on wide screens.
+    /// Additional columns keep covers no larger than the front sleeve on the shelf.
+    pub fn album_grid(self, width: f32) -> (usize, f32) {
+        // Leave the two 20pt page insets, adding back the last 14pt column gap.
+        let span = width - 40. + 14.;
+        let columns = if self.wide_content(width) {
+            (span / (212. * self.scale.max(1.) + 14.)).ceil()
+        } else {
+            ((width - 22.) / (150. * self.scale)).floor()
+        }
+        .max(1.);
+        (columns as usize, (span / columns - 14.).max(ACTION_TARGET))
+    }
+
     pub fn collection_tile_width(self, width: f32) -> f32 {
+        if self.wide_content(width) {
+            return self.album_grid(width).1;
+        }
         if width < 300. * self.scale {
-            (width - 40.).max(48.)
+            (width - 40.).max(ACTION_TARGET)
         } else {
             (width - 54.) / 2.
         }
@@ -215,34 +241,70 @@ impl Layout {
         self.action(edit, &EDIT)
     }
 
-    pub fn track_header(self, id: usize, title: &str, artist: &str, width: f32) -> El {
-        let (side, size, radius) = match self.style {
-            Style::Liquid => (104., 24., 16.),
-            Style::Material => (112., 26., 30.),
-            Style::Miuix => (76., 21., 16.),
+    /// Keep a full row of touch targets for the five stars even on small screens.
+    pub fn track_header(
+        self,
+        id: usize,
+        title: &str,
+        artist: &str,
+        width: f32,
+        mut rating: Option<El>,
+    ) -> El {
+        let (side, radius) = match self.style {
+            Style::Liquid => (84., 16.),
+            Style::Material => (88., 22.),
+            Style::Miuix => (76., 16.),
         };
-        let art = el().size(side, side).radius(radius).pixels(art::large(id));
-        let title = self.preference_label(title, size, 650., self.primary);
+        let gap = 14.;
+        let room = width - side - gap;
+        let art = el()
+            .size(side, side)
+            .clip_rounded(radius)
+            .continuous_corners()
+            .pixels(art::tile(id));
+        let title = self.preference_label(title, 22., 660., self.primary);
         let artist = self.preference_label(artist, 16., 470., self.secondary);
-        if self.style == Style::Liquid || width < 315. * self.scale {
+        if room < 124. * self.scale {
             return col()
                 .w_full()
                 .center()
                 .gap(4.)
                 .child(art)
                 .child(title.pt(6.).align(rune::Align::Center))
-                .child(artist.align(rune::Align::Center));
+                .child(artist.align(rune::Align::Center))
+                .children(rating);
         }
-        let header = row()
-            .w_full()
-            .gap(16.)
-            .center_y()
-            .child(art)
-            .child(col().min_w(0.).grow(1.).gap(4.).child(title).child(artist));
-        match self.style {
-            Style::Material => header.padding(12.).fill(self.container()).radius(36.),
-            _ => header.px(8.).py(6.),
+        let mut labels = col().min_w(0.).grow(1.).gap(3.).child(title).child(artist);
+        if room >= 5. * ACTION_TARGET {
+            labels = labels.children(rating.take().map(|stars| stars.max_w(270.)));
         }
+        let header = row().w_full().gap(gap).center_y().child(art).child(labels);
+        match rating {
+            Some(stars) => col().w_full().gap(4.).child(header).child(stars),
+            None => header,
+        }
+    }
+
+    pub fn track_sidebar(self, id: usize, title: &str, artist: &str, side: f32) -> El {
+        col()
+            .w(side)
+            .gap(4.)
+            .child(
+                el().size(side, side)
+                    .clip_rounded(22.)
+                    .continuous_corners()
+                    .shadow(8., 26., Color::BLACK.alpha(0.30))
+                    .pixels(art::tile(id)),
+            )
+            .child(
+                self.home_label(title, 25., 720., self.primary)
+                    .max_lines(2)
+                    .pt(16.),
+            )
+            .child(
+                self.home_label(artist, 16., 490., self.primary.alpha(0.68))
+                    .max_lines(2),
+            )
     }
 
     pub(crate) fn release_image(self, image: El, cover: usize, source: Option<usize>) -> El {
@@ -278,27 +340,52 @@ impl Layout {
             .pixels_fit(cover, rune::SurfaceFit::Fill)
     }
 
+    /// Full-bleed Liquid albums continue the bottom of the sleeve into the track list.
+    /// An explicit appearance or page tint takes precedence over the sleeve.
+    pub fn release_palette(self, s: &crate::State, id: usize) -> Self {
+        let style = s.settings.artwork;
+        if self.style != Style::Liquid || self.own_color() || style == ArtworkStyle::Square {
+            return self.mobile_album_palette(id, style);
+        }
+        let edge = self
+            .style
+            .sheet_colors(art::hero_palette(id), self.dark, true);
+        let background = Color::srgb(edge.base);
+        let accent = Color::srgb(edge.accent);
+        let dark = accent.luminance() > background.luminance();
+        if s.settings.dark.is_some_and(|forced| forced != dark) {
+            return self.mobile_album_palette(id, style);
+        }
+        let primary = if dark { Color::WHITE } else { Color::BLACK };
+        Self {
+            dark,
+            background,
+            primary,
+            // Rune mixes in linear light. Dark text needs less of a pale sleeve
+            // to keep small durations and credits readable.
+            secondary: primary.mix(background, if dark { 0.32 } else { 0.12 }),
+            accent,
+            ..self
+        }
+    }
+
     pub fn mobile_album_palette(self, id: usize, style: ArtworkStyle) -> Self {
-        if style == ArtworkStyle::Square {
+        if self.own_color() || style == ArtworkStyle::Square {
             return Self {
                 background: self.media_background(),
                 ..self.album_palette(id)
             };
         }
-        let colors = art::hero_palette(id).collection_colors(self.dark);
+        let colors = art::palette(id).surface_colors(self.dark);
         let background = Color::srgb(colors.base);
         let strength = match self.style {
-            Style::Liquid => 0.14,
-            Style::Material => 0.55,
-            Style::Miuix => 0.3,
+            Style::Liquid => 0.86,
+            Style::Material => 0.78,
+            Style::Miuix => 0.56,
         };
         Self {
             background: self.media_background().mix(background, strength),
-            accent: if self.style == Style::Liquid {
-                Color::srgb(colors.accent)
-            } else {
-                self.album_palette(id).accent
-            },
+            accent: Color::srgb(colors.accent),
             primary: Color::srgb(colors.primary),
             secondary: Color::srgb(colors.secondary),
             ..self
@@ -453,20 +540,52 @@ impl Layout {
         } else {
             rune::Align::Start
         };
-        if let Some((logo, height)) = title.logo {
-            return el()
-                .w_full()
-                .h(height)
-                .role("img")
-                .label(title.name)
-                .pixels_fit(logo, rune::SurfaceFit::Fit)
-                .surface_anchor(align, rune::Align::Center);
-        }
+        let active = title.active.filter(|_| !self.reduced_motion);
         let font = title.font.map_or(font, |family| font.family(family));
-        Self::panel_text(title.name, font, self.primary)
+        let text = || {
+            Self::panel_text(title.name, font, self.primary)
+                .wrap_anywhere()
+                .w_full()
+                .align(align)
+        };
+        let (content, ratio) = if let Some((logo, height, cutout)) = title.logo {
+            logo.element(active, cutout, text, align, height, title.name)
+        } else {
+            (text(), 0.)
+        };
+        match active {
+            Some(s) => s
+                .title_motion
+                .apply(content, self, title, title::Part::Title, ratio),
+            None => content,
+        }
+    }
+
+    /// The displayed credit belongs to the page. Track grouping still uses the original artist.
+    pub fn byline(self, title: &Heading, fallback: Option<&str>, desktop: bool) -> Option<El> {
+        let name = title.credit.or(fallback)?;
+        let (weight, ink) = if desktop {
+            (600., self.accent)
+        } else {
+            (500., self.primary)
+        };
+        let font = self.home_font(TextStyle::new(18. * self.scale, weight));
+        let font = title.credit_font.map_or(font, |family| font.family(family));
+        let line = Self::panel_text(name, font, ink)
             .wrap_anywhere()
             .w_full()
-            .align(align)
+            .align(if title.centered {
+                rune::Align::Center
+            } else {
+                rune::Align::Start
+            });
+        let line = match title.active {
+            Some(s) => s
+                .title_motion
+                .apply(line, self, title, title::Part::Credit, 0.),
+            None => line,
+        };
+        Some(line.key("collection-credit"))
     }
 
     pub fn artist_banner(
@@ -532,7 +651,7 @@ impl Layout {
     pub(crate) fn banner_height(self, width: f32, viewport: f32, top: f32, playlist: bool) -> f32 {
         // The Liquid heading overlaps 44 px of artwork. Keep its first line
         // below the floating back and artwork controls in landscape.
-        let minimum = if playlist && self.style == Style::Liquid {
+        let minimum = if self.style == Style::Liquid {
             100.
         } else {
             64.
@@ -658,6 +777,118 @@ impl Layout {
         )
     }
 
+    pub fn release_heading(self, title: &Heading, credit: &str, meta: &str) -> El {
+        let (size, weight) = match self.style {
+            Style::Liquid => (27., 740.),
+            Style::Material if self.scale > 1.5 => (26., 680.),
+            Style::Material => (30., 680.),
+            Style::Miuix => (26., 660.),
+        };
+        let align = if title.centered {
+            rune::Align::Center
+        } else {
+            rune::Align::Start
+        };
+        col()
+            .w_full()
+            .gap(if self.scale > 1.5 { 4. } else { 7. })
+            .child(self.masthead(title, TextStyle::new(size * self.scale, weight)))
+            .children(self.byline(title, Some(credit), false))
+            .child(
+                self.preference_label(meta, 14., 480., self.secondary)
+                    .w_full()
+                    .align(align),
+            )
+    }
+
+    pub fn release_pin(self, button: El, t: &Strings, pinned: bool) -> El {
+        const OUTLINE: Icon = Icon {
+            name: "release-pin-outline",
+            view: 24.,
+            body: r#"<path d="M7 3.5h10M8.5 3.5v6L5 14v1h14v-1l-3.5-4.5v-6M12 15v6" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        };
+        let label = if pinned {
+            t.unpin_collection
+        } else {
+            t.pin_collection
+        };
+        let mark = if self.style == Style::Liquid && !pinned {
+            &OUTLINE
+        } else {
+            &PIN
+        };
+        self.release_action(button.checked(pinned), label, mark, pinned)
+    }
+
+    pub fn release_action(
+        self,
+        button: El,
+        label: &str,
+        symbol: &'static Icon,
+        active: bool,
+    ) -> El {
+        let radius = if self.style == Style::Material {
+            15.
+        } else {
+            21.
+        };
+        let button = button
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(label)
+            .help(label)
+            .size(48., 48.)
+            .center()
+            .radius(radius + 3.)
+            .pressed(self, 0.91)
+            .press_scale_snap_reduced_motion(true)
+            .hover_fill(self.primary.alpha(0.06))
+            .press_fill(self.primary.alpha(0.10));
+        if self.style == Style::Liquid {
+            let ink = if active {
+                self.accent
+            } else {
+                self.primary.alpha(0.86)
+            };
+            return button.child(icon(symbol, 24.).color(ink));
+        }
+        let (fill, ink) = if active {
+            (self.accent, self.background)
+        } else {
+            (self.primary.alpha(0.09), self.primary)
+        };
+        button.child(
+            el().size(42., 42.)
+                .center()
+                .radius(radius)
+                .fill(fill)
+                .child(icon(symbol, 21.).color(ink)),
+        )
+    }
+
+    pub fn release_play(self, button: El, t: &Strings) -> El {
+        let (radius, fill) = match self.style {
+            Style::Liquid => (29., self.primary),
+            Style::Material => (20., self.accent),
+            Style::Miuix => (29., self.accent),
+        };
+        button
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(t.play)
+            .help(t.play)
+            .size(58., 58.)
+            .center()
+            .radius(radius)
+            .fill(fill)
+            .hover_fill(fill.alpha(0.88))
+            .pressed(self, 0.93)
+            .press_scale_snap_reduced_motion(true)
+            .child(icon(&crate::controls::PLAYER_PLAY, 27.).color(self.background))
+    }
+
     pub fn album_heading(
         self,
         kind: &str,
@@ -684,6 +915,7 @@ impl Layout {
                 .gap(3.)
                 .child(heading(kind, 13., 550., self.secondary))
                 .child(self.masthead(title, TextStyle::new(29. * self.scale, 700.)))
+                .children(self.byline(title, None, false))
                 .child(heading(meta, 14., 450., self.secondary));
             return row().w_full().gap(8.).center_y().child(labels).child(pin);
         }
@@ -698,6 +930,7 @@ impl Layout {
                 self.masthead(title, TextStyle::new(29. * self.scale, 730.))
                     .pt(2.),
             );
+        header = header.children(self.byline(title, None, false));
         if let Some(name) = subtitle {
             header = header.child(heading(name, 17., 510., self.primary).py(6.));
         }
@@ -709,57 +942,79 @@ impl Layout {
         tap: El,
         s: &crate::State,
         index: usize,
-        cover: Option<usize>,
+        album: Option<(usize, usize, &str)>,
     ) -> El {
         let title = &s.catalog.tracks()[index].title;
-        let artist = s.track_credit(index);
-        let tint = if s.player.has_session && index == s.selected {
-            self.accent
+        let selected = s.player.has_session && index == s.selected;
+        let tint = if selected { self.accent } else { self.primary };
+        let secondary = if selected && album.is_some() {
+            tint
         } else {
-            self.primary
+            self.secondary
         };
         let mut caption = col()
             .grow(1.)
             .min_w(0.)
-            .gap(1.)
-            .child(self.preference_label(title, 17., 400., tint))
-            .child(self.preference_label(&artist, 15., 400., self.secondary));
-        let leading = if let Some(id) = cover {
-            el().size(48., 48.).radius(6.).pixels(art::sleeve(id))
-        } else {
-            self.preference_label(&(index + 1).to_string(), 17., 400., self.secondary)
-                .w((self.number_width(s.catalog.tracks().len()) * 17. / 13.).ceil())
+            .gap(2.)
+            .child(self.preference_label(title, 16., 560., tint));
+        let leading = if let Some((number, count, credit)) = album {
+            let artist = s.playback_credit(index);
+            if artist != credit {
+                caption = caption.child(self.preference_label(artist, 14., 440., self.secondary));
+            }
+            let number = self
+                .preference_label(&format!("{number:02}"), 14., 510., secondary)
+                .w(self.number_width(count.max(number)))
                 .max_lines(1)
                 .shrink_by(0.)
-                .align(rune::Align::End)
+                .align(rune::Align::End);
+            if selected && self.style == Style::Liquid {
+                row().center_y().child(number).child(
+                    el().absolute(-4., 7. * self.scale)
+                        .size(5., 5.)
+                        .radius(2.5)
+                        .fill(tint),
+                )
+            } else {
+                number
+            }
+        } else {
+            caption = caption.child(self.preference_label(
+                &s.track_credit(index),
+                14.,
+                440.,
+                self.secondary,
+            ));
+            self.heard_record(s.cover_id(index), 48.)
         };
-        let duration = crate::player::time(girabrani_library::duration_ms(index) / 1000);
-        let duration = self.preference_label(&duration, 13., 400., self.secondary);
         let stacked = self.scale > 1.35;
-        if cover.is_none() && stacked {
-            caption = caption.child(duration.clone());
+        let mut duration =
+            (album.is_some() || self.style == Style::Material && !stacked).then(|| {
+                let value = crate::player::time(girabrani_library::duration_ms(index) / 1000);
+                self.preference_label(&value, 13., 480., secondary)
+                    .shrink_by(0.)
+            });
+        if stacked {
+            caption = caption.children(duration.take());
         }
-        let mut line = tap
-            .min_h(68.)
-            .py(10.)
+        tap.min_h(self.height)
+            .py(6.)
             .min_w(0.)
             .grow(1.)
             .center_y()
-            .gap(14.)
+            .gap(12.)
+            .radius(14.)
             .press_fill(self.primary.alpha(0.1))
             .child(leading)
-            .child(caption);
-        if cover.is_none() && !stacked {
-            line = line.child(duration);
-        }
-        line
+            .child(caption)
+            .children(duration)
     }
 
     pub fn append_collection_row(self, group: El, position: usize, line: El, cover: bool) -> El {
         if self.style != Style::Liquid {
             return self.append_song(group, position, line);
         }
-        let inset = 20. + 14. + if cover { 48. } else { 24. * self.scale };
+        let inset = 20. + 12. + if cover { 48. } else { 24. * self.scale };
         group.child(line).child(self.divider(inset))
     }
 
@@ -826,40 +1081,25 @@ impl Layout {
     }
 
     pub fn artist_background(self, credit: usize) -> Color {
-        if let Some(tint) = self.tint {
-            return tint;
-        }
-        if self.style != Style::Liquid {
+        if self.tint.is_some() || self.own_color() {
             return self.media_background();
         }
-        let colors = self
-            .style
-            .player_colors(art::portrait_palette(credit), true);
-        if self.dark {
-            Color::srgb(girabrani_themes::mix(colors.base, 0, 0.46))
-        } else {
-            Color::srgb(girabrani_themes::mix(colors.accent, 0xffffff, 0.84))
-        }
+        let colors = art::portrait_palette(credit).surface_colors(self.dark);
+        self.media_background().mix(Color::srgb(colors.base), 0.86)
     }
 
     pub fn artist_palette(mut self, credit: usize) -> Self {
-        if self.style == Style::Miuix {
-            return self.home_palette();
+        if !self.own_color() && self.tint.is_none() {
+            let colors = art::portrait_palette(credit).surface_colors(self.dark);
+            self.accent = Color::srgb(colors.accent);
         }
-        let style = if self.dark {
-            self.style
-        } else {
-            Style::Material
-        };
-        let colors = style.player_colors(art::portrait_palette(credit), self.dark);
-        self.accent = Color::srgb(colors.accent);
         self
     }
 
     pub(crate) fn playlist_row_color(self, at: usize, selected: bool) -> Color {
         if selected {
             self.accent.alpha(0.14)
-        } else if at % 2 == 0 {
+        } else if at.is_multiple_of(2) {
             self.primary.alpha(0.045)
         } else {
             self.accent.alpha(0.)
@@ -914,6 +1154,7 @@ impl Layout {
             base.label(label)
                 .role("button")
                 .focusable(true)
+                .press_on_return()
                 .center()
                 .pressed(self, 0.94)
                 .press_scale_snap_reduced_motion(true)
@@ -934,17 +1175,17 @@ impl Layout {
                     .grow(1.)
                     .min_h(50.)
                     .radius(corner)
-                    .gap(8.)
+                    .gap(6.)
                     .child(icon(symbol, 19.).color(color));
                 if width >= 224. * self.scale.max(1.) {
-                    action = action.child(self.preference_label(label, 17., 500., color));
+                    action = action.child(self.preference_label(label, 15., 600., color));
                 }
                 action
             };
             let primary = action(play, &crate::controls::PLAYER_PLAY, t.play, self.background)
                 .fill(self.accent);
             let secondary = action(shuffle, &home::SHUFFLE, t.shuffle_short, self.accent)
-                .fill(self.primary.alpha(0.13));
+                .fill(self.accent.alpha(0.13));
             return row().w_full().gap(12.).child(primary).child(secondary);
         }
         let show_label = album_width.is_some_and(|w| w >= 380. * self.scale.max(1.));
@@ -963,10 +1204,18 @@ impl Layout {
             play.size(side, side)
         };
         let shuffle = shuffle
-            .size(48., 48.)
+            .h(48.)
             .radius(radius.min(24.))
-            .fill(self.accent.alpha(0.15))
-            .child(icon(&home::SHUFFLE, 22.).color(self.accent));
+            .fill(self.accent.alpha(0.14))
+            .child(icon(&home::SHUFFLE, 20.).color(self.accent));
+        let shuffle = if desktop && album_width.is_some_and(|w| w >= 800. * self.scale.max(1.)) {
+            shuffle
+                .px(18.)
+                .gap(8.)
+                .child(self.home_label(t.shuffle_short, 15., 610., self.accent))
+        } else {
+            shuffle.w(48.)
+        };
         row().center_y().gap(10.).child(play).child(shuffle)
     }
 
@@ -974,37 +1223,43 @@ impl Layout {
         self,
         id: usize,
         t: &Strings,
-        subtitle: &str,
+        (subtitle, width): (&str, f32),
         actions: El,
         sort: El,
         (video, title): (El, &Heading),
     ) -> El {
-        let cover = self.square_album_cover(id, t.covers, 192., video);
+        let side = (width * 0.275).clamp(162., 264.);
+        let cover = self.square_album_cover(id, t.covers, side, video);
         let centered = title.centered;
+        let credit = self.byline(title, Some(t.various_artists), true);
         let title = self.masthead(
             title,
-            self.home_font(TextStyle::new(31. * self.scale, 700.)),
+            self.home_font(TextStyle::new(
+                (width * 0.048).clamp(28., 48.) * self.scale,
+                720.,
+            )),
         );
         let details = col()
             .grow(1.)
             .min_w(0.)
             .gap(8.)
-            .child(self.home_label(t.album, 14., 620., self.accent))
             .child(title)
-            .child(self.home_label(subtitle, 15., 510., self.secondary))
+            .children(credit)
+            .child(self.home_label(subtitle, 14., 480., self.secondary))
             .child(el().pt(12.).child(actions));
         let details = if centered { details.center() } else { details };
         row()
             .w_full()
-            .center_y()
-            .gap(22.)
+            .items_end()
+            .gap(24.)
             .px(10.)
-            .pb(12.)
-            .child(cover.w(192.))
-            .child(details)
+            .pb(18.)
+            .child(cover.w(side))
+            .child(details.pb(10.))
             .child(
                 col()
-                    .min_h(192.)
+                    .pb(10.)
+                    .min_h(side)
                     .items_end()
                     .justify_between()
                     .child(crate::pages::design::button(self, t))
@@ -1023,7 +1278,7 @@ impl Layout {
         let portrait = art::portrait(credit);
         let compact = width < (350. * self.scale).max(350.);
         let header = col().w_full().gap(if compact { 10. } else { 16. });
-        let wide = width >= 600. * self.scale.max(1.);
+        let wide = self.wide_content(width);
         let side = if compact {
             84.
         } else {

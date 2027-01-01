@@ -1,7 +1,6 @@
 //! Keep durable, seekable Android documents in place. Stage private copies
 //! for transient handles and publish only validated tracks.
 use super::*;
-use crate::knob::Press;
 use girabrani_library::{Catalog, LinkedDocument, LocalTrack, local_count};
 use rune::{FileDialogOptions, FileHandle, prefs::Prefs};
 use std::{
@@ -1140,7 +1139,7 @@ pub(crate) fn link(l: Layout, t: &Strings) -> El {
         .focusable(true)
         .label(t.open_music)
         .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::ImportMusic, tx));
-    l.library_actions(vec![(&FOLDER, t.open_music, item)])
+    l.music_actions(vec![(&FOLDER, t.open_music, item)])
 }
 
 pub(crate) fn progress_panel(s: &State, l: Layout, t: &Strings) -> Option<El> {
@@ -1209,43 +1208,18 @@ const COPY_FOLDER: rune::Icon = rune::Icon {
     body: r#"<path d="M3 16V5a2 2 0 0 1 2-2h5l2 2h6m-9 4h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1ZM11 15h6m-3-3v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32>) -> El {
+pub(crate) fn actions(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     if let Some(panel) = progress_panel(s, l, t) {
         return panel;
     }
     let choose = t.import_music[0];
     let playlist = t.import_playlist;
-    let tiled = setup_width.is_some_and(|width| width >= 264. * l.scale);
+    let tiled = width >= 300. * l.scale;
     let button = |key: &str, name: &str, icon: &'static rune::Icon, index: usize| {
-        let control = if setup_width.is_some() {
-            let hint = t.source_hints[index];
-            let tile = tiled && index >= 2;
-            l.welcome_source(name, hint, icon, index == 0, tile)
-                .label(format!("{name}. {hint}"))
-        } else if index != 1 {
-            let short = [t.music_compact[1], "", t.audio_files, t.playlist_file][index];
-            return source(key, name, short, icon, l);
-        } else {
-            row()
-                .label(name)
-                .w_full()
-                .min_h(56.)
-                .px(18.)
-                .py(12.)
-                .gap(14.)
-                .center_y()
-                .radius(l.tokens().group_radius)
-                .fill(l.surface())
-                .pressed(l, 0.98)
-                .press_scale_snap_reduced_motion(true)
-                .child(rune::icon(icon, 23.).color(l.accent))
-                .child(
-                    l.preference_label(name, 17., 610., l.primary)
-                        .min_w(0.)
-                        .grow(1.),
-                )
-        };
-        control.key(key).role("button").focusable(true)
+        let hint = t.source_hints[index];
+        l.music_source(name, hint, icon, index == 0, tiled && index >= 2)
+            .key(key)
+            .label(format!("{name}. {hint}"))
     };
     let pair = || if tiled { row() } else { col() }.w_full().gap(10.);
     let folder = button("pick-folder", t.choose_folder, &FOLDER, 0)
@@ -1259,10 +1233,8 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
     let copy = None::<El>;
     #[cfg(target_os = "android")]
     let device = Some(
-        l.welcome_source(t.device_music, t.device_hint, &library::NOTE, false, false)
+        l.music_source(t.device_music, t.device_hint, &library::NOTE, false, false)
             .key("device-music")
-            .role("button")
-            .focusable(true)
             .label(format!("{}. {}", t.device_music, t.device_hint))
             .on_press(device::choose),
     );
@@ -1284,18 +1256,13 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
         )
         .on_press(move |_: &mut State, tx: &mut Tx| choose_files(tx, playlist, true)),
     ];
-    let mut body = col().w_full().gap(10.);
-    body = if setup_width.is_some() {
-        body.child(folder)
-            .children(device)
-            .children(copy)
-            .child(pair().child(music).child(playlist))
-    } else {
-        let tiles = row().w_full().gap(10.);
-        body.child(tiles.child(folder).child(music).child(playlist))
-            .children(device)
-            .children(copy)
-    };
+    let mut body = col()
+        .w_full()
+        .gap(10.)
+        .child(folder)
+        .children(device)
+        .children(copy)
+        .child(pair().child(music).child(playlist));
     if let Some(message) = s.pages.import.message(t) {
         body = body.child(note(&message, l).key("result"));
     }
@@ -1303,16 +1270,15 @@ pub(crate) fn actions(s: &State, l: Layout, t: &Strings, setup_width: Option<f32
 }
 
 pub(super) fn page(s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
-    let body = col().w_full().gap(12.).child(actions(s, l, t, None));
-    let hint = note(t.import_music[1], l);
+    let body = col()
+        .w_full()
+        .gap(12.)
+        .child(l.section_intro(t.import_music[1]).px(2.))
+        .child(actions(s, l, t, width));
     if local_count() == 0 {
-        let side = (width * 0.62).min(260.);
-        return body
-            .child(blank_record(side, l).self_center().mt(32.))
-            .child(hint.align(rune::Align::Center).mt(12.));
+        return body;
     }
-    body.child(hint)
-        .child(section(t.local_tracks, l).key("local-heading"))
+    body.child(section(t.local_tracks, l).key("local-heading"))
         .child(collections::browser(s, Route::LocalTracks, l, t, width).key("local-files"))
 }
 

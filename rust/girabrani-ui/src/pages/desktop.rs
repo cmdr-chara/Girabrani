@@ -1,184 +1,12 @@
-//! Desktop collections and tools opened over the active page.
-#[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-use super::music;
+//! Desktop collections and tools for individual tracks.
+use super::panel::BELOW;
 use super::{
     Layout, Route, State, Strings, art, collections, design, library, more, motion, player,
-    playlists, tools,
+    playlists,
 };
 use crate::held::{Holds, Target};
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row};
 use std::sync::Arc;
-
-/// The page under a panel.
-pub(super) const BELOW: &str = "page-below";
-
-pub(crate) fn desktop_tool(
-    s: &State,
-    route: Route,
-    cx: &Cx<State>,
-    l: Layout,
-    t: &'static Strings,
-) -> El {
-    let [top, right, bottom, left] = crate::safe_area(cx);
-    let height = (cx.window_height() - top - bottom - 48.).max(180.);
-    let preview = route == Route::Card && l.style == crate::Style::Liquid;
-    let track = route.song(s);
-    let limit = match route {
-        Route::Track(_) => 1040.,
-        Route::Eq => 1120.,
-        Route::Card if preview => super::listener::card_panel_width(height),
-        #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-        Route::OpenMusic => 920.,
-        _ if track.is_some() => 920.,
-        _ => 640.,
-    };
-    let width = (cx.window_width() - left - right - 64.).min(limit * l.scale.max(1.));
-    let cover = route.wears_song(s, l).map(|i| s.cover_id(i));
-    let l = match cover {
-        Some(id) => l.song_sheet(id),
-        None => {
-            let l = route.palette(s, l);
-            let background = if (l.style == crate::Style::Liquid
-                && !matches!(route, Route::Editor(_)))
-                || l.own_color()
-            {
-                l.surface()
-            } else {
-                // The cards of Material and HyperOS stand out from what is under them.
-                Color::srgb(l.tokens().background)
-            };
-            Layout { background, ..l }
-        }
-    };
-    let (l, content) = match route {
-        Route::Card if preview => {
-            super::listener::card_page(s, l, t, width - 56., super::listener::CardHost::Panel)
-        }
-        Route::Eq => (l, tools::equalizer(s, l, t, width - 56., height)),
-        _ => (l, super::content(s, route, cx, l, t, width - 56.)),
-    };
-    // Going from one tool to another keeps the panel and replaces what it holds.
-    let part = col().key(format!("tool-{route:?}")).w_full().child(content);
-    let content = crate::look::swapping(part, s.pages.swapped);
-    let header = || {
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.)
-            .px(16.)
-            .pt(14.)
-            .pb(10.)
-            .child(
-                l.back_button(t)
-                    .key("page-back")
-                    .press_on_return()
-                    .on_press(State::leave),
-            )
-            .child(
-                l.home_label(route.title(t), 20., 660., l.primary)
-                    .grow(1.)
-                    .min_w(0.),
-            )
-            .children(collections::confirmation(s, route, l, t))
-    };
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    let footer = (route == Route::OpenMusic && !s.pages.music.files.is_empty())
-        .then(|| music::footer(s, l, t, width));
-    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos"))]
-    let footer = None::<El>;
-    let toolbar = if preview { 0. } else { 72. };
-    let reserved = if footer.is_some() { 84. * l.scale } else { 0. };
-    let body = col()
-        .key("page-body")
-        .w_full()
-        .min_h(0.)
-        .max_h((height - toolbar - reserved).max(100.))
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_edge_fade(10.)
-        .px(28.)
-        .pt(if preview { 28. } else { 0. })
-        .pb(28.)
-        .child(content);
-    let mut panel = col()
-        .key("desktop-tool")
-        .w(width)
-        .clip_rounded(30.)
-        .continuous_corners()
-        .fill(l.background)
-        .border(1., l.primary.alpha(0.10))
-        .shadow(18., 56., Color::BLACK.alpha(0.42));
-    if preview {
-        panel = super::listener::card_background(panel, l);
-    }
-    if let Some(id) = cover.filter(|_| {
-        !l.own_color()
-            && !s.settings.opaque
-            && !cx.system_reduced_transparency()
-            && !cx.system_increased_contrast()
-    }) {
-        // The cover lights the panel from above, too soft to compete with the text.
-        panel = panel.child(
-            el().absolute(0., -60.)
-                .size(width, 300.)
-                .pixels_fit(art::sleeve(id), rune::SurfaceFit::Fill)
-                .blur(56.)
-                .opacity(if l.dark { 0.34 } else { 0.22 })
-                .inert(),
-        );
-    }
-    let mut panel = panel
-        .children((!preview).then(header))
-        .child(body)
-        .children(footer)
-        .modal_tx(true, State::leave)
-        .on_back_gesture(|s: &mut State, event, tx| {
-            if event == rune::BackGestureEvent::Committed {
-                s.leave(tx);
-            }
-            true
-        });
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
-    {
-        panel = crate::dropped::target(panel);
-    }
-    let opener = match route {
-        Route::Eq => Some("player-eq"),
-        Route::Track(_) => Some("player-actions"),
-        Route::Format(_) => Some("audio-format"),
-        _ => None,
-    };
-    if let Some(opener) = opener.filter(|_| s.player.open && s.pages.stack.len() == 1) {
-        panel = panel.focus_return(opener);
-    }
-    let reduced = cx.is_reduced_motion();
-    let appears = |layer: El, effect: rune::Transition| {
-        let effect = if reduced {
-            rune::Transition::opacity()
-        } else {
-            effect
-        };
-        layer.transition(effect).transition_motion(
-            crate::look::PANEL_SWITCH,
-            rune::Curve::tween(0.15, rune::Easing::EASE_OUT),
-        )
-    };
-    let panel = appears(
-        panel,
-        rune::Transition::scale(0.95).combined(rune::Transition::offset(0., 18.)),
-    );
-    appears(col(), rune::Transition::opacity())
-        .key("secondary-page")
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
-        .pt(top)
-        .pb(bottom)
-        .center()
-        .fill(Color::BLACK.alpha(0.50))
-        .child(panel)
-}
 
 /// Everything to do with one song: its cover, four shortcuts, and the rest as two lists.
 pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings, width: f32) -> El {
@@ -191,10 +19,55 @@ pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings,
         button(key).on_press(move |s: &mut State, tx: &mut Tx| s.show(route, tx))
     };
     let (saved, pinned) = (s.favorites[i], s.pages.pins.contains(&i));
-    let column = |key: &str, gap: f32| col().key(key).gap(gap).center();
+    // Fit the action names in the space left by the artwork, even when
+    // system text scaling turns the two-column tiles into full-width rows.
+    let side = (width * 0.25).clamp(5. * look::ACTION_TARGET, 260.);
+    let summary_width = side.max(228. * l.scale);
+    let room = if narrow {
+        width
+    } else {
+        width - summary_width - 32.
+    };
+    let tile = 120. * l.scale;
+    let stacked = room < tile * 2. + 10.;
+    let slot = |key: &str| if stacked { row() } else { col() }.key(key);
+    let shortcut = |button: El, icon: &'static rune::Icon, name: &str, active: bool| {
+        let filled = active && l.style == crate::Style::Material;
+        let ink = if filled {
+            look::playback_ink(l.accent)
+        } else {
+            l.accent
+        };
+        let button = if stacked {
+            let tint = if active { ink } else { l.primary };
+            Layout { primary: tint, ..l }
+                .tool_row(button, icon, name, "")
+                .min_h(64.)
+                .fill(if active {
+                    l.accent.alpha(0.20)
+                } else {
+                    l.primary.alpha(0.07)
+                })
+        } else {
+            Layout { accent: ink, ..l }
+                .tool_tile(button, icon, name, active)
+                .min_h(76.)
+                .py(10.)
+                .gap(6.)
+        };
+        if filled {
+            button
+                .radius(32.)
+                .fill(l.accent)
+                .hover_fill(l.accent.mix(ink, 0.10))
+                .press_fill(l.accent.mix(ink, 0.16))
+        } else {
+            button
+        }
+    };
     let shortcuts = vec![
-        l.tool_tile(
-            column("track-favorite", 9.).on_press(move |s: &mut State| s.toggle_favorite(i)),
+        shortcut(
+            slot("track-favorite").on_press(move |s: &mut State| s.toggle_favorite(i)),
             if saved {
                 &song::HEART_FILLED
             } else {
@@ -204,27 +77,34 @@ pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings,
             saved,
         )
         .checked(saved),
-        l.tool_tile(
-            column("add-to-list", 9.)
+        shortcut(
+            slot("add-to-list")
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Add(i), tx)),
             &super::ADD,
             t.add_to,
             false,
         ),
-        l.tool_tile(
-            column("pin", 9.).on_press(move |s: &mut State| s.toggle_pin(i)),
+        shortcut(
+            slot("pin").on_press(move |s: &mut State| s.toggle_pin(i)),
             &look::PIN,
             if pinned { t.unpin } else { t.pin },
             pinned,
         )
         .checked(pinned),
-        l.tool_tile(
-            column("page-Eq", 9.).on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Eq, tx)),
+        shortcut(
+            slot("page-Eq").on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Eq, tx)),
             &settings::TUNE,
             t.eq,
             s.settings.gains != [0; 10],
         ),
     ];
+    let shortcuts = if stacked {
+        col().w_full().gap(6.).children(shortcuts)
+    } else if narrow || room < tile * 4. + 30. {
+        look::pairs(shortcuts)
+    } else {
+        row().w_full().gap(10.).children(shortcuts)
+    };
     let link = |route: Route, symbol| {
         l.tool_row(
             open(&format!("page-{route:?}"), route),
@@ -306,57 +186,52 @@ pub(super) fn track_actions(s: &State, i: usize, l: Layout, t: &'static Strings,
         &count.to_string(),
     ));
     playing.push(link(Route::Output, &super::SPEAKER));
+    let section = |name: &str, items: Vec<El>| {
+        col()
+            .w_full()
+            .gap(6.)
+            .child(super::section(name, l))
+            .child(l.preference_group(items, 47.))
+    };
+    let playback = section(t.playback, playing);
+    let song = section(t.song, about);
+    let rating = player::rating_picker(s, i, l, t, false);
     if narrow {
         let plain = s.player.open && i == s.selected && s.plain_player();
         return col()
             .key("action-summary")
             .w_full()
-            .gap(14.)
-            .child(l.track_header(s.cover_id(i), title, s.playback_credit(i), width))
-            .child(player::rating_picker(s, i, l, t, false))
-            // This player keeps its tools here.
+            .gap(12.)
+            .child(l.track_header(
+                s.cover_id(i),
+                title,
+                s.playback_credit(i),
+                width,
+                Some(rating),
+            ))
             .children(plain.then(|| player::utilities(s, l, t, width)))
-            // Two by two, so every name fits.
-            .child(crate::look::pairs(shortcuts))
-            .child(l.preference_group(playing, 47.))
-            .child(l.preference_group(about, 47.));
+            .child(shortcuts)
+            .child(playback)
+            .child(song);
     }
-    let side = (width * 0.25).clamp(220., 260.);
-    let summary = col()
+    let summary = l
+        .track_sidebar(s.cover_id(i), title, s.playback_credit(i), side)
         .key("action-summary")
-        .w(side.max(228. * l.scale))
-        .gap(4.)
-        .child(
-            el().size(side, side)
-                .clip_rounded(22.)
-                .continuous_corners()
-                .shadow(8., 26., Color::BLACK.alpha(0.30))
-                .pixels(art::tile(s.cover_id(i))),
-        )
-        .child(
-            l.home_label(title, 25., 720., l.primary)
-                .max_lines(2)
-                .pt(16.),
-        )
-        .child(
-            l.home_label(s.playback_credit(i), 16., 490., l.primary.alpha(0.68))
-                .max_lines(2),
-        )
-        .child(player::rating_picker(s, i, l, t, false).mt(8.));
-    let list = |rows: Vec<El>| col().w(0.).min_w(0.).grow(1.).children(rows);
+        .w(summary_width)
+        .child(rating.mt(8.));
     row().w_full().gap(32.).child(summary).child(
         col()
             .w(0.)
             .min_w(0.)
             .grow(1.)
             .gap(18.)
-            .child(row().w_full().gap(10.).children(shortcuts))
+            .child(shortcuts)
             .child(
                 row()
                     .w_full()
                     .gap(18.)
-                    .child(list(about))
-                    .child(list(playing)),
+                    .child(playback.w(0.).grow(1.).min_w(0.))
+                    .child(song.w(0.).grow(1.).min_w(0.)),
             ),
     )
 }
@@ -584,21 +459,26 @@ pub(crate) fn desktop_collection(
             _ => unreachable!(),
         };
     let panel = panel.child(bar);
+    let heading = design::heading(s, route, title);
     if ids.is_empty() {
         return panel
             .child(
-                l.home_label(title, 34., 730., l.primary)
+                col()
+                    .w_full()
+                    .gap(7.)
+                    .child(l.masthead(&heading, l.home_font(TextStyle::new(34. * l.scale, 730.))))
+                    .children(l.byline(&heading, credit, true))
                     .px(pad)
                     .pt(6.)
                     .pb(10.),
             )
             .child(l.home_label(t.empty, 16., 500., l.secondary).px(pad));
     }
-    let heading = design::heading(s, route, title);
+    let ids: Arc<[_]> = ids.into();
     let title_size = if low {
         32.
     } else if playlist {
-        (room * 0.072).clamp(34., 64.)
+        (room * 0.063).clamp(34., 54.)
     } else {
         (room * 0.052).clamp(28., 44.)
     } * l.scale;
@@ -617,11 +497,14 @@ pub(crate) fn desktop_collection(
         l.masthead(&heading, l.home_font(TextStyle::new(title_size, 730.)))
             .key("desktop-collection-title"),
     );
-    if let Some(credit) = credit {
-        details = details.child(l.home_label(credit, 18., 600., l.accent));
-    }
+    details = details.children(l.byline(&heading, credit, true));
+    let meta = if matches!(route, Route::Release(_)) {
+        library::release_meta(s, &ids, t)
+    } else {
+        library::collection_meta(&ids, t)
+    };
     details = details
-        .child(l.home_label(&library::collection_meta(&ids, t), 14., 490., l.secondary))
+        .child(l.home_label(&meta, 14., 490., l.secondary))
         .child(actions.mt(if low { 2. } else { 12. }));
     if let Some(message) = s.pages.playlist_transfer.message(t) {
         details = details.child(l.home_label(&message, 14., 490., l.secondary));
@@ -632,7 +515,7 @@ pub(crate) fn desktop_collection(
     let hero = row()
         .key("collection-banner")
         .w_full()
-        .center_y()
+        .items_end()
         .gap(26.)
         .pt(if low { 4. } else { 6. })
         .pb(if low { 4. } else { 26. })
@@ -642,36 +525,25 @@ pub(crate) fn desktop_collection(
                 .shadow(7., 17., Color::BLACK.alpha(0.20)),
         )
         .child(details);
-    let wash = (playlist && l.tint.is_none() && !l.own_color())
-        .then(|| art::palette(s.cover_id(ids[0])).dominant_seed());
+    // Use the already resolved playlist instead of collecting its tracks a second time.
+    let wash = if playlist {
+        Some(s.cover_id(ids[0]))
+    } else {
+        route.cover(s)
+    };
     let mut scroll = scroll
         .child(hero)
-        .child(table(s, l, t, ids.into(), room, route));
+        .child(desktop_table(s, l, t, ids, room, Some(route)));
     if let Route::Release(index) = route {
         scroll = scroll.child(library::related(s, l, t, room, index));
     }
     let panel = panel.child(scroll);
-    if let Some([hue, saturation]) = wash {
-        let (base, max_saturation, lightness) = if l.dark {
-            (0x222225, 36, 24)
-        } else {
-            (0xfcfcfd, 68, 89)
-        };
-        let base = if l.style == crate::Style::Liquid {
-            Color::srgb(base)
-        } else {
-            l.background
-        };
-        let color = Color::srgb(girabrani_themes::hsl(
-            hue,
-            saturation.min(max_saturation),
-            lightness,
-        ));
-        // Fade to the table color at the end of the banner, even in tall windows.
-        return panel.radial_gradient(
-            [(pad + side / 2.) / width, 0.],
-            [width * 1.05, side + if low { 54. } else { 88. }],
-            [(0., color), (0.48, base.mix(color, 0.67)), (1., base)],
+    if let Some(cover) = wash {
+        return l.desktop_wash(
+            panel,
+            cover,
+            (pad + side / 2.) / width,
+            [width, side + if low { 88. } else { 164. }],
         );
     }
     let tint = if route == Route::LocalTracks {
@@ -682,16 +554,19 @@ pub(crate) fn desktop_collection(
     panel.linear_gradient(std::f32::consts::PI, [(0., tint), (0.65, tint.alpha(0.))])
 }
 
-fn table(
+/// The library album has no route. Keep its saved shortcuts and play queue
+/// while sharing column widths, density and artwork with opened collections.
+pub(crate) fn desktop_table(
     s: &State,
     l: Layout,
     t: &'static Strings,
     ids: Arc<[usize]>,
     width: f32,
-    route: Route,
+    route: Option<Route>,
 ) -> El {
-    let show_covers = !matches!(route, Route::Release(_));
-    let playlist = matches!(route, Route::List(_));
+    let show_covers = !matches!(route, None | Some(Route::Release(_)));
+    let compact = !show_covers || matches!(route, Some(Route::List(_)));
+    let rating = route.is_none() && s.order == girabrani_library::Sort::Rating;
     let album = show_covers && width >= 734. * l.scale;
     let artist = width >= 654. * l.scale;
     let time_width = 72. * l.scale;
@@ -702,7 +577,7 @@ fn table(
         .key("collection-columns")
         .w_full()
         .center_y()
-        .h(if playlist { 30. } else { 36. } * l.scale)
+        .h(if compact { 30. } else { 36. } * l.scale)
         .pl(12.)
         .pr(96.)
         .child(column("#").w(number_width).shrink_by(0.))
@@ -714,8 +589,12 @@ fn table(
         ))
         .children(artist.then(|| cell(column(t.artist).pr(12.), 1.)))
         .children(album.then(|| cell(column(t.album).pr(12.), 1.)))
-        .child(column(t.duration).w(time_width).align(rune::Align::End));
-    let height = if playlist {
+        .child(
+            column(if rating { t.ratings } else { t.duration })
+                .w(time_width)
+                .align(rune::Align::End),
+        );
+    let height = if compact {
         48. * l.scale.max(1.)
     } else {
         (54. * l.scale).max(54.) + if artist { 0. } else { 6. }
@@ -723,7 +602,7 @@ fn table(
     let group = col()
         .w_full()
         .child(titles)
-        .children((!playlist).then(|| l.divider(0.)));
+        .children((!compact).then(|| l.divider(0.)));
     library::track_rows(s, group, ids, height, move |group, s, at, ids| {
         let i = ids[at];
         let track = &s.catalog.tracks()[i];
@@ -754,64 +633,84 @@ fn table(
                     .pixels(art::sleeve(s.cover_id(i)))
             }))
             .child(name);
-        let tracks = ids.clone();
-        let tap = row()
-            .key(format!("detail-{i}"))
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(format!("{}, {credit}", track.title))
-            .min_w(0.)
-            .grow(1.)
-            .h(height)
-            .center_y()
-            .pl(12.)
-            .child(
-                l.home_label(
-                    &(at + 1).to_string(),
-                    13.,
-                    530.,
-                    if selected { tint } else { l.secondary },
-                )
-                .w(number_width)
-                .max_lines(1)
-                .shrink_by(0.),
+        let value = if rating {
+            format!("{}/5", s.ratings[i])
+        } else {
+            player::time(girabrani_library::duration_ms(i) / 1000)
+        };
+        let number = if show_covers {
+            (at + 1).to_string()
+        } else {
+            format!("{:02}", library::track_number(i, at))
+        };
+        let tap = if route.is_some() {
+            let tracks = ids.clone();
+            row()
+                .key(format!("detail-{i}"))
+                .on_press(move |s: &mut State| s.select_track(i, Some(tracks.to_vec())))
+        } else {
+            row()
+                .key(track.key.clone())
+                .on_press(move |s: &mut State| s.select_track(i, None))
+        }
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(format!("{}, {credit}", track.title))
+        .min_w(0.)
+        .grow(1.)
+        .h(height)
+        .center_y()
+        .pl(12.)
+        .child(
+            l.home_label(
+                &number,
+                13.,
+                530.,
+                if selected { tint } else { l.secondary },
             )
-            .child(cell(title, 1.4))
-            .children(artist.then(|| cell(line(credit), 1.)))
-            .children(album.then(|| cell(line(library::track_album(i)), 1.)))
-            .child(
-                l.home_label(
-                    &player::time(girabrani_library::duration_ms(i) / 1000),
-                    13.,
-                    510.,
-                    l.secondary,
-                )
+            .w(number_width)
+            .max_lines(1)
+            .shrink_by(0.),
+        )
+        .child(cell(title, 1.4))
+        .children(artist.then(|| cell(line(credit), 1.)))
+        .children(album.then(|| cell(line(library::track_album(i)), 1.)))
+        .child(
+            l.home_label(&value, 13., 510., l.secondary)
                 .w(time_width)
                 .align(rune::Align::End),
-            )
-            .on_press(move |s: &mut State| s.select_track(i, Some(tracks.to_vec())))
-            .holds(Some(Target::Track(i)));
+        )
+        .holds(Some(Target::Track(i)));
         let saved = s.favorites[i];
+        let save = if route.is_some() {
+            format!("detail-save-{i}")
+        } else {
+            format!("save-{i}")
+        };
         let favorite = player::favorite(
-            &format!("detail-save-{i}"),
+            &save,
             if saved { t.unfavorite } else { t.favorite },
             saved,
             l,
         )
         .size(44., 44.)
         .on_press(move |s: &mut State| s.toggle_favorite(i));
-        let background = if playlist {
+        let background = if compact {
             l.playlist_row_color(at, selected)
         } else {
             l.accent.alpha(if selected { 0.14 } else { 0. })
         };
-        group.child(
+        let item = if route.is_none() {
+            row().key(format!("result-{i}"))
+        } else {
             row()
-                .w_full()
+        };
+        group.child(
+            item.w_full()
                 .h(height)
                 .center_y()
-                .radius(if playlist { 8. } else { 12. })
+                .radius(if compact { 8. } else { 12. })
                 .pr(4.)
                 .a11y_selected(selected)
                 .fill(background)

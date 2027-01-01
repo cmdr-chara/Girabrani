@@ -1,20 +1,48 @@
 use super::*;
-use crate::knob::Press;
+use crate::desktop::Columns;
 
 impl Layout {
     pub(crate) fn desktop_frame(self) -> Color {
-        let plain = Self { tint: None, ..self };
+        let neutral = Color::srgb(if self.dark { 0x0d0d10 } else { 0xf6f6f8 });
+        if self.own_color() {
+            return Color::srgb(self.tokens().background);
+        }
+        // Keep the frame still when moving between differently colored pages.
         match self.style {
-            Style::Material => plain.surface(),
-            Style::Miuix => plain.home_surface(),
-            Style::Liquid if self.own_color() => Color::srgb(self.tokens().background),
-            Style::Liquid => Color::srgb(if self.dark { 0x18181a } else { 0xeeeeef }),
+            Style::Material => neutral.mix(Color::srgb(self.tokens().dock.surface), 0.14),
+            Style::Liquid | Style::Miuix => neutral,
         }
     }
 
-    pub fn desktop_panel(self, panel: El, settings: &crate::settings::Settings) -> El {
+    pub(crate) fn sidebar_wash(self, [top, bottom]: [Color; 2]) -> El {
+        el().key("sidebar-wash")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .inert()
+            .gradient(top, bottom)
+            .motion(if self.reduced_motion {
+                rune::Spring::NONE
+            } else {
+                rune::Spring::new(0.52, 0.)
+            })
+    }
+
+    pub(crate) fn sidebar_radius(self) -> f32 {
+        match self.style {
+            Style::Material => 11.,
+            Style::Miuix => 9.,
+            Style::Liquid => 7.,
+        }
+    }
+
+    pub fn desktop_panel(
+        self,
+        panel: El,
+        settings: &crate::settings::Settings,
+        frame: Color,
+    ) -> El {
         let panel = panel.px(12.).py(16.);
-        let frame = self.desktop_frame();
         if !self.glass || settings.glass() == 100 {
             return panel.fill(frame);
         }
@@ -30,250 +58,74 @@ impl Layout {
         )
     }
 
-    pub fn home_wash(self, page: El, cover: usize) -> El {
+    pub fn home_wash(self, page: El, cover: usize, library: bool) -> El {
         if self.style != Style::Liquid || self.theme.is_some() {
             return page;
         }
         let [top, bottom] = self.home_colors(cover);
-        page.gradient(top, bottom)
+        // Library has a whole row of different covers under its filters.
+        let top = if library { bottom.mix(top, 0.30) } else { top };
+        // Keep the tint near the sleeve. The lists below it fade into the
+        // same background as Search without blurring a second copy of the art.
+        page.linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0., top),
+                (0.32, bottom.mix(top, 0.42)),
+                (0.68, bottom),
+                (1., bottom),
+            ],
+        )
     }
 
     pub(crate) fn home_colors(self, cover: usize) -> [Color; 2] {
-        let bg = self.home_background();
-        let tint = Color::srgb(crate::art::palette(cover).vinyl_colors()[0]);
-        [bg.mix(tint, if self.dark { 0.009 } else { 0.045 }), bg]
+        let bg = self.media_background();
+        let art = crate::art::palette(cover);
+        let tint = Color::srgb(Style::Liquid.player_colors(art, true).top);
+        [bg.mix(tint, if self.dark { 0.92 } else { 0.14 }), bg]
     }
 
     pub fn album_palette(mut self, id: usize) -> Self {
-        if self.style == Style::Miuix {
-            return self.home_palette();
+        if !self.own_color() && self.tint.is_none() {
+            self.accent = Color::srgb(crate::art::palette(id).surface_colors(self.dark).accent);
         }
-        let style = if self.dark {
-            self.style
-        } else {
-            Style::Material
-        };
-        self.accent = Color::srgb(
-            style
-                .player_colors(crate::art::palette(id), self.dark)
-                .accent,
-        );
         self
     }
 
-    /// The colors of a panel about one song: a single surface taken from its cover.
-    pub fn song_sheet(self, id: usize) -> Self {
-        if self.own_color() {
-            return Self {
-                background: self.surface(),
-                ..self
-            };
+    /// Light the heading from the sleeve. The table settles on a neutral
+    /// background at a fixed distance, independent of the window height.
+    pub(crate) fn desktop_wash(self, page: El, cover: usize, center: f32, radius: [f32; 2]) -> El {
+        if self.tint.is_some() || self.own_color() {
+            return page.fill(self.media_background());
         }
-        let style = if self.dark {
-            self.style
-        } else {
-            Style::Material
+        let base = Color::srgb(if self.dark { 0x121214 } else { 0xfefefe });
+        let colors = crate::art::palette(cover).surface_colors(self.dark);
+        let light = Color::srgb(colors.top);
+        let strength = match self.style {
+            Style::Liquid => 1.,
+            Style::Material => 0.90,
+            Style::Miuix => 0.68,
         };
-        let colors = style.player_colors(crate::art::palette(id), self.dark);
-        let background = Color::srgb(colors.top).mix(Color::srgb(colors.base), 0.45);
-        Self {
-            background,
-            tint: Some(background),
-            primary: Color::srgb(colors.primary),
-            secondary: Color::srgb(colors.secondary),
-            accent: Color::srgb(colors.accent),
-            ..self
-        }
+        page.radial_gradient(
+            [center, 0.],
+            radius,
+            [
+                (0., base.mix(light, strength)),
+                (0.50, base.mix(light, strength * 0.72)),
+                (1., base),
+            ],
+        )
     }
 
-    /// A large shortcut: its icon over its name, lit while it is on.
-    pub fn tool_tile(self, button: El, symbol: &'static Icon, name: &str, active: bool) -> El {
-        let ink = if active { self.accent } else { self.primary };
-        button
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(name)
-            .w(0.)
-            .grow(1.)
-            .min_h(92.)
-            .px(4.)
-            .py(12.)
-            .gap(9.)
-            .center()
-            .radius(20.)
-            .continuous_corners()
-            .fill(if active {
-                self.accent.alpha(0.20)
-            } else {
-                self.primary.alpha(0.07)
-            })
-            .hover_fill(if active {
-                self.accent.alpha(0.28)
-            } else {
-                self.primary.alpha(0.12)
-            })
-            .pressed(self, 0.97)
-            .press_scale_snap_reduced_motion(true)
-            .child(super::swapped(symbol, 25.).color(ink))
-            .child(
-                self.home_label(name, 13., 590., ink)
-                    .max_lines(2)
-                    .align(rune::Align::Center),
-            )
-    }
-
-    /// One action on a panel: icon, name and, at the end, its current value.
-    pub fn tool_row(self, button: El, symbol: &'static Icon, name: &str, value: &str) -> El {
-        let labels = row()
-            .w(0.)
-            .grow(1.)
-            .min_w(0.)
-            .flex_wrap()
-            .center_y()
-            .gap(4.)
-            .py(6.)
-            .child(
-                self.home_label(name, 15.5, 550., self.primary)
-                    .min_w(120. * self.scale.min(1.3))
-                    .grow(1.),
-            )
-            .children((!value.is_empty()).then(|| {
-                self.home_label(value, 14.5, 480., self.primary.alpha(0.72))
-                    .min_w(0.)
-                    .shrink()
-            }));
-        button
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(if value.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}, {value}")
-            })
-            .w_full()
-            .min_h(46.)
-            .px(12.)
-            .gap(14.)
-            .center_y()
-            .radius(13.)
-            .continuous_corners()
-            .hover_fill(self.primary.alpha(0.08))
-            .press_fill(self.primary.alpha(0.14))
-            .child(icon(symbol, 21.).color(self.primary.alpha(0.72)))
-            .child(labels)
-    }
-
-    pub fn primary_action(self, key: &str, symbol: &'static Icon, label: &str) -> El {
-        let ink = self.on_accent();
-        row()
-            .key(key)
-            .role("button")
-            .label(label)
-            .focusable(true)
-            .press_on_return()
-            .w_full()
-            .min_h(52.)
-            .py(10.)
-            .center()
-            .gap(8.)
-            .radius(self.tokens().group_radius.min(26.))
-            .fill(self.accent)
-            .hover_fill(ink.alpha(0.08))
-            .press_fill(ink.alpha(0.14))
-            .child(icon(symbol, 22.).color(ink))
-            .child(
-                self.preference_label(label, 17., 650., ink)
-                    .shrink()
-                    .min_w(0.),
-            )
-    }
-
-    /// A command as wide as its name.
-    pub fn pill(self, key: &str, name: &str) -> El {
-        row()
-            .key(key)
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(name)
-            .min_h(48.)
-            .px(24.)
-            .py(10.)
-            .center()
-            .self_center()
-            .radius(24.)
-            .fill(self.accent.alpha(0.16))
-            .hover_fill(self.accent.alpha(0.24))
-            .press_fill(self.accent.alpha(0.30))
-            .child(
-                self.preference_label(name, 16., 620., self.accent)
-                    .align(rune::Align::Center),
-            )
-    }
-
-    /// A pill for one of a few exclusive choices.
-    pub fn tool_chip(self, button: El, name: &str, active: bool) -> El {
-        button
-            .focusable(true)
-            .press_on_return()
-            .label(name)
-            .h(42.)
-            .px(20.)
-            .center()
-            .radius(21.)
-            .fill(if active {
-                self.accent
-            } else {
-                self.primary.alpha(0.08)
-            })
-            .hover_fill(if active {
-                self.accent
-            } else {
-                self.primary.alpha(0.14)
-            })
-            .pressed(self, 0.97)
-            .press_scale_snap_reduced_motion(true)
-            .child(self.home_label(
-                name,
-                15.,
-                610.,
-                if active {
-                    self.background
-                } else {
-                    self.primary
-                },
-            ))
-    }
-
-    pub fn album_wash(self, page: El, id: usize) -> El {
-        if let Some(tint) = self.tint {
-            return page.fill(tint);
-        }
-        let palette = crate::art::palette(id);
-        let colors = Style::Liquid.player_colors(palette, true);
-        let bg = self.media_background();
-        if self.style == Style::Liquid {
-            let tint = Color::srgb(colors.top).mix(Color::srgb(palette.vinyl_colors()[0]), 0.18);
-            let top = bg.mix(tint, if self.dark { 0.74 } else { 0.19 });
-            return page.linear_gradient(
-                std::f32::consts::PI,
-                [(0., top), (0.46, bg.mix(top, 0.36)), (0.92, bg), (1., bg)],
-            );
-        }
-        let tint = if self.dark { colors.top } else { colors.accent };
-        let strength = if self.style == Style::Material {
-            0.48
-        } else {
-            0.28
-        };
-        let top = bg.mix(Color::srgb(tint), strength);
-        page.gradient(top, bg.mix(top, 0.58))
-    }
-
-    pub fn desktop_link(self, key: &str, title: &str, symbol: &'static Icon, active: bool) -> El {
-        self.sidebar_button(title, symbol, active, true, true)
+    pub fn desktop_link(
+        self,
+        key: &str,
+        title: &str,
+        symbol: &'static Icon,
+        active: bool,
+        columns: Columns,
+    ) -> El {
+        self.sidebar_button(title, Some(symbol), active, true, columns)
             .key(key)
     }
 
@@ -285,30 +137,34 @@ impl Layout {
         symbol: &'static Icon,
         active: bool,
     ) -> El {
-        self.sidebar_button(title, symbol, active, false, true)
+        self.sidebar_button(title, Some(symbol), active, false, Columns::Rail)
             .key(key)
     }
 
     pub(crate) fn sidebar_button(
         self,
         title: &str,
-        symbol: &'static Icon,
+        symbol: Option<&'static Icon>,
         active: bool,
         slides: bool,
-        compact: bool,
+        columns: Columns,
     ) -> El {
-        let tint = if active { self.accent } else { self.primary };
-        let (radius, weight) = match self.style {
-            Style::Liquid => (10., 620.),
-            Style::Material => (24., 530.),
-            Style::Miuix => (12., 430.),
+        let compact = columns == Columns::Rail;
+        let heading = symbol.is_none();
+        let tint = if active {
+            self.accent
+        } else if heading {
+            self.secondary
+        } else {
+            self.primary
         };
+        let radius = self.sidebar_radius();
         let button = row()
             .w_full()
-            .min_h(42.)
+            .min_h(if compact { 42. } else { 36. })
             .center_y()
-            .px(11.)
-            .gap(11.)
+            .px(10.)
+            .gap(10.)
             .role("button")
             .label(title)
             .focusable(true)
@@ -316,17 +172,17 @@ impl Layout {
             .a11y_selected(active)
             .radius(radius)
             .hover_fill(if active {
-                self.accent.alpha(0.20)
+                self.accent.alpha(0.17)
             } else {
                 self.primary.alpha(0.065)
             })
             .press_fill(if active {
-                self.accent.alpha(0.24)
+                self.accent.alpha(0.22)
             } else {
                 self.primary.alpha(0.11)
             })
-            .children(compact.then(|| {
-                icon(symbol, 19.).color(if active {
+            .children(symbol.map(|icon_id| {
+                icon(icon_id, if compact { 19. } else { 18. }).color(if active {
                     tint
                 } else {
                     self.primary.alpha(0.82)
@@ -335,8 +191,12 @@ impl Layout {
         let button = if compact {
             button.px(0.).center().help(title)
         } else {
+            let size = if heading { 12.5 } else { 14. };
+            let weight = if active || heading { 620. } else { 490. };
             button.child(
-                self.home_label(title, 14.5, if active { 660. } else { weight }, tint)
+                self.home_label(title, size, weight, tint)
+                    .truncate()
+                    .help_when_truncated(title)
                     .grow(1.)
                     .min_w(0.),
             )
@@ -351,7 +211,7 @@ impl Layout {
                 .w_full()
                 .h_full()
                 .radius(radius)
-                .fill(self.accent.alpha(if self.glass { 0.12 } else { 0.15 }))
+                .fill(self.accent.alpha(if self.dark { 0.13 } else { 0.11 }))
                 .key("sidebar-selection")
                 .matched("sidebar-selection")
                 .matched_in_place()

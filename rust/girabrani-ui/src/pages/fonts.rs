@@ -17,6 +17,7 @@ pub(crate) enum Use {
     App,
     Lyrics,
     Title,
+    Credit,
     Verses,
 }
 
@@ -26,6 +27,7 @@ impl Use {
             Self::App => t.app_font,
             Self::Lyrics => t.lyrics_font,
             Self::Title => t.title_font,
+            Self::Credit => t.credit_font,
             Self::Verses => t.page_lyrics_font,
         }
     }
@@ -128,7 +130,7 @@ fn current(s: &State, target: Use) -> Option<&str> {
     match target {
         Use::App => s.pages.fonts.app.as_deref(),
         Use::Lyrics => s.pages.fonts.lyrics.as_deref(),
-        Use::Title | Use::Verses => design::font(s, target),
+        Use::Title | Use::Credit | Use::Verses => design::font(s, target),
     }
 }
 
@@ -141,7 +143,7 @@ fn choose(s: &mut State, target: Use, name: Option<String>, tx: &mut Tx) {
             s.pages.fonts.apply();
         }
         Use::Lyrics => s.pages.fonts.lyrics = name,
-        Use::Title | Use::Verses => design::set_font(s, target, name),
+        Use::Title | Use::Credit | Use::Verses => design::set_font(s, target, name),
     }
     s.save_settings();
 }
@@ -325,11 +327,14 @@ pub(super) fn page(s: &State, target: Use, l: Layout, t: &'static Strings) -> El
             .w_full()
             .growth(rune::GrowthSpec::default())
             .virtual_rows_version((&names, current(s, target)))
-            .virtual_rows(
+            .virtual_rows_key_with(
                 names.len(),
                 ROW * l.scale,
-                move |_: &State, at| {
-                    format!("font-{}", keys[at].as_deref().unwrap_or_default()).into()
+                move |_: &State, at, emit| {
+                    crate::row_key(
+                        format_args!("font-{}", keys[at].as_deref().unwrap_or_default()),
+                        emit,
+                    )
                 },
                 move |s: &State, at| choice(s, target, names[at].as_deref(), l, t),
             )

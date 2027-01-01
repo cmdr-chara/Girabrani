@@ -23,7 +23,8 @@ struct Clip {
 #[derive(Default)]
 pub(crate) struct Covers {
     clips: BTreeMap<String, Clip>,
-    active: Option<(String, rune::Player)>,
+    banner: Playback,
+    pub(super) logo: Playback,
     revision: u64,
     loading: bool,
     pub(super) failed: bool,
@@ -86,12 +87,11 @@ impl Covers {
             }
         }
     }
+}
 
-    fn stop(&mut self, key: &str) {
-        if self.active.as_ref().is_some_and(|(id, _)| id == key) {
-            self.active = None;
-        }
-    }
+#[derive(Default)]
+pub(super) struct Playback {
+    active: Option<(String, rune::Player)>,
 }
 
 /// The page an editor was opened from, or `None` when it is the library's own page.
@@ -159,33 +159,59 @@ pub(crate) fn layer(s: &State, cx: &rune::Cx<State>) -> El {
         clip.name,
         s.pages.current() == Some(Route::Motion)
     );
-    let id = key.clone();
-    let mut layer = empty
-        .key(&key)
-        .on_visible(move |s: &mut State, visible, _| {
-            let covers = &mut s.pages.motion;
+    let anchor = ANCHORS[clip.anchor];
+    covers
+        .banner
+        .surface(empty, key, path, rune::SurfaceFit::Fill, |covers| {
+            &mut covers.banner
+        })
+        .surface_anchor(anchor, anchor)
+}
+
+impl Playback {
+    fn stop(&mut self, key: &str) {
+        if self.active.as_ref().is_some_and(|(id, _)| id == key) {
+            self.active = None;
+        }
+    }
+
+    pub(super) fn surface(
+        &self,
+        base: El,
+        key: String,
+        path: std::path::PathBuf,
+        fit: rune::SurfaceFit,
+        slot: fn(&mut Covers) -> &mut Playback,
+    ) -> El {
+        let id = key.clone();
+        let mut layer = base.key(&key).on_visible(move |s: &mut State, visible, _| {
+            let playback = slot(&mut s.pages.motion);
             if visible {
                 let player = rune::Player::video_only(rune::MediaSource::File(path.clone()));
                 player.set_looping(true);
                 player.play();
-                covers.active = Some((id.clone(), player));
+                playback.active = Some((id.clone(), player));
             } else {
-                covers.stop(&id);
+                playback.stop(&id);
             }
         });
-    if let Some((id, player)) = &covers.active
-        && *id == key
-        && !matches!(player.state(), rune::PlayerState::Failed(_))
-    {
-        let anchor = ANCHORS[clip.anchor];
-        layer = layer
-            .video(player, rune::SurfaceFit::Fill)
-            .surface_anchor(anchor, anchor);
+        if let Some((id, player)) = &self.active
+            && *id == key
+            && !matches!(player.state(), rune::PlayerState::Failed(_))
+        {
+            layer = layer.video(player, fit);
+        }
+        layer.on_unmount(move |s: &mut State, _| slot(&mut s.pages.motion).stop(&key))
     }
-    layer.on_unmount(move |s: &mut State, _| s.pages.motion.stop(&key))
+
+    pub(super) fn failed(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(_, player)| matches!(player.state(), rune::PlayerState::Failed(_)))
+    }
 }
 
-fn cache(directory: &Path, file: rune::FileHandle) -> Option<String> {
+pub(super) fn cache(directory: &Path, file: rune::FileHandle) -> Option<String> {
     let mut data = Vec::new();
     file.reader()
         .ok()?
@@ -334,12 +360,7 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, cx: &rune::Cx<State>) ->
                 .align(rune::Align::Center),
         );
     }
-    if covers.failed
-        || covers
-            .active
-            .as_ref()
-            .is_some_and(|(_, player)| matches!(player.state(), rune::PlayerState::Failed(_)))
-    {
+    if covers.failed || covers.banner.failed() {
         body = body.child(note(t.clip_error, l));
     }
     if let Some(clip) = covers.clips.get(&key) {

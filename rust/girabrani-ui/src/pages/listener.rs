@@ -1337,8 +1337,7 @@ pub(super) fn editor(s: &State, l: Layout, t: &Strings, width: f32) -> El {
         ]))
         .child(note(if invalid { t.invalid_goal } else { t.goal_hint }, l))
         .child(
-            action("save-listener", t.save, l)
-                .disabled(invalid)
+            l.submit("save-listener", &crate::look::CHECK, t.save, !invalid)
                 .on_press(save),
         )
 }

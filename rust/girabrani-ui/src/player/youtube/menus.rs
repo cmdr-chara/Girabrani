@@ -29,6 +29,7 @@ pub(super) fn back(s: &mut State, tx: &mut Tx) {
 impl Session {
     pub(super) fn header(
         &self,
+        s: &State,
         l: Layout,
         t: &Strings,
         width: f32,
@@ -72,12 +73,18 @@ impl Session {
                     }
                 })
         };
+        let notes = if self.panel == Panel::Lyrics {
+            crate::lyrics::notes_toggle(s, l, t)
+        } else {
+            None
+        };
         let tabs = row()
             .padding(3.)
             .center_y()
             .radius(26.)
             .fill(l.primary.alpha(0.065))
             .child(button(Panel::Lyrics, "lyrics", t.lyrics, &LYRICS))
+            .children(notes)
             .child(button(Panel::Queue, "queue", t.queue, &QUEUE));
         let more = l
             .action(el().key("youtube-more"), &crate::pages::MORE)

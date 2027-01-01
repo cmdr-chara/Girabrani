@@ -23,19 +23,34 @@ PAGES = (
     "library", "empty", "search", "artists", "artist", "albums", "album", "songs",
     "favorites", "browse", "folders", "years", "credits", "composers", "group",
     "ratings", "marks", "stats", "duplicates", "lists", "list", "add", "delete",
-    "new", "smart", "track", "trackmarks", "tags", "bulk", "review", "artwork",
-    "online", "queue", "info", "file", "processing", "output", "eq", "auto",
-    "profile", "visual", "services", "youtube", "custom", "library-data", "backup",
+    "new", "edit-list", "smart", "held-track", "held-list", "held-album",
+    "track", "player-menu", "trackmarks", "tags", "bulk", "review", "artwork",
+    "online", "queue", "queue-tools", "info", "file", "processing", "output", "eq", "auto",
+    "profile", "visual", "services", "account-youtube", "account-apple", "account-tidal",
+    "connected-youtube", "connected-apple", "connected-tidal",
+    "youtube", "custom", "library-data", "backup",
     "about", "sound", "player-options", "library-options", "queue-options",
-    "settings-search",
+    "settings-search", "recent-playing", "lyrics-bilingual", "desktop-bilingual", "album-blue",
 )
 
 
-def capture(binary, folder, page, style, theme, scale):
+def viewport(value):
+    try:
+        width, height = map(int, value.split("x"))
+        if width > 0 and height > 0:
+            return width, height
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("Use WIDTHxHEIGHT, e.g. 960x800")
+
+
+def capture(binary, folder, page, style, theme, scale, size=(430, 840)):
     scene = style
     if page in SCENES:
         scene = page if style == "liquid" else f"{page}-{style}"
-    name = f"{page}-{style}-{theme}-{scale}.png"
+    dimensions = f"{size[0]}x{size[1]}"
+    suffix = "" if size == (430, 840) else f"-{dimensions}"
+    name = f"{page}-{style}-{theme}-{scale}{suffix}.png"
     path = folder / name
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         dest = Path(temp) / name
@@ -45,7 +60,7 @@ def capture(binary, folder, page, style, theme, scale):
         if page in PAGES:
             env["GIRABRANI_PAGE"] = page
         result = subprocess.run(
-            [binary, "--scene", scene, "--theme", theme, "--size", "430x840",
+            [binary, "--scene", scene, "--theme", theme, "--size", dimensions,
              "--text-scale", str(scale), "--snap", dest],
             env=env, cwd=ROOT, capture_output=True, text=True, timeout=45,
         )
@@ -55,7 +70,7 @@ def capture(binary, folder, page, style, theme, scale):
         if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
             raise ValueError(f"Incomplete PNG: {name}")
         width, height = struct.unpack(">II", data[16:24])
-        if not width or not height or width * 840 != height * 430:
+        if not width or not height or width * size[1] != height * size[0]:
             raise ValueError(f"Unexpected snapshot dimensions: {name} {width}x{height}")
         dest.replace(path)
     return hashlib.sha256(data).digest()
@@ -64,6 +79,8 @@ def capture(binary, folder, page, style, theme, scale):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT / "target" / "screens")
+    parser.add_argument("--size", type=viewport, action="append", metavar="WIDTHxHEIGHT",
+                        help="Viewport in points, repeat for more sizes (default 430x840)")
     parser.add_argument("pages", nargs="*", help="Subset of pages, e.g. search track queue")
     args = parser.parse_args()
     pages = args.pages or SCENES + PAGES
@@ -76,18 +93,26 @@ def main():
                     "--bin", "girabrani-ui", "--features", "capture"], cwd=ROOT, check=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
     binary = ROOT / target / "debug" / ("girabrani-ui.exe" if os.name == "nt" else "girabrani-ui")
-    folder = args.out.resolve()
+    check_screens(binary, args.out.resolve(), pages, args.size or [(430, 840)])
+
+
+def check_screens(binary, folder, pages, sizes):
     folder.mkdir(parents=True, exist_ok=True)
-    variants = list(product(("liquid", "material", "miuix"), ("light", "dark"), (1, 2)))
+    variants = list(product(("liquid", "material", "miuix"), ("light", "dark"),
+                            (1, 2), dict.fromkeys(sizes)))
     seen = {}
     with ThreadPoolExecutor(max_workers=3) as workers:
         for page in pages:
             jobs = {case: workers.submit(capture, binary, folder, page, *case)
                     for case in variants}
-            for (style, theme, scale), job in jobs.items():
-                # The immersive player intentionally uses the same backdrop in both modes.
-                key = (theme if page in ("player", "lyrics") else None, job.result())
-                case = (page, style, theme, scale)
+            for (style, theme, scale, size), job in jobs.items():
+                # Immersive lyrics and full-bleed Liquid albums can inherit the
+                # sleeve's brightness in both system appearances.
+                immersive = page in ("player", "lyrics", "lyrics-bilingual") or (
+                    style == "liquid" and page in ("album", "album-blue", "desktop-bilingual")
+                )
+                key = (theme if immersive else None, job.result())
+                case = (page, style, theme, scale, size)
                 if key in seen:
                     raise ValueError(f"Identical captures: {case} and {seen[key]}")
                 seen[key] = case
