@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 
-# Only on creation of the dedicated branch by the repository owner.
+# Only the owner may sign the next update from this specific branch tip.
 # Reuse the release jobs in isolation. No tags, manifests or releases.
 jobs:
   android:
-    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.created
+    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.before == 'c0658693a2ea40a05401404da00a18d308964766'
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
@@ -43,7 +43,7 @@ jobs:
 
   sign-android:
     needs: android
-    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.created
+    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.before == 'c0658693a2ea40a05401404da00a18d308964766'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

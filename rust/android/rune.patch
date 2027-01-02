@@ -1,0 +1,85 @@
+--- a/src/platform/android/page.rs
++++ b/src/platform/android/page.rs
+@@ -127,4 +127,6 @@
+     fn touch_gesture_active(&self) -> bool;
+     #[cfg(target_os = "android")]
++    fn scrolling(&self) -> bool;
++    #[cfg(target_os = "android")]
+     fn take_haptics(&mut self) -> Vec<Haptic>;
+     #[cfg(target_os = "android")]
+@@ -468,4 +470,9 @@
+     fn touch_gesture_active(&self) -> bool {
+         self.state.core().is_some_and(|core| core.touch_gesture_active())
++    }
++
++    #[cfg(target_os = "android")]
++    fn scrolling(&self) -> bool {
++        self.state.core().is_some_and(|core| core.scrolling())
+     }
+
+--- a/src/platform/android/host/emit.rs
++++ b/src/platform/android/host/emit.rs
+@@ -515,4 +515,7 @@
+                         None
+                     };
++                    let scrolling = frame_result.is_some()
++                        && host.stack.top_page().is_some_and(|page| page.scrolling());
++                    host.perf_hint.set_scrolling(scrolling);
+                     if let Some((outcome, pending_haptics, pick_step, presence_step, share_req, (editor, window_sync))) = frame_result {
+                         if pending_first_frame.is_none() {
+--- a/src/platform/android/perf_hint.rs
++++ b/src/platform/android/perf_hint.rs
+@@ -324,4 +324,5 @@
+ pub(crate) struct PerfHintTracker {
+     target_nanos: i64,
++    display_nanos: i64,
+     active: bool,
+     unavailable: bool,
+@@ -345,4 +346,5 @@
+         Self {
+             target_nanos: DEFAULT_TARGET_NANOS,
++            display_nanos: DEFAULT_TARGET_NANOS,
+             active: false,
+             unavailable: false,
+@@ -360,8 +362,20 @@
+     /// session's target changes.
+     pub(crate) fn set_target_hz(&mut self, refresh_hz: f32) -> Effects<PerfHintAction> {
++        let Some(next) = target_duration_nanos_from_hz(refresh_hz) else {
++            return Effects::none();
++        };
++        self.display_nanos = next;
++        self.set_scrolling(false)
++    }
++
++    // Leave time for submission and composition after the UI update. The
++    // display period, animation clock and actual work reports stay unchanged.
++    pub(crate) fn set_scrolling(&mut self, scrolling: bool) -> Effects<PerfHintAction> {
++        let next = if scrolling && self.display_nanos <= 10_000_000 {
++            (self.display_nanos / 2).max(MIN_TARGET_NANOS)
++        } else {
++            self.display_nanos
++        };
+         let mut fx = Effects::none();
+-        let Some(next) = target_duration_nanos_from_hz(refresh_hz) else {
+-            return fx;
+-        };
+         if next != self.target_nanos {
+             self.target_nanos = next;
+@@ -574,4 +588,5 @@
+         self.last_spike_boost = None;
+         self.gpu_ring.clear();
++        self.target_nanos = self.display_nanos;
+         self.tids = [0; 2];
+         self.tid_count = 0;
+--- a/src/platform/android/perf_hint/sys.rs
++++ b/src/platform/android/perf_hint/sys.rs
+@@ -310,4 +310,9 @@
+     }
+
++    pub(crate) fn set_scrolling(&mut self, scrolling: bool) {
++        let fx = self.tracker.set_scrolling(scrolling);
++        self.apply(fx);
++    }
++
+     pub(crate) fn on_gesture_wake(&mut self, now: Instant, present_tid: Option<i32>) {
+         if self.unavailable {

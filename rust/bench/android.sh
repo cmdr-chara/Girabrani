@@ -15,8 +15,11 @@ linker="${toolchains[0]}/bin/${target}33-clang"
 export "CARGO_TARGET_$(echo "$arch" | tr '[:lower:]' '[:upper:]')_LINUX_ANDROID_LINKER=$linker"
 export "CC_${arch}_linux_android=$linker"
 export "AR_${arch}_linux_android=${toolchains[0]}/bin/llvm-ar"
-cargo build --locked --release --lib -p girabrani-ui --target "$target" --target-dir target/mobile
+rune_dir=$(cargo metadata --locked --format-version 1 --filter-platform "$target" | python3 bench/mobile_assets.py android)
+# Isolate the Android scroll deadline adjustment from other targets and the Cargo cache.
+android_rune=$(python3 bench/android_rune.py "$rune_dir")
+cargo build --locked --release --lib -p girabrani-ui --target "$target" --target-dir target/mobile \
+    --config "paths=['$android_rune']"
 mkdir -p "target/android/jniLibs/$abi"
 cp "target/mobile/$target/release/libgirabrani_ui.so" "target/android/jniLibs/$abi/"
-rune_dir=$(cargo metadata --locked --format-version 1 --filter-platform "$target" | python3 bench/mobile_assets.py android)
 ../gradlew -p android -PruneDir="$rune_dir" -PprobeAbi="$abi" "${ANDROID_ASSEMBLE_TASK:-assembleDebug}" "$@"
