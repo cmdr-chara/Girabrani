@@ -1595,6 +1595,7 @@ fn dock_drag_moves_on_first_contact_and_preserves_release_momentum() {
 pub(super) struct DockLens {
     phase: LensPhase,
     capture_frames: u8,
+    scrolling: bool,
     motion: Option<LensMotion>,
 }
 
@@ -1613,6 +1614,7 @@ impl DockLens {
     // selection keeps bouncing, but the lens no longer refracts anything.
     const SETTLE: f64 = 0.19;
     const REBOUND: f64 = 0.30;
+    const SCROLL_END: rune::WakeKey = rune::WakeKey::new(6);
 
     pub(super) fn switching(&self) -> bool {
         matches!(
@@ -1699,15 +1701,26 @@ impl DockLens {
         {
             tx.wake_at(tx.clock());
         }
+        // A resting lens samples every painted frame anyway. Only a held
+        // lens needs a deadline to resume reusing its backdrop after motion.
+        let moving = tx.clock() < scroll.settle_at;
+        let scrolling = moving && matches!(self.phase, LensPhase::Pressed);
+        let changed = self.scrolling != scrolling;
+        self.scrolling = scrolling;
+        if scrolling {
+            tx.wake_at_key(Self::SCROLL_END, scroll.settle_at);
+        } else if changed {
+            tx.cancel_wake(Self::SCROLL_END);
+        }
         let captured = self.capture_frames == 1;
         self.capture_frames = self.capture_frames.saturating_sub(1);
         if self.capture_frames > 0 {
             tx.wake_at(tx.clock());
         }
         match self.phase {
-            LensPhase::Rest | LensPhase::Pressed => return captured,
+            LensPhase::Rest | LensPhase::Pressed => return captured || changed,
             LensPhase::Travelling(_) | LensPhase::Settling(_) | LensPhase::Rebounding(_)
-                if scroll.moving && self.capture_frames == 0 =>
+                if moving && self.capture_frames == 0 =>
             {
                 self.phase = LensPhase::Rest;
             }
@@ -1733,6 +1746,34 @@ impl DockLens {
         }
         true
     }
+}
+
+#[test]
+fn held_dock_only_wakes_for_the_latest_scroll_end() {
+    let mut state = State {
+        style: Style::Liquid,
+        ..State::default()
+    };
+    state.dock_lens.phase = LensPhase::Pressed;
+    let mut rt = rune::Runtime::new(state, |_, _| el(), (390., 866.), rune::Env::default());
+    rt.poll = Some(|s, _, tx| s.dock_lens.poll(tx, &s.dock_scroll));
+    rt.frame(0.);
+    for _ in 0..3 {
+        rt.update(|s, tx| {
+            let mut pos = rune::ScrollPos::default();
+            pos.source = rune::ScrollSource::Direct;
+            DockScroll::follow_motion(s, pos, tx);
+        });
+        rt.frame(0.04);
+    }
+    // Drain the immediate wake from the last post-layout scroll offset.
+    rt.frame(0.);
+    assert!(rt.state.dock_lens.scrolling);
+    let remaining = rt.core().poll_wake_deadline().unwrap() - rt.clock();
+    assert!((remaining - 0.14).abs() < 0.001, "{remaining}");
+    rt.frame(0.15);
+    assert!(!rt.state.dock_lens.scrolling);
+    assert_eq!(rt.core().poll_wake_deadline(), None);
 }
 
 pub(super) struct DockDrag {
@@ -1840,7 +1881,6 @@ pub(super) struct DockScroll {
     pub small: bool,
     target: bool,
     anchor: f32,
-    moving: bool,
     settle_at: f64,
 }
 
@@ -1874,14 +1914,8 @@ impl DockScroll {
     // Rune delivers scroll offsets after layout. Commit the row change from
     // poll, where animated() applies to the frame that lays out the new dock.
     pub fn poll(&mut self, tx: &mut Tx, reduced: bool) -> bool {
-        let moving = tx.clock() < self.settle_at;
-        let changed = self.moving != moving;
-        self.moving = moving;
-        if moving {
-            tx.wake_at(self.settle_at);
-        }
         if self.small == self.target {
-            return changed;
+            return false;
         }
         self.small = self.target;
         if !reduced {
@@ -1898,8 +1932,8 @@ impl DockScroll {
         }
     }
 
-    // Scroll reports can stop without a final zero-velocity sample. Only
-    // rebuild the dock on the two edges of a gesture, including its coast.
+    // Scroll offsets arrive after poll and may stop without a final
+    // zero-velocity sample. Only an active lens needs to observe the change.
     pub fn motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
         if s.style == Style::Liquid
             && s.settings.blur_scale() >= 1.
@@ -1911,7 +1945,7 @@ impl DockScroll {
             )
         {
             s.dock_scroll.settle_at = tx.clock() + f64::from(Self::FOLD_SECONDS);
-            if !s.dock_scroll.moving {
+            if !matches!(s.dock_lens.phase, LensPhase::Rest) {
                 tx.wake_at(0.);
             }
         }
@@ -3341,7 +3375,7 @@ impl DockLayout {
             && self.tab_height > 0.
             && self.motion != Spring::NONE
             && !self.small
-            && !s.dock_scroll.moving
+            && !s.dock_lens.scrolling
             && s.dock_lens.capture_frames == 0
             && !matches!(s.dock_lens.phase, LensPhase::Rest);
         super::lens::dock_frost(

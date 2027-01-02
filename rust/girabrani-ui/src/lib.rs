@@ -3706,6 +3706,20 @@ mod tests {
     }
 
     #[test]
+    fn resting_dock_leaves_no_timers_after_momentum() {
+        let mut rt = folding_phone();
+        for _ in 0..40 {
+            rt.update(|s, tx| {
+                let mut pos = rune::ScrollPos::default();
+                pos.source = rune::ScrollSource::Momentum;
+                navigation::DockScroll::follow_motion(s, pos, tx);
+            });
+            rt.frame(1. / 120.);
+        }
+        assert_eq!(rt.core().poll_wake_deadline(), None);
+    }
+
+    #[test]
     fn liquid_dock_keeps_sampling_during_scroll_and_momentum() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = inline_phone(style);
