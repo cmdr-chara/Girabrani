@@ -7,15 +7,22 @@ import statistics
 from pathlib import Path
 
 
-def surfaceflinger(lines):
+def surfaceflinger(lines, *, ignore_idle=False):
     """Merge overlapping dumps of one layer's circular presentation history."""
     period = None
+    tick = None
     seen = set()
     block = set()
 
     def merge():
+        nonlocal period
         if seen and block and seen.isdisjoint(block):
             raise ValueError("SurfaceFlinger samples do not overlap. Poll the layer more often")
+        # A phone can drop to 60 Hz at rest after the final presentation.
+        if tick is not None and (not ignore_idle or block - seen):
+            if period is not None and tick != period:
+                raise ValueError("Expected a fixed positive display period")
+            period = tick
         seen.update(block)
         block.clear()
 
@@ -26,10 +33,9 @@ def surfaceflinger(lines):
         if len(fields) == 1:
             merge()
             tick = int(fields[0])
-            if tick <= 0 or (period is not None and tick != period):
+            if tick <= 0:
                 raise ValueError("Expected a fixed positive display period")
-            period = tick
-        elif len(fields) == 3 and period is not None:
+        elif len(fields) == 3 and tick is not None:
             # The second field is actual presentation. Pending fences and
             # unused slots can become valid on the next poll.
             stamp = int(fields[1])
@@ -51,12 +57,6 @@ def summarize(rows, hz, warmup, window=0):
     intervals = [(b - a) / 1e6 for a, b in zip(times, times[1:])]
     if min(intervals) <= 0:
         raise ValueError("Presentation timestamps must be strictly increasing")
-    ordered = sorted(intervals)
-    p95 = ordered[math.ceil(len(intervals) * 0.95) - 1]
-    p99 = ordered[math.ceil(len(intervals) * 0.99) - 1]
-    # At a fixed refresh rate, a gap closer to two ticks than one misses
-    # at least one display opportunity. Allow for timestamp rounding.
-    late = sum(ms * hz >= 1500 for ms in intervals)
     slowest = ""
     if window:
         if not 0 < window < len(times):
@@ -67,14 +67,51 @@ def summarize(rows, hz, warmup, window=0):
         fps = 1e9 * window / (times[first + window] - times[first])
         at = (times[first] - times[0]) / 1e9
         slowest = f", worst {window} intervals {fps:.2f} FPS at +{at:.2f} s"
+    missing = f", {samples.count('')} missing timestamps" if "" in samples else ""
+    return interval_stats(intervals, hz) + missing + slowest
+
+
+def interval_stats(intervals, hz):
+    ordered = sorted(intervals)
+    p95 = ordered[math.ceil(len(intervals) * 0.95) - 1]
+    p99 = ordered[math.ceil(len(intervals) * 0.99) - 1]
+    # At a fixed refresh rate, a gap closer to two ticks than one misses
+    # at least one display opportunity. Allow for timestamp rounding.
+    late = sum(ms * hz >= 1500 for ms in intervals)
     return (
         f"{1000 / statistics.mean(intervals):.2f} FPS, "
         f"median {statistics.median(intervals):.2f} ms, "
         f"p95 {p95:.2f} ms, p99 {p99:.2f} ms, max {max(intervals):.2f} ms, "
         f"{late}/{len(intervals)} long intervals at {hz:g} Hz"
-        + (f", {samples.count('')} missing timestamps" if "" in samples else "")
-        + slowest
     )
+
+
+def swipes(file):
+    """Split real swipes at their requested duration, excluding gaps between gestures."""
+    hz = None
+    drag, coast = [], []
+    runs = file.read().split("start ")
+    if runs[0].strip() or len(runs) < 2:
+        raise ValueError("Expected swipe start markers")
+    for run in runs[1:]:
+        lines = run.splitlines()
+        if len(lines) < 3 or not lines[0].split() or len(lines[1].split()) != 3:
+            raise ValueError("Missing gesture duration or pre-gesture timestamp")
+        duration = int(lines[0].split()[-1])
+        previous = int(lines[1].split()[1])
+        rate, rows = surfaceflinger(lines[2:], ignore_idle=True)
+        if duration <= 0 or (hz is not None and hz != rate):
+            raise ValueError("Expected positive durations and the same refresh rate for all gestures")
+        hz = rate
+        stamps = [int(value) for _, _, value in rows if int(value) >= previous]
+        if len(stamps) < 3 or stamps[0] != previous:
+            raise ValueError("Missing the start of a swipe. Poll the layer more often")
+        boundary = stamps[1] + duration * 1_000_000
+        for a, b in zip(stamps[1:], stamps[2:]):
+            (drag if b <= boundary else coast).append((b - a) / 1e6)
+    for label, intervals in [(f"{len(runs)-1} swipes", drag + coast), ("drag", drag), ("coast", coast)]:
+        if intervals:
+            yield f"{label}: {interval_stats(intervals, hz)}"
 
 
 def timings(file, warmup):
@@ -102,10 +139,15 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--hz", type=float, default=60, help="fixed display refresh rate")
     source.add_argument("--surfaceflinger", action="store_true", help="read Android --latency dumps")
+    source.add_argument("--swipes", action="store_true", help="compare drag and coast in marked Android dumps")
     source.add_argument("--timings", action="store_true", help="read GIRABRANI_FRAME_TIMINGS CSV")
-    parser.add_argument("--warmup", type=int, default=120, help="initial events to skip")
+    parser.add_argument("--warmup", type=int, help="initial events to skip (default 120, zero for swipes)")
     parser.add_argument("--window", type=int, default=0, help="report the slowest N consecutive presentation intervals")
     args = parser.parse_args()
+    if args.warmup is None:
+        args.warmup = 0 if args.swipes else 120
+    if args.swipes and (args.window or args.warmup):
+        parser.error("--swipes measures complete, separate gestures without warmup or rolling windows")
     if not math.isfinite(args.hz) or args.hz <= 0 or args.warmup < 0:
         parser.error("Use a positive refresh rate and a nonnegative warmup")
     if args.window < 0 or (args.timings and args.window):
@@ -113,6 +155,10 @@ def main():
     for path in args.files:
         try:
             with path.open(newline="", encoding="utf-8-sig") as file:
+                if args.swipes:
+                    for summary in swipes(file):
+                        print(path.name, summary)
+                    continue
                 if args.timings:
                     for summary in timings(file, args.warmup):
                         print(path.name, summary)

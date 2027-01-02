@@ -3,7 +3,7 @@
 @@ -127,4 +127,6 @@
      fn touch_gesture_active(&self) -> bool;
      #[cfg(target_os = "android")]
-+    fn scrolling(&self) -> bool;
++    fn interactive_frame(&self) -> bool;
 +    #[cfg(target_os = "android")]
      fn take_haptics(&mut self) -> Vec<Haptic>;
      #[cfg(target_os = "android")]
@@ -13,8 +13,8 @@
 +    }
 +
 +    #[cfg(target_os = "android")]
-+    fn scrolling(&self) -> bool {
-+        self.state.core().is_some_and(|core| core.scrolling())
++    fn interactive_frame(&self) -> bool {
++        self.state.core().is_some_and(|core| core.touching() || core.scrolling())
      }
 
 --- a/src/platform/android/host/emit.rs
@@ -22,9 +22,9 @@
 @@ -515,4 +515,7 @@
                          None
                      };
-+                    let scrolling = frame_result.is_some()
-+                        && host.stack.top_page().is_some_and(|page| page.scrolling());
-+                    host.perf_hint.set_scrolling(scrolling);
++                    let interactive = frame_result.is_some()
++                        && host.stack.top_page().is_some_and(|page| page.interactive_frame());
++                    host.perf_hint.set_interactive(interactive);
                      if let Some((outcome, pending_haptics, pick_step, presence_step, share_req, (editor, window_sync))) = frame_result {
                          if pending_first_frame.is_none() {
 --- a/src/platform/android/perf_hint.rs
@@ -48,13 +48,13 @@
 +            return Effects::none();
 +        };
 +        self.display_nanos = next;
-+        self.set_scrolling(false)
++        self.set_interactive(false)
 +    }
 +
 +    // Leave time for submission and composition after the UI update. The
 +    // display period, animation clock and actual work reports stay unchanged.
-+    pub(crate) fn set_scrolling(&mut self, scrolling: bool) -> Effects<PerfHintAction> {
-+        let next = if scrolling && self.display_nanos <= 10_000_000 {
++    pub(crate) fn set_interactive(&mut self, interactive: bool) -> Effects<PerfHintAction> {
++        let next = if interactive && self.display_nanos <= 10_000_000 {
 +            (self.display_nanos / 2).max(MIN_TARGET_NANOS)
 +        } else {
 +            self.display_nanos
@@ -76,10 +76,58 @@
 @@ -310,4 +310,9 @@
      }
 
-+    pub(crate) fn set_scrolling(&mut self, scrolling: bool) {
-+        let fx = self.tracker.set_scrolling(scrolling);
++    pub(crate) fn set_interactive(&mut self, interactive: bool) {
++        let fx = self.tracker.set_interactive(interactive);
 +        self.apply(fx);
 +    }
 +
      pub(crate) fn on_gesture_wake(&mut self, now: Instant, present_tid: Option<i32>) {
          if self.unavailable {
+--- a/android/src/main/java/dev/rune/RuneView.kt
++++ b/android/src/main/java/dev/rune/RuneView.kt
+@@ -92,4 +92,6 @@
+     private var parkedHostToken: Long = retainedHostToken
+     private var frameScheduled = false
++    private var reservedVsync = false
++    private var previousFrameNanos = 0L
+     private var vsyncCallback: Any? = null
+     private var postedVsyncCallback = false
+@@ -2075,6 +2077,20 @@
+
+     private fun handleChoreographerFrame(frameTimeNanos: Long, expectedPresentNanos: Long) {
++        // A reservation is not a request to render. At the end of a
++        // gesture the unused callback returns here without drawing.
++        reservedVsync = false
++        if (detached || !frameScheduled) {
++            previousFrameNanos = 0L
++            return
++        }
+         frameScheduled = false
+-        if (detached) return
++        // Request the next display pulse before any wait on the previous
++        // buffer. At 120 Hz, waiting until after submit can miss the edge.
++        val continuing = frameTimeNanos - previousFrameNanos in 1L..25_000_000L
++        previousFrameNanos = frameTimeNanos
++        if (continuing && votedRefreshHz >= 100f) {
++            reservedVsync = true
++            postChoreographerFrame()
++        }
+         nativeFrame(frameTimeNanos, expectedPresentNanos)
+     }
+@@ -2121,5 +2137,5 @@
+         mainHandler.removeCallbacks(timerWakeRunnable)
+         frameScheduled = true
+-        postChoreographerFrame()
++        if (!reservedVsync) postChoreographerFrame()
+     }
+
+@@ -2132,6 +2148,8 @@
+      */
+     fun cancelFrame() {
+-        if (frameScheduled) {
++        previousFrameNanos = 0L
++        if (frameScheduled || reservedVsync) {
+             frameScheduled = false
++            reservedVsync = false
+             removeChoreographerFrame()
+         }

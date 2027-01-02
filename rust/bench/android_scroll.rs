@@ -13,8 +13,8 @@ fn main() {
         let now = time::Instant::now();
         hints.set_target_hz(hz);
         hints.on_frame_start(now, 1, None);
-        for (scrolling, expected) in [(true, moving), (false, period)] {
-            let change = hints.set_scrolling(scrolling);
+        for (interactive, expected) in [(true, moving), (false, period)] {
+            let change = hints.set_interactive(interactive);
             if period == moving {
                 assert!(change.is_empty());
             } else {
@@ -23,9 +23,9 @@ fn main() {
                     machine::Effects::one(PerfHintAction::UpdateTarget(expected))
                 );
             }
-            assert!(hints.set_scrolling(scrolling).is_empty());
+            assert!(hints.set_interactive(interactive).is_empty());
         }
-        hints.set_scrolling(true);
+        hints.set_interactive(true);
         hints.on_suspend();
         let resume = hints.on_frame_start(now, 1, None);
         assert!(resume.into_iter().any(|action| matches!(action,

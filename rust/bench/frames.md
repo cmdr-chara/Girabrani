@@ -183,6 +183,33 @@ times for each scenario at the same resolution, density and refresh rate.
 Use `--es scenario seek` for the turntable. Report device and emulator
 results separately.
 
+### Physical phone swipes
+
+Use the same SurfaceView, display mode, page, library and gestures for both
+builds. In an Android shell, append a marker and the last completed presentation
+before each swipe, then sample the layer until the movement stops. This example
+uses a portrait 1220 × 2712 display. Adjust the coordinates to the device.
+
+```sh
+echo "start up 1080"
+dumpsys SurfaceFlinger --latency "$LAYER" | awk 'NF == 3 && $2 > 0 && $2 < 9e18 {last=$0} END {print last}'
+input swipe 589 1890 589 680 1080 &
+action=$!
+for poll in $(seq 1 9); do
+    sleep 0.39
+    dumpsys SurfaceFlinger --latency "$LAYER"
+done
+wait "$action"
+```
+
+Save stdout and run `python3 bench/frames.py --swipes before.txt after.txt`.
+The last number on the marker is the gesture duration in milliseconds.
+The first new presentation starts the clock. Drag and coast are estimates
+based on the requested duration, so use a system trace for precise input timing.
+The report includes slow frames from the start, excludes pauses between swipes
+and ignores refresh changes in polls with no new presentations. It rejects
+missing history or refresh changes during motion.
+
 ### High refresh with hardware acceleration
 
 Use the host GPU on the emulator and omit the `cpu` extra. Verify the selected

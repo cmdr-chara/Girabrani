@@ -10,7 +10,7 @@ permissions:
 # Reuse the release jobs in isolation. No tags, manifests or releases.
 jobs:
   android:
-    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.before == 'c0658693a2ea40a05401404da00a18d308964766'
+    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.before == '2803bc6776959f275780ff682d03224294ae388d'
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
@@ -43,7 +43,7 @@ jobs:
 
   sign-android:
     needs: android
-    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.before == 'c0658693a2ea40a05401404da00a18d308964766'
+    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.before == '2803bc6776959f275780ff682d03224294ae388d'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

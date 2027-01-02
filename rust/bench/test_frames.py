@@ -3,7 +3,7 @@
 import unittest
 from io import StringIO
 
-from bench.frames import summarize, surfaceflinger, timings
+from bench.frames import summarize, surfaceflinger, swipes, timings
 
 
 class PresentationTests(unittest.TestCase):
@@ -29,6 +29,27 @@ class PresentationTests(unittest.TestCase):
         for dump in ("10000000\n0 5000 0\n", "20000000\n0 2000 0\n"):
             with self.subTest(dump=dump), self.assertRaises(ValueError):
                 surfaceflinger(StringIO("10000000\n0 2000 0\n" + dump))
+
+    def test_swipes_skip_old_history_and_idle_but_include_the_first_interval(self):
+        samples = StringIO(
+            "start up 10\n0 1 0\n\n10000000\n0 1 0\n0 10000000 0\n"
+            "0 20000000 0\n0 40000000 0\n16666667\n0 40000000 0\n"
+            "start down 10\n0 40000000 0\n10000000\n0 40000000 0\n"
+            "0 2010000000 0\n0 2020000000 0\n0 2040000000 0\n"
+        )
+        total, drag, coast = swipes(samples)
+        self.assertIn("2 swipes: 66.67 FPS", total)
+        self.assertIn("2/4 long intervals", total)
+        self.assertIn("drag: 100.00 FPS", drag)
+        self.assertIn("coast: 50.00 FPS", coast)
+
+    def test_swipes_reject_truncated_starts_and_refresh_changes_while_moving(self):
+        header = "start up 10\n0 1 0\n10000000\n"
+        for sample in (
+            "", "0 2 0\n0 3 0\n0 4 0\n", "0 1 0\n0 2 0\n16666667\n0 2 0\n0 3 0\n",
+        ):
+            with self.subTest(sample=sample), self.assertRaises(ValueError):
+                list(swipes(StringIO(header + sample)))
 
     def test_stage_times_distinguish_zero_and_unavailable(self):
         data = StringIO(

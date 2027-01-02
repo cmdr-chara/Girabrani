@@ -22,4 +22,4 @@ cargo build --locked --release --lib -p girabrani-ui --target "$target" --target
     --config "paths=['$android_rune']"
 mkdir -p "target/android/jniLibs/$abi"
 cp "target/mobile/$target/release/libgirabrani_ui.so" "target/android/jniLibs/$abi/"
-../gradlew -p android -PruneDir="$rune_dir" -PprobeAbi="$abi" "${ANDROID_ASSEMBLE_TASK:-assembleDebug}" "$@"
+../gradlew -p android -PruneDir="$PWD/$android_rune" -PprobeAbi="$abi" "${ANDROID_ASSEMBLE_TASK:-assembleDebug}" "$@"
