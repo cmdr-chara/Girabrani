@@ -322,7 +322,7 @@ pub(super) fn panel_button(s: &State, l: Layout, t: &Strings, target: super::Pan
 }
 
 /// The next playable track opens the queue, preserving the current position.
-pub(super) fn upcoming(s: &State, l: Layout, t: &Strings) -> Option<El> {
+pub(crate) fn upcoming(s: &State, l: Layout, t: &Strings) -> Option<El> {
     let next = s.step(Step::Next).filter(|&i| i != s.selected)?;
     let title = &s.catalog.tracks()[next].title;
     let artist = s.playback_credit(next);

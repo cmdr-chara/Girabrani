@@ -15,6 +15,28 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let first = !tx.key_repeat();
     let online = s.youtube_active();
+    let command = event.mods.cmd && !event.mods.shift && !event.mods.alt;
+    let local_session = !online
+        && !s.catalog.tracks().is_empty()
+        && s.pages
+            .current()
+            .is_none_or(|route| route.desktop_collection());
+    if local_session && crate::queue::picker::key(s, event, tx) {
+        return true;
+    }
+    if command && event.is_command('k') && local_session {
+        if first {
+            if s.player.open || !s.sidebar.queue_handle || s.settings.hide_queue {
+                if s.player.finder.is_none() {
+                    s.player.show_queue();
+                }
+            } else {
+                s.desktop_lyrics = false;
+            }
+            crate::queue::picker::open(s, tx);
+        }
+        return true;
+    }
     let shifted_command = event.mods.cmd && event.mods.shift && !event.mods.alt;
     if shifted_command
         && event.is_command('l')
@@ -34,7 +56,6 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let plain = event.mods == Mods::default();
-    let command = event.mods.cmd && !event.mods.shift && !event.mods.alt;
     match &event.key {
         // A control reached from the keyboard keeps Space, focus left by a click does not.
         Key::Text(text) if text == " " && plain => {
@@ -61,6 +82,7 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ if command && !online && event.is_command('f') => {
             if first {
+                s.player.finder = None;
                 s.player.open = false;
                 let resume_search = s.settings.open && s.tab == Tab::Search;
                 Tab::Search.select(s, tx);
@@ -72,6 +94,7 @@ pub(super) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ if command && !online && event.is_command(',') => {
             if first && !s.settings.open {
+                s.player.finder = None;
                 s.player.open = false;
                 settings::show_overview(s, tx);
             }
@@ -205,6 +228,82 @@ mod tests {
         press(&mut rt, Key::Text(" ".into()), false);
         assert!(!rt.state.status.active());
         assert_eq!(rt.state.selected, selected);
+    }
+
+    #[test]
+    fn queue_finder_plays_with_the_keyboard_and_leaves_library_search_alone() {
+        let mut rt = runtime();
+        rt.update(|s, _| {
+            s.search_query = rune::TextEdit::new("Blue");
+            s.desktop_lyrics = true;
+            s.player.queue_playlist = Some("Sera".into());
+            s.replace_queue(vec![1, 4, 3]);
+            s.additions = vec![4];
+        });
+        rt.frame(0.016);
+        press(&mut rt, Key::Command('k'), true);
+        assert!(rt.find("queue-library-search").is_some());
+        assert!(!rt.state.player.open);
+        assert!(rt.ime_area().is_some());
+        press(&mut rt, Key::Text("Luce".into()), false);
+        assert!(rt.find("queue-play-0").is_some());
+        assert!(rt.find("queue-play-1").is_none());
+        press(&mut rt, Key::Down, false);
+        press(&mut rt, Key::Enter, false);
+        assert_eq!(rt.state.selected, 2);
+        assert_eq!(rt.state.queue, [1, 2, 4, 3]);
+        assert_eq!(rt.state.additions, [4]);
+        assert_eq!(rt.state.player.queue_playlist.as_deref(), Some("Sera"));
+        assert_eq!(rt.state.search_query.text, "Blue");
+        assert_eq!(rt.state.query.text, "echo park");
+        assert!(rt.state.player.finder.is_none());
+        assert!(rt.ime_area().is_none());
+        press(&mut rt, Key::Command('k'), true);
+        press(&mut rt, Key::Escape, false);
+        assert!(rt.find("desktop-queue-list").is_some());
+        assert_eq!(rt.state.queue, [1, 2, 4, 3]);
+    }
+
+    #[test]
+    fn queue_finder_shift_return_queues_and_empty_matches_do_nothing() {
+        let mut rt = runtime();
+        rt.update(|s, _| s.replace_queue(vec![1, 2, 4]));
+        press(&mut rt, Key::Command('k'), true);
+        press(&mut rt, Key::Text("Faro".into()), false);
+        rt.update(|s, tx| {
+            let key = KeyEvent {
+                key: Key::Enter,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            };
+            assert!(capture(s, &key, tx));
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.queue, [1, 5, 2, 4]);
+        assert_eq!(rt.state.selected, 1);
+        assert_eq!(rt.state.player.elapsed(), 8_000);
+        press(&mut rt, Key::Command('k'), true);
+        press(&mut rt, Key::Text("no such song anywhere".into()), false);
+        assert!(rt.find("queue-find-empty").is_some());
+        press(&mut rt, Key::Enter, false);
+        assert_eq!(rt.state.selected, 1);
+        assert_eq!(rt.state.queue, [1, 5, 2, 4]);
+    }
+
+    #[test]
+    fn queue_finder_works_without_a_sidebar_and_escape_keeps_the_player() {
+        let mut rt = runtime();
+        rt.set_viewport((820., 680.), 1.);
+        rt.frame(0.016);
+        press(&mut rt, Key::Command('k'), true);
+        rt.frame(0.016);
+        assert!(rt.state.player.open);
+        assert!(rt.find("queue-find-close").is_some());
+        press(&mut rt, Key::Escape, false);
+        assert!(rt.find("queue-list").is_some());
+        assert_eq!(rt.state.player.elapsed(), 8_000);
     }
 
     #[test]

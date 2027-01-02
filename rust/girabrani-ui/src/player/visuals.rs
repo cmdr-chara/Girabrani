@@ -167,6 +167,93 @@ pub(super) fn cover_field(base: El, image: &rune::Pixels) -> El {
 
 /// One turn of the record, in milliseconds of music.
 const TURN: u32 = 6_000;
+const HAND_TURN: f32 = 24_000.;
+
+/// A hand turn covers 24 seconds. The printed label follows the finger
+/// one-to-one, then the motor resumes at its original speed on release.
+fn turn_position(position: f32, delta: f32, total: u32) -> f32 {
+    let arc = (delta + PI).rem_euclid(TAU) - PI;
+    (position + arc * (HAND_TURN / TAU)).clamp(0., total as f32)
+}
+
+pub(super) fn turn_record(s: &mut State, drag: &mut rune::Drag, tx: &mut rune::Tx) -> bool {
+    let radius = drag.w.min(drag.h) * 0.5;
+    let point = |x: f32, y: f32| (x - drag.w * 0.5, y - drag.h * 0.5);
+    if drag.phase == Phase::Down {
+        let (x, y) = point(drag.start_x, drag.start_y);
+        let total = girabrani_library::duration_ms(s.selected);
+        // Keep the label, corners and non-seekable tracks available for swipes.
+        if !(radius * 0.65..=radius).contains(&x.hypot(y))
+            || total == 0
+            || s.status == Status::Failed
+            || s.player.preview.is_some()
+        {
+            drag.data_xy = [0.; 2];
+            return false;
+        }
+        let from = s.player.elapsed().min(total) as f32;
+        // Scratch belongs to this pointer. The two flags mean rim hit and
+        // threshold passed, so an ordinary tap never submits a seek.
+        drag.data_xy = [1., 0.];
+        drag.data_rect = [y.atan2(x), from, from, s.player.spin_offset_ms as f32];
+        return true;
+    }
+    let [angle, start, pos, original] = drag.data_rect;
+    if drag.data_xy[0] == 0. {
+        return false;
+    }
+    if drag.data as usize != s.selected {
+        return true;
+    }
+    let released = drag.phase == Phase::Up;
+    if drag.data_xy[1] == 0. && drag.dx.hypot(drag.dy) < 5. {
+        return true;
+    }
+    let (x, y) = point(drag.x, drag.y);
+    let total = girabrani_library::duration_ms(s.selected);
+    // Crossing the spindle must not jump to the opposite side of the song.
+    let (angle, pos) = if x.hypot(y) < radius * 0.32 {
+        (f32::NAN, pos)
+    } else {
+        let next = y.atan2(x);
+        (
+            next,
+            if angle.is_nan() {
+                pos
+            } else {
+                turn_position(pos, next - angle, total)
+            },
+        )
+    };
+    drag.data_xy[1] = 1.;
+    drag.data_rect = [angle, start, pos, original];
+    tx.instant();
+    let ms = pos.round() as u32;
+    let correction = 1. - TURN as f32 / HAND_TURN;
+    s.player.spin_offset_ms =
+        (original - (pos - start) * correction).rem_euclid(TURN as f32) as u32;
+    if released {
+        s.player.preview = None;
+        if drag.cancelled() || total == 0 || s.status == Status::Failed {
+            s.player.spin_offset_ms = original as u32;
+        } else {
+            s.seek(ms);
+        }
+    } else {
+        s.player.preview = Some(ms);
+    }
+    true
+}
+
+#[test]
+fn hand_turn_crosses_the_seam_and_stays_within_the_song() {
+    let arc = TAU / 24.;
+    assert_eq!(turn_position(5_000., arc - TAU, 15_000).round(), 6_000.);
+    assert_eq!(turn_position(5_000., TAU - arc, 15_000).round(), 4_000.);
+    assert_eq!(turn_position(10., -arc, 15_000), 0.);
+    assert_eq!(turn_position(14_999., arc, 15_000), 15_000.);
+}
+
 /// How long the record takes to reach speed, and to coast to a stop.
 const COAST: f32 = 1.4;
 /// Longer than any track, so the turn never has to restart mid-song.
@@ -271,14 +358,14 @@ impl Player {
 
     // Never wait for a full pressing in a frame. Use a small disc until
     // the matching full-size one lands, even after rapid skips.
-    fn platter(&self, colors: [u32; 3]) -> ([u32; 3], rune::Pixels) {
+    pub(super) fn platter(&self, colors: [u32; 3]) -> rune::Pixels {
         self.request_record(colors);
         if let Some(record) = &self.record
             && record.0 == colors
         {
-            return record.clone();
+            return record.1.clone();
         }
-        (colors, art::small_record(colors))
+        art::small_record(colors)
     }
 }
 
@@ -314,7 +401,7 @@ pub(super) fn record(
     let colors = art::palette(id).vinyl_colors();
     // Keep the motor and its coast animation mounted across track changes.
     let record = disc(
-        s.player.platter(colors),
+        (colors, Some(s.player.platter(colors))),
         (side, print),
         grow,
         phase,
@@ -352,6 +439,20 @@ pub(super) fn record(
 /// How much of the large record its printed picture covers.
 pub(super) const PRINT: f32 = 0.44;
 
+pub(super) struct RecordMotion {
+    pub reduced: bool,
+    pub hidden: bool,
+    pub groove_reveal: f32,
+    pub cached_platter: bool,
+}
+
+pub(super) fn vinyl(side: f32) -> El {
+    el().size(side, side)
+        .radius(side * 0.5)
+        .shadow(10., 24., Color::BLACK.alpha(0.32))
+        .inert()
+}
+
 /// A record whose grooves light up from the rim to the needle. `needle` is the
 /// needle's distance from the center, as a fraction of the radius.
 pub(super) fn lit_record(
@@ -359,9 +460,12 @@ pub(super) fn lit_record(
     t: &Strings,
     side: f32,
     needle: f32,
-    groove_reveal: f32,
-    reduced: bool,
-    hidden: bool,
+    RecordMotion {
+        reduced,
+        hidden,
+        groove_reveal,
+        cached_platter,
+    }: RecordMotion,
 ) -> El {
     let ms = s.player.preview.unwrap_or_else(|| s.player.elapsed());
     let mut held = s.player.spin.borrow_mut();
@@ -401,7 +505,7 @@ pub(super) fn lit_record(
     };
     el().size(side, side)
         .child(disc(
-            s.player.platter(colors),
+            (colors, (!cached_platter).then(|| s.player.platter(colors))),
             (side, label),
             1.,
             phase,
@@ -442,7 +546,7 @@ pub(crate) fn stage_record(s: &State, side: f32, effects: bool, covered: bool) -
     let platter = platter_position(s, ms, held.as_ref());
     let spin = keep_spin(&mut held, (platter, speed), playing);
     disc(
-        s.player.platter(colors),
+        (colors, Some(s.player.platter(colors))),
         (side, label),
         1.,
         if effects { turned(platter) } else { 0. },
@@ -587,7 +691,7 @@ pub(crate) fn preview_record(id: usize, side: f32, phase: f32, turn: Option<f64>
         label
     };
     el().size(side, side).child(disc(
-        (colors, art::pressed(colors)),
+        (colors, Some(art::pressed(colors))),
         (side, side * 0.35),
         1.,
         phase,
@@ -633,7 +737,7 @@ fn tonearm(side: f32, grow: f32, played: Option<f32>) -> El {
 }
 
 fn disc(
-    (colors, pixels): ([u32; 3], rune::Pixels),
+    (colors, pixels): ([u32; 3], Option<rune::Pixels>),
     (side, label): (f32, f32),
     grow: f32,
     phase: f32,
@@ -645,12 +749,12 @@ fn disc(
     let [vivid, _, dominant] = colors.map(Color::srgb);
     let radius = side * 0.5;
     let dark = dominant.mix(vivid, 0.6).mix(Color::BLACK, 0.55);
-    let vinyl = el()
-        .size(side, side)
-        .absolute(0., 0.)
-        .radius(radius)
-        .shadow(10., 24., Color::BLACK.alpha(0.32))
-        .pixels(&pixels);
+    // Keep the full geometry and shadow while the background paints the
+    // vinyl. Only opacity switches, with no spring on either handoff.
+    let vinyl = match pixels {
+        Some(image) => vinyl(side).pixels(&image).opacity(grow),
+        None => vinyl(side).opacity(0.),
+    };
     let artwork = artwork
         .radius(label * (0.2 + 0.3 * grow))
         .border(1., Color::BLACK.alpha(0.30));
@@ -666,12 +770,7 @@ fn disc(
         .absolute(0., 0.)
         .transition(rune::Transition::scale(0.9))
         .center()
-        .child(
-            vinyl
-                .opacity(grow)
-                .opacity_motion(rune::Spring::NONE)
-                .inert(),
-        )
+        .child(vinyl.absolute(0., 0.).opacity_motion(rune::Spring::NONE))
         .child(
             sleeve.child(
                 el().key("vinyl-coast")

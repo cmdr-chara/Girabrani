@@ -16,13 +16,31 @@ pub(crate) const SHUFFLE: Icon = Icon {
 const HOVER: rune::Spring = rune::Spring::new(0.32, 0.);
 
 // A static mark keeps the active song visible without driving an animation on Home.
-const PLAYING: Icon = Icon {
+pub(super) const PLAYING: Icon = Icon {
     name: "home-playing",
     view: 24.,
     body: r#"<path d="M4.5 9v6m5-11v16m5-13v10m5-7v4" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>"#,
 };
 
 impl Layout {
+    /// Short labels above the artwork title. Keep long, localized labels in
+    /// sentence case when the column is narrow or text has been enlarged.
+    pub(crate) fn context_label(self, label: &str, tint: Color, width: Option<f32>) -> El {
+        let fits = width.is_none_or(|w| label.chars().count() as f32 * 8.6 * self.scale <= w);
+        let text = if !fits || self.scale > 1.35 || self.style == Style::Miuix {
+            self.home_label(label, 13., 560., tint)
+        } else {
+            let size = 11.5 * self.scale;
+            let font = TextStyle::new(size, 690.).tracking(size * 0.095);
+            Self::panel_text(&label.to_uppercase(), self.home_font(font), tint)
+        };
+        if width.is_some() {
+            text.truncate()
+        } else {
+            text.wrap_anywhere()
+        }
+    }
+
     /// Fade over the viewport instead of isolating each card that crosses
     /// an edge. Only the two gradient opacities change during a scroll.
     #[cfg(target_os = "android")]
@@ -35,7 +53,7 @@ impl Layout {
         [start, end]: [rune::Live<f32>; 2],
     ) -> El {
         let bg = self.media_background();
-        let [above, below] = if self.style == Style::Liquid && self.theme.is_none() {
+        let [above, below] = if self.style == Style::Liquid && !self.own_color() {
             self.home_colors(cover)
         } else {
             [bg; 2]
@@ -607,38 +625,26 @@ impl Layout {
         let jacket = if material {
             self.cookie(image, side, self.media_background())
         } else {
-            let radius = if self.style == Style::Miuix {
-                (side * 0.14).min(24.)
-            } else {
-                tokens.cover_radius
-            };
+            let radius = self.sleeve_radius(side).min(24.);
             image.clip_rounded(radius).continuous_corners().shadow(
                 4.,
                 12.,
                 Color::BLACK.alpha(0.16),
             )
         };
-        let mut sleeve = el().key("listening-art").size(span, side).inert();
-        if vinyl {
-            let disc = side * 0.97;
-            sleeve = sleeve.child(
-                el().absolute(span - disc, (side - disc) / 2.)
-                    .size(disc, disc)
-                    .radius(disc / 2.)
-                    .pixels(&art::sleeve_record(cover)),
-            );
-        }
-        let mut sleeve = sleeve.child(jacket.absolute(0., 0.));
+        let mut sleeve = self
+            .record_sleeve(jacket, cover, side, span)
+            .key("listening-art");
         let (name, artist) = crate::player::song_credit(name, artist);
         let title_size = if short {
             20.
         } else if roomy && name.chars().count() <= 20 {
-            36.
+            38.
         } else {
             28.
         };
         let (size, weight, context_ink) = match self.style {
-            Style::Liquid => (title_size, 660., accent),
+            Style::Liquid => (title_size, 710., accent),
             Style::Material => (
                 title_size
                     + if short || text_width < 164. * scale {
@@ -651,17 +657,18 @@ impl Layout {
             ),
             Style::Miuix => (title_size, 550., secondary),
         };
+        let title_font = TextStyle::new(size * self.scale, weight);
         let mut words = col()
             .w(text_width)
             .min_w(0.)
             .gap(4.)
             .child(
-                self.home_label(context, 13., 590., context_ink)
-                    .pb(2.)
-                    .max_lines(1),
+                self.context_label(context, context_ink, Some(text_width))
+                    .pb(3.),
             )
             .child(
-                self.home_label(name, size, weight, primary)
+                Self::panel_text(name, self.home_font(title_font), primary)
+                    .wrap_anywhere()
                     .key("listening-title")
                     .max_lines(2),
             )
@@ -743,12 +750,31 @@ impl Layout {
             .truncate()
         };
         let controls = match self.style {
-            Style::Liquid => row()
-                .w_full()
-                .center_y()
-                .gap(TILE_GAP)
-                .child(self.listening_button(action, accent))
-                .child(label(if stamp.is_some() { secondary } else { primary })),
+            Style::Liquid => {
+                let mut detail = label(if stamp.is_some() { secondary } else { primary });
+                if let Some(position) = elapsed
+                    && total > 0
+                    && text_width >= (ACTION_TARGET + TILE_GAP) + 72. * scale
+                {
+                    // This is the saved position of the featured track. It can
+                    // differ from the current track in the transport.
+                    let width = (text_width - ACTION_TARGET - TILE_GAP).min(124. * scale);
+                    let fraction = position.min(total) as f32 / total as f32;
+                    detail = col().w(width).gap(6.).child(detail).child(
+                        el().w_full()
+                            .h(3.)
+                            .radius(1.5)
+                            .fill(accent.alpha(0.19))
+                            .child(el().w(width * fraction).h(3.).radius(1.5).fill(accent)),
+                    );
+                }
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(TILE_GAP)
+                    .child(self.listening_button(action, accent))
+                    .child(detail)
+            }
             Style::Material => {
                 let ink = playback_ink(accent);
                 let glyph = icon(action, if compact { 23. } else { 27. }).color(ink);
@@ -929,17 +955,7 @@ impl Layout {
 
     pub fn shortcuts(self, mut items: Vec<El>, width: f32) -> El {
         if items.len() >= 3 && self.wide_content(width) {
-            let mut grid = col().w_full().gap(12.);
-            let mut tiles = items.into_iter();
-            while tiles.len() > 0 {
-                let mut line = row().w_full().gap(12.);
-                for _ in 0..3 {
-                    let tile = tiles.next().unwrap_or_else(|| el().inert());
-                    line = line.child(tile.flex_basis(0.).grow(1.).min_w(0.));
-                }
-                grid = grid.child(line);
-            }
-            return grid;
+            return Self::tile_grid(items, 3, TILE_GAP);
         }
         let two = width >= 320. * self.scale;
         if two && items.len() % 2 == 1 {

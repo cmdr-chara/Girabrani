@@ -127,11 +127,27 @@ impl Layout {
             )
     }
 
-    fn sleeve_radius(self, side: f32) -> f32 {
-        side * match self.style {
-            Style::Liquid => 0.06,
-            Style::Material => 0.2,
-            Style::Miuix => 0.14,
+    /// Keep the cover at full size. The extra space to its right belongs
+    /// to the record and disappears when the vinyl option is off.
+    pub(crate) fn record_sleeve(self, jacket: El, cover: usize, side: f32, span: f32) -> El {
+        let mut sleeve = el().size(span, side).shrink_by(0.).inert();
+        if self.show_vinyl && span > side {
+            let disc = side * 0.97;
+            sleeve = sleeve.child(
+                el().absolute(span - disc, (side - disc) / 2.)
+                    .size(disc, disc)
+                    .radius(disc / 2.)
+                    .pixels(&art::sleeve_record(cover)),
+            );
+        }
+        sleeve.child(jacket.absolute(0., 0.))
+    }
+
+    pub(super) fn sleeve_radius(self, side: f32) -> f32 {
+        match self.style {
+            Style::Liquid => (side * 0.13).min(16.),
+            Style::Material => side * 0.2,
+            Style::Miuix => side * 0.14,
         }
     }
 
@@ -223,7 +239,7 @@ impl Layout {
             return place;
         }
         let radius = match self.style {
-            Style::Liquid => 8.,
+            Style::Liquid => self.sleeve_radius(side),
             Style::Material => 24.,
             Style::Miuix => 16.,
         };

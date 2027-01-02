@@ -136,23 +136,27 @@ pub(super) const AVAILABLE: bool = cfg!(any(
     target_os = "windows"
 ));
 
-// The image stays underneath the native surface while the decoder opens or fails.
-// Only the visible banner owns a player, including during editor/page transitions.
 pub(crate) fn layer(s: &State, cx: &rune::Cx<State>) -> El {
-    let empty = el().absolute(0., 0.).w_full().h_full().inert();
-    if s.settings.reduce_motion
+    banner(s, cx).unwrap_or_else(empty_layer)
+}
+
+fn empty_layer() -> El {
+    el().absolute(0., 0.).w_full().h_full().inert()
+}
+
+// A configured loop is live even while its decoder starts. Its first frame
+// must be able to replace the still underneath without a layout change.
+pub(super) fn banner(s: &State, cx: &rune::Cx<State>) -> Option<El> {
+    let covers = &s.pages.motion;
+    if covers.clips.is_empty()
+        || s.settings.reduce_motion
         || cx.is_reduced_motion()
         || (s.pages.current().is_none() && (s.player.open || s.settings.open))
     {
-        return empty;
+        return None;
     }
-    let covers = &s.pages.motion;
-    let Some(clip) = covers.clips.get(&collection(s)) else {
-        return empty;
-    };
-    let Some(directory) = &s.pages.artwork.directory else {
-        return empty;
-    };
+    let clip = covers.clips.get(&collection(s))?;
+    let directory = s.pages.artwork.directory.as_ref()?;
     let path = directory.join(format!("{}.mp4", clip.name));
     let key = format!(
         "loop-{}-{}",
@@ -160,12 +164,51 @@ pub(crate) fn layer(s: &State, cx: &rune::Cx<State>) -> El {
         s.pages.current() == Some(Route::Motion)
     );
     let anchor = ANCHORS[clip.anchor];
-    covers
+    let video = covers
         .banner
-        .surface(empty, key, path, rune::SurfaceFit::Fill, |covers| {
+        .surface(empty_layer(), key, path, rune::SurfaceFit::Fill, |covers| {
             &mut covers.banner
-        })
-        .surface_anchor(anchor, anchor)
+        });
+    Some(video.surface_anchor(anchor, anchor))
+}
+
+#[test]
+fn playlist_loop_is_live_before_the_first_decoded_frame() {
+    // Inspect the decision without mounting a player or opening a file.
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        |s: &State, cx: &mut rune::Cx<State>| {
+            el().key(if banner(s, cx).is_some() {
+                "live"
+            } else {
+                "still"
+            })
+        },
+        (390., 844.),
+        rune::Env::default(),
+    );
+    rt.set_system_reduced_motion(false);
+    rt.update(|s, _| {
+        s.pages.stack.push((Route::List(0), 0.));
+        s.pages.artwork.directory = Some(std::env::temp_dir());
+    });
+    rt.frame(0.);
+    assert!(rt.find("still").is_some());
+    rt.update(|s, _| {
+        s.pages.motion.clips.insert(
+            collection(s),
+            Clip {
+                name: "test".into(),
+                anchor: 1,
+                centered: false,
+            },
+        );
+    });
+    rt.frame(0.016);
+    assert!(rt.find("live").is_some());
+    rt.update(|s, _| s.settings.reduce_motion = true);
+    rt.frame(0.016);
+    assert!(rt.find("still").is_some());
 }
 
 impl Playback {

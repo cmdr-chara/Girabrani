@@ -3,6 +3,7 @@ use rune::{Color, Cx, El, Icon, Key, SharedWindowSpec, Tx, WindowOptions, col, e
 
 const KEY: &str = "mini-player";
 const SIZE: (f32, f32) = (448., 148.);
+const MINIMAL_SIZE: (f32, f32) = (448., 104.);
 const POP_OUT: Icon = Icon {
     name: "mini-player",
     view: 24.,
@@ -40,8 +41,13 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
         tx.focus_window(KEY);
         return;
     }
-    let spec = SharedWindowSpec::new(KEY, "Girabrani · Mini", SIZE, view)
-        .min_size(SIZE)
+    let size = if s.settings.minimal_player {
+        MINIMAL_SIZE
+    } else {
+        SIZE
+    };
+    let spec = SharedWindowSpec::new(KEY, "Girabrani · Mini", size, view)
+        .min_size(MINIMAL_SIZE)
         .options(
             WindowOptions::default()
                 .always_on_top(true)
@@ -64,31 +70,55 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     s.mini_window = Some(tx.open_shared_window(spec));
 }
 
-fn view(s: &State, cx: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.keyboard_focus_only();
     if s.settings.reduce_motion {
         cx.reduced_motion(true);
     }
     let (l, t) = crate::appearance(s, cx);
-    let mut base = el().w_full().h_full().fill(l.background).center();
+    let minimal = s.settings.minimal_player;
+    let (key, size, side, width, transport) = if minimal {
+        (
+            "popout-minimal",
+            MINIMAL_SIZE,
+            72.,
+            184.,
+            controls::Transport::Minimal,
+        )
+    } else {
+        (
+            "popout-standard",
+            SIZE,
+            120.,
+            272.,
+            controls::Transport::Desktop,
+        )
+    };
+    let mut base = el().key(key).w_full().h_full().fill(l.background).center();
+    // A preference change in the main window should resize an open mini
+    // player too. Request the new extent once, on the layout switch.
+    if (cx.window_width(), cx.window_height()) != size {
+        base = base.on_mount_any(move |tx| tx.resize_window_instant(size));
+    }
     if s.catalog.tracks().get(s.selected).is_none() {
         return base.child(label("Girabrani", 16., 600., l.primary));
     }
     let cover = s.cover_id(s.selected);
     let l = if let Some(playback) = l.playback(s) {
         // A single gradient, no extra image decode or blur under the text.
-        base = base.linear_gradient(
-            std::f32::consts::FRAC_PI_2,
-            [
-                (0., playback.background),
-                (1., l.background.mix(playback.background, 0.60)),
-            ],
-        );
+        if !minimal {
+            base = base.linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [
+                    (0., playback.background),
+                    (1., l.background.mix(playback.background, 0.60)),
+                ],
+            );
+        }
         playback
     } else {
         l
     };
-    let width = 272.;
     s.schedule_progress(cx, false, Some(width));
     let total = girabrani_library::duration_ms(s.selected);
     let (value, fraction) = controls::mini_position(s, total);
@@ -138,7 +168,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .child(l.mini_progress(fraction, total > 0));
     let info = col()
-        .w(288.)
+        .w(if minimal { width } else { 288. })
         .center()
         .child(look::mini_incoming(
             metadata,
@@ -146,19 +176,24 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             0.72,
             reduced,
         ))
-        .child(slider.w(width))
-        .child(controls::buttons(s, l, t, controls::Transport::Desktop));
+        .child(slider.w(width));
     // The button, keyboard focus and clip stay put while its image settles.
     let sleeve = el()
         .key(format!("mini-cover-{cover}"))
         .w_full()
         .h_full()
-        .pixels(art::large(cover))
+        .pixels(if minimal {
+            art::sleeve(cover)
+        } else {
+            art::large(cover)
+        })
         .inert();
     let art = el()
         .key("mini-return")
-        .size(120., 120.)
-        .clip_rounded(if l.style == crate::Style::Material {
+        .size(side, side)
+        .clip_rounded(if minimal {
+            side / 2.
+        } else if l.style == crate::Style::Material {
             26.
         } else {
             14.
@@ -178,7 +213,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .press_on_return()
         .press_scale(0.96)
         .on_press(|_: &mut State, tx: &mut Tx| tx.focus_window("main"));
-    base.child(row().center_y().gap(12.).child(art).child(info))
+    let keys = controls::buttons(s, l, t, transport);
+    let content = row().center_y().gap(12.).child(art);
+    let content = if minimal {
+        content.child(info).child(keys)
+    } else {
+        content.child(info.child(keys))
+    };
+    base.child(content)
         .children(s.player.seek_hint(Layout { scale, ..l }, true))
 }
 
@@ -276,6 +318,49 @@ mod tests {
             assert!(w.find("seek-hint").is_none());
         })
         .unwrap();
+    }
+
+    #[test]
+    fn minimal_window_tracks_preferences_and_playback_without_reopening() {
+        let mut rt = window_runtime();
+        rt.update(|s, _| {
+            s.settings.minimal_player = true;
+            s.replace_queue(vec![1, 4, 2]);
+            s.sync_playback(1, Status::Paused, 8_500);
+        });
+        rt.frame(0.);
+        tap(&mut rt, "open-mini");
+        for minimal in [true, false, true] {
+            rt.update(|s, _| s.settings.minimal_player = minimal);
+            rt.with_window(KEY, |w| {
+                w.set_system_text_scale(2.);
+                w.set_system_reduced_motion(true);
+                w.frame(0.016);
+                // A headless shared window only queues the native frame request.
+                // Apply the size it actually emitted, as the window manager would.
+                if let Some(request) = w.core_mut().host.window_frame.take() {
+                    assert!(!request.animate);
+                    w.set_viewport(request.size.unwrap(), 1.);
+                }
+                w.frame(0.016);
+                assert_eq!(w.find("mini-favorite").is_none(), minimal);
+                let [left, top, width, height] = w.presented("mini-return").unwrap().0;
+                let [x, y, span, h] = w.presented(player::POPOUT_SEEK).unwrap().0;
+                let [button, _, _, _] = w.presented("previous").unwrap().0;
+                let size = if minimal { MINIMAL_SIZE } else { SIZE };
+                assert_eq!(w.viewport, size, "minimal = {minimal}");
+                assert!(
+                    left >= 0. && top >= 0. && top + height <= size.1,
+                    "{minimal} {left} {top} {height}"
+                );
+                assert!(left + width <= x && y + h <= size.1);
+                assert!(!minimal || x + span <= button);
+            })
+            .unwrap();
+        }
+        rt.with_window(KEY, |w| tap(w, "next")).unwrap();
+        assert_eq!(rt.state.selected, 4);
+        assert_eq!(rt.state.queue, [1, 4, 2]);
     }
 
     #[test]

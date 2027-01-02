@@ -51,6 +51,8 @@ fn shared(key: &str) -> bool {
         key,
         "library-v1"
             | "collection-pins"
+            | "playlist-folders-v1"
+            | "queue-placed-v1"
             | "cover-cache"
             | "video-covers-v1"
             | "page-designs-v1"
@@ -149,11 +151,11 @@ pub(super) fn take_lyrics(data: &mut Snapshot) -> crate::PerTrack<TrackLyrics> {
     lyrics
 }
 
-// A splitter or keyboard step updates only shared preferences. Do not copy
-// the entire catalog, queue and lyrics to change two integers.
+// Layout changes only update shared preferences. Leave the catalog, queue
+// and lyrics out of the input handler.
 pub(super) enum Update {
     Full(Box<Save>),
-    Panels([(String, Value); 2]),
+    Panels([(String, Value); 3]),
 }
 
 impl Update {
@@ -234,6 +236,17 @@ impl Save {
         );
         if let Some(name) = &s.player.queue_playlist {
             data.insert("queue-playlist".into(), Value::String(name.clone()));
+        }
+        if !s.placed.is_empty() {
+            data.insert(
+                "queue-placed-v1".into(),
+                s.placed
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .to_prefs_value()
+                    .unwrap(),
+            );
         }
         data.insert(
             "playing-addition".into(),
@@ -384,6 +397,13 @@ impl State {
                 _ => None,
             };
             self.replace_queue(order);
+            self.placed = data
+                .get("queue-placed-v1")
+                .and_then(Vec::<usize>::from_prefs_value)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| queued.contains(id) && *id != if live { self.selected } else { index })
+                .collect();
         } else {
             // Playback started before restore. Validate additions against the
             // queue that actually survived, not the saved order.
@@ -412,6 +432,7 @@ impl State {
                 })
             {
                 self.additions = additions;
+                self.queue_cache.manual.take();
             }
         }
         if live || current.is_none() {
@@ -517,6 +538,7 @@ mod tests {
 
         // A later layout-only update must leave the saved queue alone.
         state.queue.clear();
+        state.settings.playlist_grid = Some(false);
         for width in [245, 255, 265] {
             state.settings.sidebar_width = width;
             state.save_panels();
@@ -525,6 +547,7 @@ mod tests {
         assert_eq!(restored.queue, [2, 1]);
         assert!(restored.settings.hide_queue);
         assert_eq!(restored.settings.sidebar_width, 265);
+        assert_eq!(restored.settings.playlist_grid, Some(false));
     }
 
     #[test]
@@ -571,6 +594,16 @@ mod tests {
         };
         s.sync_playback(2, girabrani_platform::Status::Paused, 1234);
         s.player.queue_playlist = Some("Sera".into());
+        s.placed.insert(1);
+        s.settings.playlist_grid = Some(false);
+        s.pages.lists.push(girabrani_library::Playlist {
+            name: "Sera".into(),
+            tracks: vec![2, 1],
+            ..Default::default()
+        });
+        s.pages
+            .list_folders
+            .insert("Sera".into(), "In viaggio".into());
         s.settings.auto_fade = 5;
         s.settings.fade_between_albums = true;
         s.settings.equal_power = true;
@@ -588,6 +621,12 @@ mod tests {
             restored.restore_session(&data);
             assert_eq!(restored.style, Style::Miuix);
             assert_eq!(restored.settings.auto_fade, 5);
+            assert_eq!(restored.settings.playlist_grid, Some(false));
+            assert_eq!(restored.placed.contains(&1), key == "first");
+            assert_eq!(
+                restored.pages.list_folders.get("Sera").map(String::as_str),
+                (key == "first").then_some("In viaggio")
+            );
             assert!(restored.settings.fade_between_albums);
             assert!(restored.settings.equal_power);
             assert_eq!(

@@ -68,7 +68,11 @@ Choose **Add music** to start your library. Girabrani is available in English an
 Android and iOS also accept individual files and scan subfolders for music and matching playlists.
 
 Play a song and select its cover to open **Turntable**, the default view. Drag the needle toward the center to move forward or toward the edge to rewind.
-To switch to **Classic**, **Vinyl** or **Full-screen artwork**, open **Player view**. Girabrani remembers your choice.
+Open **Settings → Player** and select the preview to switch between **Classic**, **Vinyl**, **Full-screen artwork**, **Turntable** and **Fluid artwork**. The preview follows the current track and your display choices.
+
+Turn on **Minimal mini player** for a round cover and three playback controls. The compact layout also applies to the separate desktop window. The in-app player shares the navigation bar’s Liquid Glass finish. Turn off **Liquid Glass on mini player** to keep the controls directly on the page.
+
+In **Turntable** and **Vinyl**, drag the outer edge of the record clockwise to skip ahead or counterclockwise to rewind. A quarter turn moves six seconds. Release to seek. Swipe across the center to change tracks.
 
 ## Features
 
@@ -95,6 +99,8 @@ To switch to **Classic**, **Vinyl** or **Full-screen artwork**, open **Player vi
 - **Lyrics** · Follow each word, read Japanese lyrics with romaji or find a song offline by typing a line you remember.
 - **Sound** · Apply one of over 6,000 AutoEQ profiles to the 10-band equalizer. Loop a passage, skip silence or crossfade tracks on desktop.
 - **Library** · Build smart playlists from ratings and saved searches. Select an artist to see local tracks and results from [connected services](#music-services).
+- **Playlists** · Choose a grid or a list. In the playlist editor, enter a folder name or select an existing one. Clear the folder field to return the playlist to the top level.
+- **Queue** · See where songs you added fit into the playing order and where the playlist resumes. Use **Play next** to move a song up or remove a queued song with **×**.
 - **Replay** · Compare listening habits month by month and save your most played songs as a playlist.
 
 <sub>The screenshots use fictional artists and releases. The cover art and portraits are AI-generated.</sub>
@@ -122,7 +128,8 @@ A **Private session** disables these requests. On desktop and mobile, **Sync the
 - Sort by **Artist**, then set **Then by** to **Year**. Songs with no year appear last for each artist. The queue keeps its order.
 - In a smart playlist, use **Match all** for favorites rated at least four stars, or **Match any** to combine saved searches without duplicates.
 - Open **Audio information** for a song to see every playlist that includes it. Select a playlist to open it.
-- Tap the album name below the playback controls to open the queue. Use the search icon to filter earlier, upcoming or manually added songs.
+- Open **Queue** in the player or the desktop side panel. Use the magnifying glass to search your library. Tap a result to play it now or the icon on its right to play it next. The rest of the queue keeps its order.
+- To search just the queue, open **Manage** and use the magnifying glass to filter earlier, upcoming or manually added songs.
 - Drag a song by its handle or tap the handle to move it up or down. Swipe left and tap **Remove** to take a song out of the queue.
 - Choose **More actions → Sort by** to sort upcoming songs. The same menu lets you reverse their order, alternate artists or add up to ten similar songs. Clearing upcoming songs requires confirmation.
 
@@ -160,6 +167,10 @@ On Windows and Linux, use Ctrl instead of ⌘.
 | ← and → | Move 5 seconds back or forward |
 | ⌘← and ⌘→ | Previous or next song |
 | ⌘F | Search |
+| ⌘K | Search the library from the queue |
+| ↑ and ↓ in queue search | Select a result |
+| Enter or Shift+Enter in queue search | Play now or play next |
+| Esc in queue search | Return to the queue |
 | ⌘, | Settings |
 | ⌘⇧M | Open or focus the mini player |
 | ⌘⇧L | Show or hide the queue and lyrics panel when the window is wide enough |
@@ -168,6 +179,10 @@ On Windows and Linux, use Ctrl instead of ⌘.
 | Esc in the mini player | Close the mini player |
 
 Drag the handle on the right edge of the playlist sidebar to resize it. Double-click the handle to restore automatic width. Use the arrow beside the queue and lyrics panel to close or reopen it.
+
+Drag a local song onto a playlist in the sidebar to add it without interrupting playback. A checkmark means the song is already in the playlist. Smart playlists follow their rules and ignore drops.
+
+Home hides **Up next** while the queue is visible on the right. Switch the panel to lyrics or close it to bring **Up next** back.
 
 Start a song and click **Mini player** in the title bar to keep controls above other windows. Click the cover to return to the full player.
 Media keys work even when Girabrani is in the background.
@@ -193,7 +208,11 @@ Select the artist under the song title in the player to see their local tracks. 
 <summary><strong>Open a link or search a catalog</strong></summary>
 
 Paste an HTTPS link from YouTube Music, YouTube, Apple Music or TIDAL. Girabrani waits for you to choose an action.
-Official players open inside Girabrani on macOS, iOS and Android. All desktop platforms can open links externally.
+YouTube Music videos open in Girabrani on desktop, iOS and Android. On desktop, you can also paste a video link into YouTube Music search and press Play. Use the arrow to open the video on YouTube instead.
+
+Windows uses the WebView2 Runtime. Linux uses WebKitGTK 4.1 or 4.0, loaded only when you play a video. On X11 the video appears in the player. On Wayland a separate Girabrani window shows the video while the main window keeps the playback controls, queue and lyrics. If the web view is unavailable, choose **Open in YouTube Music**.
+
+The other services' embedded players are available on macOS, iOS and Android. All desktop platforms can open links externally.
 Streaming leaves your files and playback queue untouched. Providers may require a separate sign-in, another tap or a subscription. Apple Music may offer previews.
 
 For catalog search without signing in, set the corresponding environment variable before starting the app.

@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.View
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -26,6 +27,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 class ProbeActivity : RuneActivity() {
+    private var dismissSplash: (() -> Unit)? = null
     internal val youtube = YouTubeAuthorization(this)
     private var stream: StreamDialog? = null
     internal var inlineVideo: InlineVideo? = null
@@ -37,16 +39,35 @@ class ProbeActivity : RuneActivity() {
         System.loadLibrary(nativeLibraryName())
         AudioHost.initialize(applicationContext)
         super.onCreate(savedInstanceState)
-        // The window can draw before Rune's SurfaceView presents its first frame.
+        // Rune votes for the display mode on its Surface. Also mark the
+        // Android view as high-motion so a fling can outlive the touch boost
+        // on adaptive displays. Idle views still draw only on demand.
+        if (Build.VERSION.SDK_INT >= 35) {
+            runeView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
+        // A SurfaceView frame can be just the launch surface. Wait for the
+        // first restored screen as well, regardless of which signal arrives first.
         splashScreen.setOnExitAnimationListener { splash ->
-            if (runeView.hasPresentedFirstFrame || runeView.renderError != null || isFinishing || isDestroyed) {
-                splash.remove()
-            } else {
-                // Rune also releases its splash hook on terminal errors, preserving the diagnostic.
-                runeView.onFirstFrameInternal = { splash.remove() }
+            dismissSplash = { splash.remove() }
+            if (!runeView.hasPresentedFirstFrame) {
+                runeView.onFirstFrameInternal = { revealContent() }
             }
+            revealContent()
+            // Never strand a diagnostic behind the system splash.
+            if (dismissSplash != null) runeView.postDelayed({ removeSplash() }, 2000L)
         }
         ExitReport.offer(this)
+    }
+
+    internal fun revealContent() {
+        if (runeView.renderError != null || isFinishing || isDestroyed ||
+            (runeView.hasPresentedFirstFrame && AudioHost.contentDrawn)
+        ) removeSplash()
+    }
+
+    private fun removeSplash() {
+        dismissSplash?.invoke()
+        dismissSplash = null
     }
 
     override fun onStart() {
@@ -143,6 +164,7 @@ class ProbeActivity : RuneActivity() {
     }
 
     override fun onDestroy() {
+        removeSplash()
         youtube.cancel()
         super.onDestroy()
     }
@@ -154,6 +176,14 @@ internal fun MediaItem.trackIndex() = mediaId.removePrefix(LOCAL_PREFIX).toIntOr
 // Only the process singleton crosses JNI. Rebinding recovers the service's current state.
 object AudioHost : Player.Listener {
     @Volatile internal var activity = WeakReference<ProbeActivity>(null)
+    internal var contentDrawn = false
+        private set
+
+    // Called once by the native UI on its first non-placeholder frame.
+    fun contentReady(): Boolean = main.post {
+        contentDrawn = true
+        activity.get()?.revealContent()
+    }
     external fun folderResult(requestCode: Int, files: Array<String>?, failed: Boolean, linked: Boolean = false)
     external fun folderActive(requestCode: Int): Boolean
     external fun devicePending(requestCode: Int): Boolean
@@ -165,9 +195,9 @@ object AudioHost : Player.Listener {
         private set
 
     // JNI enters on the import worker. Only the main looper touches the Activity.
-    fun authorizeYouTube(manage: Boolean): String? {
+    fun authorizeYouTube(manage: Boolean): YouTubeGrant? {
         if (Looper.myLooper() == main.looper) return null
-        val result = CompletableFuture<String?>()
+        val result = CompletableFuture<YouTubeGrant?>()
         val posted = main.post {
             val host = activity.get()
             if (host == null) result.complete(null) else host.youtube.begin(result, manage)

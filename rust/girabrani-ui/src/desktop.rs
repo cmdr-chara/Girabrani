@@ -16,6 +16,8 @@ pub(crate) use columns::Columns;
 pub(super) mod history;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(super) mod mini;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+pub(super) mod playlist_drop;
 pub(super) mod profile;
 mod queue;
 pub(super) use queue::toggle;
@@ -437,6 +439,9 @@ fn scroll_area() -> El {
 
 pub(super) fn show(s: &mut State, route: Route, tx: &mut Tx) {
     if s.pages.current() == Some(route) {
+        if route == Route::Lists {
+            s.pages.open_folder = None;
+        }
         tx.scroll_to_instant("page-body", 0., 0.);
         return;
     }
@@ -626,6 +631,8 @@ pub(super) fn sidebar(
     if mode == Columns::Expanded {
         // A shorter window scrolls the whole list, leaving Search and Profile pinned.
         let lists = scroll_area().key("desktop-playlists").gap(PLAYLIST_GAP);
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        let lists = playlist_drop::viewport(lists);
         let header = playlist_header(s, l, t).mt(10.);
         let pinned = height >= 510. * l.scale.max(1.);
         links = if pinned {
@@ -692,31 +699,93 @@ const PLAYLIST_HEIGHT: f32 = 38.;
 const PLAYLIST_GAP: f32 = 2.;
 
 fn playlists(s: &State, l: Layout, playlists: El) -> El {
-    let count = s.pages.lists.len();
+    let groups = s.pages.playlist_groups();
+    let active = s.pages.open_folder.clone();
+    let revision = groups.as_ref().map(|g| g.revision);
+    let count = groups.as_ref().map_or(s.pages.lists.len(), |index| {
+        index.root.len()
+            + index.folders.len()
+            + index.folder(active.as_deref()).map_or(0, <[_]>::len)
+    });
+    let version = (count, revision, active.clone());
+    let item = move |s: &State, mut at: usize| {
+        if let Some(index) = &groups {
+            for (name, members) in &index.folders {
+                let open = active.as_ref() == Some(name);
+                if at == 0 {
+                    return sidebar_folder(l, name, members, open);
+                }
+                at -= 1;
+                if open {
+                    if let Some(&slot) = members.get(at) {
+                        return playlist_item(s, l, slot).pl(20.);
+                    }
+                    at -= members.len();
+                }
+            }
+            at = index.root[at];
+        }
+        playlist_item(s, l, at)
+    };
     if count <= 24 {
-        return playlists.children((0..count).map(|i| playlist_item(s, l, i)));
+        return playlists.children((0..count).map(|i| item(s, i)));
     }
-    // Like song lists, only build visible tiles and their artwork. Route::List
-    // addresses a playlist by slot, so the keys depend only on the count.
+    // Rebuild visible keys only when the membership or expanded folder changes.
     playlists.child(
         col()
             .key("playlist-rows")
             .w_full()
             .growth(rune::GrowthSpec::default())
-            .virtual_rows_version(count)
+            .virtual_rows_version(version)
             .virtual_rows_key_with(
                 count,
                 PLAYLIST_HEIGHT + PLAYLIST_GAP,
                 |_: &State, i, emit| crate::row_key(format_args!("playlist-{i}"), emit),
-                move |s: &State, i| {
-                    col()
-                        .w_full()
-                        .pb(PLAYLIST_GAP)
-                        .child(playlist_item(s, l, i))
-                },
+                move |s: &State, i| col().w_full().pb(PLAYLIST_GAP).child(item(s, i)),
             )
             .virtual_overscan(0.5, 0.25),
     )
+}
+
+fn sidebar_folder(l: Layout, name: &str, members: &[usize], open: bool) -> El {
+    let name = name.to_owned();
+    row()
+        .key(format!("desktop-folder-{}", members[0]))
+        .w_full()
+        .h(PLAYLIST_HEIGHT)
+        .px(8.)
+        .gap(9.)
+        .center_y()
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .expanded(open)
+        .label(&name)
+        .radius(l.sidebar_radius())
+        .hover_fill(l.primary.alpha(0.07))
+        .press_fill(l.accent.alpha(0.14))
+        .child(icon(&pages::FOLDER, 21.).color(l.accent))
+        .child(
+            l.home_label(&name, 14., 520., l.primary)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(l.home_label(&members.len().to_string(), 12., 475., l.secondary))
+        .child(
+            icon(&library::CHEVRON, 14.)
+                .color(l.secondary)
+                .rotate(if open {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.
+                }),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            show(s, Route::Lists, tx);
+            s.forward.clear();
+            s.pages.open_folder = (!open).then(|| name.clone());
+        })
 }
 
 fn playlist_item(s: &State, l: Layout, i: usize) -> El {
@@ -744,7 +813,7 @@ fn playlist_item(s: &State, l: Layout, i: usize) -> El {
         .hover_fill(l.primary.alpha(0.07))
         .press_fill(l.accent.alpha(0.14))
         .on_press(move |s: &mut State, tx: &mut Tx| show(s, Route::List(i), tx));
-    crate::held::holds(item, Target::List(i))
+    let item = crate::held::holds(item, Target::List(i))
         .child(art.min_w(26.))
         .child(
             l.home_label(
@@ -757,7 +826,10 @@ fn playlist_item(s: &State, l: Layout, i: usize) -> El {
             .truncate()
             .grow(1.)
             .min_w(0.),
-        )
+        );
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    let item = playlist_drop::target(s, l, item, i);
+    item
 }
 
 fn lyric_size(s: &State, l: Layout, t: &Strings) -> El {
@@ -799,23 +871,28 @@ pub(super) fn panel(
     let frame = playback.map_or(frame, |l| frame.mix(l.background, 0.18));
     let l = playback.unwrap_or(dock.layout);
     let dock = navigation::DockLayout { layout: l, ..dock };
-    let switch = crate::look::PANEL_SWITCH;
     let content_width = width - 24.;
     let gap = 10.;
     let stage_height = queue::stage_height(l);
+    // Both the lyric follow and the library picker use the actual free height.
+    let room = height - 32. - 52. - stage_height - 2. * gap;
     // Keep the record mounted as the two views slide under it.
     let panel = col()
         .key("desktop-panel")
         .gap(gap)
         .child(dock.listening_tabs(s, content_width, t))
         .child(queue::stage(s, l, t));
-    let body = if s.desktop_lyrics {
+    let find = s
+        .player
+        .finder
+        .as_ref()
+        .filter(|_| !covered && !s.desktop_lyrics);
+    let body = if let Some(find) = find {
+        find.view(s, l, t, [content_width, room]).grow(1.)
+    } else if s.desktop_lyrics {
         if covered {
             el()
         } else {
-            // Reserve panel insets, tabs, the record and both gaps. The lyric
-            // list uses this viewport to center and follow the current cue.
-            let room = height - 32. - 52. - stage_height - 2. * gap;
             let l = Layout { dense: true, ..l };
             let resize = room >= 240. && super::lyrics::has_verses(s);
             // The adjustment row is 48 pt tall, plus the same divider as Queue.
@@ -840,17 +917,15 @@ pub(super) fn panel(
     } else {
         queue::panel(s, l, t, content_width)
     };
-    let part = if s.desktop_lyrics {
+    let part = if find.is_some() {
+        "desktop-find"
+    } else if s.desktop_lyrics {
         "desktop-words"
     } else {
         "desktop-songs-ahead"
     };
     let body = col().key(part).w_full().grow(1.).min_h(0.).child(body);
-    // The incoming content follows the selected tab on the same clock.
-    let dx = if s.desktop_lyrics { 12. } else { -12. };
-    let body = body
-        .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
-        .transition_motion(switch, rune::Anim::INSTANT);
+    let body = l.player_panel(body, s.desktop_lyrics || find.is_some());
     l.desktop_panel(panel.child(body), &s.settings, frame)
 }
 
@@ -1843,6 +1918,46 @@ mod tests {
         rt.set_viewport((1080., 540.), 1.);
         rt.frame(0.016);
         assert!(rt.find("desktop-number-999").is_some());
+    }
+
+    #[test]
+    fn sidebar_folder_follows_the_grid_and_window_history() {
+        let mut rt = album_runtime(1360., 820., 1.);
+        simulate_titlebar(&mut rt);
+        rt.update(|s, _| {
+            for i in 0..80 {
+                let name = format!("Mix {i}");
+                if i < 2 {
+                    s.pages.list_folders.insert(name.clone(), "Sera".into());
+                }
+                s.pages.lists.push(girabrani_library::Playlist {
+                    name,
+                    tracks: vec![i % 8],
+                    ..Default::default()
+                });
+            }
+        });
+        rt.frame(0.016);
+        assert!(rt.find("desktop-list-0").is_none());
+        tap(&mut rt, "desktop-folder-0");
+        rt.frame(0.016);
+        assert!(rt.find("playlist-0").is_some() && rt.find("desktop-list-0").is_some());
+        tap(&mut rt, "window-back");
+        rt.frame(0.016);
+        assert!(rt.find("playlist-folder-0").is_some());
+        assert!(rt.find("playlist-79").is_none());
+        tap(&mut rt, "window-forward");
+        rt.frame(0.016);
+        assert_eq!(rt.state.pages.open_folder.as_deref(), Some("Sera"));
+        tap(&mut rt, "desktop-lists");
+        rt.frame(0.016);
+        assert!(rt.state.pages.open_folder.is_none());
+        rt.update(|_, tx| tx.scroll_to_instant("page-body", 0., 60_000.));
+        for _ in 0..5 {
+            rt.frame(0.016);
+        }
+        tap(&mut rt, "playlist-79");
+        assert_eq!(rt.state.pages.current(), Some(Route::List(79)));
     }
 
     #[test]

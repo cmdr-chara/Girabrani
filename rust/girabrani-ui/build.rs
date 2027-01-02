@@ -1,4 +1,13 @@
 fn main() {
+    // Keep the entire YouTube transport, queue and lyrics behind one capability.
+    println!("cargo:rustc-check-cfg=cfg(youtube_player)");
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("macos" | "ios" | "android" | "windows" | "linux")
+    ) && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("ohos")
+    {
+        println!("cargo:rustc-cfg=youtube_player");
+    }
     println!("cargo:rerun-if-changed=../../docs/images/vinyl.png");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         // Cargo runs a standalone executable. Give it the privacy key normally

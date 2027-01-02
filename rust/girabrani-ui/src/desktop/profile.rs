@@ -15,6 +15,8 @@ pub(crate) struct Sidebar {
     pub(super) library_folded: bool,
     pub(super) width_preview: Option<usize>,
     pub(crate) queue_handle: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    pub(super) playlist_drop: super::playlist_drop::Feedback,
     open: bool,
     phase: f32,
     last_tick: Option<f64>,
@@ -48,9 +50,13 @@ impl Sidebar {
     }
 
     pub(crate) fn poll(&mut self, tx: &mut Tx) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        let expired = self.playlist_drop.expire(tx.clock());
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+        let expired = false;
         let target = if self.open { 1. } else { 0. };
         if self.phase == target {
-            return false;
+            return expired;
         }
         let now = tx.clock();
         let elapsed = (now - self.last_tick.replace(now).unwrap_or(now)).max(0.) as f32;
@@ -77,7 +83,6 @@ pub(crate) fn palette(s: &State, l: Layout) -> Layout {
 /// Only playback colors the rail. Browsing another album must not change it.
 pub(super) fn wash(s: &State, dark: bool) -> [Color; 2] {
     if s.settings.theme.is_some()
-        || s.style == Style::Miuix
         || !s.player.has_session
         || s.catalog.tracks().get(s.selected).is_none()
     {
@@ -85,7 +90,7 @@ pub(super) fn wash(s: &State, dark: bool) -> [Color; 2] {
     }
     let colors = crate::art::palette(s.cover_id(s.selected)).surface_colors(dark);
     let tint = Color::srgb(colors.top).mix(Color::srgb(colors.accent), 0.38);
-    let strength = if dark { 0.34 } else { 0.24 };
+    let strength = if dark { 0.34 } else { 0.24 } * if s.style == Style::Miuix { 0.65 } else { 1. };
     [tint.alpha(strength), tint.alpha(strength * 0.18)]
 }
 
@@ -424,12 +429,8 @@ mod tests {
             rt.update(|s, _| s.sync_playback(1, girabrani_platform::Status::Paused, 0));
             for (dark, before) in [false, true].into_iter().zip(first) {
                 let after = wash(&rt.state, dark);
-                if style == Style::Miuix {
-                    assert_eq!(after, [Color::TRANSPARENT; 2]);
-                } else {
-                    assert_ne!(before[0], after[0]);
-                    assert_ne!(before[1], after[1]);
-                }
+                assert_ne!(before[0], after[0]);
+                assert_ne!(before[1], after[1]);
             }
             rt.update(|s, _| s.settings.theme = Some([142, 52]));
             assert_eq!(wash(&rt.state, true), [Color::TRANSPARENT; 2]);

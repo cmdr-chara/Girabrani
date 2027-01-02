@@ -43,11 +43,8 @@ pub(crate) enum IconTone {
 pub(crate) struct SettingsIcon(pub &'static Icon, pub IconTone);
 
 impl SettingsIcon {
-    fn render(self, l: Layout, compact: bool, ink: Color) -> El {
+    fn render(self, l: Layout, compact: bool, highlighted: bool) -> El {
         let Self(symbol, tone) = self;
-        if l.style == Style::Liquid {
-            return icon(symbol, if compact { 19. } else { 21. }).color(ink);
-        }
         let base = Color::srgb(match tone {
             IconTone::Violet => 0x8555e2,
             IconTone::Rose => 0xe63261,
@@ -56,6 +53,22 @@ impl SettingsIcon {
             IconTone::Orange => 0xe86920,
             IconTone::Neutral => 0x707687,
         });
+        if l.style == Style::Liquid {
+            let side = if compact { 24. } else { 28. };
+            let tint = if l.theme.is_some() || (compact && highlighted) {
+                if highlighted { l.accent } else { l.secondary }
+            } else {
+                base.mix(l.primary, if l.dark { 0.46 } else { 0.26 })
+            };
+            return el()
+                .size(side, side)
+                .shrink_by(0.)
+                .radius(side * 0.30)
+                .continuous_corners()
+                .fill(tint.alpha(if l.dark { 0.14 } else { 0.10 }))
+                .center()
+                .child(icon(symbol, if compact { 16. } else { 18. }).color(tint));
+        }
         if l.style == Style::Miuix {
             let size = if compact { 26. } else { 30. };
             return el()
@@ -271,6 +284,7 @@ impl Layout {
             .radius(self.tokens().group_radius)
             .continuous_corners()
             .fill(self.group_surface())
+            .border_gradient(0.75, self.primary.alpha(0.08), self.primary.alpha(0.025))
     }
 
     pub fn settings_index_gap(self) -> f32 {
@@ -289,11 +303,7 @@ impl Layout {
                 .w_full()
                 .children(links)
                 .child(self.divider(10.).mt(6.)),
-            Style::Liquid => self
-                .preference_group(links, 48.)
-                .radius(16.)
-                .continuous_corners()
-                .fill(self.group_surface()),
+            Style::Liquid => self.settings_group(links, 54.).radius(16.),
             Style::Material => self.destination_group(links),
             Style::Miuix => self.preference_group(links, 0.).py(4.),
         }
@@ -370,12 +380,7 @@ impl Layout {
             .hover_fill(self.primary.alpha(0.06))
             .press_fill(self.accent.alpha(0.14));
         if let Field::Destination(symbol) = field {
-            let ink = if value.is_empty() {
-                self.secondary
-            } else {
-                self.accent
-            };
-            line = line.child(symbol.render(self, self.dense, ink));
+            line = line.child(symbol.render(self, self.dense, !value.is_empty()));
         }
         let name = self.preference_label(
             title,
@@ -417,11 +422,12 @@ impl Layout {
                 .child(name)
                 .child(value)
         } else {
+            let cap = if destination { 0.72 } else { 0.62 };
             row()
                 .center_y()
                 .gap(8.)
                 .child(name.grow(1.).min_w(0.))
-                .child(value.max_w((width - 146.) * 0.62).align(Align::End))
+                .child(value.max_w((width - 146.) * cap).align(Align::End))
         };
         line.child(labels.grow(1.).min_w(0.)).child(arrow)
     }
@@ -619,11 +625,7 @@ impl Layout {
             .a11y_selected(open)
             .hover_fill(self.primary.alpha(0.065))
             .press_fill(self.primary.alpha(0.11))
-            .child(
-                symbol
-                    .render(self, true, if open { self.accent } else { self.secondary })
-                    .key("index-icon"),
-            )
+            .child(symbol.render(self, true, open).key("index-icon"))
             .child(
                 self.home_label(
                     title,
@@ -1026,15 +1028,76 @@ impl Layout {
         }
     }
 
-    /// A small player for choosing how the real one looks.
-    pub fn player_preview(
+    pub fn player_view_field(
         self,
-        image: art::PreviewCover,
-        view: PlayerView,
-        artwork: ArtworkStyle,
+        s: &State,
+        t: &crate::strings::Strings,
+        [width, height]: [f32; 2],
     ) -> El {
+        let view = s.settings.player_view;
+        let title = t.player_views[view as usize];
+        let stacked = width < 205. + 134. * self.scale;
+        let zoom = if self.dense {
+            1.4
+        } else if stacked {
+            1.1
+        } else {
+            1.28
+        };
+        let preview = el()
+            .key("player-preview")
+            .size(102. * zoom, 180. * zoom)
+            .center()
+            .child(self.player_preview(s, view).scale(zoom))
+            .inert();
+        let label = col()
+            .min_w(0.)
+            .grow(1.)
+            .gap(4.)
+            .child(self.preference_label(t.player_view, 14., 510., self.secondary))
+            .child(self.preference_label(title, 21., 660., self.primary));
+        let label = row()
+            .key("player-view-label")
+            .gap(8.)
+            .center_y()
+            .child(label)
+            .child(icon(&CHEVRON, 17.).color(self.secondary));
+        let field = if stacked {
+            col()
+                .gap(10.)
+                .child(preview.self_center())
+                .child(label.w_full())
+        } else {
+            let field = row().gap(22.).child(preview);
+            let label = label.grow(1.).min_w(0.);
+            // In landscape the preview can scroll under the fold. Keep the
+            // current selection visible just below the settings header.
+            if height < 180. * zoom + 88. {
+                field.items_start().child(label.pt(12.))
+            } else {
+                field.center_y().child(label)
+            }
+        };
+        field
+            .w_full()
+            .px(12.)
+            .py(4.)
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(format!("{}, {title}", t.player_view))
+            .pressed(self, 0.985)
+            .press_scale_snap_reduced_motion(true)
+    }
+
+    /// One passive miniature for the live settings row and all five choices.
+    /// Reuse the sleeve and transport state without mounting a second player.
+    pub fn player_preview(self, s: &State, view: PlayerView) -> El {
+        use crate::{controls, player};
         const W: f32 = 94.;
         const H: f32 = 172.;
+        let image = art::PreviewCover::current(s);
+        let artwork = s.settings.artwork;
         let colors = self.style.player_colors(image.palette(), self.dark);
         let (top, base) = (Color::srgb(colors.top), Color::srgb(colors.base));
         let bar = |w: f32, h: f32, tint| el().size(w, h).radius(h / 2.).fill(tint);
@@ -1069,84 +1132,120 @@ impl Layout {
                 let radius = self.tokens().player.radius * 0.4;
                 frame.child(cover(74., 74.).radius(radius).absolute(10., 18.))
             }
-            PlayerView::Vinyl => {
-                let mut disc = el()
-                    .size(80., 80.)
-                    .radius(40.)
-                    .fill(Color::srgb(0x0d0d0f))
-                    .absolute(7., 16.);
-                for inset in [5., 10., 15.] {
-                    let side = 80. - inset * 2.;
-                    disc = disc.child(
-                        el().size(side, side)
-                            .radius(side / 2.)
-                            .border(1., Color::WHITE.alpha(0.09))
-                            .absolute(inset, inset),
-                    );
-                }
-                frame
-                    .child(disc.child(cover(34., 34.).radius(17.).absolute(23., 23.)))
-                    .child(
-                        bar(2.5, 42., Color::srgb(0xd9d9de))
-                            .rotate(24_f32.to_radians())
-                            .absolute(75., 12.),
-                    )
-            }
-            PlayerView::Turntable => {
-                let ring = |side: f32, tint: Color| {
-                    el().size(side, side)
-                        .radius(side / 2.)
-                        .absolute((116. - side) / 2., (116. - side) / 2.)
-                        .fill(tint)
+            PlayerView::Vinyl | PlayerView::Turntable => {
+                let (side, x, y, arm, left, angle) = if view == PlayerView::Vinyl {
+                    (78., 8., 14., 40., 74., 0.39)
+                } else {
+                    (112., 14., -14., 56., 10., -0.32)
                 };
-                let lit = Color::srgb(image.palette().vinyl_colors()[0]);
+                let label = side * 0.42;
                 let disc = el()
-                    .size(116., 116.)
-                    .radius(58.)
-                    .fill(Color::srgb(0x0d0d0f).mix(lit, 0.45))
-                    .absolute(14., -10.)
-                    .child(ring(84., Color::WHITE.alpha(0.55)))
-                    .child(ring(82., Color::srgb(0x0d0d0f)))
-                    .child(cover(48., 48.).radius(24.).absolute(34., 34.));
+                    .size(side, side)
+                    .absolute(x, y)
+                    .pixels(&art::small_record(image.palette().vinyl_colors()))
+                    .center()
+                    .child(cover(label, label).radius(label * 0.5));
                 frame.child(disc).child(
-                    bar(2.5, 56., Color::srgb(0xd9d9de))
-                        .rotate(-16_f32.to_radians())
-                        .absolute(22., 14.),
+                    welcome::arm_image(arm)
+                        .origin(0.5, welcome::ARM_ORIGIN)
+                        .rotate(angle)
+                        .absolute(left, 6.),
                 )
             }
         };
-        let ink = if view == PlayerView::Fullscreen {
+        let fullscreen = view == PlayerView::Fullscreen;
+        let ink = if fullscreen {
             Color::WHITE
         } else {
-            self.primary
+            Color::srgb(colors.primary)
         };
-        let dot = |side: f32| bar(side, side, ink);
-        let preview = frame.child(
-            col()
-                .size(W, 60.)
-                .absolute(0., H - 66.)
-                .px(10.)
-                .gap(5.)
-                .child(bar(50., 6., ink))
-                .child(bar(33., 4., ink.alpha(0.55)))
-                .child(
-                    el().size(W - 20., 3.)
-                        .mt(4.)
-                        .radius(2.)
-                        .fill(ink.alpha(0.25))
-                        .child(bar(28., 3., ink)),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .center()
-                        .gap(12.)
-                        .child(dot(7.))
-                        .child(dot(13.))
-                        .child(dot(7.)),
-                ),
-        );
-        el().padding(4.).child(preview)
+        let (title, artist, total) = if let Some(track) = s.catalog.tracks().get(s.selected) {
+            let (song, artist) = player::song_credit(&track.title, s.playback_credit(s.selected));
+            (song, artist, girabrani_library::duration_ms(s.selected))
+        } else {
+            ("Blue Hour", "Echo Park".into(), 0)
+        };
+        let (at, fraction) = controls::mini_position(s, total);
+        let end = if s.settings.display_remaining {
+            player::total_time(total / 1000)
+        } else {
+            format!("-{}", player::total_time((total - at) / 1000))
+        };
+        let rail = if s.settings.wave_seek {
+            player::wave_bars(
+                s,
+                Layout {
+                    primary: ink,
+                    accent: ink,
+                    ..self
+                },
+                [74., 11.],
+                fraction,
+            )
+            .map(|wave| wave.key("preview-wave"))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| bar(74., 2., ink.alpha(0.24)).child(bar(74. * fraction, 2., ink)));
+        let play = if s.transport_playing() {
+            &controls::PLAYER_PAUSE
+        } else {
+            &controls::PLAYER_PLAY
+        };
+        let panel = !fullscreen || !s.settings.hide_controls_panel;
+        let mut keys = row()
+            .w(74.)
+            .center()
+            .gap(8.)
+            .child(icon(&controls::SKIP_BACK, 10.).color(ink))
+            .child(icon(play, 14.).color(ink))
+            .child(icon(&controls::SKIP_FORWARD, 10.).color(ink));
+        if panel && view != PlayerView::Fluid && !s.settings.hide_player_rating {
+            let rating = if s.ratings.get(s.selected).is_some_and(|&score| score > 0) {
+                &player::SAVED
+            } else {
+                &player::STAR
+            };
+            keys = keys.child(
+                icon(rating, 9.)
+                    .color(ink)
+                    .absolute(0., 2.5)
+                    .key("preview-rating"),
+            );
+        }
+        let mut controls = col()
+            .size(86., 66.)
+            .absolute(4., H - 70.)
+            .px(6.)
+            .center()
+            .child(Self::player_text(title, 8.5, 650., ink).w_full().truncate())
+            .child(
+                Self::player_text(&artist, 7., 480., ink.alpha(0.8))
+                    .w_full()
+                    .truncate(),
+            )
+            .child(el().h(12.).center().child(rail))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(Self::player_text(
+                        &player::total_time(at / 1000),
+                        6.,
+                        500.,
+                        ink,
+                    ))
+                    .child(Self::player_text(&end, 6., 500., ink)),
+            )
+            .child(keys.mt(3.));
+        if fullscreen && panel {
+            controls = controls
+                .key("preview-panel")
+                .radius(13.)
+                .fill(Color::BLACK.alpha(0.42));
+        }
+        el().padding(4.)
+            .child(frame.child(controls).border(1., ink.alpha(0.15)).inert())
     }
 
     pub fn player_choice(self, key: &str, title: &str, preview: El, selected: bool) -> El {
@@ -1157,7 +1256,7 @@ impl Layout {
         };
         col()
             .key(key)
-            .w(106.)
+            .w((82. * self.scale).max(106.))
             .gap(8.)
             .py(4.)
             .role("radio")

@@ -4,7 +4,7 @@ use super::{
     Layout, Route, State, Strings, art, collections, design, library, more, motion, player,
     playlists,
 };
-use crate::held::{Holds, Target};
+use crate::held::Holds;
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, row};
 use std::sync::Arc;
 
@@ -256,10 +256,10 @@ fn playlist_toolbar(
     l: Layout,
     t: &Strings,
     index: usize,
-    ids: &[usize],
+    can_export: bool,
 ) -> El {
     let flat = l.style == crate::Style::Liquid;
-    if !ids.is_empty() && ids.iter().all(|&id| id < girabrani_library::local_count()) {
+    if can_export {
         bar = bar.child(playlists::export_button(s, l, t, index, flat));
     }
     let action = |key: &str, name: &str, symbol, route| {
@@ -305,7 +305,7 @@ pub(crate) fn desktop_collection(
     l: Layout,
     t: &'static Strings,
     width: f32,
-    reserved: f32,
+    (dock, reserved): (crate::navigation::DockLayout, f32),
 ) -> El {
     let pad = (width * 0.035).clamp(20., 46.);
     let room = width - 2. * pad;
@@ -361,7 +361,7 @@ pub(crate) fn desktop_collection(
             .min_w(0.)
             .truncate(),
         );
-    let panel = col().key("desktop-collection").pb(reserved + 6.);
+    let panel = col().key("desktop-collection");
     // One body at a time answers to the key that pages restore their scroll by.
     let scroll = col()
         .key(if s.pages.current() == Some(route) {
@@ -378,6 +378,14 @@ pub(crate) fn desktop_collection(
         .scroll_edge_fade(12.)
         .px(pad)
         .pb(16.);
+    let (panel, scroll) = if dock.minimal && dock.mini_height > 0. {
+        (
+            panel,
+            dock.scroll_under_dock(scroll.pb(reserved + 16.), reserved),
+        )
+    } else {
+        (panel.pb(reserved + 6.), scroll)
+    };
     if index_page {
         let body = if route == Route::Facets(4) {
             collections::desktop_genres(s, l, t, room)
@@ -386,6 +394,7 @@ pub(crate) fn desktop_collection(
         };
         return panel.child(bar).child(scroll.child(body));
     }
+    let mut playlist_duration = None;
     let (ids, title, credit, cover) =
         match route {
             Route::Group(_, index) | Route::Release(index) => {
@@ -413,12 +422,14 @@ pub(crate) fn desktop_collection(
                 } else {
                     l.release_image(image, s.cover_id(index), None)
                 };
-                (ids, title, credit, cover)
+                (Arc::from(ids), title, credit, cover)
             }
             Route::List(index) => {
                 let list = &s.pages.lists[index];
-                let ids = s.playlist_ids(list);
-                bar = playlist_toolbar(bar, s, l, t, index, &ids);
+                let detail = s.playlist_detail(list);
+                playlist_duration = Some(detail.duration);
+                let ids = detail.ids;
+                bar = playlist_toolbar(bar, s, l, t, index, detail.can_export);
                 let covers: Vec<_> = ids.iter().take(4).map(|&i| s.cover_id(i)).collect();
                 let cover = el()
                     .size(side, side)
@@ -450,7 +461,7 @@ pub(crate) fn desktop_collection(
                     }
                 }
                 (
-                    ids,
+                    ids.into(),
                     t.local_tracks,
                     None,
                     l.playlist_art(&covers, side, radius),
@@ -474,7 +485,6 @@ pub(crate) fn desktop_collection(
             )
             .child(l.home_label(t.empty, 16., 500., l.secondary).px(pad));
     }
-    let ids: Arc<[_]> = ids.into();
     let title_size = if low {
         32.
     } else if playlist {
@@ -482,12 +492,17 @@ pub(crate) fn desktop_collection(
     } else {
         (room * 0.052).clamp(28., 44.)
     } * l.scale;
+    let span = if playlist && !low && l.show_vinyl && room >= 660. * l.scale.max(1.) {
+        side * l.playing_reach()
+    } else {
+        side
+    };
     let actions = if playlist {
         collections::playback(
             &ids,
             l,
             t,
-            room - side - 26.,
+            room - span - 26.,
             collections::Playback::DesktopPlaylist,
         )
     } else {
@@ -500,6 +515,8 @@ pub(crate) fn desktop_collection(
     details = details.children(l.byline(&heading, credit, true));
     let meta = if matches!(route, Route::Release(_)) {
         library::release_meta(s, &ids, t)
+    } else if let Some(duration) = playlist_duration {
+        library::duration_label(ids.len(), duration, t)
     } else {
         library::collection_meta(&ids, t)
     };
@@ -512,6 +529,14 @@ pub(crate) fn desktop_collection(
     if heading.centered {
         details = details.center();
     }
+    let cover = cover
+        .radius(radius)
+        .shadow(7., 17., Color::BLACK.alpha(0.20));
+    let cover = if span > side {
+        l.record_sleeve(cover, s.cover_id(ids[0]), side, span)
+    } else {
+        cover
+    };
     let hero = row()
         .key("collection-banner")
         .w_full()
@@ -519,11 +544,7 @@ pub(crate) fn desktop_collection(
         .gap(26.)
         .pt(if low { 4. } else { 6. })
         .pb(if low { 4. } else { 26. })
-        .child(
-            cover
-                .radius(radius)
-                .shadow(7., 17., Color::BLACK.alpha(0.20)),
-        )
+        .child(cover)
         .child(details);
     // Use the already resolved playlist instead of collecting its tracks a second time.
     let wash = if playlist {
@@ -599,10 +620,7 @@ pub(crate) fn desktop_table(
     } else {
         (54. * l.scale).max(54.) + if artist { 0. } else { 6. }
     };
-    let group = col()
-        .w_full()
-        .child(titles)
-        .children((!compact).then(|| l.divider(0.)));
+    let group = col().w_full().child(titles).child(l.divider(0.));
     library::track_rows(s, group, ids, height, move |group, s, at, ids| {
         let i = ids[at];
         let track = &s.catalog.tracks()[i];
@@ -638,10 +656,16 @@ pub(crate) fn desktop_table(
         } else {
             player::time(girabrani_library::duration_ms(i) / 1000)
         };
-        let number = if show_covers {
-            (at + 1).to_string()
+        let number = if selected && show_covers && s.status != girabrani_platform::Status::Failed {
+            row().center_y().child(l.track_marker(s.status))
         } else {
-            format!("{:02}", library::track_number(i, at))
+            let text = if show_covers {
+                (at + 1).to_string()
+            } else {
+                format!("{:02}", library::track_number(i, at))
+            };
+            l.home_label(&text, 13., 530., if selected { tint } else { l.secondary })
+                .max_lines(1)
         };
         let tap = if route.is_some() {
             let tracks = ids.clone();
@@ -662,17 +686,7 @@ pub(crate) fn desktop_table(
         .h(height)
         .center_y()
         .pl(12.)
-        .child(
-            l.home_label(
-                &number,
-                13.,
-                530.,
-                if selected { tint } else { l.secondary },
-            )
-            .w(number_width)
-            .max_lines(1)
-            .shrink_by(0.),
-        )
+        .child(number.w(number_width).shrink_by(0.))
         .child(cell(title, 1.4))
         .children(artist.then(|| cell(line(credit), 1.)))
         .children(album.then(|| cell(line(library::track_album(i)), 1.)))
@@ -681,7 +695,7 @@ pub(crate) fn desktop_table(
                 .w(time_width)
                 .align(rune::Align::End),
         )
-        .holds(Some(Target::Track(i)));
+        .draggable_track(i);
         let saved = s.favorites[i];
         let save = if route.is_some() {
             format!("detail-save-{i}")
@@ -696,29 +710,19 @@ pub(crate) fn desktop_table(
         )
         .size(44., 44.)
         .on_press(move |s: &mut State| s.toggle_favorite(i));
-        let background = if compact {
-            l.playlist_row_color(at, selected)
-        } else {
-            l.accent.alpha(if selected { 0.14 } else { 0. })
-        };
         let item = if route.is_none() {
             row().key(format!("result-{i}"))
         } else {
             row()
         };
         group.child(
-            item.w_full()
+            l.song_line(item, selected)
+                .w_full()
                 .h(height)
                 .center_y()
                 .radius(if compact { 8. } else { 12. })
                 .pr(4.)
                 .a11y_selected(selected)
-                .fill(background)
-                .hover_fill(if selected {
-                    l.accent.alpha(0.20)
-                } else {
-                    l.primary.alpha(0.062)
-                })
                 .child(tap)
                 .child(favorite)
                 .child(more(i, l, t)),

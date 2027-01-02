@@ -65,6 +65,7 @@ impl State {
             self.player.has_session = false;
             self.player.playing_addition = false;
             self.additions.clear();
+            self.placed.clear();
             self.restore_session(&backup.data);
             if !self.player.has_session {
                 self.selected = 0;
@@ -363,6 +364,8 @@ fn read_backup(input: impl Read) -> Option<Backup> {
         "effects-v1",
         "language",
         "player_view",
+        "minimal_player",
+        "plain_mini_player",
         "tempo",
         "limiter",
         "shuffle_mode",
@@ -496,6 +499,8 @@ mod tests {
             "lyric_style",
             "lyric_view",
             "player_view",
+            "minimal_player",
+            "plain_mini_player",
             "hide_controls_panel",
             "solid_player_titlebar",
             "min_rating",

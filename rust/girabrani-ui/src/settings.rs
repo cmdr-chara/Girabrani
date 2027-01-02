@@ -189,6 +189,8 @@ pub(super) struct Settings {
     pub artwork: ArtworkStyle,
     pub hide_vinyl: bool,
     pub player_view: PlayerView,
+    pub minimal_player: bool,
+    pub plain_mini_player: bool,
     pub hide_controls_panel: bool,
     pub solid_player_titlebar: bool,
     pub hide_video: bool,
@@ -217,6 +219,7 @@ pub(super) struct Settings {
     pub hide_discover: bool,
     pub hide_frequent: bool,
     pub hide_lists: bool,
+    pub playlist_grid: Option<bool>,
     pub hide_queue: bool,
     /// Zero follows the window. Explicit widths are stored before text scaling.
     pub sidebar_width: usize,
@@ -561,11 +564,15 @@ impl State {
             .filter(|&key| key != self.order);
     }
 
-    fn panel_settings(&self) -> [(String, Value); 2] {
+    fn panel_settings(&self) -> [(String, Value); 3] {
         let p = &self.settings;
         [
             ("hide_queue".into(), Value::Int(i64::from(p.hide_queue))),
             ("sidebar_width".into(), Value::Int(p.sidebar_width as i64)),
+            (
+                "playlist_grid".into(),
+                Value::Int(p.playlist_grid.map_or(0, |grid| 1 + i64::from(grid))),
+            ),
         ]
     }
 
@@ -592,6 +599,14 @@ impl State {
             ("hide_vinyl".into(), self.settings.hide_vinyl as usize),
             ("fold_to_cover".into(), self.settings.fold_to_cover as usize),
             ("player_view".into(), self.settings.player_view as usize),
+            (
+                "minimal_player".into(),
+                self.settings.minimal_player as usize,
+            ),
+            (
+                "plain_mini_player".into(),
+                self.settings.plain_mini_player as usize,
+            ),
             (
                 "solid_player_titlebar".into(),
                 self.settings.solid_player_titlebar as usize,
@@ -719,6 +734,13 @@ impl State {
                 collections.to_prefs_value().unwrap(),
             );
         }
+        if !self.pages.list_folders.is_empty() {
+            let folders: Vec<_> = self.pages.list_folders.iter().collect();
+            snapshot.insert(
+                "playlist-folders-v1".into(),
+                folders.to_prefs_value().unwrap(),
+            );
+        }
         snapshot
     }
 
@@ -741,12 +763,30 @@ impl State {
         self.settings.hide_frequent = get("hide_frequent") == 1;
         self.settings.hide_discover = get("hide_discover") == 1;
         self.settings.hide_lists = get("hide_lists") == 1;
+        self.settings.playlist_grid = match get("playlist_grid") {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        };
         self.settings.hide_queue = get("hide_queue") == 1;
         self.settings.sidebar_width = get("sidebar_width");
         self.settings.home =
             super::home_order::HomeOrder::restore(get, self.settings.hide_discover);
         if let Some(library) = data.get("library-v1") {
             self.restore_library(library);
+        }
+        self.pages.reset_folders();
+        if let Some(folders) = data
+            .get("playlist-folders-v1")
+            .and_then(Vec::<(String, String)>::from_prefs_value)
+        {
+            let names: std::collections::HashSet<_> =
+                self.pages.lists.iter().map(|list| &list.name).collect();
+            self.pages
+                .list_folders
+                .extend(folders.into_iter().filter(|(list, folder)| {
+                    names.contains(list) && !folder.trim().is_empty() && folder.len() <= 256
+                }));
         }
         self.pages.pinned_collections.clear();
         if let Some(pins) = data
@@ -788,6 +828,8 @@ impl State {
         self.settings.metal = get("metal") == 1;
         self.settings.hide_vinyl = get("hide_vinyl") == 1;
         self.settings.fold_to_cover = get("fold_to_cover") == 1;
+        self.settings.minimal_player = get("minimal_player") == 1;
+        self.settings.plain_mini_player = get("plain_mini_player") == 1;
         self.settings.detached_search =
             !data.contains_key("detached_search") || get("detached_search") == 1;
         self.settings.hide_controls_panel = get("hide_controls_panel") == 1;
@@ -993,6 +1035,7 @@ impl State {
                     p.secondary_sort = None;
                     p.reverse_sort = false;
                     p.album_list = false;
+                    p.playlist_grid = None;
                     p.filter = Default::default();
                     p.hide_recent = false;
                     p.hide_saved = false;
@@ -1030,6 +1073,8 @@ impl State {
                 }
                 Pane::Player => {
                     p.player_view = PlayerView::default();
+                    p.minimal_player = false;
+                    p.plain_mini_player = false;
                     p.hide_controls_panel = false;
                     p.solid_player_titlebar = false;
                     p.hide_video = false;
@@ -1693,11 +1738,7 @@ impl Picker {
                 }
                 Self::Artist => visual(layout.artist_preview(s, ARTIST_PAGES[i])),
                 Self::PlayerView => {
-                    let preview = layout.player_preview(
-                        PreviewCover::current(s),
-                        PLAYER_VIEWS[i],
-                        s.settings.artwork,
-                    );
+                    let preview = layout.player_preview(s, PLAYER_VIEWS[i]);
                     layout.player_choice(&key, &title, preview, checked)
                 }
                 Self::LyricStyle => layout.lettering_option(&key, &title, i, checked),
@@ -1793,7 +1834,7 @@ pub(super) fn with_picker(
     let mut items = picker
         .options(s, layout, t, cx.window_width())
         .map(|(_, item)| inset_focus(item));
-    options = if matches!(picker, Picker::PlayerView) {
+    options = if picker == Picker::PlayerView && layout.scale <= 1.25 {
         // The widest dialog has 540 dp inside its padding. Fit all five across
         // there, otherwise wrap in pairs and center the last card separately.
         let previews = row().key("player-previews").w_full().pb(8.);
@@ -1811,7 +1852,9 @@ pub(super) fn with_picker(
                     .child(row().w_full().justify_center().children(items)),
             )
         }
-    } else if matches!(picker, Picker::LyricView) {
+    } else if matches!(picker, Picker::LyricView | Picker::PlayerView) {
+        // Enlarged labels need room for whole words. Let their measured
+        // widths determine how many previews fit per row.
         options.child(
             row()
                 .w_full()
@@ -2034,7 +2077,7 @@ fn sections(
     width: f32,
     pane: Option<Pane>,
     part: Part,
-    window_width: f32,
+    [window_width, available_height]: [f32; 2],
 ) -> El {
     let mut body = col()
         .key("preferences-list")
@@ -2056,7 +2099,15 @@ fn sections(
     if s.settings.failed {
         body = body.child(caption(t.save_failed, 15.0, layout, layout.primary).key("save-failed"));
     }
-    if let Some(pane) = pane.filter(|_| part == Part::Whole && layout.style == Style::Liquid) {
+    if pane == Some(Pane::Player) {
+        body = body.child(
+            layout
+                .player_view_field(s, t, [width, available_height])
+                .key(Picker::PlayerView.key())
+                .on_press(|s: &mut State, tx: &mut Tx| s.settings.choose_player_view(tx)),
+        );
+    } else if let Some(pane) = pane.filter(|_| part == Part::Whole && layout.style == Style::Liquid)
+    {
         body = body.child(layout.section_intro(pane.about(t)));
     }
     let query = s.settings.query.text.trim().to_lowercase();
@@ -2397,12 +2448,32 @@ fn sections(
                 );
             }
             Pane::Player => {
-                if pane.is_some() {
-                    add(t.player_view, Picker::PlayerView.field(s, layout, t, width));
-                } else {
+                if pane.is_none() {
                     for (title, button) in Picker::PlayerView.options(s, layout, t, window_width) {
                         add(&title, button);
                     }
+                }
+                add(
+                    t.minimal_player,
+                    toggle(
+                        "minimal-player",
+                        t.minimal_player,
+                        s.settings.minimal_player,
+                        layout,
+                        |p| p.minimal_player ^= true,
+                    ),
+                );
+                if s.settings.minimal_player {
+                    add(
+                        t.mini_glass,
+                        toggle(
+                            "mini-glass",
+                            t.mini_glass,
+                            !s.settings.plain_mini_player,
+                            layout,
+                            |p| p.plain_mini_player ^= true,
+                        ),
+                    );
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 add(
@@ -2840,12 +2911,22 @@ pub(super) fn page(
     let pane = s.settings.pane;
     let title = pane.map_or(t.settings, |p| p.title(t));
     let margin = ((cx.window_width() - left - right - width) / 2.).max(0.);
-    let mut body = sections(s, layout, t, width, pane, Part::Whole, cx.window_width());
-    let floats = dock.shrinks() && (dock.floats() || dock.frosted());
+    let (bottom, reserved) = dock.scroll_insets(bottom, reserved);
+    let mut body = sections(
+        s,
+        layout,
+        t,
+        width,
+        pane,
+        Part::Whole,
+        [
+            cx.window_width(),
+            cx.window_height() - top - bottom - reserved,
+        ],
+    );
+    let floats = dock.minimal || dock.shrinks();
     if floats {
-        body = dock.fade_under_dock(body.pb(reserved + 16.), reserved);
-    } else if dock.shrinks() {
-        body = body.pb(12. + dock.folded_space());
+        body = dock.scroll_under_dock(body.pb(reserved + 16.), reserved);
     }
     let body = dock.watch_scroll(body);
     let back = |s: &mut State, tx: &mut Tx| s.settings.back(tx);
@@ -2889,8 +2970,13 @@ pub(super) fn page(
             true
         })
         .child(layout.page_content(content, pane.is_some(), cx.is_reduced_motion()));
-    let background = Color::srgb(layout.tokens().background);
-    page.fill(background)
+    // On Android the root already paints this exact color behind the
+    // preferences modal. Only its contents transition between panes.
+    if cfg!(target_os = "android") {
+        page
+    } else {
+        page.fill(Color::srgb(layout.tokens().background))
+    }
 }
 
 /// Settings inside the desktop window. The sidebar and the player stay where they are.
@@ -2927,9 +3013,11 @@ pub(super) fn desktop(
     let column = (detail - 56.).min(780.);
     // Both lists scroll independently under the glass. Reserve space after
     // their last rows so keyboard focus and the reset actions clear the player.
-    let floats = dock.liquid_glass() && dock.glass < 1. && dock.mini_height > 0.;
+    let floats = (dock.minimal || dock.liquid_glass() && dock.glass < 1.) && dock.mini_height > 0.;
     let viewport = |list: El| {
-        if floats {
+        if floats && dock.minimal {
+            dock.scroll_under_dock(list.pb(reserved + 24.), reserved)
+        } else if floats {
             let edge = rune::ScrollFade::strength(reserved);
             list.pb(reserved + 24.)
                 .scroll_margin(reserved)
@@ -2971,7 +3059,10 @@ pub(super) fn desktop(
                 column,
                 shown,
                 Part::Detail,
-                cx.window_width(),
+                [
+                    cx.window_width(),
+                    cx.window_height() - top - bottom - reserved,
+                ],
             )))
     };
     row()
@@ -3771,6 +3862,82 @@ mod tests {
             state.restore(&data);
             assert!(state.settings.player_view == view);
         }
+    }
+
+    #[test]
+    fn minimal_player_is_opt_in_and_the_live_preview_follows_the_preferences() {
+        for width in [393., 1440.] {
+            let mut rt = album_runtime(width, 892., 1.);
+            rt.update(|s, tx| {
+                s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+                show_overview(s, tx);
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "pane-player");
+            assert!(rt.find("player-preview").is_some());
+            assert!(rt.find("preview-rating").is_some());
+            assert!(rt.find("preview-wave").is_none());
+            assert!(!rt.state.settings.minimal_player);
+            assert!(rt.find("mini-glass").is_none());
+            tap(&mut rt, "minimal-player");
+            assert!(rt.state.settings.minimal_player);
+            assert!(rt.find("mini-play-face").is_none());
+            assert!(!rt.state.settings.plain_mini_player);
+            tap(&mut rt, "mini-glass");
+            assert!(rt.state.settings.plain_mini_player);
+            tap(&mut rt, "player-rating");
+            tap(&mut rt, "wave-seek");
+            assert!(rt.find("preview-wave").is_some());
+            assert!(rt.find("preview-rating").is_none());
+            tap(&mut rt, "player-preview");
+            tap(&mut rt, "player-view-2");
+            assert!(rt.find("preview-panel").is_some());
+            tap(&mut rt, "controls-panel");
+            assert!(rt.find("preview-panel").is_none());
+            assert_eq!((rt.state.selected, rt.state.player.elapsed()), (1, 8_500));
+            let mut saved = rt.state.snapshot();
+            let mut restored = State::default();
+            restored.restore(&saved);
+            assert!(restored.settings.minimal_player);
+            assert!(restored.settings.plain_mini_player);
+            restored.settings.pane = Some(Pane::Player);
+            restored.reset_settings();
+            assert!(!restored.settings.minimal_player);
+            assert!(!restored.settings.plain_mini_player);
+            saved.remove("plain_mini_player");
+            restored.restore(&saved);
+            assert!(restored.settings.minimal_player && !restored.settings.plain_mini_player);
+            saved.remove("minimal_player");
+            restored.settings.minimal_player = true;
+            restored.restore(&saved);
+            assert!(!restored.settings.minimal_player);
+        }
+    }
+
+    #[test]
+    fn player_view_labels_clear_the_landscape_dock_and_expand_with_large_text() {
+        let mut rt = album_runtime(852., 393., 1.);
+        rt.update(|s, tx| {
+            s.settings.minimal_player = true;
+            s.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            show_overview(s, tx);
+            open_pane(s, Pane::Player, tx);
+        });
+        rt.frame(0.016);
+        let [_, y, _, h] = rt.presented("player-view-label").unwrap().0;
+        let [_, top, _, height] = rt.presented("preferences-list").unwrap().0;
+        assert!(y >= top && y + h <= rt.presented("dock").unwrap().0[1] - 12.);
+        assert!((top + height - 393.).abs() <= 1.);
+
+        let mut rt = album_runtime(320., 640., 2.);
+        rt.update(|s, tx| {
+            s.settings.player_view = PlayerView::Classic;
+            s.settings.choose_player_view(tx);
+        });
+        rt.frame(0.016);
+        let [x, y, w, h] = rt.presented("player-view-0").unwrap().0;
+        assert!(w >= 150. && x >= 0. && x + w <= 320.);
+        assert!(rt.presented("player-view-1").unwrap().0[1] >= y + h);
     }
 
     #[test]

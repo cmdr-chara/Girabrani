@@ -46,6 +46,10 @@ impl Turntable {
         }
     }
 
+    fn place_record(&self, layer: El) -> El {
+        layer.absolute(self.center[0] - self.radius, self.center[1] - self.radius)
+    }
+
     /// The arm's direction, clockwise from pointing right, when the needle is
     /// `groove` of the radius from the center.
     fn direction(&self, groove: f32) -> f32 {
@@ -261,6 +265,19 @@ impl Stage {
         matches!(self.art, Art::Record(_))
     }
 
+    pub(super) fn stationary_platter(&self, s: &State) -> Option<El> {
+        let Art::Record(deck) = self.art else {
+            return None;
+        };
+        let colors = art::palette(s.cover_id(s.selected)).vinyl_colors();
+        // The live record takes over in the same frame. An exit fade would
+        // leave a second platter and shadow behind during a reversal.
+        Some(
+            deck.place_record(visuals::vinyl(deck.radius * 2.).pixels(&s.player.platter(colors)))
+                .transition(rune::Transition::none()),
+        )
+    }
+
     /// The artwork, the turntable's arm and the title. They reach past the body,
     /// under the header and the display's cutout.
     pub(super) fn backdrop(
@@ -268,32 +285,27 @@ impl Stage {
         s: &State,
         layout: Layout,
         t: &Strings,
-        [reduced, hidden]: [bool; 2],
+        motion: visuals::RecordMotion,
         shown: f32,
-        groove_reveal: f32,
     ) -> Vec<El> {
         let mut parts = Vec::with_capacity(4);
         let now = progress(s);
         if let Art::Record(deck) = self.art {
-            let Turntable { radius, center, .. } = deck;
-            let record = visuals::lit_record(
+            let record = deck.place_record(visuals::lit_record(
                 s,
                 t,
-                radius * 2.,
+                deck.radius * 2.,
                 deck.groove(now.fraction),
-                groove_reveal,
-                reduced,
-                hidden,
-            )
-            .absolute(center[0] - radius, center[1] - radius);
+                motion,
+            ));
             parts.push(if self.panel == Panel::Cover {
-                cover_gestures(record.key("stage-art"))
+                cover_gestures(record.key("stage-art"), true)
             } else {
                 open_player(record, s, t)
             });
             parts.extend(arm(s, layout, t, deck, &now));
             // The record rolls in from the side as the player opens.
-            let away = radius * 0.5 * (1. - shown);
+            let away = deck.radius * 0.5 * (1. - shown);
             parts = parts
                 .into_iter()
                 .map(|part| part.offset(away, 0.).offset_motion(rune::Spring::NONE))
@@ -341,14 +353,21 @@ impl Stage {
         parts
     }
 
-    pub(super) fn body(&self, s: &State, layout: Layout, t: &'static Strings, effects: bool) -> El {
-        let (part, body) = match self.panel {
-            Panel::Cover => ("stage-cover", self.song(s, layout, t)),
-            Panel::Lyrics => ("stage-lyrics", self.words(s, layout, t, effects)),
-            Panel::Queue => ("stage-queue", self.words(s, layout, t, effects)),
-        };
-        // The record stays where it is while the column beside it changes.
-        crate::look::entering(body.key(part), [-16., 0.])
+    pub(super) fn body(
+        &self,
+        s: &State,
+        layout: Layout,
+        t: &'static Strings,
+        cx: &Cx<State>,
+    ) -> El {
+        // The list has its own entrance. Keep the transport in place.
+        match self.panel {
+            Panel::Cover => {
+                crate::look::entering(self.song(s, layout, t).key("stage-cover"), [-16., 0.])
+            }
+            Panel::Lyrics => self.words(s, layout, t, cx).key("stage-lyrics"),
+            Panel::Queue => self.words(s, layout, t, cx).key("stage-queue"),
+        }
     }
 
     /// The song's name and its controls, beside or below the record.
@@ -453,20 +472,13 @@ impl Stage {
         }
     }
 
-    fn words(&self, s: &State, layout: Layout, t: &'static Strings, effects: bool) -> El {
+    fn words(&self, s: &State, layout: Layout, t: &'static Strings, cx: &Cx<State>) -> El {
         let straight = |width| timeline(s, layout, t, width, "seek");
         let mut below = KEYS + 8.;
         if matches!(self.art, Art::None) {
             below += SEEK;
         }
-        let words = media(
-            s,
-            layout,
-            t,
-            self.width,
-            (self.height - below).max(96.),
-            effects,
-        );
+        let words = media(s, layout, t, self.width, (self.height - below).max(96.), cx);
         let mut column = col().w(self.width).h(self.height).child(words);
         if matches!(self.art, Art::None) {
             column = column.child(straight(self.width.min(640.)).self_center());
@@ -671,6 +683,15 @@ mod tests {
     use rune::TouchPhase;
 
     fn open(size: (f32, f32), scale: f32, view: PlayerView) -> rune::Runtime<State> {
+        open_panel(size, scale, view, Panel::Lyrics)
+    }
+
+    fn open_panel(
+        size: (f32, f32),
+        scale: f32,
+        view: PlayerView,
+        panel: Panel,
+    ) -> rune::Runtime<State> {
         let mut state = State {
             library_ready: true,
             ..State::default()
@@ -678,7 +699,7 @@ mod tests {
         state.catalog = girabrani_library::Catalog::album();
         state.settings.player_view = view;
         state.player.open = true;
-        state.player.panel = Panel::Lyrics;
+        state.player.panel = panel;
         let mut rt = rune::Runtime::new(state, crate::view, size, rune::Env::default());
         rt.set_system_text_scale(scale);
         // A status bar above, a cutout at the left and a home bar below.
@@ -698,6 +719,55 @@ mod tests {
         rt.touch(1, TouchPhase::Started, x, y, 0.);
         rt.touch(1, TouchPhase::Ended, x, y, 0.05);
         settle(rt);
+    }
+
+    #[test]
+    fn hand_turn_previews_then_seeks_or_cancels_on_phone_and_desktop() {
+        for size in [(412., 892.), (1360., 820.)] {
+            for view in [PlayerView::Turntable, PlayerView::Vinyl] {
+                let mut rt = open_panel(size, 1., view, Panel::Cover);
+                rt.update(|s, _| {
+                    // The Home shelf has a decorative record with the same key.
+                    s.settings.hide_vinyl = true;
+                    s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+                    s.sync_playback(1, Status::Paused, 5_000);
+                });
+                settle(&mut rt);
+                let [x, y, w, h] = rt
+                    .presented("stage-art")
+                    .or_else(|| rt.presented("vinyl"))
+                    .unwrap()
+                    .0;
+                let (x, y, radius) = (x + w * 0.5, y + h * 0.5, w.min(h) * 0.40);
+                for (id, phase) in [(1, TouchPhase::Cancelled), (2, TouchPhase::Ended)] {
+                    let start = id as f64;
+                    rt.touch(id, TouchPhase::Started, x, y - radius, start);
+                    rt.touch(
+                        id,
+                        TouchPhase::Moved,
+                        x + radius * 0.7,
+                        y - radius * 0.7,
+                        start + 0.08,
+                    );
+                    rt.touch(id, TouchPhase::Moved, x + radius, y, start + 0.16);
+                    rt.frame(1. / 120.);
+                    assert_eq!(
+                        rt.state.player.preview,
+                        Some(11_000),
+                        "{size:?} {x} {y} {radius}"
+                    );
+                    assert_eq!(rt.state.player.elapsed(), 5_000);
+                    rt.touch(id, phase, x + radius, y, start + 0.20);
+                    rt.frame(1. / 120.);
+                    assert_eq!(rt.state.player.preview, None);
+                    assert_eq!(rt.state.selected, 1);
+                    assert_eq!(
+                        rt.state.player.elapsed(),
+                        if id == 1 { 5_000 } else { 11_000 }
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -799,6 +869,64 @@ mod tests {
         state.settings.player_view = PlayerView::Turntable;
         restored.restore(&state.snapshot());
         assert!(restored.settings.player_view == PlayerView::Turntable);
+    }
+
+    #[test]
+    fn the_stationary_platter_stays_under_the_live_record_when_seeking() {
+        let state = State {
+            catalog: girabrani_library::Catalog::album(),
+            library_ready: true,
+            ..State::default()
+        };
+        let view = |s: &State, cx: &mut Cx<State>| {
+            let (layout, strings) = crate::appearance(s, cx);
+            let stage = Stage::tall(s, layout, [24., 0.], 412., 820.).unwrap();
+            // Exercise both paint paths on the same host, including a return
+            // to direct painting when the user starts dismissing the sheet.
+            let cached_platter = s.player.preview.is_some();
+            let motion = visuals::RecordMotion {
+                reduced: cx.is_reduced_motion(),
+                hidden: false,
+                groove_reveal: 1.,
+                cached_platter,
+            };
+            let mut base = el().absolute(0., 0.).w_full().h_full().inert();
+            if cached_platter {
+                base = base
+                    .child(stage.stationary_platter(s).unwrap())
+                    .clip_x()
+                    .cache();
+            }
+            el().w_full()
+                .h_full()
+                .mount_whole()
+                .transition(rune::Transition::none())
+                .child(base)
+                .children(stage.backdrop(s, layout, strings, motion, 1.))
+        };
+        let mut rt = rune::Runtime::new(state, view, (412., 914.), rune::Env::default());
+        settle(&mut rt);
+        let bounds = rt.presented("stage-art").unwrap().0;
+        for preview in [Some(10_000), Some(70_000), None, Some(10_000), None] {
+            rt.update(move |s, _| s.player.preview = preview);
+            rt.frame(1. / 120.);
+            assert_eq!(rt.presented("stage-art").unwrap().0, bounds);
+            let platters = rt.instances().iter().filter(|item| {
+                // The groove lighting can share the same bounding box.
+                item.kind() == Some(rune::render::Kind::Image)
+                    && item
+                        .rect
+                        .into_iter()
+                        .zip(bounds)
+                        .all(|(a, b)| (a - b).abs() <= 1.)
+            });
+            assert_eq!(platters.count(), 1, "during platter handoff at {preview:?}");
+            let shadows = rt.instances().iter().filter(|item| {
+                item.kind() == Some(rune::render::Kind::Shadow)
+                    && (item.rect[2] - bounds[2]).abs() <= 1.
+            });
+            assert_eq!(shadows.count(), 1, "during platter handoff at {preview:?}");
+        }
     }
 
     #[test]

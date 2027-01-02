@@ -94,7 +94,7 @@ pub(super) fn compact(s: &State, layout: Layout, t: &Strings, width: f32, height
         .w_full()
         .min_h(height)
         .child(
-            super::cover_gestures(el().w_full().grow(1.))
+            super::cover_gestures(el().w_full().grow(1.), false)
                 .on_press(|s: &mut State| s.player.fluid.expanded = false),
         )
         .child(crate::look::entering(bar, [0., 16.]))

@@ -4,6 +4,7 @@ use super::*;
 // popped route, even when stepping back through a long run of playlists.
 pub(crate) enum Next {
     Collection(Route, f32),
+    Folder(String, f32),
     Visit(Box<library::Visit>),
 }
 
@@ -37,9 +38,17 @@ pub(super) fn select(s: &mut State, tx: &mut Tx, tab: Tab, remember: bool) {
 fn back(s: &mut State, tx: &mut Tx) {
     let mut forward = std::mem::take(&mut s.forward);
     if let Some(route) = s.pages.current() {
-        forward.push(Next::Collection(route, 0.));
+        if route == Route::Lists
+            && let Some(name) = &s.pages.open_folder
+        {
+            forward.push(Next::Folder(name.clone(), 0.));
+        } else {
+            forward.push(Next::Collection(route, 0.));
+        }
         tx.read_scroll_offset("page-body", |s: &mut State, pos, _| {
-            if let (Some(Next::Collection(_, offset)), Some(pos)) = (s.forward.last_mut(), pos) {
+            if let (Some(Next::Collection(_, offset) | Next::Folder(_, offset)), Some(pos)) =
+                (s.forward.last_mut(), pos)
+            {
                 *offset = pos.offset[1];
             }
         });
@@ -62,6 +71,14 @@ fn forward(s: &mut State, tx: &mut Tx) {
         Some(Next::Collection(route, offset)) => {
             s.show(route, tx);
             tx.scroll_to_instant("page-body", 0., offset);
+        }
+        Some(Next::Folder(name, offset)) => {
+            if s.pages.current() == Some(Route::Lists)
+                && s.pages.list_folders.values().any(|f| f == &name)
+            {
+                s.pages.open_folder = Some(name);
+                tx.scroll_to_instant("page-body", 0., offset);
+            }
         }
         Some(Next::Visit(visit)) => {
             Page::remember(s, tx);

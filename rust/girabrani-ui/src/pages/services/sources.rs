@@ -3,6 +3,7 @@ use super::*;
 use crate::{Style, Tab, navigation::SEARCH, search::Filter};
 use girabrani_platform::services::{AccountError, CatalogHit, VideoFeed, VideoPage};
 use girabrani_platform::services::{public_apple_search, public_youtube_search};
+use rune::Color;
 use std::sync::Arc;
 
 pub(crate) mod youtube_home;
@@ -134,7 +135,12 @@ fn picker(s: &State, l: Layout, t: &Strings) -> El {
             .px(14.)
             .gap(8.)
             .radius(16.)
-            .press_fill(l.accent.alpha(0.12))
+            .fill(if active {
+                l.accent.alpha(0.10)
+            } else {
+                Color::TRANSPARENT
+            })
+            .press_fill(l.accent.alpha(0.17))
             .on_press(move |s: &mut State, tx: &mut Tx| choose(s, tx, source))
             .child(l.home_label(title, 16., 540., l.primary).min_w(0.).grow(1.))
             .children(active.then(|| rune::icon(&crate::look::CHECK, 18.).color(l.accent)));
@@ -147,6 +153,7 @@ pub(crate) fn source_button(s: &State, l: Layout, t: &Strings, width: f32, headi
     let src = &s.pages.sources;
     let compact = heading && width < 340. * l.scale;
     let name = src.selected.name(t);
+    let beside_title = heading && (src.includes_local() || s.tab == Tab::Search);
     let toggle = row()
         .key("source-picker")
         .role("button")
@@ -160,32 +167,35 @@ pub(crate) fn source_button(s: &State, l: Layout, t: &Strings, width: f32, headi
         .gap(8.)
         .radius(source_radius(l))
         .expanded(src.picker)
-        .press_fill(l.accent.alpha(0.22))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.pages.sources.picker ^= true;
-            if s.pages.sources.picker && (s.pages.sources.local_only() || s.tab == Tab::Search) {
+            if s.pages.sources.picker && (s.pages.sources.includes_local() || s.tab == Tab::Search)
+            {
                 tx.scroll_to_instant("viewport", 0., 0.);
             }
             tx.blur();
         });
-    let beside_title = heading && (src.local_only() || s.tab == Tab::Search);
     let toggle = if beside_title {
-        // Wrap the source and its chevron together when large type fills the header.
+        // The entire heading remains tappable. Only the source and its chevron
+        // receive feedback, even if the title column fills a desktop window.
         toggle
-            .gap(6.)
+            .press_group()
+            .gap(2.)
             .shrink()
             .flex_wrap()
-            .child(l.home_page_title(s.tab.title(t)).pr(6.))
+            .child(l.home_page_title(s.tab.title(t)).key("source-title"))
     } else if heading {
         let size = if compact { 18. } else { 24. };
         toggle
             .shrink()
+            .press_fill(l.accent.alpha(0.14))
             .child(l.home_label(name, size, 640., l.primary).min_w(0.))
     } else {
         toggle
             .gap(6.)
             .px(6.)
             .hover_fill(l.primary.alpha(0.06))
+            .press_fill(l.accent.alpha(0.14))
             .child(l.home_label(name, 15., 540., l.secondary).min_w(0.))
     };
     const CHEVRON_DOWN: rune::Icon = rune::Icon {
@@ -206,18 +216,33 @@ pub(crate) fn source_button(s: &State, l: Layout, t: &Strings, width: f32, headi
         },
         12.,
     )
-    .color(l.secondary);
+    .color(if src.picker { l.accent } else { l.secondary });
     if beside_title {
         toggle.child(
             row()
                 .key("source-name")
-                .gap(6.)
+                .group_press()
+                .radius(source_radius(l).min(16.))
+                .px(7.)
+                .min_h(32.)
+                .gap(5.)
                 .min_w(0.)
                 .center_y()
+                .fill(if src.picker {
+                    l.accent.alpha(0.12)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .press_fill(l.accent.alpha(0.20))
                 .child(
-                    l.home_label(name, 15., 500., l.secondary)
-                        .min_w(0.)
-                        .truncate(),
+                    l.home_label(
+                        name,
+                        15.,
+                        540.,
+                        if src.picker { l.accent } else { l.secondary },
+                    )
+                    .min_w(0.)
+                    .truncate(),
                 )
                 .child(chevron),
         )
@@ -246,20 +271,34 @@ pub(crate) fn panel(
     let selected = src.selected;
     let search = s.tab == Tab::Search;
     let music_home = !search && src.youtube_only();
+    let mixed_home = !search && selected == Source::Mixed;
     let compact = music_home && width < 340. * l.scale;
     // Local results and lyrics need no extra row below the search field.
     let online = !src.local_only() && (!search || s.search_filter != Filter::Lyrics);
     if !online && !src.picker {
         return None;
     }
+    // With no connected services Mixed has exactly the local shelves.
+    // Its source selector and the Search tab already live outside the list.
+    if mixed_home
+        && !src.picker
+        && !selected.services().iter().any(|&service| {
+            s.pages.accounts.get(service).is_some()
+                || s.pages
+                    .accounts
+                    .shelves
+                    .iter()
+                    .any(|shelf| shelf.service == service)
+        })
+    {
+        return None;
+    }
     let radius = source_radius(l);
     let term = s.search_query.text.trim();
-    #[cfg(target_os = "android")]
-    let youtube_link = search
+    let youtube_link = cfg!(youtube_player)
+        && search
         && src.youtube_only()
         && Stream::parse(term).is_some_and(|stream| stream.youtube_id().is_some());
-    #[cfg(not(target_os = "android"))]
-    let youtube_link = false;
     let show_action = !youtube_link
         && !src.picker
         && (!search
@@ -282,7 +321,7 @@ pub(crate) fn panel(
         .gap(if short { 4. } else { 8. })
         .px(6.)
         .pb(12.);
-    if (!search && online) || show_action {
+    if !mixed_home && ((!search && online) || show_action) {
         let mut bar = row()
             .w_full()
             .center_y()
@@ -629,7 +668,7 @@ pub(crate) fn submit(s: &mut State, tx: &mut Tx) {
     }
     let selected = s.pages.sources.selected;
     let term = s.search_query.text.trim();
-    #[cfg(target_os = "android")]
+    #[cfg(youtube_player)]
     if s.pages.sources.youtube_only()
         && s.search_filter != Filter::Lyrics
         && let Some(stream) = Stream::parse(term)
@@ -917,7 +956,7 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
     let Some(mut stream) = Stream::parse(&hit.link) else {
         return;
     };
-    let mut embedded = !external && videos::EMBEDS;
+    let embedded = !external && PROVIDER_EMBEDS && service != Service::YouTube;
     if service == Service::YouTube {
         let Some(page) = src.youtube.page.clone() else {
             return;
@@ -929,9 +968,8 @@ pub(super) fn open_result(s: &mut State, tx: &mut Tx, service: Service, i: usize
             return;
         };
         stream = video;
-        embedded &= v.embeddable;
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-        if embedded {
+        #[cfg(youtube_player)]
+        if v.embeddable && !external {
             let images = src.youtube.images.clone();
             return videos::play_in_player(s, tx, page, i, images);
         }
@@ -982,7 +1020,7 @@ fn results(src: &Sources, group: &Group, l: Layout, t: &Strings, width: f32) -> 
         let line = if let Some(video) = video.filter(|_| i != 0 || hit.link.is_empty()) {
             videos::video_row(i, video, image.map(|c| &c.pixels), l, t, width, true)
         } else {
-            let embedded = videos::EMBEDS && video.is_none_or(|v| v.embeddable);
+            let embedded = video.map_or(PROVIDER_EMBEDS, |v| cfg!(youtube_player) && v.embeddable);
             song_row(service, i, hit, image, l, t, (width, embedded))
         };
         if i == 0 {
@@ -1215,6 +1253,62 @@ mod tests {
     use crate::tests::{album_runtime, tap};
 
     #[test]
+    fn mixed_and_local_share_one_header_and_a_compact_source_highlight() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for width in [375., 390., 1280.] {
+                let mut rt = album_runtime(width, 834., 1.);
+                rt.update(move |s, _| {
+                    s.tab = Tab::Home;
+                    s.style = style;
+                    s.settings.language = 1;
+                });
+                rt.frame(0.016);
+                let original = rt.presented("source-title").unwrap().0;
+                for key in ["source-Mixed", "source-Local"] {
+                    tap(&mut rt, "source-picker");
+                    tap(&mut rt, key);
+                    let [x, y, w, h] = rt.presented("source-title").unwrap().0;
+                    let [left, top, width, height] = rt.presented("source-name").unwrap().0;
+                    assert_eq!([x, y, w, h], original);
+                    assert!(left >= x + w - 1. && top < y + h && y < top + height);
+                    assert!(width < 110. && height <= 44.);
+                    assert!(rt.find("source-content").is_none());
+                    assert!(rt.find("source-options").is_none());
+                    assert!(rt.find("tab-search").is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn account_and_source_changes_preserve_the_playback_palette() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            for width in [375., 1280.] {
+                let mut rt = album_runtime(width, 834., 1.);
+                rt.update(move |s, _| {
+                    s.tab = Tab::Home;
+                    s.style = style;
+                    s.sync_playback(1, girabrani_platform::Status::Paused, 0);
+                });
+                rt.frame(0.016);
+                let blue = rt.state.app_theme().unwrap();
+                for source in [Source::Mixed, Source::Online(Service::YouTube)] {
+                    rt.update(move |s, tx| choose(s, tx, source));
+                    rt.frame(0.016);
+                    assert_eq!(rt.state.app_theme(), Some(blue));
+                }
+                tap(&mut rt, "source-account-YouTube");
+                assert_eq!(rt.state.app_theme(), Some(blue));
+                rt.update(|s, _| s.sync_playback(0, girabrani_platform::Status::Paused, 0));
+                rt.frame(0.016);
+                assert_ne!(rt.state.app_theme().unwrap()[0], blue[0]);
+                rt.update(|s, _| s.settings.theme = Some([123, 56]));
+                assert_eq!(rt.state.app_theme(), Some([123, 56]));
+            }
+        }
+    }
+
+    #[test]
     fn player_credit_opens_the_artist_without_changing_playback() {
         use crate::settings::PlayerView;
         for (width, height, view) in [
@@ -1280,6 +1374,28 @@ mod tests {
         assert_eq!(rt.take_url_requests().len(), 1);
         assert_eq!(rt.state.queue, queue);
         assert!(rt.state.status == status);
+    }
+
+    #[test]
+    #[cfg(all(youtube_player, any(windows, target_os = "linux")))]
+    fn desktop_youtube_links_are_played_only_after_submission() {
+        let mut rt = album_runtime(1280., 820., 1.);
+        rt.update(|s, _| {
+            s.tab = Tab::Search;
+            s.pages.sources.selected = Source::Online(Service::YouTube);
+            s.search_query = TextEdit::new("https://music.youtube.com/watch?v=fixture0001");
+        });
+        rt.frame(0.016);
+        assert!(!rt.state.youtube_active());
+        tap(&mut rt, "youtube-link-play");
+        assert!(rt.state.youtube_active());
+        assert!(rt.take_url_requests().is_empty());
+        tap(&mut rt, "youtube-more");
+        tap(&mut rt, "youtube-external");
+        assert_eq!(
+            rt.take_url_requests(),
+            ["https://music.youtube.com/watch?v=fixture0001"]
+        );
     }
 
     #[test]

@@ -183,8 +183,11 @@ fn result(
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.remember_search();
             open(s, tx);
-        })
-        .holds(held);
+        });
+    let button = match held {
+        Some(Target::Track(i)) => button.draggable_track(i),
+        _ => button.holds(held),
+    };
     l.search_result(button, name, kind, image)
 }
 

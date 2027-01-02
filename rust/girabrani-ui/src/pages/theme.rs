@@ -133,7 +133,7 @@ fn swatches(s: &State, l: Layout, t: &Strings, width: f32) -> El {
     let choice = |key: String, name: String, theme: Option<Seed>| {
         let tokens = draft.style.palette(l.dark, theme.or(song), theme.is_none());
         let selected = draft.theme == theme;
-        let auto = theme.is_none() && matches!(draft.style, Style::Liquid | Style::Material);
+        let auto = theme.is_none();
         let width = if auto { 62. * l.scale.max(1.) } else { 38. };
         let mut swatch = el()
             .size(width, 38.)

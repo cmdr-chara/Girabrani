@@ -52,7 +52,7 @@ pub(crate) fn moving(s: &State, lines: &[Line], position: u32) -> bool {
 }
 
 fn artwork(s: &State) -> Option<&Pixels> {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+    #[cfg(youtube_player)]
     if let Some(session) = &s.player.youtube {
         return session.artwork().map(|art| &art.pixels);
     }

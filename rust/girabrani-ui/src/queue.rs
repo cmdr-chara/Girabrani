@@ -1,19 +1,46 @@
 //! Shared queue data for the player, desktop sidebar and queue editor.
 //! Changing the cursor or dragging a row never copies the playback order.
 use crate::State;
+pub(crate) mod picker;
 use girabrani_library::{LibraryFilter, duration_ms, next_revision};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
     sync::{Arc, OnceLock},
 };
 
 #[derive(Default)]
 pub(super) struct Cache {
+    pub(super) manual: OnceCell<Manual>,
     cursor: Cell<Option<usize>>,
     snapshot: RefCell<Option<Snapshot>>,
     filtered: RefCell<Option<Filtered>>,
     extend: RefCell<Option<Extension>>,
+}
+
+pub(super) struct Manual {
+    tracks: HashSet<usize>,
+    ends: OnceCell<Vec<usize>>,
+}
+
+impl Manual {
+    // Shared by both views, and computed only when a section first appears.
+    fn run_length(&self, ids: &[usize], slot: usize) -> usize {
+        let ends = self.ends.get_or_init(|| {
+            let mut last = false;
+            let mut ends = Vec::new();
+            for (at, id) in ids.iter().enumerate() {
+                let manual = self.tracks.contains(id);
+                if last != manual {
+                    ends.push(at);
+                    last = manual;
+                }
+            }
+            ends.push(ids.len());
+            ends
+        });
+        ends[ends.partition_point(|&at| at <= slot)] - slot
+    }
 }
 
 #[derive(Clone)]
@@ -27,6 +54,20 @@ pub(super) struct Snapshot {
 }
 
 impl State {
+    fn manual_track(&self, id: usize) -> bool {
+        if self.additions.is_empty() && self.placed.is_empty() {
+            return false;
+        }
+        self.queue_cache
+            .manual
+            .get_or_init(|| Manual {
+                tracks: self.additions.iter().chain(&self.placed).copied().collect(),
+                ends: OnceCell::new(),
+            })
+            .tracks
+            .contains(&id)
+    }
+
     /// Transport buttons and playback ticks need only this cursor, even when
     /// none of the queue panels are open. replace_queue clears it on every edit.
     pub(super) fn queue_position(&self, id: usize) -> Option<usize> {
@@ -204,7 +245,7 @@ impl Snapshot {
         };
         if section == 3 && self.current.is_some() {
             let added: HashSet<_> = additions.iter().copied().collect();
-            ids.retain(|i| added.contains(i));
+            ids.retain(|i| added.contains(i) || s.placed.contains(i));
         }
         if !query.is_empty() {
             s.filter_queue(&mut ids, query);
@@ -250,6 +291,123 @@ impl PlayerRows {
     pub fn id(&self, at: usize) -> usize {
         self.ids[self.slot(at)]
     }
+
+    /// Use the displayed neighbors, including a live drag preview. Never regroup
+    /// the playback order just to keep manually queued tracks together.
+    pub fn section(
+        &self,
+        s: &State,
+        l: crate::Layout,
+        t: &crate::strings::Strings,
+        at: usize,
+        moving: Option<Move>,
+    ) -> Option<rune::El> {
+        if s.additions.is_empty() && s.placed.is_empty() {
+            return None;
+        }
+        let slot = self.slot(at);
+        if self.current.is_some_and(|now| slot <= now) {
+            return None;
+        }
+        let manual = |n| s.manual_track(self.id(moving.map_or(n, |m| m.source(n))));
+        let here = manual(at);
+        let previous =
+            at > 0 && self.current.is_none_or(|now| self.slot(at - 1) > now) && manual(at - 1);
+        if here == previous {
+            return None;
+        }
+        let label = if here {
+            t.added_by_you.to_owned()
+        } else if let Some(name) = &s.player.queue_playlist {
+            format!("{} {name}", t.resume_from)
+        } else {
+            t.upcoming.to_owned()
+        };
+        let count = s
+            .queue_cache
+            .manual
+            .get()
+            .filter(|_| moving.is_none())
+            .map(|manual| {
+                l.home_label(
+                    &manual.run_length(&self.ids, slot).to_string(),
+                    13.,
+                    480.,
+                    l.secondary,
+                )
+            });
+        Some(
+            rune::row()
+                .key(format!("queue-section-{slot}"))
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .px(8.)
+                .pt(8.)
+                .pb(4.)
+                .child(
+                    l.home_label(&label, 14., 620., if here { l.accent } else { l.secondary })
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .children(count),
+        )
+    }
+
+    pub fn quick(&self, s: &State, at: usize) -> bool {
+        let slot = self.slot(at);
+        self.current
+            .is_some_and(|now| slot > now && (slot != now + 1 || s.manual_track(self.id(at))))
+    }
+}
+
+pub(super) fn quick_action(
+    s: &State,
+    l: crate::Layout,
+    t: &crate::strings::Strings,
+    id: usize,
+) -> rune::El {
+    let remove = s.manual_track(id);
+    track_action(s, l, t, id, remove)
+        .key(format!("queue-quick-{id}"))
+        .on_press(move |s: &mut State| {
+            if remove {
+                crate::pages::tools::remove_track(s, id);
+            } else {
+                s.insert_next(&[id]);
+            }
+        })
+}
+
+fn track_action(
+    s: &State,
+    l: crate::Layout,
+    t: &crate::strings::Strings,
+    id: usize,
+    remove: bool,
+) -> rune::El {
+    let (symbol, action) = if remove {
+        (&crate::settings::CLOSE, t.remove)
+    } else {
+        (&crate::held::NEXT_UP, t.next_up)
+    };
+    rune::el()
+        .role("button")
+        .label(format!(
+            "{action} · {}, {}",
+            s.catalog.tracks()[id].title,
+            s.playback_credit(id)
+        ))
+        .help(action)
+        .focusable(true)
+        .press_on_return()
+        .size(44., 44.)
+        .center()
+        .radius(22.)
+        .hover_fill(l.primary.alpha(0.08))
+        .press_fill(l.accent.alpha(0.12))
+        .child(rune::icon(symbol, 19.).color(if remove { l.secondary } else { l.accent }))
 }
 
 /// Match the sidebar, where the current song has its own heading.

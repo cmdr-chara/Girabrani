@@ -34,29 +34,73 @@ pub(crate) struct Cache(RefCell<Parts>);
 
 type CachedRows<Key> = Option<(Key, Arc<[usize]>)>;
 
+/// One version per immutable order, never an address that could be recycled.
+struct Indexed<T> {
+    stamp: RowStamp,
+    revision: u64,
+    rows: Arc<[T]>,
+}
+
+impl<T> Indexed<T> {
+    fn new(stamp: RowStamp, rows: Arc<[T]>) -> Self {
+        Self {
+            stamp,
+            revision: girabrani_library::next_revision(),
+            rows,
+        }
+    }
+}
+
+#[derive(Hash, PartialEq)]
+pub(crate) enum RowKeys {
+    Cached(u64),
+    Tracks(Arc<[usize]>),
+    Albums(Vec<usize>),
+}
+
 #[derive(Default)]
 struct Parts {
     text: Option<(TextStamp, TextIndex)>,
-    all: CachedRows<RowStamp>,
-    queries: Vec<(String, Arc<[usize]>)>,
+    all: Option<Indexed<usize>>,
+    queries: Vec<(String, Indexed<usize>)>,
     entries: Option<((RowStamp, *const Strings), Arc<Entries>)>,
     found: Option<(String, Arc<Found>)>,
     totals: Option<((RowStamp, u64), Totals)>,
-    releases: Option<(RowStamp, Arc<[library::Release]>)>,
+    releases: Option<Indexed<library::Release>>,
     suggested: CachedRows<(RowStamp, AlbumKey)>,
     artists: CachedRows<RowStamp>,
     artist: CachedRows<(RowStamp, library::Page)>,
     genres: CachedRows<RowStamp>,
     duplicates: CachedRows<RowStamp>,
     shortcuts: Vec<Option<PlaylistPreview>>,
+    // Keep the full order for just one open playlist, regardless of library size.
+    playlist: Option<SavedPlaylist>,
     // Share one history snapshot across every playlist using the Recent rule.
     recent: (u64, Vec<usize>),
 }
 
+type RuleStamp = (RowStamp, u64, u64, u64);
+
 struct PlaylistPreview {
-    stamp: (RowStamp, u64, u64, u64),
+    stamp: RuleStamp,
     rule: Rule,
     songs: (usize, Vec<usize>),
+}
+
+struct SavedPlaylist {
+    catalog: u64,
+    local_count: usize,
+    rule: Option<Rule>,
+    stamp: Option<RuleStamp>,
+    revision: u64,
+    detail: PlaylistDetail,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlaylistDetail {
+    pub ids: Arc<[usize]>,
+    pub duration: u64,
+    pub can_export: bool,
 }
 
 /// Counts of what the library filters leave visible.
@@ -224,12 +268,7 @@ impl State {
         }
     }
 
-    /// Home and the desktop sidebar need a count and at most four track IDs.
-    /// Keep manual playlists live and never retain the full smart result.
-    pub(crate) fn shortcut_tracks(&self, slot: usize, list: &Playlist) -> (usize, Vec<usize>) {
-        fn preview(ids: &[usize]) -> (usize, Vec<usize>) {
-            (ids.len(), ids.iter().copied().take(4).collect())
-        }
+    fn rule_stamp(&self, rule: &Rule) -> RuleStamp {
         fn uses_history(rule: &Rule) -> bool {
             match rule {
                 Rule::Recent => true,
@@ -237,9 +276,6 @@ impl State {
                 _ => false,
             }
         }
-        let Some(rule) = &list.rule else {
-            return preview(&list.tracks);
-        };
         let history = if uses_history(rule) {
             let (revision, saved) = &mut self.search_cache.0.borrow_mut().recent;
             if *saved != self.recently_played {
@@ -250,12 +286,95 @@ impl State {
         } else {
             0
         };
-        let stamp = (
+        (
             self.row_stamp(),
             self.favorites.revision(),
             self.play_counts.revision(),
             history,
-        );
+        )
+    }
+
+    /// Share the same track order between the artwork, transport, metadata
+    /// and virtual rows. Manual edits can reorder tracks without changing length.
+    pub(crate) fn playlist_detail(&self, list: &Playlist) -> PlaylistDetail {
+        let catalog = self.catalog.revision();
+        let local_count = girabrani_library::local_count();
+        let stamp = list.rule.as_ref().map(|rule| self.rule_stamp(rule));
+        if let Some(saved) = &self.search_cache.0.borrow().playlist
+            && saved.catalog == catalog
+            && saved.local_count == local_count
+            && saved.stamp == stamp
+            && saved.rule == list.rule
+            && (stamp.is_some() || saved.detail.ids.as_ref() == list.tracks)
+        {
+            return saved.detail.clone();
+        }
+        // A Search rule may borrow this same cache.
+        let ids: Arc<[usize]> = if list.rule.is_some() {
+            self.playlist_ids(list).into()
+        } else {
+            Arc::from(list.tracks.as_slice())
+        };
+        let detail = PlaylistDetail {
+            duration: library::collection_duration(&ids),
+            can_export: !ids.is_empty() && ids.iter().all(|&id| id < local_count),
+            ids,
+        };
+        self.search_cache.0.borrow_mut().playlist = Some(SavedPlaylist {
+            catalog,
+            local_count,
+            rule: list.rule.clone(),
+            stamp,
+            revision: girabrani_library::next_revision(),
+            detail: detail.clone(),
+        });
+        detail
+    }
+
+    /// Skip hashing the entire catalog on each virtual-list update. An ad hoc
+    /// subset (e.g. filtered favorites) still uses its actual ordered IDs.
+    pub(crate) fn track_keys(&self, ids: &Arc<[usize]>) -> RowKeys {
+        let parts = self.search_cache.0.borrow();
+        if let Some(all) = &parts.all
+            && Arc::ptr_eq(&all.rows, ids)
+        {
+            return RowKeys::Cached(all.revision);
+        }
+        // A broad query can still contain tens of thousands of rows. The
+        // virtual list only needs to know when their order actually changes.
+        if let Some((_, hit)) = parts
+            .queries
+            .iter()
+            .find(|(_, hit)| Arc::ptr_eq(&hit.rows, ids))
+        {
+            return RowKeys::Cached(hit.revision);
+        }
+        if let Some(saved) = &parts.playlist
+            && Arc::ptr_eq(&saved.detail.ids, ids)
+        {
+            return RowKeys::Cached(saved.revision);
+        }
+        RowKeys::Tracks(ids.clone())
+    }
+
+    pub(crate) fn album_keys(&self, albums: &Arc<[library::Release]>) -> RowKeys {
+        if let Some(all) = &self.search_cache.0.borrow().releases
+            && Arc::ptr_eq(&all.rows, albums)
+        {
+            return RowKeys::Cached(all.revision);
+        }
+        RowKeys::Albums(albums.iter().map(|(_, tracks)| tracks[0]).collect())
+    }
+
+    /// Home and the desktop sidebar need a count and at most four track IDs.
+    pub(crate) fn shortcut_tracks(&self, slot: usize, list: &Playlist) -> (usize, Vec<usize>) {
+        fn preview(ids: &[usize]) -> (usize, Vec<usize>) {
+            (ids.len(), ids.iter().copied().take(4).collect())
+        }
+        let Some(rule) = &list.rule else {
+            return preview(&list.tracks);
+        };
+        let stamp = self.rule_stamp(rule);
         if let Some(Some(saved)) = self.search_cache.0.borrow().shortcuts.get(slot)
             && saved.stamp == stamp
             && saved.rule == *rule
@@ -281,7 +400,7 @@ impl State {
         let parts = &mut *self.search_cache.0.borrow_mut();
         let stamp = self.row_stamp();
         let all = match &parts.all {
-            Some((held, rows)) if *held == stamp => rows.clone(),
+            Some(all) if all.stamp == stamp => all.rows.clone(),
             _ => {
                 let mut rows: Vec<_> = self.library_ids().collect();
                 self.catalog.sort_rows(
@@ -294,7 +413,7 @@ impl State {
                 );
                 let rows: Arc<[usize]> = rows.into();
                 parts.queries.clear();
-                parts.all = Some((stamp, rows.clone()));
+                parts.all = Some(Indexed::new(stamp, rows.clone()));
                 rows
             }
         };
@@ -304,7 +423,7 @@ impl State {
         }
         if let Some(at) = parts.queries.iter().position(|(held, _)| held == query) {
             let hit = parts.queries.remove(at);
-            let rows = hit.1.clone();
+            let rows = hit.1.rows.clone();
             parts.queries.push(hit);
             return rows;
         }
@@ -318,7 +437,9 @@ impl State {
         if parts.queries.len() == QUERIES {
             parts.queries.remove(0);
         }
-        parts.queries.push((query.into(), rows.clone()));
+        parts
+            .queries
+            .push((query.into(), Indexed::new(stamp, rows.clone())));
         rows
     }
 
@@ -412,13 +533,13 @@ impl State {
     pub(crate) fn library_releases(&self) -> Arc<[library::Release]> {
         let stamp = self.row_stamp();
         let held = &mut self.search_cache.0.borrow_mut().releases;
-        if let Some((of, releases)) = held
-            && *of == stamp
+        if let Some(all) = held
+            && all.stamp == stamp
         {
-            return releases.clone();
+            return all.rows.clone();
         }
         let releases: Arc<[_]> = library::releases(self.library_ids()).into_iter().collect();
-        *held = Some((stamp, releases.clone()));
+        *held = Some(Indexed::new(stamp, releases.clone()));
         releases
     }
 
@@ -503,6 +624,82 @@ impl State {
 }
 
 #[test]
+fn virtual_keys_follow_catalog_order_and_uncached_subsets() {
+    let mut s = State {
+        catalog: girabrani_library::Catalog::album(),
+        ..State::default()
+    };
+    let all = s.track_keys(&s.matching_rows(""));
+    let albums = s.album_keys(&s.library_releases());
+    assert!(matches!(all, RowKeys::Cached(_)));
+    assert!(matches!(albums, RowKeys::Cached(_)));
+    assert!(all == s.track_keys(&s.matching_rows("")));
+    assert!(albums == s.album_keys(&s.library_releases()));
+    assert!(s.track_keys(&Arc::from([0, 1])) != s.track_keys(&Arc::from([1, 0])));
+    s.settings.reverse_sort = true;
+    assert!(all != s.track_keys(&s.matching_rows("")));
+    s.ratings[2] = 4;
+    s.settings.filter.minimum_rating = 4;
+    assert!(albums != s.album_keys(&s.library_releases()));
+}
+
+#[test]
+fn playlist_detail_shares_order_until_an_edit_or_catalog_change() {
+    let mut s = State {
+        catalog: girabrani_library::Catalog::album(),
+        ..State::default()
+    };
+    let mut list = Playlist {
+        tracks: vec![0, 1, 0],
+        ..Playlist::default()
+    };
+    let original = s.playlist_detail(&list);
+    let keys = s.track_keys(&original.ids);
+    assert!(matches!(keys, RowKeys::Cached(_)));
+    assert!(Arc::ptr_eq(&original.ids, &s.playlist_detail(&list).ids));
+    assert_eq!(original.duration, 49_000);
+    assert!(!original.can_export);
+    list.tracks.swap(0, 1);
+    assert!(keys != s.track_keys(&s.playlist_detail(&list).ids));
+    assert_eq!(&*s.playlist_detail(&list).ids, &[1, 0, 0]);
+    list.tracks[0] = 3;
+    let edited = s.playlist_detail(&list);
+    assert_eq!(edited.duration, 51_000);
+    assert_eq!(&*original.ids, &[0, 1, 0]);
+    s.catalog.rename(3, "Changed".into());
+    assert!(!Arc::ptr_eq(&edited.ids, &s.playlist_detail(&list).ids));
+    list.tracks.clear();
+    assert_eq!(s.playlist_detail(&list).duration, 0);
+}
+
+#[test]
+fn playlist_detail_tracks_smart_rules_history_and_filters() {
+    let mut s = State {
+        catalog: girabrani_library::Catalog::album(),
+        recently_played: vec![1, 3],
+        ..State::default()
+    };
+    let mut list = Playlist {
+        rule: Some(Rule::Recent),
+        ..Playlist::default()
+    };
+    let recent = s.playlist_detail(&list);
+    assert!(Arc::ptr_eq(&recent.ids, &s.playlist_detail(&list).ids));
+    s.recently_played.reverse();
+    assert_eq!(&*s.playlist_detail(&list).ids, &[3, 1]);
+    list.rule = Some(Rule::Search("luce".into()));
+    assert_eq!(&*s.playlist_detail(&list).ids, &[0, 2]);
+    s.settings.filter.minimum_rating = 4;
+    assert!(s.playlist_detail(&list).ids.is_empty());
+    s.ratings[2] = 5;
+    assert_eq!(&*s.playlist_detail(&list).ids, &[2]);
+    list.rule = Some(Rule::Favorites);
+    assert!(s.playlist_detail(&list).ids.is_empty());
+    s.favorites[2] = true;
+    assert_eq!(&*s.playlist_detail(&list).ids, &[2]);
+}
+
+#[test]
 fn full_match_reuses_rows_and_a_longer_query_narrows_them() {
     let mut s = State {
         catalog: girabrani_library::Catalog::album(),
@@ -513,5 +710,10 @@ fn full_match_reuses_rows_and_a_longer_query_narrows_them() {
     // Every demo song has an e in its title or artist.
     assert!(Arc::ptr_eq(&all, &s.matching_rows("e")));
     assert_eq!(&*s.matching_rows("echo"), &[6, 1]);
+    let order = s.track_keys(&s.matching_rows("echo"));
+    assert!(matches!(order, RowKeys::Cached(_)));
     assert!(Arc::ptr_eq(&all, &s.matching_rows("e")));
+    assert!(order == s.track_keys(&s.matching_rows("echo")));
+    s.settings.reverse_sort = false;
+    assert!(order != s.track_keys(&s.matching_rows("echo")));
 }

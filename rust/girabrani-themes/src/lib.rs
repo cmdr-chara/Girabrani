@@ -79,12 +79,25 @@ impl Style {
         self.palette(dark, theme, false)
     }
 
-    /// Liquid settings use deeper washes for artwork than for a saved accent.
+    /// Liquid uses deeper washes for artwork than for a saved accent.
     pub fn palette(self, dark: bool, theme: Option<Seed>, dynamic: bool) -> Tokens {
         let mut tokens = self.tokens(dark);
         let Some([hue, saturation]) = theme else {
             return tokens;
         };
+        // A page can ask for the same contrast-checked colors hundreds of
+        // times. Cache just these three values, not the layout or artwork.
+        type Key = (Style, bool, Seed, bool);
+        thread_local! {
+            static LAST: std::cell::Cell<Option<(Key, [u32; 3])>> = const { std::cell::Cell::new(None) };
+        }
+        let key = (self, dark, [hue, saturation], dynamic);
+        if let Some((previous, colors)) = LAST.get()
+            && previous == key
+        {
+            [tokens.background, tokens.dock.surface, tokens.accent] = colors;
+            return tokens;
+        }
         let (background, surface, steps) = match (self, dark, dynamic) {
             (Self::Liquid, true, true) => ((70, 10), (54, 16), 69..=100),
             (Self::Liquid, false, true) => ((84, 94), (72, 98), 0..=44),
@@ -108,6 +121,10 @@ impl Style {
             accents.rev().find(reads)
         }
         .unwrap_or(tokens.accent);
+        LAST.set(Some((
+            key,
+            [tokens.background, tokens.dock.surface, tokens.accent],
+        )));
         tokens
     }
 

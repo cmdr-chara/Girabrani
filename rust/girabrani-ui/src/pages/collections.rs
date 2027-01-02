@@ -2,6 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 mod editor;
+mod folders;
 mod smart;
 
 pub(super) enum Playback {
@@ -509,6 +510,7 @@ pub(super) fn confirmation(s: &State, route: Route, l: Layout, t: &Strings) -> O
     let name = s.pages.name.text.trim();
     let valid = !name.is_empty()
         && name.len() <= 256
+        && s.pages.folder_name.text.trim().len() <= 256
         && !duplicate_name(s, index)
         && (s.pages.draft.rule.is_none() || s.pages.edited_rule().is_some());
     Some(
@@ -519,6 +521,7 @@ pub(super) fn confirmation(s: &State, route: Route, l: Layout, t: &Strings) -> O
                 let mut list = std::mem::take(&mut s.pages.draft);
                 list.name = s.pages.name.text.trim().into();
                 list.rule = rule;
+                folders::assign(&mut s.pages, index, &list.name);
                 if let Some(i) = index {
                     if s.player.queue_playlist.as_ref() == Some(&s.pages.lists[i].name) {
                         s.player.queue_playlist = Some(list.name.clone());
@@ -575,7 +578,141 @@ fn editor(s: &State, index: Option<usize>, l: Layout, t: &Strings, width: f32) -
     body.child(editor::manual_tracks(s, l, t, width))
 }
 
-pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32) -> El {
+impl State {
+    /// Adding from a selection or a sidebar drop must never toggle an existing song off.
+    pub(crate) fn append_to_playlist(&mut self, index: usize, ids: &[usize]) -> bool {
+        let Some(list) = self.pages.lists.get_mut(index).filter(|p| p.rule.is_none()) else {
+            return false;
+        };
+        let tracks = &mut list.tracks;
+        let before = tracks.len();
+        if let [id] = ids {
+            if !tracks.contains(id) {
+                tracks.push(*id);
+            }
+        } else {
+            let mut existing: std::collections::HashSet<_> = tracks.iter().copied().collect();
+            tracks.extend(ids.iter().copied().filter(|&id| existing.insert(id)));
+        }
+        if tracks.len() == before {
+            return false;
+        }
+        self.save_settings();
+        true
+    }
+}
+
+fn playlist_tile(
+    s: &State,
+    l: Layout,
+    t: &Strings,
+    width: f32,
+    grid_side: Option<f32>,
+    i: usize,
+) -> El {
+    let list = &s.pages.lists[i];
+    let (count, covers) = s.shortcut_covers(i, list);
+    let ids = &list.tracks;
+    let key = format!("playlist-{i}");
+    // A smart tile only shows the count and first four covers.
+    // Manual totals also depend on the exact tracks in the list.
+    let manual = list.rule.is_none().then_some(ids);
+    let stamp = (
+        &list.name,
+        manual,
+        count,
+        &covers,
+        grid_side.map(f32::to_bits),
+    );
+    crate::navigation::memo_shelf(s, l, t, width, &key, stamp, || {
+        let detail = manual.map_or_else(
+            || format!("{} · {}", library::song_count(count, t), t.smart_short),
+            |ids| library::track_summary(ids, t),
+        );
+        l.playlist_tile(
+            &list.name,
+            &detail,
+            &covers,
+            crate::look::PlaylistTile::Playlist,
+            grid_side,
+        )
+        .key(key.clone())
+        .role("button")
+        .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
+        .holds(Some(Target::List(i)))
+    })
+}
+
+fn playlist_index(mut body: El, s: &State, l: Layout, t: &'static Strings, width: f32) -> El {
+    let groups = s.pages.playlist_groups();
+    let active = s.pages.open_folder.clone();
+    let count = groups.as_ref().map_or(s.pages.lists.len(), |index| {
+        index
+            .folder(active.as_deref())
+            .map_or(index.root.len() + index.folders.len(), <[_]>::len)
+    });
+    let available = l.playlist_grid(width, count);
+    let show_grid = s
+        .settings
+        .playlist_grid
+        .unwrap_or(l.style != crate::Style::Miuix);
+    if available.is_some() || active.is_some() {
+        body = body.child(folders::toolbar(s, l, t, available.map(|_| show_grid)));
+    }
+    let grid = available.filter(|_| show_grid);
+    let columns = grid.map_or(1, |(columns, _)| columns);
+    let side = grid.map(|(_, side)| side);
+    let revision = groups.as_ref().map(|g| g.revision);
+    let version = (revision, count, columns, active.clone());
+    let tile = move |s: &State, at: usize| {
+        let id = match &groups {
+            Some(index) => {
+                if let Some(members) = index.folder(active.as_deref()) {
+                    members[at]
+                } else if let Some((name, members)) = index.folders.get(at) {
+                    return folders::tile(s, l, t, name, members, side);
+                } else {
+                    index.root[at - index.folders.len()]
+                }
+            }
+            None => at,
+        };
+        playlist_tile(s, l, t, width, side, id)
+    };
+    let rows = count.div_ceil(columns);
+    if rows <= 6 || (l.style == crate::Style::Miuix && grid.is_none()) {
+        let tiles = (0..count).map(|at| tile(s, at)).collect();
+        return body.child(
+            l.playlist_tiles(tiles, columns)
+                .key(format!("playlist-tiles-{columns}")),
+        );
+    }
+    // Mount complete lines so the last cover aligns and offscreen playlists
+    // don't need to hash their songs or request artwork on a playback tick.
+    let gap = if grid.is_some() { 20. } else { 10. };
+    let height = side.map_or(100., |side| side + 52. * l.scale) + gap;
+    body.child(
+        col()
+            .w_full()
+            .key("playlist-lines")
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows_version(version)
+            .virtual_rows_key_with(
+                rows,
+                height,
+                |_: &State, line, emit| crate::row_key(format_args!("playlist-line-{line}"), emit),
+                move |s: &State, line| {
+                    let range = line * columns..((line + 1) * columns).min(count);
+                    let items = range.map(|at| tile(s, at)).collect();
+                    l.playlist_tiles(items, columns)
+                        .pb(if line + 1 == rows { 0. } else { gap })
+                },
+            )
+            .virtual_overscan(0.5, 0.25),
+    )
+}
+
+pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &'static Strings, width: f32) -> El {
     let mut body = col().w_full().gap(12.);
     match r {
         Route::Editor(index) => return editor(s, index, l, t, width),
@@ -591,18 +728,31 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
             if let Some(context) = context {
                 body = body.child(context.key("add-context"));
             }
-            body = body.child(l.primary_action("create-list", &ADD, t.new_list).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    s.show(Route::Editor(None), tx);
-                    match r {
-                        Route::Add(i) => s.pages.draft.tracks.push(i),
-                        Route::AddSelection => s.pages.draft.tracks = s.pages.chosen_tracks(),
-                        _ => {}
-                    }
-                },
-            ));
-            if !adding {
-                body = body.child(link(Route::Services, l, t));
+            let tools = !adding && !s.pages.lists.is_empty();
+            let create = if tools {
+                l.playlist_action(&ADD, t.new_list).key("create-list")
+            } else {
+                l.primary_action("create-list", &ADD, t.new_list)
+            };
+            let create = create.on_press(move |s: &mut State, tx: &mut Tx| {
+                s.show(Route::Editor(None), tx);
+                match r {
+                    Route::Add(i) => s.pages.draft.tracks.push(i),
+                    Route::AddSelection => s.pages.draft.tracks = s.pages.chosen_tracks(),
+                    _ => {}
+                }
+            });
+            if tools {
+                let services = l
+                    .playlist_action(Route::Services.symbol(), t.services)
+                    .key("page-Services")
+                    .on_press(|s: &mut State, tx: &mut Tx| s.show(Route::Services, tx));
+                body = body.child(l.shortcuts(vec![create, services], width));
+            } else {
+                body = body.child(create);
+                if !adding {
+                    body = body.child(link(Route::Services, l, t));
+                }
             }
             if !adding && girabrani_library::local_count() > 0 {
                 body = body.child(playlists::playlist_action(s, l, t, None));
@@ -610,69 +760,66 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                     body = body.child(note(&message, l).key("playlist-transfer"));
                 }
             }
-            let grid_side = if !adding {
-                l.playlist_grid_side(width, s.pages.lists.len())
-            } else {
-                None
-            };
+            if !adding {
+                if !tools {
+                    return body.child(note(t.no_lists, l));
+                }
+                return playlist_index(body, s, l, t, width);
+            }
+            // Keep the add-to-playlist picker flat, including playlists inside folders.
             let mut items = Vec::new();
             for (i, list) in s.pages.lists.iter().enumerate() {
-                if adding && list.rule.is_some() {
+                if list.rule.is_some() {
                     continue;
                 }
-                let ids = s.playlist_ids(list);
-                let detail = if list.rule.is_some() {
-                    format!("{} · {}", t.smart, ids.len())
-                } else {
-                    library::track_summary(&ids, t)
-                };
-                let covers: Vec<_> = ids.iter().take(4).map(|&id| s.cover_id(id)).collect();
-                let selected = if let Route::Add(id) = r {
-                    Some(ids.contains(&id))
-                } else {
-                    chosen.as_ref().map(|tracks| {
+                let (_, covers) = s.shortcut_covers(i, list);
+                let ids = &list.tracks;
+                let key = format!("playlist-{i}");
+                let selected = match (&r, chosen.as_deref()) {
+                    (Route::Add(id), _) | (_, Some([id])) => ids.contains(id),
+                    (_, Some(tracks)) => {
                         let existing: std::collections::HashSet<_> = ids.iter().copied().collect();
                         tracks.iter().all(|id| existing.contains(id))
-                    })
+                    }
+                    _ => unreachable!(),
                 };
                 let tile = l
-                    .playlist_tile(&list.name, &detail, &covers, selected, grid_side)
-                    .key(format!("playlist-{i}"));
-                let item = if let (Route::Add(track), Some(checked)) = (r, selected) {
+                    .playlist_tile(
+                        &list.name,
+                        &library::track_summary(ids, t),
+                        &covers,
+                        crate::look::PlaylistTile::Picker(selected),
+                        None,
+                    )
+                    .key(key);
+                let item = if let Route::Add(track) = r {
                     tile.role("checkbox")
-                        .checked(checked)
+                        .checked(selected)
                         .on_press(move |s: &mut State| {
                             toggle_id(&mut s.pages.lists[i].tracks, track);
                             s.save_settings();
                         })
-                } else if let Some(checked) = selected {
-                    tile.role("button")
-                        .disabled(checked)
-                        .on_press(move |s: &mut State| {
-                            let chosen = s.pages.chosen_tracks();
-                            let tracks = &mut s.pages.lists[i].tracks;
-                            let mut existing: std::collections::HashSet<_> =
-                                tracks.iter().copied().collect();
-                            tracks.extend(chosen.into_iter().filter(|&id| existing.insert(id)));
-                            s.save_settings();
-                        })
                 } else {
                     tile.role("button")
-                        .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::List(i), tx))
-                        .holds(Some(Target::List(i)))
+                        .disabled(selected)
+                        .on_press(move |s: &mut State| {
+                            let chosen = s.pages.chosen_tracks();
+                            s.append_to_playlist(i, &chosen);
+                        })
                 };
                 items.push(item);
             }
             if items.is_empty() {
                 return body.child(note(t.no_lists, l));
             }
-            body = body.child(l.playlist_tiles(items, grid_side.is_some()));
+            body = body.child(l.playlist_tiles(items, 1));
         }
         Route::List(i) => {
             let list = &s.pages.lists[i];
-            let ids: Arc<[_]> = s.playlist_ids(list).into();
+            let detail = s.playlist_detail(list);
+            let ids = detail.ids;
             // The full-bleed page insets the controls below the artwork.
-            let width = if l.style == crate::Style::Liquid && r.cover(s).is_some() {
+            let width = if l.style == crate::Style::Liquid && !ids.is_empty() {
                 width - 40.
             } else {
                 width
@@ -684,11 +831,11 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                 .label(t.edit)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Editor(Some(i)), tx));
             let mut actions = row().gap(8.);
-            if !ids.is_empty() && ids.iter().all(|&id| id < girabrani_library::local_count()) {
+            if detail.can_export {
                 actions = actions.child(playlists::playlist_action(s, l, t, Some(i)));
             }
             let title = design::heading(s, r, &list.name);
-            let meta = library::collection_meta(&ids, t);
+            let meta = library::duration_label(ids.len(), detail.duration, t);
             let actions = actions.child(l.collection_edit(edit));
             let inline = l.style == crate::Style::Liquid
                 && width >= 500. * l.scale.max(1.)
@@ -739,8 +886,23 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                 };
                 body = body.child(tracks.key("playlist-tracks"));
             }
-            let delete = link(Route::Delete(i), l, t).key("delete-list");
-            body = body.child(commands(vec![delete], l));
+            let delete = row()
+                .key("delete-list")
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(t.delete)
+                .center()
+                .min_h(crate::look::ACTION_TARGET)
+                .px(16.)
+                .gap(7.)
+                .radius(24.)
+                .hover_fill(l.primary.alpha(0.06))
+                .press_fill(l.primary.alpha(0.10))
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Delete(i), tx))
+                .child(rune::icon(&crate::held::TRASH, 17.).color(l.secondary))
+                .child(l.home_label(t.delete, 14., 520., l.secondary).min_w(0.));
+            body = body.child(row().w_full().center().child(delete));
         }
         Route::Delete(i) => {
             let list = &s.pages.lists[i];
@@ -767,6 +929,7 @@ pub(super) fn playlists(s: &State, r: Route, l: Layout, t: &Strings, width: f32)
                         .label(format!("{} · {}", t.confirm, list.name))
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             let removed = s.pages.lists.remove(i);
+                            folders::remove(&mut s.pages, &removed.name);
                             s.forward.clear();
                             if s.player.queue_playlist.as_ref() == Some(&removed.name) {
                                 s.player.queue_playlist = None;

@@ -26,6 +26,7 @@ pub enum Service {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
     AlreadyAdded,
+    GoogleConfiguration,
     Unauthorized,
     Quota,
     Unavailable,
@@ -200,7 +201,7 @@ impl Service {
             }
             Self::Tidal => return Err(Unauthorized),
             #[cfg(target_os = "android")]
-            Self::YouTube => (crate::authorize_youtube().ok_or(Unauthorized)?, None),
+            Self::YouTube => (crate::android::youtube_access(false)?, None),
             #[cfg(any(target_os = "ios", target_env = "ohos"))]
             Self::YouTube => return Err(Unauthorized),
             #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]

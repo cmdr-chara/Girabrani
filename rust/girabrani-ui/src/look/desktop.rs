@@ -32,7 +32,7 @@ impl Layout {
         match self.style {
             Style::Material => 11.,
             Style::Miuix => 9.,
-            Style::Liquid => 7.,
+            Style::Liquid => 10.,
         }
     }
 
@@ -58,24 +58,53 @@ impl Layout {
         )
     }
 
-    pub fn home_wash(self, page: El, cover: usize, library: bool) -> El {
-        if self.style != Style::Liquid || self.theme.is_some() {
-            return page;
+    fn wash_stops(self, cover: usize, library: bool) -> Option<[(f32, Color); 4]> {
+        if self.style != Style::Liquid || self.own_color() {
+            return None;
         }
         let [top, bottom] = self.home_colors(cover);
         // Library has a whole row of different covers under its filters.
         let top = if library { bottom.mix(top, 0.30) } else { top };
+        Some([
+            (0., top),
+            (0.32, bottom.mix(top, 0.42)),
+            (0.68, bottom),
+            (1., bottom),
+        ])
+    }
+
+    pub fn home_wash(self, page: El, cover: usize, library: bool) -> El {
+        let Some(stops) = self.wash_stops(cover, library) else {
+            return page;
+        };
         // Keep the tint near the sleeve. The lists below it fade into the
         // same background as Search without blurring a second copy of the art.
-        page.linear_gradient(
-            std::f32::consts::PI,
-            [
-                (0., top),
-                (0.32, bottom.mix(top, 0.42)),
-                (0.68, bottom),
-                (1., bottom),
-            ],
-        )
+        page.linear_gradient(std::f32::consts::PI, stops)
+    }
+
+    pub(crate) fn mobile_wash(self, root: El, cover: usize, library: bool, height: f32) -> El {
+        let Some([(_, top), (middle, mid), (end, bottom), _]) = self.wash_stops(cover, library)
+        else {
+            return root;
+        };
+        // Keep the solid part of the background in the pass clear. Only
+        // draw the two intervals in which the gradient actually changes.
+        // Both bands meet on the same device-pixel boundary at fractional DPI.
+        let [edge, end] =
+            [middle, end].map(|t| (height * t * self.pixel_scale).round() / self.pixel_scale);
+        let band = |key: &'static str, from: f32, to: f32, a: Color, b: Color| {
+            el().key(key)
+                .transition(rune::Transition::none())
+                .absolute(0., from)
+                .w_full()
+                .h(to - from)
+                .paint_order(-1)
+                .gradient(a, b)
+                .inert()
+        };
+        root.fill(bottom)
+            .child(band("home-top", 0., edge, top, mid))
+            .child(band("home-wash", edge, end, mid, bottom))
     }
 
     pub(crate) fn home_colors(self, cover: usize) -> [Color; 2] {
@@ -98,7 +127,11 @@ impl Layout {
         if self.tint.is_some() || self.own_color() {
             return page.fill(self.media_background());
         }
-        let base = Color::srgb(if self.dark { 0x121214 } else { 0xfefefe });
+        let base = if self.dynamic {
+            self.media_background()
+        } else {
+            Color::srgb(if self.dark { 0x121214 } else { 0xfefefe })
+        };
         let colors = crate::art::palette(cover).surface_colors(self.dark);
         let light = Color::srgb(colors.top);
         let strength = match self.style {
@@ -191,8 +224,11 @@ impl Layout {
         let button = if compact {
             button.px(0.).center().help(title)
         } else {
-            let size = if heading { 12.5 } else { 14. };
-            let weight = if active || heading { 620. } else { 490. };
+            let (size, weight) = if heading {
+                (13., 680.)
+            } else {
+                (14., if active { 620. } else { 490. })
+            };
             button.child(
                 self.home_label(title, size, weight, tint)
                     .truncate()

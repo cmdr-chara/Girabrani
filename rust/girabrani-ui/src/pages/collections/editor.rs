@@ -57,22 +57,114 @@ pub(super) fn summary(
     switch: El,
 ) -> El {
     let identity = identity(s, l, t, width, ids);
+    let folder = folder_field(s, l, t, width);
     let body = col().w_full().gap(20.);
     match l.style {
         Style::Liquid => body
             .child(identity)
-            .child(l.settings_group(vec![switch], 16.)),
-        Style::Miuix => body
-            .pt(8.)
-            .child(l.settings_group(vec![identity, l.divider(16.), switch], 16.)),
+            .child(l.settings_group(vec![folder, l.divider(16.), switch], 16.)),
+        Style::Miuix => body.pt(8.).child(l.settings_group(
+            vec![identity, l.divider(16.), folder, l.divider(16.), switch],
+            16.,
+        )),
         Style::Material => body.pt(8.).child(
             col()
                 .w_full()
                 .gap(4.)
                 .child(identity)
+                .child(folder.radius(8.).fill(l.surface()))
                 .child(switch.corners([8., 8., 28., 28.]).fill(l.surface())),
         ),
     }
+}
+
+fn folder_field(s: &State, l: Layout, t: &Strings, width: f32) -> El {
+    let name = &s.pages.folder_name;
+    let input = rune::text_input(name, l.home_font(TextStyle::new(16. * l.scale, 510.)))
+        .key("list-folder")
+        .single_line()
+        .label(t.folder)
+        .placeholder(t.folder_hint, l.secondary)
+        .color(l.primary)
+        .grow(1.)
+        .min_w(0.)
+        .h((36. * l.scale).max(48.))
+        .align_y(rune::Align::Center)
+        .on_edit(|s: &mut State| &mut s.pages.folder_name);
+    let mut field = row()
+        .w_full()
+        .center_y()
+        .min_h(58.)
+        .pl(16.)
+        .pr(8.)
+        .gap(12.)
+        .children((width >= 148. * l.scale + 96.).then(|| {
+            el().size(32., 32.)
+                .center()
+                .child(icon(&FOLDER, 23.).color(l.accent))
+        }))
+        .child(input);
+    if !name.text.is_empty() {
+        field = field.child(
+            el().size(44., 44.)
+                .key("clear-list-folder")
+                .center()
+                .radius(22.)
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(t.remove)
+                .hover_fill(l.primary.alpha(0.06))
+                .press_fill(l.accent.alpha(0.12))
+                .child(icon(&crate::settings::CLOSE, 18.).color(l.secondary))
+                .on_press(|s: &mut State| s.pages.folder_name = TextEdit::default()),
+        );
+    }
+    let mut content = col().w_full().child(field);
+    let prefix = name.text.trim().to_lowercase();
+    let folders = s
+        .pages
+        .list_folders
+        .values()
+        .collect::<std::collections::BTreeSet<_>>();
+    for (i, folder) in folders
+        .into_iter()
+        .filter(|folder| {
+            let value = folder.to_lowercase();
+            value != prefix && value.starts_with(&prefix)
+        })
+        .take(3)
+        .enumerate()
+    {
+        let folder = folder.clone();
+        content = content.child(
+            row()
+                .w_full()
+                .min_h(44.)
+                .center_y()
+                .gap(10.)
+                .px(18.)
+                .key(format!("choose-folder-{i}"))
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(&folder)
+                .hover_fill(l.primary.alpha(0.05))
+                .press_fill(l.accent.alpha(0.10))
+                .child(icon(&FOLDER, 17.).color(l.secondary))
+                .child(
+                    l.home_label(&folder, 14., 490., l.secondary)
+                        .truncate()
+                        .grow(1.)
+                        .min_w(0.),
+                )
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.pages.folder_name = TextEdit::new(&folder);
+                    tx.blur();
+                }),
+        );
+    }
+    content
 }
 
 fn identity(s: &State, l: Layout, t: &Strings, width: f32, ids: &[usize]) -> El {

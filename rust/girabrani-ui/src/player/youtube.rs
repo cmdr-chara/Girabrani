@@ -250,6 +250,51 @@ impl Session {
             .child(keys)
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    fn desktop_video(&self, video: El, l: Layout, t: &Strings, width: f32) -> El {
+        let index = self.index;
+        if self.progress.failed {
+            let open = t.external_player.replace("%s", "YouTube Music");
+            return video.center().child(
+                l.primary_action("youtube-fallback", &crate::pages::EXTERNAL, &open)
+                    .w((width - 32.).min(320.))
+                    .on_press(menus::external),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if self.video.detached() {
+            let cover = if let Some(image) = self.artwork() {
+                video.pixels_fit(&image.pixels, rune::SurfaceFit::Fit)
+            } else {
+                video.fill(l.primary.alpha(0.06))
+            };
+            return cover.center().child(
+                l.primary_action(
+                    "youtube-present",
+                    &crate::pages::EXTERNAL,
+                    t.youtube_present_video,
+                )
+                .w((width - 32.).min(300.))
+                .on_press(|s: &mut State| {
+                    if let Some(session) = &s.player.youtube {
+                        session.video.present();
+                    }
+                }),
+            );
+        }
+        video
+            .key(format!("youtube-artwork-{index}"))
+            .native_view(self.video.view())
+            .on_drawn_layout_tx(move |s: &mut State, rect, tx| {
+                if let Some(session) = &s.player.youtube
+                    && session.index == index
+                {
+                    session.video.place(rect, tx.scale());
+                }
+                tx.live_only();
+            })
+    }
+
     pub(crate) fn sheet(&self, s: &State, cx: &Cx<State>, l: Layout, t: &Strings) -> El {
         let [top, right, bottom, left] = crate::safe_area(cx);
         let width = cx.window_width() - left - right;
@@ -306,6 +351,8 @@ impl Session {
             );
         #[cfg(target_vendor = "apple")]
         let video = video.native_view(self.video.view());
+        #[cfg(any(windows, target_os = "linux"))]
+        let video = self.desktop_video(video, l, t, video_width);
         #[cfg(target_os = "android")]
         let video = {
             // Rune's Android canvas has no NativeView host. Position the
@@ -444,8 +491,10 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     session.next_read = now + 0.25;
     tx.wake_at(session.next_read);
+    #[cfg(target_os = "linux")]
+    let detached = session.video.detached();
     let Some(progress) = session.video.progress() else {
-        #[cfg(target_os = "android")]
+        #[cfg(not(target_vendor = "apple"))]
         {
             close(s, tx);
             return true;
@@ -454,9 +503,11 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     };
     let changed = progress != session.progress;
+    #[cfg(target_os = "linux")]
+    let changed = changed || detached != session.video.detached();
     // Shared links have no catalog metadata. Use the official player's
     // title for the queue, the player, and subsequent resume actions.
-    #[cfg(target_os = "android")]
+    #[cfg(not(target_vendor = "apple"))]
     let changed = if progress.duration > 0
         && session.current_video().id.as_ref() == Some(&session.current_video().title)
         && let Some((title, channel)) = session.video.metadata()

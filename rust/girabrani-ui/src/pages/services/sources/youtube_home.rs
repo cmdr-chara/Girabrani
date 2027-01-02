@@ -87,7 +87,7 @@ impl Home {
         order
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+    #[cfg(youtube_player)]
     pub(crate) fn remember(
         &mut self,
         page: &Arc<VideoPage>,
@@ -241,7 +241,7 @@ pub(in crate::pages::services) fn refresh_likes(s: &mut State) {
 }
 
 fn resume(s: &mut State, tx: &mut Tx) {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+    #[cfg(youtube_player)]
     {
         let home = &s.pages.youtube_home;
         let Some(queue) = home.queue.as_ref() else {
@@ -253,7 +253,7 @@ fn resume(s: &mut State, tx: &mut Tx) {
             session.resume_at = elapsed;
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+    #[cfg(not(youtube_player))]
     let _ = (s, tx);
 }
 
@@ -281,17 +281,16 @@ fn play(s: &mut State, tx: &mut Tx, filter: Filter, index: usize) {
     let Some(stream) = video.id.as_deref().and_then(Stream::youtube_video) else {
         return;
     };
-    let embedded = videos::EMBEDS && video.embeddable;
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-    if embedded {
+    #[cfg(youtube_player)]
+    if video.embeddable {
         videos::play_in_player(s, tx, page, index, images);
         return;
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+    #[cfg(not(youtube_player))]
     let _ = images;
     let link = stream.link().to_owned();
     s.pages.sources.link = Some(link.clone());
-    play_stream(s, tx, &link, embedded.then_some(stream));
+    play_stream(s, tx, &link, None);
 }
 
 fn track_button(base: El, filter: Filter, index: usize, video: &Video) -> El {

@@ -128,28 +128,42 @@ pub fn show_output_switcher() -> bool {
     host_action("showOutputSwitcher")
 }
 
+pub fn content_ready() -> bool {
+    host_action("contentReady")
+}
+
 /// Worker thread only. Android waits up to two minutes for YouTube read access.
 /// Use the returned bearer token in memory for the current import.
 pub fn authorize_youtube() -> Option<String> {
-    youtube_access(false)
+    youtube_access(false).ok()
 }
 
-pub(crate) fn youtube_access(manage: bool) -> Option<String> {
+pub(crate) fn youtube_access(manage: bool) -> Result<String, crate::services::AccountError> {
+    use crate::services::AccountError::{GoogleConfiguration, Unauthorized};
     with_host(|env, host| {
-        let value = env
+        let result = env
             .call_method(
                 host,
                 "authorizeYouTube",
-                "(Z)Ljava/lang/String;",
+                "(Z)Ldev/cmdrchara/girabrani/YouTubeGrant;",
                 &[JValue::Bool(manage.into())],
             )?
             .l()?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let result = env.auto_local(result);
+        if env.get_field(&result, "configurationError", "Z")?.z()? {
+            return Ok(Some(Err(GoogleConfiguration)));
+        }
+        let value = env.get_field(&result, "token", "Ljava/lang/String;")?.l()?;
         if value.is_null() {
             return Ok(None);
         }
         let token = env.auto_local(JString::from(value));
-        Ok(Some(env.get_string(&token)?.into()))
+        Ok(Some(Ok(env.get_string(&token)?.into())))
     })
+    .unwrap_or(Err(Unauthorized))
 }
 
 /// Requests a visible player for an app-generated document with one official iframe.

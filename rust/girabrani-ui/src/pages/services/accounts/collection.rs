@@ -269,12 +269,7 @@ fn detail(
         }
     };
     let mut actions = Vec::new();
-    if cfg!(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android"
-    )) && Stream::parse(link).is_some()
-    {
+    if PROVIDER_EMBEDS && Stream::parse(link).is_some() {
         actions.push(
             command(
                 row().key("account-play"),

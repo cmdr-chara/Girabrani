@@ -422,8 +422,18 @@ pub(in crate::pages) fn page(
         body = body.child(notice(
             match error {
                 AccountError::AlreadyAdded => t.youtube_present,
+                AccountError::GoogleConfiguration => t.google_unavailable,
                 AccountError::Unauthorized if accounts.form.edit.active() => t.youtube_channel,
                 AccountError::Unavailable if accounts.form.edit.active() => t.youtube_update_error,
+                // Some versions of Play services return a cancelled activity
+                // with no error payload when a client isn't registered.
+                AccountError::Unauthorized
+                    if cfg!(target_os = "android")
+                        && service == Service::YouTube
+                        && !accounts.form.manual =>
+                {
+                    t.google_incomplete
+                }
                 AccountError::Unauthorized => t.account_failed,
                 AccountError::Unavailable => t.account_unavailable,
                 AccountError::Limit => t.account_limit,

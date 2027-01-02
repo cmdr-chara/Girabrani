@@ -1,0 +1,84 @@
+name: Android device verification
+on:
+  push:
+    branches:
+      - android/poco-x7-030-polish
+permissions:
+  contents: read
+
+# Only on creation of the dedicated branch by the repository owner.
+# Reuse the release jobs in isolation. No tags, manifests or releases.
+jobs:
+  android:
+    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build and check unsigned Android package
+        working-directory: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/build-tools/37.0.0:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
+          rustup target add aarch64-linux-android
+          ANDROID_ASSEMBLE_TASK=assembleRelease bash bench/android.sh --no-daemon
+          apk=target/Girabrani-0.3.0-poco-arm64-unsigned.apk
+          cp android/build/outputs/apk/release/*-unsigned.apk "$apk"
+          unzip -tq "$apk"
+          aapt dump badging "$apk" | grep "^package: name='dev.cmdrchara.girabrani' versionCode='5' versionName='0.3.0'"
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libgirabrani_ui.so'
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-arm64-unsigned
+          path: rust/target/Girabrani-0.3.0-poco-arm64-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-android:
+    needs: android
+    if: github.repository == 'cmdr-chara/Girabrani' && github.actor == github.repository_owner && github.ref == 'refs/heads/android/poco-x7-030-polish' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-arm64-unsigned
+      - name: Align native libraries for 16 KB pages
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
+          echo "$ANDROID_HOME/build-tools/37.0.0" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -P 16 4 Girabrani-0.3.0-poco-arm64-unsigned.apk aligned.apk
+      - name: Sign Android test package
+        env:
+          GIRABRANI_KEYSTORE_BASE64: ${{ secrets.GIRABRANI_KEYSTORE_BASE64 }}
+          GIRABRANI_KEYSTORE_PASSWORD: ${{ secrets.GIRABRANI_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keystore=$(mktemp /dev/shm/girabrani.XXXXXXXX)
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "${GIRABRANI_KEYSTORE_BASE64:?}" | base64 --decode > "$keystore"
+          unset GIRABRANI_KEYSTORE_BASE64
+          apksigner sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias girabrani \
+            --ks-pass env:GIRABRANI_KEYSTORE_PASSWORD --key-pass env:GIRABRANI_KEYSTORE_PASSWORD \
+            --out Girabrani-0.3.0-poco-arm64.apk aligned.apk
+      - name: Verify alignment and the release certificate
+        run: |
+          set -euo pipefail
+          apk=Girabrani-0.3.0-poco-arm64.apk
+          zipalign -c -P 16 4 "$apk"
+          apksigner verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 8285e8b3dbad45de40d0355d64a573d12a6ffb2f0da06bf2f63c0886f3f696db'
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-arm64
+          path: Girabrani-0.3.0-poco-arm64.apk
+          if-no-files-found: error
+          retention-days: 1

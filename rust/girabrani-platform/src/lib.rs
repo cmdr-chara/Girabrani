@@ -137,7 +137,9 @@ impl Order {
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{Output, authorize_youtube, lock_screen, session_artwork, show_output_switcher};
+pub use android::{
+    Output, authorize_youtube, content_ready, lock_screen, session_artwork, show_output_switcher,
+};
 
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub mod folder;

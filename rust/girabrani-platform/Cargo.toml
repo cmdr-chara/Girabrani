@@ -27,8 +27,8 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
 
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-# Rune hosts NSView and UIView slots through its shell feature.
+[target.'cfg(any(target_vendor = "apple", windows, all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+# The official YouTube player attaches to a Rune native view.
 rune = { workspace = true, features = ["desktop-shell"] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
@@ -42,6 +42,7 @@ httparse = "1.10"
 tempfile = "3"
 
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+libloading = "0.9"
 async-channel = "2.5"
 async-io = "2"
 futures-lite = "2"
@@ -51,5 +52,6 @@ mpris-server = "0.9"
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(windows)'.dependencies]
+wry = { version = "0.58", default-features = false }
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_WinRT"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

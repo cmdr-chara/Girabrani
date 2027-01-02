@@ -6,6 +6,10 @@ pub(super) mod accounts;
 pub(crate) mod sources;
 pub(super) mod videos;
 
+// Provider-wide embeds (e.g. Apple Music, TIDAL and entire playlists) are
+// separate from the single-video YouTube transport.
+const PROVIDER_EMBEDS: bool = cfg!(any(target_vendor = "apple", target_os = "android"));
+
 #[derive(Default)]
 pub(super) struct Panel {
     link: TextEdit,
@@ -86,7 +90,7 @@ fn pause_local(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn play_stream(s: &mut State, tx: &mut Tx, link: &str, embedded: Option<Stream>) {
-    #[cfg(target_os = "android")]
+    #[cfg(all(youtube_player, not(target_vendor = "apple")))]
     if let Some(id) = embedded.as_ref().and_then(Stream::youtube_id) {
         let track = girabrani_platform::services::Video {
             id: Some(id.to_owned()),
@@ -177,8 +181,7 @@ pub(super) fn page(s: &State, l: Layout, t: &Strings) -> El {
         .child(form_field("service-link", t.shared_link, input, l).pt(6.));
     let stream = Stream::parse(&panel.link.text);
     if let Some(stream) = &stream {
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-        {
+        if PROVIDER_EMBEDS || (cfg!(youtube_player) && stream.youtube_id().is_some()) {
             body = body.child(
                 action("service-play", t.embed_player, l)
                     .on_press(|s: &mut State, tx: &mut Tx| open(s, tx, true)),

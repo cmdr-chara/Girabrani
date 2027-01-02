@@ -86,7 +86,7 @@ pub(crate) fn swapping(content: El, swapped: bool) -> El {
 mod actions;
 mod collection;
 pub(crate) mod title;
-pub(super) use collection::{EDIT, Heading, PIN};
+pub(super) use collection::{EDIT, Heading, PIN, PlaylistTile};
 mod desktop;
 mod home;
 pub(super) use home::SHUFFLE;
@@ -220,6 +220,12 @@ impl Layout {
                 .button_face(button, 24.)
                 .press_scale(0.92)
                 .press_fill(self.primary.alpha(0.08)),
+            Style::Liquid if !self.metal => button
+                .radius(24.)
+                .fill(self.primary.alpha(if self.dark { 0.075 } else { 0.055 }))
+                .hover_fill(self.primary.alpha(0.12))
+                .press_fill(self.primary.alpha(0.16))
+                .press_scale(self.glass_press(ACTION_TARGET)),
             Style::Liquid => button
                 .radius(24.)
                 .fill(self.surface())
@@ -490,7 +496,7 @@ impl Layout {
             Style::Liquid => col()
                 .center()
                 .min_h(68.)
-                .gap(5.)
+                .gap(4.)
                 .py(8.)
                 .radius(14.)
                 .hover_fill(self.primary.alpha(0.06))
@@ -502,13 +508,40 @@ impl Layout {
                         .center_y()
                         .gap(6.)
                         .child(icon(symbol, 21.).color(self.accent))
-                        .child(self.home_label(&count, 16., 600., self.primary).min_w(0.)),
+                        .child(self.home_label(&count, 16., 650., self.primary).min_w(0.)),
                 )
                 .child(
                     self.home_label(name, 14., 510., self.secondary)
                         .align(rune::Align::Center),
-                ),
+                )
+                .children((!(place.index + 1).is_multiple_of(place.line)).then(|| {
+                    el().pin(None, Some(15.), Some(-2.), Some(15.))
+                        .w(1.)
+                        .fill(self.primary.alpha(0.10))
+                        .inert()
+                })),
         }
+    }
+
+    /// Keep the final row aligned with the rest of the covers, including
+    /// when a single item is left on a wide screen.
+    fn tile_grid(items: Vec<El>, columns: usize, row_gap: f32) -> El {
+        let mut tiles = items.into_iter();
+        let mut grid = col().w_full().gap(row_gap);
+        while tiles.len() > 0 {
+            let mut line = row().w_full().gap(TILE_GAP);
+            for _ in 0..columns {
+                // Size the slot, so a tile's internal padding doesn't take
+                // extra width from the empty slots in the last row.
+                let slot = col().flex_basis(0.).grow(1.).min_w(0.);
+                line = line.child(match tiles.next() {
+                    Some(tile) => slot.child(tile.w_full().grow(1.)),
+                    None => slot.inert(),
+                });
+            }
+            grid = grid.child(line);
+        }
+        grid
     }
 
     pub fn categories(self, items: Vec<El>, line: usize) -> El {

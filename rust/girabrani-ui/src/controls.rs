@@ -160,6 +160,9 @@ impl State {
     // A collection command or session restore can replace the order without
     // issuing set_order. Invalidate Home once, without hashing it every frame.
     pub(super) fn replace_queue(&mut self, ids: Vec<usize>) {
+        if ids.is_empty() {
+            self.placed.clear();
+        }
         self.queue = ids;
         self.queue_revision = girabrani_library::next_revision();
         self.queue_cache = Default::default();
@@ -353,6 +356,7 @@ impl State {
         order.truncate(at + 1);
         let keep: HashSet<_> = order.iter().copied().collect();
         self.additions.retain(|i| keep.contains(i));
+        self.placed.retain(|i| keep.contains(i));
         self.publish_queue_edit(order);
     }
 
@@ -373,12 +377,16 @@ impl State {
         }
     }
 
-    fn publish_queue_edit(&mut self, order: Vec<usize>) {
+    fn update_unshuffled_order(&mut self, order: &[usize]) {
         if let Some(original) = &mut self.before_shuffle {
             let mut remaining: HashSet<_> = order.iter().copied().collect();
             original.retain(|id| remaining.remove(id));
             original.extend(order.iter().copied().filter(|id| remaining.contains(id)));
         }
+    }
+
+    fn publish_queue_edit(&mut self, order: Vec<usize>) {
+        self.update_unshuffled_order(&order);
         self.set_queue(order);
         self.save_settings();
     }
@@ -387,8 +395,7 @@ impl State {
         self.place_in_queue(tracks, false);
     }
 
-    // An explicit drop position takes precedence over automatic enqueue preferences.
-    pub(super) fn place_in_queue(&mut self, tracks: &[usize], last: bool) {
+    fn placement(&self, tracks: &[usize], last: bool) -> Option<(Vec<usize>, HashSet<usize>)> {
         let mut incoming = HashSet::new();
         let mut order = self.queue_order();
         let tracks = tracks
@@ -397,16 +404,46 @@ impl State {
             .filter(|&id| id != self.selected && incoming.insert(id))
             .collect::<Vec<_>>();
         if tracks.is_empty() {
-            return;
+            return None;
         }
         order.retain(|id| !incoming.contains(id));
-        let Some(at) = order.iter().position(|&id| id == self.selected) else {
+        let at = order.iter().position(|&id| id == self.selected)?;
+        let position = if last { order.len() } else { at + 1 };
+        order.splice(position..position, tracks);
+        Some((order, incoming))
+    }
+
+    // An explicit drop position takes precedence over automatic enqueue preferences.
+    pub(super) fn place_in_queue(&mut self, tracks: &[usize], last: bool) {
+        let Some((order, incoming)) = self.placement(tracks, last) else {
             return;
         };
         self.additions.retain(|id| !incoming.contains(id));
-        let position = if last { order.len() } else { at + 1 };
-        order.splice(position..position, tracks);
+        self.placed.extend(incoming);
         self.publish_queue_edit(order);
+    }
+
+    /// Play a single result, then continue with the previously upcoming songs.
+    /// Send the song and its order together so a rejected request leaves the
+    /// queue, its additions and the unshuffled order intact.
+    pub(super) fn play_from_queue_search(&mut self, id: usize) -> bool {
+        if id == self.selected {
+            self.request(id, true);
+            return self.status != Status::Failed;
+        }
+        let Some((order, _)) = self.placement(&[id], false) else {
+            return false;
+        };
+        let position = self.resume_at(id);
+        if !self.send_command(id, true, Some(position), &order) {
+            self.command_failed();
+            return false;
+        }
+        self.update_unshuffled_order(&order);
+        self.replace_queue(order);
+        self.sync_playback(id, Status::Buffering, position);
+        self.save_settings();
+        true
     }
 
     pub(super) fn shuffle_library(&mut self) {
@@ -453,6 +490,7 @@ impl State {
             self.additions.clear();
         }
         self.additions.retain(|id| !incoming.contains(id));
+        self.placed.retain(|id| !incoming.contains(id));
         self.additions.extend(tracks);
         if self.settings.random_add {
             let rng = RandomState::new();
@@ -508,6 +546,7 @@ impl State {
         }
         self.before_shuffle = original;
         self.additions.clear();
+        self.placed.clear();
         self.player.playing_addition = false;
         self.player.queue_playlist = match self.pages.current() {
             Some(super::pages::Route::List(i)) => Some(self.pages.lists[i].name.clone()),
@@ -533,7 +572,7 @@ impl State {
     }
 
     pub(super) fn seek(&mut self, position_ms: u32) {
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        #[cfg(youtube_player)]
         if let Some(session) = &self.player.youtube {
             session.seek(position_ms);
             return;
@@ -717,6 +756,66 @@ fn mini_progress_fits_under_the_labels_across_layouts() {
 }
 
 #[test]
+fn minimal_player_keeps_separate_controls_and_full_size_artwork() {
+    use crate::tests::{album_runtime, tap};
+    for (width, height, scale) in [(320., 640., 2.), (393., 852., 1.), (1360., 820., 1.)] {
+        for style in crate::settings::STYLES {
+            let mut rt = album_runtime(width, height, scale);
+            if width == 393. {
+                rt.set_safe_area([48., 0., 24., 0.]);
+            }
+            rt.update(|s, _| {
+                s.settings.minimal_player = true;
+                s.style = style;
+                s.output = Some(crate::Output::new(std::sync::Arc::new(|_, _, _| {})));
+                s.replace_queue(vec![1, 4, 2]);
+                s.sync_playback(1, Status::Paused, 8_500);
+            });
+            rt.frame(0.016);
+            let bounds = |key| rt.presented(key).unwrap().0;
+            let [x, y, w, h] = bounds("dock");
+            let [ax, _, aw, _] = bounds("mini-art");
+            let [tx, ty, tw, th] = bounds("mini-title");
+            let [_, start, _, size] = bounds("viewport");
+            assert!(
+                (start + size - height).abs() <= 1.,
+                "blank dock inset at {width}"
+            );
+            let desktop = width >= 1000.;
+            assert!(aw >= 56. && ax + aw <= tx && tx + tw <= x + w);
+            assert!(if desktop { w >= 500. } else { w >= width - 36. });
+            assert_eq!(rt.find("mini-seek").is_some(), desktop);
+            let mut left = if desktop { tx + tw } else { ax + aw };
+            for key in ["previous", "play", "next"] {
+                let [bx, by, bw, bh] = bounds(key);
+                assert!(
+                    bx >= left - 0.5 && bw >= 48. && bh >= 48.,
+                    "{key} at {width}"
+                );
+                assert!(bx + bw <= x + w && by + bh <= y + h);
+                assert!(
+                    desktop || ty + th <= by + 1.,
+                    "{width}: {} vs {by}",
+                    ty + th
+                );
+                left = bx + bw;
+            }
+            tap(&mut rt, "next");
+            assert_eq!(rt.state.selected, 4);
+            tap(&mut rt, "previous");
+            assert_eq!(rt.state.selected, 1);
+            assert!(!rt.state.player.open);
+            tap(&mut rt, "mini-art");
+            assert!(rt.state.player.open);
+            tap(&mut rt, "collapse");
+            assert!(!rt.state.player.open);
+            tap(&mut rt, "mini-title");
+            assert!(rt.state.player.open);
+        }
+    }
+}
+
+#[test]
 fn mini_thumb_stays_inside_the_seek_target_at_both_ends() {
     let mut rt = crate::tests::album_runtime(960., 800., 1.);
     for value in [0, girabrani_library::duration_ms(1)] {
@@ -741,11 +840,18 @@ fn reversing_the_sheet_returns_the_cover_to_its_mini_player_slot() {
     use girabrani_themes::Style;
     use rune::TouchPhase;
     for style in [Style::Liquid, Style::Material, Style::Miuix] {
-        for (window, height, scale) in [(320., 660., 1.), (390., 840., 2.), (430., 920., 1.)] {
+        for (window, height, scale, minimal) in [
+            (320., 660., 1., false),
+            (390., 840., 2., false),
+            (430., 920., 1., false),
+            (393., 852., 1., true),
+            (1440., 900., 1., true),
+        ] {
             let mut rt = crate::tests::album_runtime(window, height, scale);
             rt.update(move |s, tx| {
                 tx.instant();
                 s.style = style;
+                s.settings.minimal_player = minimal;
                 s.settings.player_view = crate::settings::PlayerView::Classic;
                 s.sync_playback(1, Status::Paused, 8500);
             });
@@ -812,6 +918,7 @@ pub(super) fn mini_play(layout: Layout, kind: MiniPlay, playing: bool) -> El {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Transport {
     Compact,
+    Minimal,
     /// Beside the folded tabs, where only play fits next to the title.
     Small,
     Desktop,
@@ -827,6 +934,15 @@ const STACK_INSET: f32 = 8.;
 impl DockLayout {
     pub(super) const STACK_HEIGHT: f32 = look::ACTION_TARGET + STACK_GAP;
 
+    // Keep the title, buttons and rail aligned inside the curved right end.
+    fn minimal_trailing(self) -> f32 {
+        if self.plain_mini {
+            6.
+        } else {
+            self.mini_height * 0.25
+        }
+    }
+
     pub(super) fn mini_row(self) -> f32 {
         self.mini_height - if self.stacked { Self::STACK_HEIGHT } else { 0. }
     }
@@ -835,11 +951,24 @@ impl DockLayout {
         if self.cover_only {
             return 1.;
         }
+        if self.minimal_rows() {
+            let theme = self.mini_theme();
+            return (self.width
+                - 2. * (self.inset() + theme.art_inset)
+                - theme.art_size
+                - Layout::MINI_ART_GAP
+                - self.minimal_trailing())
+            .max(1.);
+        }
         let theme = self.mini_theme();
         let actions = match self.transport() {
             _ if self.stacked => 2. * STACK_INSET,
             Transport::Desktop => {
                 let buttons = if self.can_toggle_queue { 7. } else { 6. };
+                buttons * look::ACTION_TARGET + ACTION_GAP
+            }
+            Transport::Minimal => {
+                let buttons = if self.can_toggle_queue { 4. } else { 3. };
                 buttons * look::ACTION_TARGET + ACTION_GAP
             }
             Transport::Small => look::ACTION_TARGET + ACTION_GAP,
@@ -854,10 +983,12 @@ impl DockLayout {
     }
 
     fn transport(self) -> Transport {
-        if self.tab_height == 0. {
-            Transport::Desktop
-        } else if self.small {
+        if self.small {
             Transport::Small
+        } else if self.minimal {
+            Transport::Minimal
+        } else if self.tab_height == 0. {
+            Transport::Desktop
         } else {
             Transport::Compact
         }
@@ -867,14 +998,14 @@ impl DockLayout {
 pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: Transport) -> El {
     let expanded = !matches!(
         transport,
-        Transport::Compact | Transport::Small | Transport::Desktop
+        Transport::Compact | Transport::Small | Transport::Desktop | Transport::Minimal
     );
     let compact = matches!(transport, Transport::Compact | Transport::Small);
     let plain = matches!(transport, Transport::Fullscreen(_));
     let tokens = layout.tokens();
     let playing = s.transport_playing();
     let can_skip = || {
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        #[cfg(youtube_player)]
         if let Some(session) = &s.player.youtube {
             return session.next().is_some();
         }
@@ -943,7 +1074,15 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
                 .size(look::ACTION_TARGET, look::ACTION_TARGET)
                 .radius(look::ACTION_TARGET / 2.)
                 .key(key);
-            let glyph = if expanded {
+            let glyph = if transport == Transport::Minimal {
+                let (symbol, size) = match step {
+                    Some(Step::Previous) => (&SKIP_BACK, 25.),
+                    Some(_) => (&SKIP_FORWARD, 25.),
+                    None if playing => (&PLAYER_PAUSE, 30.),
+                    None => (&PLAYER_PLAY, 30.),
+                };
+                look::swapped(symbol, size).color(layout.primary)
+            } else if expanded {
                 control = control.key(format!("player-{key}"));
                 let symbol = match step {
                     Some(Step::Previous) => &SKIP_BACK,
@@ -1037,7 +1176,7 @@ pub(super) fn buttons(s: &State, layout: Layout, strings: &Strings, transport: T
             } else {
                 look::swapped(symbol, look::ACTION_ICON).color(layout.primary)
             };
-            if transport == Transport::Desktop {
+            if matches!(transport, Transport::Desktop | Transport::Minimal) {
                 control = control.hover_fill(layout.primary.alpha(0.09));
             }
             if shifts {
@@ -1155,13 +1294,62 @@ fn mini_labels(layout: Layout, title: &str, credit: El) -> El {
         .child(credit)
 }
 
+// Only the sleeve and this line travel on a track swipe. The three
+// transport keys below it have independent, stationary 48 pt targets.
+fn minimal_line(dock: DockLayout, title: &str, credit: &str) -> El {
+    let layout = dock.layout;
+    let line = if credit.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title} · {credit}")
+    };
+    col()
+        .grow(1.)
+        .min_w(0.)
+        .pb(look::ACTION_TARGET - 4.)
+        .pr(dock.minimal_trailing())
+        .child(
+            Layout::player_text(&line, 16. * layout.scale, 630., layout.primary)
+                .key("mini-title")
+                .w_full()
+                .align(rune::Align::Center)
+                .truncate(),
+        )
+}
+
+fn minimal_controls(s: &State, dock: DockLayout, strings: &Strings) -> El {
+    let theme = dock.mini_theme();
+    let start = theme.art_inset + theme.art_size + Layout::MINI_ART_GAP;
+    let right = theme.art_inset + dock.minimal_trailing();
+    let bottom = if dock.plain_mini { 2. } else { 9. };
+    let actions = dock_buttons(s, dock, strings).w_full().justify_between();
+    let total = girabrani_library::duration_ms(s.selected);
+    el().absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .child(
+            el().pin(Some(start), None, Some(right), Some(5.))
+                .h(look::ACTION_TARGET)
+                .child(actions),
+        )
+        .children((total > 0).then(|| {
+            let (_, fraction) = mini_position(s, total);
+            el().pin(Some(start), None, Some(right), Some(bottom))
+                .inert()
+                .child(dock.layout.mini_progress(fraction, false))
+        }))
+}
+
 fn mini_info(s: &State, dock: DockLayout, strings: &Strings, lifting: bool) -> El {
     let layout = dock.layout;
-    let desktop = dock.transport() == Transport::Desktop;
+    let (title, artist) = current_credit(s, strings);
+    if dock.minimal_rows() {
+        return minimal_line(dock, title, &artist);
+    }
+    let desktop = dock.tab_height == 0.;
     let total = girabrani_library::duration_ms(s.selected);
     let (value, fraction) = mini_position(s, total);
     let ink = dock.ink(layout.secondary);
-    let (title, artist) = current_credit(s, strings);
     let artist = layout.mini_artist(&artist, ink).key("mini-artist");
     // Keep the entire first line for the title. The desktop clock shares
     // the artist's baseline and reserves the longest stamp as playback advances.
@@ -1228,8 +1416,18 @@ pub(super) fn lifted_transport(
     } else {
         mini_info(s, dock, strings, true)
     };
-    let actions = dock_buttons(s, dock, strings);
     let start = edge + Layout::MINI_ART_GAP;
+    if dock.minimal_rows() {
+        return row()
+            .h(dock.mini_height)
+            .center_y()
+            .pl(start)
+            .pr(theme.art_inset)
+            .child(info)
+            .child(minimal_controls(s, dock, strings))
+            .inert();
+    }
+    let actions = dock_buttons(s, dock, strings);
     let panel = if dock.stacked {
         col()
             .center()
@@ -1312,17 +1510,21 @@ impl MiniSwipe {
                 continue;
             }
             let (title, credit) = player::song_credit(&track.title, s.playback_credit(i));
-            let total = girabrani_library::duration_ms(i);
-            let fraction = s.resume_at(i).min(total) as f32 / total.max(1) as f32;
-            let labels = col()
-                .min_w(0.)
-                .grow(1.)
-                .child(mini_labels(
-                    l,
-                    title,
-                    l.mini_artist(&credit, dock.ink(l.secondary)),
-                ))
-                .child(l.mini_progress(fraction, false).mt(5.));
+            let labels = if dock.minimal_rows() {
+                minimal_line(dock, title, &credit)
+            } else {
+                let total = girabrani_library::duration_ms(i);
+                let fraction = s.resume_at(i).min(total) as f32 / total.max(1) as f32;
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .child(mini_labels(
+                        l,
+                        title,
+                        l.mini_artist(&credit, dock.ink(l.secondary)),
+                    ))
+                    .child(l.mini_progress(fraction, false).mt(5.))
+            };
             let preview = row()
                 .key(key)
                 .mount_whole()
@@ -1435,17 +1637,20 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         info = info.grow(1.0).min_w(0.0);
         row().center_y().gap(ACTION_GAP)
     };
+    let panel = if dock.minimal_rows() {
+        panel.px(theme.art_inset)
+    } else {
+        panel.padding(theme.art_inset)
+    };
     let panel = panel
         .w_full()
         .h(dock.mini_height)
         .key("dock")
-        .padding(theme.art_inset)
         .claims_drag_axis(true)
         .touch_drag_axis(true)
         .drag_threshold(10.0)
         .on_drag(move |s: &mut State, drag, tx| {
-            let animated =
-                dock.motion != rune::Spring::NONE && dock.transport() != Transport::Desktop;
+            let animated = dock.motion != rune::Spring::NONE && dock.tab_height > 0.;
             if drag.phase == rune::Phase::Down && animated {
                 let dx = drag.dx;
                 tx.read_layout("expand", move |s: &mut State, rect, _| {
@@ -1494,7 +1699,12 @@ pub(super) fn transport(s: &State, dock: DockLayout, strings: &Strings, lifted: 
         })
         .child(info)
         .children((!dock.cover_only).then(|| {
-            reveal(dock_buttons(s, dock, strings))
+            let actions = if dock.minimal_rows() {
+                minimal_controls(s, dock, strings)
+            } else {
+                dock_buttons(s, dock, strings)
+            };
+            reveal(actions)
                 .key("mini-actions")
                 .opacity(if lifted { 0. } else { 1. })
                 .opacity_motion(rune::Spring::NONE)

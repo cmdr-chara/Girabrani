@@ -93,29 +93,27 @@ fn recents(s: &State, l: Layout, t: &Strings, width: f32, tracks: &[usize], besi
     })
 }
 
-/// Keep the suggestion distinct from the play history without adding a
-/// third panel. Its label moves above the credit when space is limited.
-fn rediscover(s: &State, l: Layout, t: &Strings, width: f32, i: usize) -> El {
+fn suggestion(s: &State, l: Layout, t: &Strings, i: usize, context: &str, inline: bool) -> El {
     let (action, symbol) = super::track_action(s, t, false);
     let title = &s.catalog.tracks()[i].title;
     let artist = s.playback_credit(i);
-    let inline = width >= 340. * l.scale;
-    let card = l
-        .quick_pick(
-            s.cover_id(i),
-            title,
-            artist,
-            None,
-            (!inline).then_some(t.rediscover),
-        )
-        .label(format!("{}, {title}, {artist}, {action}", t.rediscover))
-        .children(inline.then(|| l.home_label(t.rediscover, 13., 500., l.secondary)))
-        .child(rune::icon(symbol, 20.).color(l.secondary).inert())
-        .key(format!("rediscover-{i}"))
-        .tab_always(true)
-        .press_on_return()
-        .on_press(move |s: &mut State| s.select_track(i, None))
-        .holds(Some(Target::Track(i)));
+    l.quick_pick(
+        s.cover_id(i),
+        title,
+        artist,
+        None,
+        (!inline).then_some(context),
+    )
+    .label(format!("{context}, {title}, {artist}, {action}"))
+    .children(inline.then(|| l.home_label(context, 13., 500., l.secondary)))
+    .child(rune::icon(symbol, 20.).color(l.secondary).inert())
+    .tab_always(true)
+    .press_on_return()
+    .on_press(move |s: &mut State| s.select_track(i, None))
+    .draggable_track(i)
+}
+
+fn suggestion_row(l: Layout, width: f32, card: El) -> El {
     col()
         .w(width)
         .gap(10.)
@@ -129,9 +127,10 @@ pub(super) fn shelves(
     s: &State,
     l: Layout,
     t: &Strings,
-    [width, height]: [f32; 2],
+    space: super::HomeSpace,
     rows: &HomeRows,
 ) -> (Vec<El>, Vec<usize>) {
+    let [width, height] = space.size;
     let history = !rows.recent.is_empty();
     let discover = !s.settings.hide_discover;
     let Some(first) = rows
@@ -196,15 +195,22 @@ pub(super) fn shelves(
     let main = memo_shelf(s, l, t, width, &key, state, || {
         featured(s, l, t, size, first, context, elapsed).key(&key)
     });
-    let suggestion = oldest.map(|i| rediscover(s, l, t, size[0], i));
+    let related = discover && !s.hides_home(Section::ForYou) && !rows.related.is_empty();
+    // A single related song doesn't need a full-width scrolling shelf. On a
+    // wide Home, pair it with the other suggestion just below the lead.
+    let pair =
+        beside && space.queue_visible && oldest.is_some() && related && rows.related.len() == 1;
+    let mut rediscover = oldest.map(|i| {
+        suggestion(s, l, t, i, t.rediscover, !pair && size[0] >= 340. * l.scale)
+            .key(format!("rediscover-{i}"))
+    });
     let mut opening = Vec::new();
     if beside {
         let list = recents(s, l, t, column, rest, true);
-        let lead = col()
-            .w(size[0])
-            .gap(TILE_GAP)
-            .child(main)
-            .children(suggestion);
+        let mut lead = col().w(size[0]).gap(TILE_GAP).child(main);
+        if !pair && let Some(card) = rediscover.take() {
+            lead = lead.child(suggestion_row(l, size[0], card));
+        }
         opening.push(
             row()
                 .w_full()
@@ -218,11 +224,30 @@ pub(super) fn shelves(
         if !rest.is_empty() {
             opening.push(recents(s, l, t, column, rest, false));
         }
-        opening.extend(suggestion);
+        if let Some(card) = rediscover.take() {
+            opening.push(suggestion_row(l, room, card));
+        }
     }
     shown.extend(oldest);
-    opening.extend(upcoming_shelf(s, l, t, [width, height]));
-    if discover && !s.hides_home(Section::ForYou) && !rows.related.is_empty() {
+    if !space.queue_visible {
+        opening.extend(upcoming_shelf(s, l, t, space.size));
+    }
+    if related && let [i] = rows.related[..] {
+        let title = format!("{} {}", t.more_tracks_by, s.catalog.artist(first));
+        let item = suggestion(s, l, t, i, &title, false).key(format!("related-{i}"));
+        let cards = if let Some(other) = rediscover {
+            let cell = |item: El| item.w(0.).min_w(0.).grow(1.);
+            row()
+                .w_full()
+                .gap(PAGE_INSET)
+                .child(cell(other))
+                .child(cell(item))
+        } else {
+            item
+        };
+        opening.push(suggestion_row(l, room, cards).key("home-related"));
+        shown.push(i);
+    } else if related {
         opening.push(memo_shelf(
             s,
             l,
@@ -298,12 +323,36 @@ fn listening_card_and_recents_follow_visible_history() {
 }
 
 #[test]
+fn wide_home_pairs_the_single_related_track_without_changing_its_action() {
+    use crate::navigation::Tab;
+    use crate::tests::{album_runtime, tap};
+    use girabrani_platform::Status;
+
+    let mut rt = album_runtime(1360., 820., 1.);
+    rt.update(|s, _| {
+        s.style = Style::Liquid;
+        s.tab = Tab::Home;
+        s.query = Default::default();
+        s.sync_playback(1, Status::Paused, 8500);
+        s.recently_played = vec![1, 5, 0, 4, 3, 7];
+        s.settings.track_action = 2;
+    });
+    rt.frame(0.016);
+    let [x, y, w, ..] = rt.presented("rediscover-7").unwrap().0;
+    let [left, top, ..] = rt.presented("related-6").unwrap().0;
+    assert!(x + w <= left && y == top);
+    tap(&mut rt, "related-6");
+    assert_eq!(rt.state.additions, [6]);
+    assert_eq!(rt.state.player.elapsed(), 8500);
+}
+
+#[test]
 fn the_clock_and_the_button_activate_the_same_featured_track() {
     use crate::navigation::Tab;
     use crate::tests::{album_runtime, touch_edge};
     use girabrani_platform::Status;
 
-    for style in [Style::Material, Style::Miuix] {
+    for style in [Style::Liquid, Style::Material, Style::Miuix] {
         for (width, control) in [(440., "listening-time"), (1360., "listening-action")] {
             let mut rt = album_runtime(width, 844., 1.);
             rt.update(move |s, _| {
@@ -350,6 +399,10 @@ fn reading_order_and_controls_survive_resizing_and_large_type() {
                 s.recently_played = vec![1, 2, 3, 4, 5, 6];
             });
             rt.frame(0.016);
+            if rt.find("desktop-queue").is_some() {
+                assert!(rt.find("next-shelf").is_none());
+                crate::tests::tap(&mut rt, "desktop-queue-handle");
+            }
             let elements = rt.elements();
             let rect = |name| {
                 elements

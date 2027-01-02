@@ -2,6 +2,12 @@ use super::*;
 use crate::knob::Press;
 use crate::{art, library::CHEVRON, player::LIST, settings::ArtworkStyle};
 
+pub(crate) enum PlaylistTile {
+    Playlist,
+    Folder,
+    Picker(bool),
+}
+
 pub(crate) const PIN: Icon = Icon {
     name: "collection-pin",
     view: 24.,
@@ -146,9 +152,12 @@ impl Layout {
             [first, second, third, fourth, ..] => {
                 let half = side / 2.;
                 let tile = |id, corners| {
-                    el().size(half, half)
-                        .corners(corners)
-                        .pixels(art::sleeve(id))
+                    let pixels = if side >= 144. {
+                        art::tile(id)
+                    } else {
+                        art::sleeve(id)
+                    };
+                    el().size(half, half).corners(corners).pixels(pixels)
                 };
                 square
                     .child(
@@ -162,8 +171,33 @@ impl Layout {
                             .child(tile(*fourth, [0., 0., radius, 0.])),
                     )
             }
+            [first, ..] if side >= 144. => square.pixels(art::tile(*first)),
             [first, ..] => square.pixels(art::large(*first)),
         }
+    }
+
+    fn folder_art(self, covers: &[usize], side: f32, radius: f32) -> El {
+        let front = side * 0.79;
+        let mut stack = el().size(side, side);
+        for (i, id) in covers.iter().take(3).enumerate().rev() {
+            let shift = i as f32 * side * 0.077;
+            stack = stack.child(
+                self.playlist_art(&[*id], front, radius)
+                    .absolute(side * 0.025 + shift, side * 0.18 - shift)
+                    .border(1., self.background.alpha(0.65))
+                    .inert(),
+            );
+        }
+        let badge = (side * 0.28).max(23.);
+        stack.child(
+            el().size(badge, badge)
+                .absolute(side - badge, side - badge)
+                .radius(badge * 0.35)
+                .fill(self.accent)
+                .center()
+                .child(icon(&crate::pages::FOLDER, badge * 0.57).color(playback_ink(self.accent)))
+                .inert(),
+        )
     }
 
     pub fn playlist_tile(
@@ -171,12 +205,46 @@ impl Layout {
         title: &str,
         detail: &str,
         covers: &[usize],
-        selected: Option<bool>,
+        kind: PlaylistTile,
         grid_side: Option<f32>,
     ) -> El {
-        let marker = match selected {
-            Some(value) => self.radio(value),
-            None => icon(&CHEVRON, 16.).color(self.secondary),
+        let art = |side, radius| match kind {
+            PlaylistTile::Folder if !covers.is_empty() => self.folder_art(covers, side, radius),
+            PlaylistTile::Folder => el()
+                .size(side, side)
+                .radius(radius)
+                .center()
+                .fill(self.accent.alpha(0.10))
+                .child(icon(&crate::pages::FOLDER, side * 0.46).color(self.accent)),
+            _ => self.playlist_art(covers, side, radius),
+        };
+        if self.style != Style::Material
+            && let Some(side) = grid_side
+        {
+            let radius = self.sleeve_radius(side);
+            let image =
+                art(side, radius).children((!matches!(kind, PlaylistTile::Folder)).then(|| {
+                    el().absolute(0., 0.)
+                        .size(side, side)
+                        .radius(radius)
+                        .border_gradient(0.8, self.primary.alpha(0.16), self.primary.alpha(0.04))
+                        .inert()
+                }));
+            // Reuse the full-resolution composite while the grid scrolls.
+            // Keep the labels outside so their glyphs stay aligned to pixels.
+            #[cfg(target_os = "android")]
+            let image = if side * self.pixel_scale <= 512. {
+                image.cache()
+            } else {
+                image
+            };
+            return self
+                .cover_tile(image, side, title, detail)
+                .press_on_return();
+        }
+        let marker = match kind {
+            PlaylistTile::Picker(value) => self.radio(value),
+            _ => icon(&CHEVRON, 16.).color(self.secondary),
         };
         let labels = col()
             .gap(4.)
@@ -188,25 +256,25 @@ impl Layout {
             Style::Liquid => line
                 .px(12.)
                 .py(10.)
-                .child(self.playlist_art(covers, 80., 12.))
+                .child(art(80., 12.))
                 .child(labels.grow(1.))
                 .child(marker),
             Style::Material => match grid_side {
                 Some(side) => col()
                     .padding(12.)
                     .gap(12.)
-                    .child(self.playlist_art(covers, side, 24.))
+                    .child(art(side, 24.))
                     .child(line.w_full().child(labels.grow(1.)).child(marker)),
                 None => line
                     .padding(12.)
-                    .child(self.playlist_art(covers, 72., 20.))
+                    .child(art(72., 20.))
                     .child(labels.grow(1.))
                     .child(marker),
             },
             Style::Miuix => line
                 .px(14.)
                 .py(10.)
-                .child(self.playlist_art(covers, 56., 12.))
+                .child(art(56., 12.))
                 .child(labels.grow(1.))
                 .child(marker),
         };
@@ -218,23 +286,35 @@ impl Layout {
         tile.radius(self.tokens().group_radius)
             .press_fill(self.accent.alpha(0.12))
             .focusable(true)
+            .press_on_return()
             .label(format!("{title}, {detail}"))
     }
 
-    pub fn playlist_grid_side(self, width: f32, count: usize) -> Option<f32> {
-        // Deduct both page gutters, the column gap, then the card's padding.
-        (self.style == Style::Material && count > 1 && width >= 390. * self.scale.max(1.))
-            .then_some((width - 36. - 10.) / 2. - 24.)
+    pub fn playlist_grid(self, width: f32, count: usize) -> Option<(usize, f32)> {
+        // The page has already applied its gutters. Resolve both the grid
+        // and the cover size from the remaining column, even on desktop.
+        let scale = self.scale.max(1.);
+        let pad = match self.style {
+            Style::Liquid | Style::Miuix if width >= 324. * scale => 0.,
+            Style::Material if width >= 354. * scale => 24.,
+            _ => return None,
+        };
+        if count <= 1 && !self.wide_content(width) {
+            return None;
+        }
+        let columns = (width / (236. * scale)).round().max(2.) as usize;
+        let cell = (width + TILE_GAP) / columns as f32 - TILE_GAP;
+        Some((columns, cell - pad))
     }
 
-    pub fn playlist_tiles(self, mut items: Vec<El>, grid: bool) -> El {
-        if self.style == Style::Miuix {
+    pub fn playlist_tiles(self, items: Vec<El>, columns: usize) -> El {
+        if self.style == Style::Miuix && columns == 1 {
             return self.preference_group(items, 82.);
         }
-        if grid && items.len() % 2 == 1 {
-            items.push(el().inert());
+        if columns == 1 {
+            return search::columns(items, false);
         }
-        search::columns(items, grid)
+        Self::tile_grid(items, columns, 20.)
     }
 
     pub fn collection_edit(self, edit: El) -> El {
@@ -616,12 +696,12 @@ impl Layout {
 
     pub fn group_banner(
         self,
-        cover: usize,
-        release: Option<usize>,
+        (cover, release): (usize, Option<usize>),
         style: ArtworkStyle,
         [width, viewport, top]: [f32; 3],
         playlist: bool,
-        video: El,
+        video: Option<El>,
+        cache_banner: bool,
     ) -> El {
         let artwork = |image: El| {
             #[cfg(target_os = "android")]
@@ -639,12 +719,19 @@ impl Layout {
             return el().w_full().pt(top + 52.).center().child(artwork(
                 el().size(side, side)
                     .clip_rounded(self.tokens().player.radius)
-                    .child(video)
+                    .children(video)
                     .radius(self.tokens().player.radius),
             ));
         }
         let (image, fade, height) = self.banner_frame(width, viewport, top, playlist);
-        let banner = artwork(image).child(video).child(fade);
+        // The rectangular still and its gradient scroll as one native layer.
+        // Keep the masks and live surfaces of other banners outside the cache.
+        let banner = if cache_banner && video.is_none() && self.style == Style::Liquid {
+            artwork(image).child(fade).cache()
+        } else {
+            let fade = if cache_banner { fade.cache() } else { fade };
+            artwork(image).children(video).child(fade)
+        };
         self.lift_heading(banner, width, height)
     }
 
@@ -913,14 +1000,14 @@ impl Layout {
                 .grow(1.)
                 .min_w(0.)
                 .gap(3.)
-                .child(heading(kind, 13., 550., self.secondary))
-                .child(self.masthead(title, TextStyle::new(29. * self.scale, 700.)))
+                .child(self.context_label(kind, self.accent, None))
+                .child(self.masthead(title, TextStyle::new(32. * self.scale, 730.)))
                 .children(self.byline(title, None, false))
                 .child(heading(meta, 14., 450., self.secondary));
             return row().w_full().gap(8.).center_y().child(labels).child(pin);
         }
         let kind = self
-            .preference_label(kind, 13., 400., self.secondary)
+            .context_label(kind, self.accent, None)
             .min_w(0.)
             .grow(1.);
         let mut header = col()
@@ -952,11 +1039,10 @@ impl Layout {
         } else {
             self.secondary
         };
-        let mut caption = col()
-            .grow(1.)
-            .min_w(0.)
-            .gap(2.)
-            .child(self.preference_label(title, 16., 560., tint));
+        let mut caption = col().grow(1.).min_w(0.).gap(2.).child(self.marked_title(
+            self.preference_label(title, 16., 560., tint),
+            (selected && album.is_none()).then_some(s.status),
+        ));
         let leading = if let Some((number, count, credit)) = album {
             let artist = s.playback_credit(index);
             if artist != credit {
@@ -1096,14 +1182,27 @@ impl Layout {
         self
     }
 
-    pub(crate) fn playlist_row_color(self, at: usize, selected: bool) -> Color {
-        if selected {
-            self.accent.alpha(0.14)
-        } else if at.is_multiple_of(2) {
-            self.primary.alpha(0.045)
-        } else {
-            self.accent.alpha(0.)
+    pub(crate) fn marked_title(self, title: El, status: Option<girabrani_platform::Status>) -> El {
+        match status {
+            None | Some(girabrani_platform::Status::Failed) => title,
+            Some(status) => row()
+                .w_full()
+                .center_y()
+                .gap(5.)
+                .child(self.track_marker(status))
+                .child(title.min_w(0.)),
         }
+    }
+
+    /// The playing row remains recognizable without relying on color or
+    /// running an animation in every visible list.
+    pub(crate) fn track_marker(self, status: girabrani_platform::Status) -> El {
+        let symbol = if status.active() {
+            &home::PLAYING
+        } else {
+            &crate::controls::PAUSE
+        };
+        icon(symbol, 16.).color(self.accent).shrink_by(0.).inert()
     }
 
     pub(crate) fn playlist_buttons(self, t: &Strings, play: El, shuffle: El, width: f32) -> El {
@@ -1127,13 +1226,18 @@ impl Layout {
             }
             button
         };
-        let play = button(play, &crate::controls::PLAYER_PLAY, t.play, self.background)
-            .fill(self.primary)
-            .hover_fill(self.primary.alpha(0.88));
+        let play = button(
+            play,
+            &crate::controls::PLAYER_PLAY,
+            t.play,
+            playback_ink(self.accent),
+        )
+        .fill(self.accent)
+        .hover_fill(self.accent.mix(self.primary, 0.10));
         let shuffle = button(shuffle, &home::SHUFFLE, t.shuffle_short, self.primary)
-            .fill(self.primary.alpha(0.06))
-            .border(1., self.primary.alpha(0.16))
-            .hover_fill(self.primary.alpha(0.12));
+            .fill(self.accent.alpha(0.105))
+            .border_gradient(0.8, self.accent.alpha(0.20), self.accent.alpha(0.05))
+            .hover_fill(self.accent.alpha(0.17));
         row().w_full().gap(10.).child(play).child(shuffle)
     }
 

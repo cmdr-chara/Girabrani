@@ -31,6 +31,9 @@ PAGES = (
     "youtube", "custom", "library-data", "backup",
     "about", "sound", "player-options", "library-options", "queue-options",
     "settings-search", "recent-playing", "lyrics-bilingual", "desktop-bilingual", "album-blue",
+    "list-folders", "list-folder", "list-rows", "edit-folder", "queue-mixed", "player-turntable",
+    "queue-find", "desktop-find", "mini-minimal", "player-preview", "player-preview-wave",
+    "player-views", "mini-plain", "mini-songs", "mini-playlist",
 )
 
 
@@ -103,14 +106,22 @@ def check_screens(binary, folder, pages, sizes):
     seen = {}
     with ThreadPoolExecutor(max_workers=3) as workers:
         for page in pages:
+            # The sidebar is only mounted in Columns::Expanded. At narrower
+            # widths the album underneath would duplicate the album snapshot.
             jobs = {case: workers.submit(capture, binary, folder, page, *case)
-                    for case in variants}
+                    for case in variants if page != "desktop-find"
+                    or (case[3][0] >= 1080 * case[2] and case[3][1] >= 448)}
             for (style, theme, scale, size), job in jobs.items():
                 # Immersive lyrics and full-bleed Liquid albums can inherit the
                 # sleeve's brightness in both system appearances.
                 immersive = page in ("player", "lyrics", "lyrics-bilingual") or (
                     style == "liquid" and page in ("album", "album-blue", "desktop-bilingual")
                 )
+                # Expanded queue views share the artwork-lit player in wide
+                # layouts. Keep checking both phone and sidebar appearances.
+                if page in ("queue-find", "queue-mixed"):
+                    width, height = size
+                    immersive = width >= 720 or (width >= 520 and width > 1.3 * height)
                 key = (theme if immersive else None, job.result())
                 case = (page, style, theme, scale, size)
                 if key in seen:

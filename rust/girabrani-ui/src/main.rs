@@ -5,6 +5,10 @@
 )]
 
 fn main() {
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--youtube-webkit")) {
+        return girabrani_platform::services::youtube_player::run_webkit();
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if girabrani_platform::setup::is_setup() {
         return girabrani_ui::start_setup();

@@ -123,8 +123,10 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
                 l.secondary,
             )
             .grow(1.)
-            .min_w(0.),
+            .min_w(0.)
+            .truncate(),
         )
+        .child(crate::queue::picker::button(l, t, "desktop-find-song"))
         .child(
             el().min_h(48.)
                 .px(8.)
@@ -162,15 +164,17 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
     } else {
         list
     };
+    let order = ids.clone();
     let list = library::track_rows_versioned(
         s,
         list,
         total,
         row_height(l),
         (s.queue_revision, current, moving),
-        move |at| ids.id(moving.map_or(at, |m| m.source(at))),
+        move |at| order.id(moving.map_or(at, |m| m.source(at))),
         move |group, s, at, i| {
-            let heading = if at == 0 && ahead > 0 {
+            let section = ids.section(s, l, t, at, moving);
+            let heading = if at == 0 && ahead > 0 && section.is_none() {
                 Some(("desktop-upcoming", t.upcoming, format!("{ahead} · {left}")))
             } else if at == ahead {
                 Some(("desktop-earlier", t.earlier, (total - ahead).to_string()))
@@ -192,6 +196,8 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
             // Drag previews and current-first mode rotate the visible rows only.
             let start = current.map_or(0, |index| index + 1);
             let position = (start + at) % count + 1;
+            let source = moving.map_or(at, |m| m.source(at));
+            let quick = width >= 274. * l.scale.max(1.) && ids.quick(s, source);
             let number = numbered.then(|| {
                 l.queue_number(position, count)
                     .key(format!("desktop-number-{i}"))
@@ -202,8 +208,9 @@ pub(super) fn panel(s: &State, l: Layout, t: &'static Strings, width: f32) -> El
                     .pb(GAP)
                     .key(format!("desktop-entry-{i}"))
                     .children(heading)
+                    .children(section)
                     .child(
-                        strip(s, l, t, i, (at < ahead).then_some(at), number)
+                        strip(s, l, t, i, (at < ahead).then_some(at), number, quick)
                             .position_in_set(position, count),
                     ),
             )
@@ -328,6 +335,7 @@ fn strip(
     i: usize,
     movable: Option<usize>,
     number: Option<El>,
+    quick: bool,
 ) -> El {
     let title = &s.catalog.tracks()[i].title;
     let credit = s.playback_credit(i);
@@ -370,6 +378,7 @@ fn strip(
         .role("listitem")
         .key(format!("desktop-item-{i}"))
         .child(button)
+        .children(quick.then(|| crate::queue::quick_action(s, l, t, i).group_opacity(0., 1.)))
         .child(row_actions(l, t, i));
     if held {
         item = item
@@ -385,6 +394,7 @@ fn strip(
 }
 
 pub(crate) fn toggle_queue(s: &mut State) {
+    s.player.finder = None;
     s.settings.hide_queue ^= true;
     s.save_panels();
 }
@@ -435,6 +445,9 @@ pub(super) fn handle(s: &State, l: Layout, t: &Strings) -> El {
         })
         .on_unmount(|s: &mut State, tx| {
             s.sidebar.queue_handle = false;
+            if !s.player.open {
+                s.player.finder = None;
+            }
             tx.live_only();
         })
         .size(24., 56.)
@@ -516,6 +529,47 @@ mod tests {
             &original.ids,
             &s.queue_snapshot().ids
         ));
+    }
+
+    #[test]
+    fn mixed_queue_keeps_the_manual_order_and_resumes_on_both_layouts() {
+        use girabrani_platform::Status;
+        for width in [412., 1360.] {
+            let mut rt = album_runtime(width, 892., 1.);
+            rt.update(move |s, _| {
+                s.style = crate::Style::Liquid;
+                s.sync_playback(1, Status::Paused, 8_000);
+                s.replace_queue(vec![1, 4, 2]);
+                s.enqueue(&[5, 3]);
+                if width < 600. {
+                    s.player.queue_scene();
+                }
+            });
+            for _ in 0..10 {
+                rt.frame(0.016);
+            }
+            assert_eq!(rt.state.queue, [1, 5, 3, 4, 2]);
+            assert!(rt.find("queue-section-1").is_some());
+            assert!(rt.find("queue-section-2").is_none());
+            assert!(rt.find("queue-section-3").is_some());
+            let (x, y) = rt.find("queue-quick-5").expect("remove");
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            tap(&mut rt, "queue-quick-5");
+            assert_eq!(rt.state.queue, [1, 3, 4, 2]);
+            for _ in 0..16 {
+                rt.frame(0.016);
+            }
+            let (x, y) = rt.find("queue-quick-4").expect("insert next");
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            tap(&mut rt, "queue-quick-4");
+            assert_eq!(rt.state.queue, [1, 4, 3, 2]);
+            assert_eq!(rt.state.additions, [3]);
+            assert!(rt.state.placed.contains(&4));
+            rt.update(|s, _| s.sync_playback(4, Status::Paused, 0));
+            assert!(rt.state.placed.is_empty());
+        }
     }
 
     #[test]

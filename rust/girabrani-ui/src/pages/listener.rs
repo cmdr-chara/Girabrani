@@ -730,7 +730,7 @@ fn day_card(s: &State, l: Layout, t: &Strings, date: i32, today: i32) -> El {
             .label(format!("{title}, {artist}, {} {plays}", t.played))
             .press_fill(l.accent.alpha(0.12))
             .on_press(move |s: &mut State, tx: &mut Tx| s.show(Route::Track(i), tx))
-            .holds(Some(Target::Track(i)))
+            .draggable_track(i)
             .child(
                 el().size(40., 40.)
                     .radius(8.)

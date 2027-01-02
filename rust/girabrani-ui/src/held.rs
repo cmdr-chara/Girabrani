@@ -190,9 +190,19 @@ pub(super) fn holds(item: El, target: Target) -> El {
 /// Chains [`holds`] onto an element.
 pub(super) trait Holds {
     fn holds(self, target: Option<Target>) -> Self;
+    /// For song rows and standalone tiles. Carousels keep horizontal
+    /// pointer drags for scrolling, even if the sidebar is collapsed.
+    fn draggable_track(self, id: usize) -> Self;
 }
 
 impl Holds for El {
+    fn draggable_track(self, id: usize) -> Self {
+        let item = holds(self, Target::Track(id));
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+        let item = crate::desktop::playlist_drop::source(item, id);
+        item
+    }
+
     fn holds(self, target: Option<Target>) -> Self {
         match target {
             Some(target) => holds(self, target),

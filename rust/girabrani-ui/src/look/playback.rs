@@ -1098,16 +1098,15 @@ impl Layout {
         base.fill(self.accent.alpha(tint))
     }
 
-    pub fn player_panel(self, panel: El) -> El {
-        let mut travel = match self.style {
-            Style::Liquid => rune::Transition::offset(0., 16.),
-            Style::Material => rune::Transition::scale(0.975),
-            Style::Miuix => rune::Transition::offset(12., 0.),
-        };
-        // Keep the first lines readable throughout the handoff.
-        travel.insertion.opacity = 0.45;
-        // Only the incoming panel animates. A retained outgoing list would
-        // otherwise paint over the new cover or the lyrics.
+    /// Follow the ordering of the controls (reversed in the side panel).
+    /// Animate a single incoming list, never a second set of lyrics or artwork.
+    pub fn player_panel(self, panel: El, from_right: bool) -> El {
+        if self.reduced_motion {
+            return panel.transition(rune::Transition::none());
+        }
+        let dx = if from_right { 14. } else { -14. };
+        let mut travel = rune::Transition::offset(dx, 0.);
+        travel.insertion.opacity = 0.48;
         panel
             .transition(travel)
             .transition_motion(super::PANEL_SWITCH, rune::Anim::INSTANT)

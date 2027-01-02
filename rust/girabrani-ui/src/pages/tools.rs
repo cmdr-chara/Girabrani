@@ -1046,7 +1046,7 @@ fn queue_actions(s: &State, l: Layout, t: &Strings) -> El {
     items
 }
 
-fn remove_track(s: &mut State, id: usize) {
+pub(crate) fn remove_track(s: &mut State, id: usize) {
     s.pages.queue_gesture = QueueGesture::Idle;
     s.pages.queue_menu = QueueMenu::Closed;
     if s.selected == id {
@@ -1056,6 +1056,7 @@ fn remove_track(s: &mut State, id: usize) {
         original.retain(|&i| i != id);
     }
     s.additions.retain(|&i| i != id);
+    s.placed.remove(&id);
     let mut order = s.queue_order();
     order.retain(|&i| i != id);
     s.set_queue(order);

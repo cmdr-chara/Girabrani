@@ -27,13 +27,17 @@ girabrani-platform.workspace = true
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
 rune-kit-core.workspace = true
-rune = { workspace = true, features = ["native-file-dialog"] }
+rune = { workspace = true, features = ["native-file-dialog", "app-drag"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rune = { workspace = true, features = ["macos-media"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 rune = { workspace = true, features = ["windows-media"] }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+# Retain unchanged regions and reuse pixels when scrolling on Wayland.
+rune = { workspace = true, features = ["partial-damage"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

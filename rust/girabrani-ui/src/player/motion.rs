@@ -123,6 +123,9 @@ impl Player {
     }
 
     fn release(&mut self, open: bool, from: f32, velocity: f32) {
+        if !open {
+            self.finder = None;
+        }
         // For critical damping, a faster release than omega * distance crosses
         // the endpoint. Taper the speed near each edge instead of hitting a clamp.
         let omega = SHEET.omega();

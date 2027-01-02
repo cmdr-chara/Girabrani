@@ -11,9 +11,10 @@ struct Glass {
     shape: vec4f,    // corner radius (negative when continuous), lens corner radius, bleed, shorter side in points
     finish: vec4f,   // fade stops, tone (-1 dark, 0 clear, +1 light, ±2 tinted tab lens), opacity
     extra: vec4f,    // target origin, density, blur scale (negative if cache lost)
-    lens: vec4f,     // push, reach, corner room, pill (held tabs carry accent RGB and lift)
-    body: vec4f,     // share of big glass, unused, extra shade, sharp view radius (tab lens: row origin, pitch, flex)
-    edge: vec4f,     // shadow softness and amount, outline softness, how much the outline deepens
+    touch: vec4f,    // press in window pixels, inverse squared radius, reflected light
+    lens: vec4f,     // push, reach, corner room, pill (held: accent RGB and lift, linked: signed split x and scale)
+    body: vec4f,     // share, unused, extra shade, sharp radius (held: origin, pitch, flex, linked: peer xy, radius, blend)
+    edge: vec4f,     // shadow softness and amount, outline softness and depth (held: split x, attraction)
 };
 @group(0) @binding(0) var<uniform> u: Glass;
 @group(0) @binding(1) var backdrop: texture_2d<f32>;
@@ -168,34 +169,86 @@ fn finish(color: vec3f, alpha: f32) -> vec4f {
     return vec4f(decode(c) * alpha, alpha);
 }
 
+const FROST_EDGE = 7.5;
+const BEVEL_REACH = 0.74;
+
 // The small copy is already diffused by the downsample pass.
 fn tab_frost(at: vec2f, depth: f32) -> vec3f {
-    let page = textureSampleLevel(close, smp, within(at), 0.0).rgb;
-    let vivid = clamp(mix(vec3f(luma(page)), page, 1.5), vec3f(0.0), vec3f(1.0));
-    let ground = select(0.14, 1.0, u.finish.z > 0.0);
-    // Let the reflected artwork show through the bevel. Keep the full
-    // requested density under the icons and at the opaque end of the dial.
-    let bevel = 1.0 - smoothstep(1.0, 6.0, depth);
-    let density = u.extra.z * (1.0 - 0.85 * bevel * (1.0 - u.extra.z));
-    return mix(vivid, vec3f(ground), density);
+    let page = textureSampleLevel(close, smp, within(at), 0.0);
+    let y = luma(page.rgb);
+    let vivid = clamp(mix(vec3f(y), page.rgb, 1.5), vec3f(0.0), vec3f(1.0));
+    let light = u.finish.z > 0.0;
+    // The existing frost stores mean square brightness in alpha. Protect
+    // labels over both fine detail and colors close to the foreground ink.
+    let detail = max(0.0, page.a - y * y);
+    let conflict = select(y, 1.0 - y, light) + 1.6 * detail;
+    let veil = mix(-0.74, 0.95, smoothstep(0.15, 0.89, conflict));
+    let base = u.extra.z;
+    let adjust = mix(-1.28, veil, smoothstep(1.0, FROST_EDGE, depth));
+    // At the clearest setting the bevel can transmit the full backdrop.
+    let density = max(0.0, base + base * (1.0 - base) * adjust);
+    return mix(vivid, vec3f(select(0.12, 1.0, light)), density);
 }
 
-fn tab_glass(pos: vec4f, held: bool) -> vec4f {
+fn tab_glass(pos: vec4f, held: bool, linked: bool) -> vec4f {
     let at = pos.xy;
     let half_size = u.rect.zw * 0.5;
     let window = at + u.extra.xy;
     let p = window - u.rect.xy - half_size;
     let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
-    let scale = u.viewport.z;
+    // Both sides use the same physical seam, including at fractional DPI.
+    // The press transform scales one face but must not scale its refraction.
+    if (linked && ((window.x < abs(u.lens.x)) != (u.lens.x > 0.0))) {
+        return vec4f(0.0);
+    }
+    let scale = select(u.viewport.z, u.lens.y, linked);
     // The mini player has continuous corners. Tabs and the moving lens
     // retain their semicircular ends as the lens stretches.
     let radius = select(min(half_size.x, half_size.y), -u.shape.x, u.shape.x < 0.0);
-    let spine = half_size - radius;
-    let radial = p - clamp(p, -spine, spine);
-    let r = length(radial);
-    var depth = (radius - r) / scale;
-    if (u.shape.x < 0.0) {
-        depth = -sd_rounded(p, half_size, vec4f(u.shape.x)) / scale;
+    // Inside the flat part of a resting strip, the bend, rim and shadow
+    // are all zero. Keep the same frost sample and contrast calculation.
+    // Stay past the full continuous-corner extent on the long axis.
+    let inset = half_size - abs(p);
+    let reach = min(radius / scale, 24.0);
+    let flat = max(FROST_EDGE, BEVEL_REACH * reach);
+    if (!held && u.touch.w == 0.0 && u.extra.w >= 0.0
+        && inset.x >= radius * CONTINUOUS_K && min(inset.y, radius) >= max(0.5, flat * scale)) {
+        return finish(tab_frost(at, flat) * visible, visible);
+    }
+    // On the straight runs the exact distance is just the vertical inset.
+    // Avoid the cap normal, square root and continuous-corner SDF there.
+    let straight = !linked && inset.x >= radius * CONTINUOUS_K;
+    var depth = inset.y / scale;
+    var normal = vec2f(0.0, sign(p.y));
+    var r = 0.0;
+    if (!straight) {
+        let spine = half_size - radius;
+        let radial = p - clamp(p, -spine, spine);
+        r = length(radial);
+        depth = (radius - r) / scale;
+        normal = radial / max(r, 0.001);
+        if (u.shape.x < 0.0) {
+            depth = -sd_rounded(p, half_size, vec4f(u.shape.x)) / scale;
+        }
+    }
+    var tilt = 0.38 * p / half_size;
+    if (linked) {
+        // Smooth union of the two facing circular ends. The derivative
+        // gives one normal for refraction, glints and the finger highlight.
+        let delta = window - u.body.xy;
+        let distance = length(delta);
+        let peer = u.body.z - distance;
+        let here = radius - r;
+        let k = max(u.body.w, 0.001);
+        let weight = clamp(0.5 + 0.5 * (peer - here) / k, 0.0, 1.0);
+        let field = mix(here, peer, weight) + k * weight * (1.0 - weight);
+        let gradient = mix(normal, delta / max(distance, 0.001), weight);
+        // Normals cancel exactly as the two contours meet. Bound the
+        // reciprocal to avoid a flash at the centre of the neck.
+        let inv = 1.0 / max(length(gradient), 0.45);
+        normal = gradient * inv;
+        depth = field * inv / scale;
+        tilt *= smoothstep(0.0, 0.8 * radius, abs(window.x - abs(u.lens.x)));
     }
     let coverage = clamp(depth * scale + 0.5, 0.0, 1.0);
     let light = u.finish.z > 0.0;
@@ -204,19 +257,25 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
     let lift = u.lens.w;
     let tinted = abs(u.finish.z) > 1.0;
     let fade = select(smoothstep(0.0, 0.32, lift), smoothstep(0.32, 0.94, lift), tinted);
-    let opacity = visible * select(1.0, fade, held);
+    var opacity = visible * select(1.0, fade, held);
+    if (held && u.edge.y > 0.0) {
+        // Ease the trailing lip into the bridge instead of magnifying
+        // a second outline across it. The icon remains under the lens.
+        let along = (u.edge.x - window.x) / u.rect.w;
+        opacity *= mix(1.0, smoothstep(0.06, 0.34, along), smoothstep(0.0, 0.5, u.edge.y));
+    }
     let shadow = select(select(0.16, 0.09, light), 0.04 * lift, held)
         * smoothstep(-u.shape.z, 0.0, depth * scale);
     if (coverage <= 0.0) { return vec4f(0.0, 0.0, 0.0, shadow * opacity); }
 
-    let normal = radial / max(r, 0.001);
+    let reflection = finger_light(window, u.touch, depth);
     let flex = u.body.z;
     var rgb: vec3f;
     var shine = 0.0;
     if (held) {
         // Return to the original sample at the outline so the moving rim
         // cannot skip a letter stroke or the stem of the music note.
-        let lip = 1.0 - smoothstep(0.0, 10.0 * lift + 0.01, depth);
+        let lip = 1.0 - smoothstep(0.0, 13.0 * lift + 0.01, depth);
         let inside = smoothstep(0.0, 9.0, depth);
         // Magnify around each destination instead of pulling the adjacent
         // icons apart when the lens straddles a tab boundary.
@@ -226,14 +285,15 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         let taper = 1.0 - smoothstep(0.30, 0.50, abs(column));
         let local_x = select(p.x, column * pitch * taper, u.body.y > 0.0);
         // Align the letters with the underlying label before crossfading.
-        let magnification = 0.08 * lift * select(1.0, smoothstep(0.65, 1.0, lift), tinted);
+        let magnification = (0.145 + 0.035 * abs(flex)) * lift
+            * select(1.0, smoothstep(0.65, 1.0, lift), tinted);
         let zoom = vec2f(local_x, p.y) * (magnification / (1.0 + magnification));
         // Bow the ink towards the nearest curved edge. Ramp up from zero
         // on both sides of the bevel to keep strokes connected across it.
-        let bevel = normal * (scale * lift * lip * 1.2);
+        let bevel = normal * (scale * lift * lip * (2.65 + 2.0 * reflection.x));
         // Fold the frosted strip over the top and bottom of the raised lens.
         let fold = smoothstep(0.76, 1.0, abs(p.y) / half_size.y);
-        let center = at - inside * (zoom + bevel) - vec2f(0.0, p.y * fold * lift * 0.20);
+        let center = at - inside * (zoom + bevel) - vec2f(0.0, p.y * fold * lift * 0.26);
         let sample = sharp_at(center);
         // Separate ink from glass so the tint never washes out the label.
         let contrast = select(luma(sample), 1.0 - luma(sample), light);
@@ -254,10 +314,12 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         rgb = mix(glass, u.lens.rgb, tint) * (1.0 - shade * lift);
         shine = lift * edge * shoulder * rim;
     } else {
-        // Let the bend reach zero before the normal vanishes in the flat centre.
-        let reach = min(radius / scale, 24.0);
-        let shoulder = clamp(depth, 0.0, reach);
-        let bend = reach - sqrt(shoulder * (2.0 * reach - shoulder));
+        // A short, smooth bevel keeps the centre still. Limit the slope at
+        // the silhouette so a moving cover never jumps several texels there.
+        let lip = clamp(1.0 - depth / max(BEVEL_REACH * reach, 0.01), 0.0, 1.0);
+        // Let the bevel pull a wider band of the page into the rim. The
+        // displacement and its derivative still vanish at the flat centre.
+        let bend = reach * lip * lip * (0.52 + 0.46 * lip + 0.62 * reflection.x);
         if (u.extra.w < 0.0) {
             let alpha = coverage * u.extra.z * opacity;
             let ground = vec3f(select(0.14, 1.0, light));
@@ -268,16 +330,23 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
         // Tilt the normal along the flat part of the pill so the two
         // highlights roll off towards opposite ends of the strip.
         if (depth < 2.4) {
-            let facing = normalize(normal + 0.38 * p / half_size);
+            let direction = normal + tilt;
+            var facing: vec2f;
+            if (linked) {
+                facing = direction / max(0.001, length(direction));
+            } else {
+                facing = normalize(direction);
+            }
             let glint = dot(facing, vec2f(0.50, 0.866));
             let peak = glint * glint;
             let edge = 1.0 - smoothstep(0.15, 1.05, depth);
             let bloom = 1.0 - smoothstep(0.0, 2.4, depth);
             let source = select(0.62, 1.0, glint < 0.0);
-            shine = select(0.46, 0.95, light) * (0.10 * edge
-                + source * peak * peak * (0.82 * edge + 0.38 * bloom));
+            shine = select(0.62, 0.95, light) * (0.095 * edge
+                + source * peak * peak * (0.88 * edge + 0.36 * bloom));
         }
     }
+    shine += (1.0 - shine) * (reflection.x + reflection.y);
     rgb = mix(rgb, vec3f(1.0), min(1.0, shine));
     let alpha = coverage + (1.0 - coverage) * shadow;
     return finish(rgb * coverage * opacity, alpha * opacity);
@@ -285,12 +354,17 @@ fn tab_glass(pos: vec4f, held: bool) -> vec4f {
 
 @fragment
 fn strip(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    return tab_glass(pos, false);
+    return tab_glass(pos, false, false);
+}
+
+@fragment
+fn linked_strip(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return tab_glass(pos, false, true);
 }
 
 @fragment
 fn lens(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    return tab_glass(pos, true);
+    return tab_glass(pos, true, false);
 }
 
 @fragment
@@ -317,6 +391,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     }
 
     let points = max(-distance, 0.0) / scale;
+    let reflection = finger_light(window, u.touch, points);
     var facing = vec2f(0.0);
     if (points < 8.0) {
         facing = vec2f(
@@ -367,7 +442,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         + 0.15 * past * clamp((20.0 - points) / 4.0, 0.0, 1.0) * turn * turn * turn) + u.lens.w * 0.04 * past;
     let fold = clamp(1.0 - (points - slack) / u.lens.y, 0.0, 1.0);
     let push = u.lens.x * scale * (1.0 - sqrt(max(1.0 - fold * fold, 0.0)));
-    let bent = pos.xy - outward * push;
+    let bent = pos.xy - outward * push * (1.0 + 0.45 * reflection.x);
 
     if (tone == 0.0) {
         // Clear glass hazes over towards its middle, and along the rim of smaller panes.
@@ -381,6 +456,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let behind = out + sharp_at(pos.xy) * (1.0 - alpha);
         let coarse = rim_line(facing.x, 0.1 - distance / scale - 0.1 * slant) * (0.2176 + 0.385 * behind);
         out += mix(coarse, glow * cover * (0.2525 + 0.2225 * behind), fine_screen);
+        out = mix(out, vec3f(alpha), cover * (reflection.x + reflection.y));
         return finish(clamp(out, vec3f(0.0), vec3f(1.0)), alpha) * visible;
     }
 
@@ -422,6 +498,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let low = min(glass.r, min(glass.g, glass.b));
         glass -= 0.009 * low * low * clamp((22.0 - points) / 12.0, 0.0, 1.0);
     }
+    glass = mix(glass, vec3f(1.0), reflection.x + reflection.y);
     glass = clamp(glass + grain(pos.xy) / 255.0, vec3f(0.0), vec3f(1.0));
     return finish(mix(under, glass, cover), 1.0 - (1.0 - under_alpha) * (1.0 - cover)) * visible;
 }

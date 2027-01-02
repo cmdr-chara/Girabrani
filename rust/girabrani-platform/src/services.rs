@@ -13,7 +13,12 @@ pub use account::{YouTubeEdit, YouTubeEditor};
 pub use account::{public_apple_search, public_youtube_search};
 
 mod thumbnails;
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "android",
+    windows,
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 pub mod youtube_player;
 
 #[cfg(target_vendor = "apple")]

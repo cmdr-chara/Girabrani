@@ -77,7 +77,7 @@ impl Account {
         let mut bearer = secret(match manual {
             Some(value) => value,
             #[cfg(target_os = "android")]
-            None => crate::android::youtube_access(true).ok_or(Unauthorized)?,
+            None => crate::android::youtube_access(true)?,
             #[cfg(any(target_os = "ios", target_env = "ohos"))]
             None => return Err(Unauthorized),
             #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]

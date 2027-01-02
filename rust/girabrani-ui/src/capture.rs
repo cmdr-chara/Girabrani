@@ -2,6 +2,8 @@ use super::{Catalog, State, Style, Tab, view};
 use rune::App;
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
+mod timings;
+
 // Rune applies --prefer to offscreen captures, but a native window reads the OS.
 // Honour the same opt-out during interactive recordings without changing macOS.
 pub(super) fn apply_motion_preference(cx: &mut rune::Cx<State>) {
@@ -123,6 +125,166 @@ pub(super) fn home_state() -> State {
     state
 }
 
+// Use the actual navigation routes and virtual lists, with the same catalog
+// and paused transport for every native-window run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scene {
+    Home,
+    Minimal,
+    Detached,
+    PlayerOptions,
+    Library,
+    Songs,
+    Albums,
+    Playlists,
+    Playlist,
+    Queue,
+    MixedQueue,
+    QueueFind,
+    DesktopFind,
+    QueueEditor,
+    Lyrics,
+    Settings,
+    Appearance,
+    Seek,
+}
+
+impl Scene {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "home" => Self::Home,
+            "mini-minimal" | "mini-minimal-live" => Self::Minimal,
+            "mini-detached" => Self::Detached,
+            "player-preview" => Self::PlayerOptions,
+            "library" => Self::Library,
+            "songs" => Self::Songs,
+            "albums" => Self::Albums,
+            "playlists" => Self::Playlists,
+            "playlist" => Self::Playlist,
+            "queue" => Self::Queue,
+            "queue-mixed" => Self::MixedQueue,
+            "queue-find" => Self::QueueFind,
+            "desktop-find" => Self::DesktopFind,
+            "queue-editor" => Self::QueueEditor,
+            "lyrics" => Self::Lyrics,
+            "settings" => Self::Settings,
+            "appearance" => Self::Appearance,
+            "seek" => Self::Seek,
+            _ => return None,
+        })
+    }
+
+    fn viewport(self) -> Option<&'static str> {
+        match self {
+            Self::Home
+            | Self::Minimal
+            | Self::Detached
+            | Self::Library
+            | Self::Songs
+            | Self::Albums => Some("viewport"),
+            Self::Playlists | Self::Playlist | Self::QueueEditor => Some("page-body"),
+            Self::Queue | Self::MixedQueue => Some("queue-list"),
+            Self::QueueFind | Self::DesktopFind => Some(crate::queue::picker::RESULTS),
+            Self::Lyrics => Some("lyrics-list"),
+            Self::Settings | Self::Appearance | Self::PlayerOptions => Some("preferences-list"),
+            Self::Seek => None,
+        }
+    }
+
+    fn prepare(self, state: &mut State) {
+        use super::library::Page;
+        match self {
+            Self::Home => {}
+            Self::Minimal => state.settings.minimal_player = true,
+            Self::Detached => {
+                state.settings.minimal_player = true;
+                state.settings.detached_search = true;
+            }
+            Self::PlayerOptions => {
+                state.settings.minimal_player = true;
+                state.settings.preview("player-options");
+            }
+            Self::Library | Self::Songs | Self::Albums => {
+                state.tab = Tab::Library;
+                state.collection = match self {
+                    Self::Songs => Page::Songs,
+                    Self::Albums => Page::Albums,
+                    _ => Page::Overview,
+                };
+            }
+            Self::Playlists => {
+                state.tab = Tab::Library;
+                let count = state.catalog.tracks().len();
+                for i in 0..16 {
+                    state.pages.lists.push(girabrani_library::Playlist {
+                        name: format!("Mix {}", i + 1),
+                        tracks: (i..count).step_by(16).collect(),
+                        rule: None,
+                    });
+                }
+                for word in ["Luce", "Harbor", "Cenere", "Night"] {
+                    state.pages.lists.push(girabrani_library::Playlist {
+                        name: word.into(),
+                        rule: Some(girabrani_library::Rule::Search(word.into())),
+                        ..Default::default()
+                    });
+                }
+                state.prepare_page(super::pages::Route::Lists);
+            }
+            Self::Playlist => {
+                state.tab = Tab::Library;
+                state.pages.lists.push(girabrani_library::Playlist {
+                    name: "Mix".into(),
+                    tracks: (0..state.catalog.tracks().len()).collect(),
+                    rule: None,
+                });
+                state.prepare_page(super::pages::Route::List(0));
+            }
+            Self::Queue => state.player.queue_scene(),
+            Self::QueueFind | Self::DesktopFind => {
+                if self == Self::QueueFind {
+                    state.player.queue_scene();
+                }
+                state.player.finder.get_or_insert_default().query = rune::TextEdit::new("Luce");
+            }
+            Self::MixedQueue => {
+                state.player.queue_scene();
+                state.additions = (1..state.queue.len()).step_by(5).collect();
+            }
+            Self::QueueEditor => {
+                state.player.queue_scene();
+                state.prepare_page(super::pages::Route::Queue);
+            }
+            Self::Lyrics => {
+                state.lyrics_scene(state.style);
+                let mut cues = String::new();
+                for i in 0..90 {
+                    use std::fmt::Write;
+                    writeln!(
+                        &mut cues,
+                        "[{:02}:{:02}]Luce sul mare · {}",
+                        i / 30,
+                        2 * (i % 30),
+                        i + 1
+                    )
+                    .unwrap();
+                }
+                state.lyrics[0].replace(girabrani_lyrics::read_document(cues.as_bytes()));
+            }
+            Self::Settings => state.settings.open = true,
+            Self::Appearance => super::settings::Settings::appearance_scene(state, state.style),
+            Self::Seek => state.player.open = true,
+        }
+    }
+}
+
+pub(super) fn native_scene() -> Option<State> {
+    let scene = Scene::parse(&std::env::var("GIRABRANI_MEASURE").ok()?)?;
+    let mut state = home_state();
+    scene.prepare(&mut state);
+    Some(state)
+}
+
 fn home_offset(step: usize) -> f64 {
     (60 - (step % 120).abs_diff(60)) as f64 * 6.
 }
@@ -133,32 +295,50 @@ pub fn measure_120() {
     const DT: f64 = 1. / 120.;
     let state = home_state();
     let mut rt = rune::Runtime::new(state, view, (1280., 820.), rune::Env::default());
-    for (name, tab, player) in [
-        ("desktop home", Tab::Home, false),
-        ("desktop search", Tab::Search, false),
-        ("player seek", Tab::Home, true),
+    for (name, tab, scene) in [
+        ("desktop home", Tab::Home, Scene::Home),
+        ("desktop search", Tab::Search, Scene::Home),
+        ("player seek", Tab::Home, Scene::Seek),
+        ("desktop queue search", Tab::Home, Scene::DesktopFind),
+        ("desktop minimal", Tab::Home, Scene::Minimal),
+        ("phone queue search", Tab::Home, Scene::QueueFind),
+        ("phone minimal", Tab::Home, Scene::Minimal),
+        ("phone player preview", Tab::Home, Scene::PlayerOptions),
     ] {
+        if scene == Scene::QueueFind {
+            rt.set_viewport((393., 852.), 1.);
+        }
         rt.update(|s, _| {
             s.tab = tab;
-            s.player.open = player;
+            s.player.open = false;
+            s.player.preview = None;
+            s.player.finder = None;
+            s.settings.minimal_player = false;
+            scene.prepare(s);
         });
+        let viewport = scene.viewport();
         let mut times = Vec::with_capacity(360);
         for step in 0..480 {
             let at = Instant::now();
             rt.update(|s, tx| {
-                if player {
-                    s.player.preview = Some(10_000 + (step * 1000 / 120) as u32);
-                } else {
+                if let Some(key) = viewport {
                     tx.instant();
-                    tx.scroll_to_y_f64("viewport", home_offset(step));
+                    tx.scroll_to_y_f64(key, home_offset(step));
+                } else {
+                    s.player.preview = Some(10_000 + (step * 1000 / 120) as u32);
                 }
             });
             rt.frame(DT);
             if step >= 120 {
                 times.push(at.elapsed().as_nanos());
             }
-            if step == 60 && !player {
-                assert!(rt.scroll_offset_f64("viewport").is_some_and(|p| p.1 > 0.));
+            if step == 60
+                && let Some(key) = viewport
+            {
+                assert!(
+                    rt.scroll_offset_f64(key).is_some_and(|p| p.1 > 0.),
+                    "{name}"
+                );
             }
         }
         assert!(rt.panic_report().is_none());
@@ -457,10 +637,15 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| (0.0..=2.0).contains(v));
     let mode = std::env::var("GIRABRANI_MEASURE");
-    let home = mode.as_deref() == Ok("home");
+    let scene = mode.as_deref().ok().and_then(Scene::parse);
+    // Keep the original rebuild-every-step workload for comparisons. The
+    // companion run changes just the viewport, like a native scroll event.
+    let scroll_only = mode.as_deref() == Ok("mini-minimal-live") || scene == Some(Scene::Detached);
+    let viewport = scene.and_then(Scene::viewport);
+    let seek = scene == Some(Scene::Seek);
     let steps = match mode.as_deref() {
         Ok("startup") => 0,
-        Ok("home") => std::env::var("GIRABRANI_STEPS")
+        _ if scene.is_some() => std::env::var("GIRABRANI_STEPS")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|&n| (120..=36_000).contains(&n))
@@ -475,9 +660,17 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
     };
     let handle = app.handle();
     let mut drawn = Vec::with_capacity(steps + 4);
+    // For pixel comparisons, leave the last scroll or seek position on
+    // screen. The idle window may remain open long after the scripted run.
+    let hold = scene.is_some() && std::env::var_os("GIRABRANI_FROZEN").is_some();
+    let (app, timing) = timings::attach(app, start, steps, hold);
+    let mut travel = None;
     let presented = Rc::new(RefCell::new(Vec::with_capacity(steps + 8)));
     let timestamps = presented.clone();
     app.on_frame_presented(move |frame| {
+        if hold {
+            return;
+        }
         let time = frame
             .presented_at()
             .map(|at| at.duration_since(start).as_nanos());
@@ -489,9 +682,11 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
         if drawn.len() > steps || rt.state.catalog.tracks().is_empty() {
             return;
         }
-        let offset = if rt.state.benchmark || home {
-            rt.scroll_offset_f64("viewport")
-                .expect("catalog viewport")
+        let offset = if seek {
+            f64::from(rt.state.player.preview.unwrap_or(0))
+        } else if rt.state.benchmark || viewport.is_some() {
+            rt.scroll_offset_f64(viewport.unwrap_or("viewport"))
+                .expect("missing benchmark viewport")
                 .1
         } else {
             let (Some((home, _)), Some((selection, _))) =
@@ -508,7 +703,11 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
             return;
         }
         drawn.push((start.elapsed().as_nanos(), offset));
-        if drawn.len() <= steps && !rt.state.benchmark && !home {
+        if drawn.len() <= steps && seek {
+            // Sweep a minute in both directions without starting an audio device.
+            let ms = 10_000 + (120 - (drawn.len() % 240).abs_diff(120)) as u32 * 500;
+            handle.update(move |s, _| s.player.preview = Some(ms));
+        } else if drawn.len() <= steps && !rt.state.benchmark && viewport.is_none() {
             let width = rt.find("tab-library").unwrap().0 - rt.find("tab-home").unwrap().0;
             let step = (drawn.len() - 1) % 120;
             let pos = preview.unwrap_or_else(|| step.abs_diff(60) as f32 / 30.);
@@ -522,23 +721,49 @@ pub(super) fn instrument(app: App<State>, start: Instant) -> App<State> {
                 );
             });
         } else if drawn.len() <= steps {
-            let y = if home {
-                home_offset(drawn.len())
+            let key = viewport.unwrap_or("viewport");
+            let y = if viewport.is_some() {
+                // Short settings panes must reverse before reaching the end.
+                let range = travel.get_or_insert_with(|| {
+                    let max = rt.scroll_max_f64(key).expect("scrollable scene").1;
+                    assert!(
+                        max > 0.,
+                        "benchmark needs a smaller window or more content in {key}"
+                    );
+                    max.min(360.)
+                });
+                home_offset(drawn.len()) * *range / 360.
             } else {
                 drawn.len() as f64 * 40.0
             };
-            handle.update(move |_, tx| {
+            handle.update_if(move |_, tx| {
                 tx.instant();
-                tx.scroll_to_y_f64("viewport", y);
+                tx.scroll_to_y_f64(key, y);
+                !scroll_only
             });
-        } else {
-            if home {
+        } else if !hold {
+            if let Some(trace) = &timing {
+                println!(
+                    "commits={} rebuilds={} remounts={} relayouts={} nodes={}",
+                    rt.stats.commits,
+                    rt.stats.rebuilds,
+                    rt.stats.remounts,
+                    rt.stats.relayouts,
+                    rt.stats.layout_total_nodes
+                );
+                trace.save();
+            }
+            if viewport.is_some() {
                 let elapsed = drawn[steps].0 - drawn[120].0;
-                println!("home,{},{steps},{elapsed}", rt.state.catalog.tracks().len());
+                println!(
+                    "{},{},{steps},{elapsed}",
+                    mode.as_deref().unwrap(),
+                    rt.state.catalog.tracks().len()
+                );
             }
             // The Android log buffer can drop thousands of lines at once.
             // Long runs use SurfaceFlinger for presentation timestamps.
-            if cfg!(target_os = "android") && home && steps > 600 {
+            if cfg!(target_os = "android") && viewport.is_some() && steps > 600 {
                 handle.quit();
                 return;
             }
@@ -586,6 +811,26 @@ fn preview_page(state: &mut State, route: &str) {
     use girabrani_library::{Playlist, Rule};
     use girabrani_platform::services::Service;
     let route = match route {
+        "mini-minimal"
+        | "mini-plain"
+        | "mini-songs"
+        | "mini-playlist"
+        | "player-preview"
+        | "player-preview-wave"
+        | "mini-window" => {
+            state.settings.minimal_player = true;
+            state.settings.plain_mini_player = route == "mini-plain";
+            state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+            match route {
+                "mini-songs" => "songs",
+                "mini-playlist" => "list",
+                "player-preview" | "player-preview-wave" => {
+                    state.settings.wave_seek = route == "player-preview-wave";
+                    "player-options"
+                }
+                _ => "recent-playing",
+            }
+        }
         "search-detached" => {
             state.settings.detached_search = true;
             "search"
@@ -670,6 +915,15 @@ fn preview_page(state: &mut State, route: &str) {
         "motion-cover" => {
             state.collection = super::library::Page::Album;
             Route::Motion
+        }
+        "queue-find" | "desktop-find" => {
+            state.sync_playback(1, girabrani_platform::Status::Paused, 8_500);
+            state.replace_queue(vec![1, 5, 3, 6, 4, 2]);
+            if route == "desktop-find" {
+                state.collection = super::library::Page::Album;
+            }
+            Scene::parse(route).unwrap().prepare(state);
+            return;
         }
         "lyrics-bilingual" | "desktop-bilingual" => {
             if route == "desktop-bilingual" {
@@ -888,7 +1142,8 @@ fn preview_page(state: &mut State, route: &str) {
             super::pages::sources::preview(state, route);
             return;
         }
-        "lists" => Route::Lists,
+        "lists" | "list-folders" | "list-rows" | "list-folder" | "queue-mixed" => Route::Lists,
+        "edit-folder" => Route::Editor(Some(2)),
         "services" => Route::Services,
         "youtube" => {
             super::pages::preview_videos(state);
@@ -1033,6 +1288,39 @@ fn preview_page(state: &mut State, route: &str) {
     ];
     state.pages.marked = vec![(1, 4250), (2, 11200)];
     state.sync_playback(1, girabrani_platform::Status::Paused, 8500);
+    if matches!(
+        route,
+        "list-folders" | "list-rows" | "list-folder" | "edit-folder" | "queue-mixed"
+    ) {
+        for (name, tracks) in [
+            ("Costiera", vec![4, 3, 5, 6]),
+            ("Dopo il tramonto", vec![5, 3]),
+            ("Andata e ritorno", vec![3, 1, 5]),
+            ("Notte elettrica", vec![7, 5, 1]),
+            ("A luci spente", vec![2, 1, 3, 0]),
+            ("Primo sole", vec![0, 3, 4]),
+        ] {
+            if state.pages.lists.len() < 5 {
+                state
+                    .pages
+                    .list_folders
+                    .insert(name.into(), "In viaggio".into());
+            }
+            state.pages.lists.push(Playlist {
+                name: name.into(),
+                tracks,
+                rule: None,
+            });
+        }
+        state.settings.playlist_grid = Some(route != "list-rows");
+        state.player.queue_playlist = Some("Sera".into());
+        state.replace_queue(vec![1, 5, 3, 6, 4, 2]);
+        state.additions = vec![5, 3];
+        if route == "queue-mixed" {
+            state.player.queue_scene();
+            return;
+        }
+    }
     if page == Route::ReviewTags {
         state.prepare_page(Route::Tags(None));
         state.pages.preview_tags();
@@ -1052,6 +1340,9 @@ fn preview_page(state: &mut State, route: &str) {
         state.pages.preview_account(service);
     }
     state.prepare_page(page);
+    if route == "list-folder" {
+        state.pages.open_folder = Some("In viaggio".into());
+    }
     if matches!(route, "queue-tools" | "queue-search") {
         state.pages.preview_queue(route == "queue-search");
     }

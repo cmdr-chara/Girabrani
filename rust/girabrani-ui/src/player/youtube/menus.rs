@@ -26,6 +26,19 @@ pub(super) fn back(s: &mut State, tx: &mut Tx) {
     close(s, tx);
 }
 
+pub(super) fn external(s: &mut State, tx: &mut Tx) {
+    let Some(session) = &mut s.player.youtube else {
+        return;
+    };
+    let Some(id) = &session.current_video().id else {
+        return;
+    };
+    let link = format!("https://music.youtube.com/watch?v={id}");
+    session.menu_open = false;
+    session.video.play(false);
+    let _ = tx.open_url_redacted_then(&link, |_: &mut State, _, _| {});
+}
+
 impl Session {
     pub(super) fn header(
         &self,
@@ -295,8 +308,7 @@ impl Session {
         panel_width: f32,
     ) -> El {
         let id = self.current_video().id.as_deref().expect("validated video");
-        let link = format!("https://music.youtube.com/watch?v={id}");
-        let copy = link.clone();
+        let copy = format!("https://music.youtube.com/watch?v={id}");
         let open = t.external_player.replace("%s", "YouTube Music");
         let title = t.open_lyrics;
         let connected = crate::pages::youtube_edits::connected(s);
@@ -372,17 +384,7 @@ impl Session {
                     },
                 ),
             )
-            .child(
-                item("youtube-external", &open, &crate::pages::EXTERNAL).on_press(
-                    move |s: &mut State, tx: &mut Tx| {
-                        if let Some(session) = &mut s.player.youtube {
-                            session.menu_open = false;
-                            session.video.play(false);
-                        }
-                        let _ = tx.open_url_redacted_then(&link, |_: &mut State, _, _| {});
-                    },
-                ),
-            );
+            .child(item("youtube-external", &open, &crate::pages::EXTERNAL).on_press(external));
         let dock = crate::navigation::DockLayout::new(cx, l, width, &s.settings);
         let menu = dock.menu_surface(menu, l.tokens().group_radius).shadow(
             8.,

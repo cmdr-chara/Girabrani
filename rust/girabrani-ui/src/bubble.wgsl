@@ -10,6 +10,7 @@ struct Bubble {
     shape: vec4f,    // unused, unused, bleed, pressed circle
     finish: vec4f,   // fade stops, tone (-1 dark, +1 light), opacity
     extra: vec4f,    // target origin, lift or negative circle count, flex or circle lift
+    touch: vec4f,    // press in window pixels, inverse squared radius, reflected light
 };
 @group(0) @binding(0) var<uniform> u: Bubble;
 @group(0) @binding(1) var backdrop: texture_2d<f32>;
@@ -81,6 +82,7 @@ fn joined(p: vec2f) -> vec4f {
     let inset = select(1.5, 0.5, u.extra.z == -1.0);
     let edge = pill(p, half_size - inset + lift * 2.0, 2.0);
     let d = edge.x;
+    let reflection = finger_light(u.rect.xy + u.rect.zw * 0.5 + p * u.viewport.z, u.touch, -d);
     let alpha = clamp(0.5 - d * u.viewport.z, 0.0, 1.0);
     if (alpha == 0.0) { return vec4f(0.0); }
     let normal = edge.yz;
@@ -96,7 +98,7 @@ fn joined(p: vec2f) -> vec4f {
     let light = dot(normal, vec2f(-0.48, -0.87));
     let glint = rim * (0.12 + 0.55 * light * light);
     let sheen = 0.07 - 0.025 * p.y / half_size.y + 0.10 * bend + 0.14 * lift;
-    let color = mix(base, vec3f(1.0), min(1.0, sheen + glint));
+    let color = mix(base, vec3f(1.0), min(1.0, sheen + glint + reflection.x + reflection.y));
     return vec4f(select(decode(color), color, u.viewport.w > 0.5), 1.0) * alpha;
 }
 
@@ -181,5 +183,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         }
         c = mix(c, split, amount);
     }
+    let reflection = finger_light(window, u.touch, -edge.x);
+    c = mix(c, vec3f(1.0), reflection.x + reflection.y);
     return vec4f(select(decode(c), c, u.viewport.w > 0.5), 1.0) * visible;
 }

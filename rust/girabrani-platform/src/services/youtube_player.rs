@@ -6,6 +6,12 @@ pub use android::Player;
 mod apple;
 #[cfg(target_vendor = "apple")]
 pub use apple::Player;
+#[cfg(any(windows, target_os = "linux"))]
+mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+pub use desktop::Player;
+#[cfg(target_os = "linux")]
+pub use desktop::run_webkit;
 
 fn document(id: &str) -> Option<String> {
     super::Stream::video(id)?;

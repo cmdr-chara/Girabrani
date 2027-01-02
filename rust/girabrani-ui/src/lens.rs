@@ -11,6 +11,7 @@ pub(super) const BUBBLE: u32 = 4;
 pub(super) const TABS: u32 = 5;
 pub(super) const TAB_LENS: u32 = 6;
 pub(super) const FROST: u32 = 7;
+pub(super) const SEARCH_GAP: f32 = 10.;
 
 /// Platforms using the inline Liquid Glass lens for touch controls.
 pub(super) const INLINE_CONTROLS: bool = !cfg!(any(target_os = "ios", target_env = "ohos"));
@@ -18,6 +19,9 @@ pub(super) const INLINE_CONTROLS: bool = !cfg!(any(target_os = "ios", target_env
 /// Room around a surface for its shadow and for the light it picks up.
 const BLEED: f32 = 48.;
 const BUBBLE_BLEED: f32 = 20.;
+// Resting round buttons only refract inwards. Leave room for the nine
+// point bend at a clipped edge, linear filtering and pixel rounding.
+const BUTTON_BLEED: f32 = 12.;
 // The tab lens reflects pixels inside its bounds. Only its shadow spills out.
 const TAB_LENS_BLEED: f32 = 2.;
 
@@ -37,6 +41,7 @@ pub(super) fn tinted(base: El, radius: f32, tone: Color) -> El {
 pub(super) fn button(base: El, radius: f32, dark: bool) -> El {
     let fallback = if dark { 0x343434 } else { 0xf9f9f9 };
     joined(base.radius(radius), dark, 1, (0., 0.))
+        .effect_bleed(BUTTON_BLEED)
         .effect_fallback(Color::srgb(fallback).alpha(0.86))
 }
 
@@ -190,8 +195,86 @@ pub(super) fn joined(element: El, dark: bool, count: usize, (index, lift): (f32,
 
 // One uniform per simultaneous lens. Several surfaces share the SURFACE mark,
 // so a buffer keyed by mark would make earlier draws use the last rectangle.
-type Uniform = [[f32; 4]; 11];
+type Uniform = [[f32; 4]; 12];
 type ScatterUniform = [[f32; 4]; 3];
+
+/// One contact per window. Keep the last point fixed during release, even
+/// if the mouse moves away. The compositor can animate it without relayout.
+#[derive(Default)]
+struct Reflection {
+    point: [f32; 2],
+    level: f32,
+    held: bool,
+}
+
+impl Reflection {
+    fn update(&mut self, frame: &mut PaintFrame<'_>) {
+        let down = frame.core.pressing() || frame.core.touching() && !frame.core.touch_pan_active();
+        if !down && self.level == 0. {
+            return;
+        }
+        if frame.core.reduced_motion()
+            || frame.core.system_reduced_transparency()
+            || frame.core.system_increased_contrast()
+        {
+            *self = Self::default();
+            return;
+        }
+        let point = frame
+            .pointer()
+            .filter(|_| down)
+            .map(|(x, y)| [x * frame.scale(), y * frame.scale()]);
+        if self.advance(point, frame.dt as f32) {
+            let visible = frame.effect_slots().any(|slot| {
+                slot.mark != FROST
+                    && self.uniform(slot.rect, slot.instance.clip, slot.scale)[3] > 0.
+            });
+            if visible {
+                frame.request_redraw();
+            } else {
+                *self = Self::default();
+            }
+        }
+    }
+
+    fn advance(&mut self, point: Option<[f32; 2]>, dt: f32) -> bool {
+        // After a stationary hold the elapsed frame time includes idle time.
+        // Start the release at the last displayed brightness.
+        if let Some(point) = point {
+            self.point = point;
+            self.level = if self.held {
+                (self.level + dt / 0.075).min(1.)
+            } else {
+                self.level.max(0.42)
+            };
+        } else if !self.held {
+            self.level = (self.level - dt / 0.175).max(0.);
+        }
+        self.held = point.is_some();
+        if self.held {
+            self.level < 1.
+        } else {
+            self.level > 0.
+        }
+    }
+
+    fn uniform(&self, rect: [f32; 4], clip: [f32; 4], scale: f32) -> [f32; 4] {
+        let [x, y] = self.point;
+        let [l, t, w, h] = rect;
+        let [x0, y0, x1, y1] = clip;
+        if self.level == 0.
+            || x < l.max(x0)
+            || x > (l + w).min(x1)
+            || y < t.max(y0)
+            || y > (t + h).min(y1)
+        {
+            return [0.; 4];
+        }
+        let radius = (w.min(h) * 1.18).min(94. * scale).max(1.);
+        let energy = self.level * self.level * (3. - 2. * self.level);
+        [x, y, 1. / (radius * radius), energy]
+    }
+}
 
 const SCATTERED: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
 
@@ -212,10 +295,76 @@ struct Pipelines {
     glass: gpu::RenderPipeline,
     bubble: gpu::RenderPipeline,
     strip: gpu::RenderPipeline,
+    linked: gpu::RenderPipeline,
     lens: gpu::RenderPipeline,
 }
 
+// Two adjacent slots keep their own paint order and hit targets. Split
+// one surface at the middle of the gap so translucent pixels are drawn
+// exactly once, including when both slots are clipped to a partial frame.
+#[derive(Clone, Copy)]
+struct TabJoin {
+    bar: u32,
+    search: u32,
+    bounds: [f32; 4],
+    left: [f32; 4],
+    right: [f32; 4],
+    split: f32,
+    attraction: f32,
+}
+
+impl TabJoin {
+    fn new(
+        (bar, [x, y, w, h]): (u32, [f32; 4]),
+        (search, [sx, sy, sw, sh]): (u32, [f32; 4]),
+        scale: f32,
+    ) -> Option<Self> {
+        let edge = x + w;
+        let gap = (sx - edge) / scale;
+        // A normal tab press only expands the capsule a little. Engage
+        // once the button actually travels towards the neighbouring cap.
+        let range = SEARCH_GAP * 0.65;
+        if !(-SEARCH_GAP..range).contains(&gap)
+            || (sy + sh * 0.5 - y - h * 0.5).abs() > 2. * scale
+            || (sw - sh).abs() > scale
+        {
+            return None;
+        }
+        let t = (1. - gap / range).clamp(0., 1.);
+        let attraction = t * t * (3. - 2. * t);
+        let blend = 0.30 * h.min(sh) * attraction;
+        Some(Self {
+            bar,
+            search,
+            bounds: [x, y.min(sy), sx + sw - x, (y + h).max(sy + sh) - y.min(sy)],
+            left: [edge - h * 0.5, y + h * 0.5, h * 0.5, blend],
+            right: [sx + sw * 0.5, sy + sh * 0.5, sh * 0.5, blend],
+            split: (edge + sx) * 0.5,
+            attraction,
+        })
+    }
+
+    fn peer(self, index: u32) -> Option<([f32; 4], f32)> {
+        if index == self.bar {
+            Some((self.right, self.split))
+        } else if index == self.search {
+            Some((self.left, -self.split))
+        } else {
+            None
+        }
+    }
+}
+
+// A button reads the current backdrop directly, without a blur pass. Rune
+// refreshes the pixels in place. Only the binding and uniform are reusable.
+struct ButtonBinding {
+    input: gpu::TextureView,
+    draw: Option<(Uniform, gpu::BindGroup)>,
+}
+
 struct Renderer {
+    reflection: Reflection,
+    tab_join: Option<TabJoin>,
     // Row origin and pitch in pixels, plus the unscaled tab width in
     // points to distinguish a changing aspect ratio from a uniform lift.
     tab_grid: [f32; 3],
@@ -229,6 +378,7 @@ struct Renderer {
     sampler: gpu::Sampler,
     tables: [gpu::Buffer; 7],
     uniforms: Vec<gpu::Buffer>,
+    buttons: Vec<Option<ButtonBinding>>,
     /// Bubbles bend the page without blurring it, so their places stay empty.
     scattered: Vec<Option<Scattered>>,
     // The dock alternates between its resting height and the full lift area.
@@ -360,7 +510,7 @@ fn bleed(site: &EffectSite<'_>) -> f32 {
         FROST => site.instance.params[2] / site.scale,
         DOCK | TABS => 12.,
         TAB_LENS => TAB_LENS_BLEED,
-        BUBBLE => BUBBLE_BLEED,
+        BUBBLE => site.instance.params[2] / site.scale,
         _ => 10.,
     }
 }
@@ -368,10 +518,13 @@ fn bleed(site: &EffectSite<'_>) -> f32 {
 impl Renderer {
     fn new(device: &gpu::Device, queue: &gpu::Queue, format: gpu::TextureFormat) -> Self {
         gpu::register_wgsl_compiler();
+        let reflection = include_str!("reflection.wgsl");
         let modules = [include_str!("glass.wgsl"), include_str!("bubble.wgsl")].map(|source| {
             device.create_shader_module(gpu::ShaderModuleDescriptor {
                 label: Some("Girabrani glass"),
-                source: gpu::ShaderSource::Wgsl(format!("{CLIP_WGSL}\n{source}").into()),
+                source: gpu::ShaderSource::Wgsl(
+                    format!("{CLIP_WGSL}\n{reflection}\n{source}").into(),
+                ),
             })
         });
         let scatter = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -423,8 +576,11 @@ impl Renderer {
                 buffer
             }),
             uniforms: Vec::new(),
+            buttons: Vec::new(),
             scattered: Vec::new(),
             spare_frost: None,
+            reflection: Reflection::default(),
+            tab_join: None,
             tab_grid: [0.; 3],
             empty: None,
         };
@@ -446,6 +602,7 @@ impl Renderer {
             glass: make(glass, "fs"),
             bubble: make(bubble, "fs"),
             strip: make(glass, "strip"),
+            linked: make(glass, "linked_strip"),
             lens: make(glass, "lens"),
         };
         self.pipelines.push((format, pipelines));
@@ -651,6 +808,23 @@ impl Renderer {
                 .push(uniform_buffer(device, size_of::<Uniform>()));
         }
         let buffer = &self.uniforms[index];
+        // Joined lenses always use table 3. Never retain a transition's
+        // temporary layer, or reuse a slot after a different effect wrote it.
+        if site.mark == BUBBLE && site.data[2] < 0. && !site.in_layer {
+            if self.buttons.len() <= index {
+                self.buttons.resize_with(index + 1, || None);
+            }
+            let slot = &mut self.buttons[index];
+            if slot.as_ref().is_none_or(|b| &b.input != backdrop) {
+                *slot = Some(ButtonBinding {
+                    input: backdrop.clone(),
+                    draw: None,
+                });
+            }
+            cache = slot.as_mut().map(|b| &mut b.draw);
+        } else if let Some(slot) = self.buttons.get_mut(index) {
+            *slot = None;
+        }
         let material = material(site);
         let side = side(site);
         let half = side / 2.;
@@ -703,6 +877,19 @@ impl Renderer {
             ];
             opacity *= lift.min(1.);
         }
+        // The linked caps share a reflection and the same sampling scale.
+        // Reuse the lens and body uniforms for their geometry.
+        let join = self.tab_join.and_then(|pair| {
+            pair.peer(site.index)
+                .map(|(peer, split)| (pair.bounds, peer, split))
+        });
+        let touch = if let Some((both, _, _)) = join {
+            self.reflection
+                .uniform(both, site.instance.clip, display_scale)
+        } else {
+            self.reflection
+                .uniform(rect, site.instance.clip, site.scale)
+        };
         let data: Uniform = [
             rect,
             site.instance.clip,
@@ -721,7 +908,13 @@ impl Renderer {
                     radius
                 }),
                 points((radius * wide).min(half)),
-                points(bleed(site)),
+                // Joined faces have no outer shadow. Keep the backdrop
+                // margin for sampling, but only shade the visible face.
+                if site.mark == BUBBLE && site.data[2] < 0. && site.data[3] == 0. {
+                    1.
+                } else {
+                    points(bleed(site))
+                },
                 if site.mark == BUBBLE && site.data[2] < 0. {
                     site.data[1]
                 } else {
@@ -735,12 +928,17 @@ impl Renderer {
                 opacity,
             ],
             [site.origin[0], site.origin[1], site.data[2], detail],
-            if site.mark == TAB_LENS {
+            touch,
+            if let Some((_, _, split)) = join {
+                [split, display_scale, 0., 0.]
+            } else if site.mark == TAB_LENS {
                 [site.data[1], site.data[2], site.data[3], lift]
             } else {
                 [measures.push, measures.reach, room, pill]
             },
-            if site.mark == TAB_LENS {
+            if let Some((_, peer, _)) = join {
+                peer
+            } else if site.mark == TAB_LENS {
                 let [origin, pitch, width] = self.tab_grid;
                 let flex = if width > 0. {
                     (1. - points(width) / w.max(1.)).clamp(-0.2, 0.2)
@@ -751,16 +949,21 @@ impl Renderer {
             } else {
                 [measures.share, 0., measures.shade, measures.sharp]
             },
-            [softness, shadow, measures.outline, measures.deepen],
+            if site.mark == TAB_LENS {
+                self.tab_join
+                    .map_or([0.; 4], |link| [link.split, link.attraction, 0., 0.])
+            } else {
+                [softness, shadow, measures.outline, measures.deepen]
+            },
         ];
         pass.set_pipeline(match site.mark {
+            TABS if join.is_some() => &pipelines.linked,
             TABS => &pipelines.strip,
             TAB_LENS => &pipelines.lens,
             BUBBLE => &pipelines.bubble,
             _ => &pipelines.glass,
         });
-        // A held strip binds only its own textures. Reuse those bindings
-        // and leave the uniform buffer alone once the shell stops growing.
+        // Scrolling can move the face without changing any of its bindings.
         if let Some(Some((previous, group))) = cache.as_deref_mut() {
             if previous != &data {
                 write(queue, buffer, &data);
@@ -857,20 +1060,37 @@ pub(super) struct Glass {
 impl EffectCompositor for Glass {
     fn render(&mut self, frame: &mut PaintFrame<'_>) {
         self.active = false;
-        let strip = frame
-            .effect_slots()
-            .find(|s| s.mark == TABS && s.data[1] > 1.);
-        if !frame.effect_slots().any(|slot| slot.mark == FROST)
+        let mut strip = None;
+        let mut search = None;
+        let mut frost = false;
+        let mut glass = false;
+        for slot in frame.effect_slots() {
+            match slot.mark {
+                FROST => frost = true,
+                TABS => {
+                    glass = true;
+                    if slot.data[1] > 1. {
+                        strip = Some(slot);
+                    } else if slot.data[1] == 1. && !slot.backdrop {
+                        search = Some(slot);
+                    }
+                }
+                DOCK | SURFACE | SEEK | BUBBLE | TAB_LENS => glass = true,
+                _ => {}
+            }
+        }
+        if !frost
             && let Some(renderer) = &mut self.renderer
             && let Some(Some(dock)) = renderer.scattered.first_mut()
         {
             dock.dock_region = None;
             dock.dock_input = None;
         }
-        if !frame
-            .effect_slots()
-            .any(|slot| matches!(slot.mark, DOCK | SURFACE | SEEK | BUBBLE | TABS | TAB_LENS))
-        {
+        if !glass {
+            if let Some(renderer) = &mut self.renderer {
+                renderer.buttons.clear();
+                renderer.reflection = Reflection::default();
+            }
             frame.draw_ui();
             return;
         }
@@ -897,11 +1117,16 @@ impl EffectCompositor for Glass {
             return;
         };
         self.active = true;
+        renderer.tab_join = strip
+            .filter(|s| !s.backdrop)
+            .zip(search)
+            .and_then(|(a, b)| TabJoin::new((a.index, a.rect), (b.index, b.rect), frame.scale()));
         renderer.tab_grid = strip.map_or([0.; 3], |s| {
             let inset = 4. * s.scale;
             let pitch = (s.rect[2] - 2. * inset) / s.data[1];
             [s.rect[0] + inset, pitch, pitch / s.scale]
         });
+        renderer.reflection.update(frame);
         let clear = frame.clear_color();
         let display_scale = frame.scale();
         frame.prepare_ui();
@@ -946,6 +1171,7 @@ impl EffectCompositor for Glass {
                     }
                 }
             });
+        renderer.buttons.truncate(next);
     }
 
     fn supports_cpu(&self) -> bool {
@@ -973,10 +1199,81 @@ impl EffectCompositor for Glass {
             // Compiling the shaders again would stall the tap that ends the rest,
             // so only the page copies go.
             _ => self.renderer.as_mut().is_some_and(|renderer| {
-                let held = !renderer.scattered.is_empty();
+                let held = !renderer.scattered.is_empty() || !renderer.buttons.is_empty();
+                renderer.buttons.clear();
                 renderer.scattered.clear();
                 held
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_join_uses_one_seam_only_between_the_neighbouring_caps() {
+        for scale in [1., 2.625, 3.] {
+            let bar = (9, [20., 750., 160., 64.].map(|v| v * scale));
+            let circle = |gap, y| (13, [180. + gap, y, 64., 64.].map(|v| v * scale));
+            assert!(TabJoin::new(bar, circle(SEARCH_GAP, 750.), scale).is_none());
+            assert!(TabJoin::new(bar, circle(0., 678.), scale).is_none());
+            let mut last = 0.;
+            for gap in [6., 4., 2., 0.] {
+                let join = TabJoin::new(bar, circle(gap, 750.), scale).unwrap();
+                let (right, split) = join.peer(9).unwrap();
+                let (left, opposite) = join.peer(13).unwrap();
+                assert_eq!(split, -opposite);
+                assert!((split / scale - (180. + gap * 0.5)).abs() < 0.01);
+                assert!(join.peer(12).is_none());
+                assert!(left[0] < split && split < right[0]);
+                assert_eq!(left[3], right[3]);
+                assert!(left[3] > last);
+                last = left[3];
+            }
+        }
+    }
+
+    #[test]
+    fn reflection_settles_without_a_loop_and_releases_after_idle() {
+        let mut light = Reflection::default();
+        let point = Some([63., 51.]);
+        let dt = 1. / 120.;
+        assert!(!light.advance(None, dt));
+        assert!(light.advance(point, 5.));
+        assert!(light.level > 0. && light.level < 1.);
+        for _ in 0..6 {
+            light.advance(point, dt);
+        }
+        assert!(!light.advance(point, dt));
+        assert_eq!(light.level, 1.);
+        assert!(light.advance(None, 10.));
+        assert_eq!(light.level, 1.);
+        for _ in 0..22 {
+            let previous = light.level;
+            light.advance(None, dt);
+            assert!(light.level <= previous);
+        }
+        assert!(!light.advance(None, dt));
+        assert_eq!(light.level, 0.);
+    }
+
+    #[test]
+    fn reflection_stays_in_the_pressed_visible_surface() {
+        let mut light = Reflection::default();
+        let clip = [0., 0., 730., 1600.];
+        let player = [16., 1170., 700., 136.];
+        let tabs = [40., 1320., 400., 126.];
+        light.advance(Some([220., 1240.]), 0.);
+        let touch = light.uniform(player, clip, 2.);
+        assert!(touch[3] > 0.);
+        assert_eq!(light.uniform(tabs, clip, 2.), [0.; 4]);
+        assert_eq!(light.uniform(player, [0., 0., 700., 1200.], 2.), [0.; 4]);
+        light.advance(Some([216., 1250.]), 0.02);
+        let moved = light.uniform(player, clip, 2.);
+        assert_eq!(moved[..2], [216., 1250.]);
+        light.advance(None, 0.01);
+        assert_eq!(light.uniform(player, clip, 2.), moved);
     }
 }

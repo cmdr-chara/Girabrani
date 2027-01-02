@@ -2,6 +2,7 @@ use super::navigation::DockLayout;
 use super::settings::{LyricView, PlayerView};
 use super::{Layout, State, art, label, strings::Strings};
 use crate::knob::Press;
+use crate::queue::picker;
 use girabrani_core::Step;
 use girabrani_platform::Status;
 use rune::{BackGestureEvent, Color, Cx, El, Icon, Phase, ScrollSpec, col, el, icon, row};
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 
 mod actions;
 mod landscape;
+pub(crate) use actions::upcoming;
 pub(super) use actions::{QUEUE, playback_modes, utilities};
 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(crate) use landscape::setup_turntable;
@@ -16,7 +18,7 @@ pub(crate) mod fluid;
 pub(super) mod motion;
 pub(crate) mod video;
 mod visuals;
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+#[cfg(youtube_player)]
 pub(crate) mod youtube;
 pub(super) use visuals::{blank_record, preview_record, stage_record};
 
@@ -76,7 +78,7 @@ enum Panel {
 
 #[derive(Default)]
 pub(super) struct Player {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+    #[cfg(youtube_player)]
     pub(crate) youtube: Option<youtube::Session>,
     #[cfg(target_os = "ios")]
     route_picker: std::cell::OnceCell<Option<rune::NativeView>>,
@@ -90,6 +92,8 @@ pub(super) struct Player {
     pub dark_header: std::cell::Cell<bool>,
     motion: motion::Motion,
     panel: Panel,
+    pub(crate) finder: Option<picker::Finder>,
+    pub(crate) queue_scroll: f64,
     reordering: bool,
     rating_open: bool,
     timer_open: bool,
@@ -120,14 +124,14 @@ pub(super) struct Player {
 
 impl State {
     pub(crate) fn youtube_active(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        #[cfg(youtube_player)]
         return self.player.youtube.is_some();
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+        #[cfg(not(youtube_player))]
         false
     }
 
     pub(crate) fn transport_playing(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        #[cfg(youtube_player)]
         if let Some(session) = &self.player.youtube {
             return session.progress.playing;
         }
@@ -135,7 +139,7 @@ impl State {
     }
 
     pub(crate) fn transport_elapsed(&self) -> u32 {
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        #[cfg(youtube_player)]
         if let Some(session) = &self.player.youtube {
             return session.progress.elapsed;
         }
@@ -143,7 +147,7 @@ impl State {
     }
 
     pub(crate) fn transport_press(&mut self, step: Option<Step>) {
-        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        #[cfg(youtube_player)]
         if let Some(session) = &mut self.player.youtube {
             self.player.preview = None;
             session.press(step);
@@ -351,7 +355,12 @@ impl State {
                     0
                 };
             self.player.playing_addition = self.additions.contains(&index);
-            self.additions.retain(|&id| id != index);
+            if self.player.playing_addition {
+                self.additions.retain(|&id| id != index);
+            }
+            if self.placed.remove(&index) || self.player.playing_addition {
+                self.queue_cache.manual.take();
+            }
             self.player.stop_after_song = false;
             self.player.segment = None;
             #[cfg(not(any(target_os = "ios", target_os = "android", target_env = "ohos")))]
@@ -474,6 +483,15 @@ impl Player {
             .clamp(16, step.min(1000))
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    pub(crate) fn show_queue(&mut self) {
+        if !self.open {
+            self.expand();
+        }
+        self.reset_panel();
+        self.panel = Panel::Queue;
+    }
+
     #[cfg(any(test, feature = "capture"))]
     pub(super) fn queue_scene(&mut self) {
         self.open = true;
@@ -490,6 +508,7 @@ impl Player {
     }
 
     fn reset_panel(&mut self) {
+        self.finder = None;
         self.fluid.expanded = false;
         self.visualizer = None;
         self.video.editing = false;
@@ -503,7 +522,9 @@ impl Player {
 
     pub(crate) fn back(&mut self) {
         self.tapped_lyric = None;
-        if self.fluid.expanded {
+        if self.finder.take().is_some() {
+            return;
+        } else if self.fluid.expanded {
             self.fluid.expanded = false;
         } else if self.visualizer.is_some() {
             self.visualizer = None;
@@ -697,6 +718,16 @@ pub(super) fn queue_origin(
     t: &Strings,
     key: &'static str,
 ) -> Option<El> {
+    queue_link(s, layout, t, key, false)
+}
+
+fn queue_link(
+    s: &State,
+    layout: Layout,
+    t: &Strings,
+    key: &'static str,
+    compact: bool,
+) -> Option<El> {
     let name = s.player.queue_playlist.as_deref()?;
     let index = s.queue_position(s.selected)?;
     let position = format!("{} {} {}", index + 1, t.queue_of, s.queue.len());
@@ -734,12 +765,19 @@ pub(super) fn queue_origin(
             })
             .child(
                 layout
-                    .home_label(&title, 14., 600., layout.accent)
+                    .home_label(
+                        if compact { name } else { &title },
+                        14.,
+                        600.,
+                        layout.accent,
+                    )
                     .grow(1.)
                     .min_w(0.)
                     .truncate(),
             )
-            .child(layout.home_label(&position, 13., 500., layout.secondary)),
+            .children(
+                (!compact).then(|| layout.home_label(&position, 13., 500., layout.secondary)),
+            ),
     )
 }
 
@@ -750,9 +788,12 @@ fn queue_heading(
     width: f32,
     count: usize,
     current: Option<usize>,
+    tight: bool,
 ) -> El {
     let toggle = |key: &str, name: &str| el().key(key).role("button").focusable(true).label(name);
-    let mut actions = row().center_y();
+    let mut actions = row()
+        .center_y()
+        .child(picker::button(layout, t, "queue-find"));
     if count > 1 {
         let reorder = toggle("panel-reorder", t.reorder)
             .on_press(|s: &mut State| s.player.reordering ^= true);
@@ -762,16 +803,42 @@ fn queue_heading(
         .min_h(48.)
         .px(8.)
         .center()
-        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Queue, tx))
-        .child(label(t.manage, 15. * layout.scale, 600., layout.accent));
+        .help(t.manage)
+        .press_on_return()
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show(super::pages::Route::Queue, tx));
+    if tight {
+        let name = queue_link(s, layout, t, "queue-origin", true).unwrap_or_else(|| {
+            rune::text(t.queue)
+                .font(layout.section_font())
+                .color(layout.primary)
+                .truncate()
+        });
+        return row()
+            .w_full()
+            .center_y()
+            .child(name.grow(1.).min_w(0.))
+            .child(actions)
+            .child(
+                manage
+                    .w(48.)
+                    .child(icon(&crate::look::EDIT, 22.).color(layout.accent)),
+            );
+    }
+    let manage = if width < 144. + 166. * layout.scale {
+        manage
+            .w(48.)
+            .child(icon(&crate::look::EDIT, 22.).color(layout.accent))
+    } else {
+        manage.child(label(t.manage, 15. * layout.scale, 600., layout.accent))
+    };
     let title = if layout.style == crate::Style::Liquid
         && s.player.queue_playlist.is_none()
-        && width >= 96. + 220. * layout.scale
+        && width >= 144. + 220. * layout.scale
         && count < 99
         && let Some(at) = current
     {
         format!("{} · {} {} {}", t.queue, at + 1, t.queue_of, count + 1)
-    } else if s.player.queue_playlist.is_none() && width >= 96. + 220. * layout.scale {
+    } else if s.player.queue_playlist.is_none() && width >= 144. + 220. * layout.scale {
         format!("{} · {count}", t.queue)
     } else {
         t.queue.to_owned()
@@ -780,15 +847,11 @@ fn queue_heading(
         .font(layout.section_font())
         .color(layout.primary);
     let actions = actions.child(manage);
-    if width < 96. + 166. * layout.scale {
-        col().w_full().child(name).child(actions)
-    } else {
-        row()
-            .w_full()
-            .center_y()
-            .child(name.grow(1.).min_w(0.))
-            .child(actions)
-    }
+    row()
+        .w_full()
+        .center_y()
+        .child(name.grow(1.).min_w(0.).truncate())
+        .child(actions)
 }
 
 fn reorder_buttons(
@@ -838,20 +901,43 @@ fn media(
     strings: &'static Strings,
     width: f32,
     side: f32,
-    effects: bool,
+    cx: &Cx<State>,
 ) -> El {
     if s.player.panel == Panel::Lyrics {
         let position = s.player.preview.unwrap_or_else(|| s.player.elapsed());
-        let lyrics = super::lyrics::panel(s, layout, strings, width, side, position, effects);
-        return layout.player_panel(lyrics.key("lyrics-panel"));
+        let lyrics = super::lyrics::panel(
+            s,
+            layout,
+            strings,
+            width,
+            side,
+            position,
+            s.lyric_effects(cx),
+        );
+        return layout.player_panel(lyrics.key("lyrics-panel"), false);
     }
     if s.player.panel == Panel::Queue {
+        if let Some(find) = &s.player.finder {
+            // Only the results viewport ends at the keyboard. Leave the field,
+            // transport and outer player at their resting positions.
+            let visible = if cx.keyboard_inset() > 0. {
+                let top = cx
+                    .layout_with("queue-finder", |[_, y, _, _]| y)
+                    .unwrap_or_default();
+                (cx.window_height() - cx.keyboard_inset() - top - 6.)
+                    .max(96.)
+                    .min(side)
+            } else {
+                side
+            };
+            let body = col()
+                .key("queue-find-slot")
+                .size(width, side)
+                .child(find.view(s, layout, strings, [width, visible]).h(visible));
+            return layout.player_panel(body, true);
+        }
         // Fit whole rows below the fixed heading without shrinking the touch targets.
-        let heading_height = if width < 96. + 166. * layout.scale {
-            48. + 32. * layout.scale
-        } else {
-            (28. * layout.scale).max(48.)
-        };
+        let heading_height = (28. * layout.scale).max(48.);
         let queue = s.queue_snapshot();
         let count = queue.ids.len();
         let ids = queue.player_rows(s.settings.current_first);
@@ -867,6 +953,12 @@ fn media(
         } else {
             (layout.height - 10.).max(62.)
         };
+        let tight = origin.is_some() && available < minimum + divider_height;
+        let (origin, available) = if tight {
+            (None, side - heading_height)
+        } else {
+            (origin, available)
+        };
         let available = if divider
             .is_some_and(|at| (at + 1) as f32 * (minimum + 4.) + divider_height <= available)
         {
@@ -874,13 +966,28 @@ fn media(
         } else {
             available
         };
+        // A section title occupies part of the only visible row on short
+        // screens. Let the labels set its natural height in that case.
+        let grouped = tight && ids.len() > 0 && ids.quick(s, 0);
+        let available = if grouped {
+            available - divider_height
+        } else {
+            available
+        };
+        let minimum = if grouped { 48. } else { minimum };
         let rows = ((available + 4.) / (minimum + 4.)).floor().max(1.);
         let layout = Layout {
             height: ((available + 4.) / rows - 4.).max(minimum),
             ..layout
         };
+        let offset = s.player.queue_scroll;
         let mut list = col()
             .key("queue-list")
+            .on_mount_any(move |tx| tx.scroll_to_y_f64("queue-list", offset))
+            .on_scroll_offset_state(|s: &mut State, pos, tx| {
+                s.player.queue_scroll = pos.offset[1].into();
+                tx.live_only();
+            })
             .w_full()
             .grow(1.)
             .min_h(0.)
@@ -888,8 +995,8 @@ fn media(
             .scroll(ScrollSpec {
                 stick_bottom: false,
             });
-        let heading =
-            queue_heading(s, layout, strings, width, ids.len(), queue.current).h(heading_height);
+        let heading = queue_heading(s, layout, strings, width, ids.len(), queue.current, tight)
+            .h(heading_height);
         if ids.len() == 0 {
             list = list.child(
                 layout
@@ -911,6 +1018,9 @@ fn media(
                     },
                     move |s: &State, at| {
                         let index = ids.id(at);
+                        let quick = !s.player.reordering
+                            && width >= 265. * layout.scale.max(1.)
+                            && ids.quick(s, at);
                         let actions = if s.player.reordering && ids.len() > 1 {
                             reorder_buttons(
                                 layout,
@@ -950,24 +1060,36 @@ fn media(
                             .py(5.)
                             .key(format!("queue-{index}"));
                         let song = if compact { song.px(4.).gap(10.) } else { song };
-                        let entry = if s.player.reordering && width < 196. + 92. * layout.scale {
-                            col().w_full().child(song).child(actions.self_center())
-                        } else {
-                            row()
-                                .w_full()
-                                .center_y()
-                                .child(el().key("queue-song").grow(1.).min_w(0.).child(song))
-                                .children((numbered && width >= 310. * layout.scale).then(|| {
-                                    let duration =
-                                        time(girabrani_library::duration_ms(index) / 1000);
-                                    layout
-                                        .home_label(&duration, 13., 480., layout.secondary)
-                                        .key("queue-time")
-                                }))
-                                .child(actions)
-                        };
+                        let entry =
+                            if s.player.reordering && width < 196. + 92. * layout.scale {
+                                col().w_full().child(song).child(actions.self_center())
+                            } else {
+                                row()
+                                    .w_full()
+                                    .center_y()
+                                    .child(el().key("queue-song").grow(1.).min_w(0.).child(song))
+                                    .children(
+                                        (numbered
+                                            && width
+                                                >= (if quick { 354. } else { 310. })
+                                                    * layout.scale.max(1.))
+                                        .then(|| {
+                                            let duration =
+                                                time(girabrani_library::duration_ms(index) / 1000);
+                                            layout
+                                                .home_label(&duration, 13., 480., layout.secondary)
+                                                .key("queue-time")
+                                        }),
+                                    )
+                                    .children(quick.then(|| {
+                                        crate::queue::quick_action(s, layout, strings, index)
+                                    }))
+                                    .child(actions)
+                            };
                         let mut item = col().w_full().gap(4.).pb(4.);
-                        if divider == Some(at) {
+                        if let Some(section) = ids.section(s, layout, strings, at, None) {
+                            item = item.child(section);
+                        } else if divider == Some(at) {
                             item = item.child(
                                 row().key("upcoming").center_y().h(divider_height).child(
                                     layout.preference_label(
@@ -991,7 +1113,7 @@ fn media(
             .child(heading)
             .children(origin)
             .child(list);
-        return layout.player_panel(queue);
+        return layout.player_panel(queue, true);
     }
     cover(s, strings, layout, side)
 }
@@ -1049,6 +1171,41 @@ fn player_transport_fits_phone_widths_and_large_text() {
 }
 
 #[test]
+fn compact_mixed_queue_keeps_a_whole_track_at_large_text_sizes() {
+    for style in [
+        crate::Style::Liquid,
+        crate::Style::Material,
+        crate::Style::Miuix,
+    ] {
+        let mut rt = crate::tests::album_runtime(320., 640., 1.6);
+        rt.update(move |s, tx| {
+            tx.instant();
+            s.style = style;
+            s.pages.lists.push(girabrani_library::Playlist {
+                name: "Sera".into(),
+                tracks: vec![1, 4],
+                ..Default::default()
+            });
+            s.player.queue_playlist = Some("Sera".into());
+            s.sync_playback(1, Status::Paused, 8_500);
+            s.replace_queue(vec![1, 5, 4]);
+            s.additions = vec![5];
+            s.player.queue_scene();
+        });
+        rt.frame(0.016);
+        let [_, y, _, h] = rt.presented("queue-list").unwrap().0;
+        let [_, top, _, height] = rt.presented("queue-5").unwrap().0;
+        assert!(
+            height >= 44. && top >= y && top + height <= y + h + 1.,
+            "{style:?}: {top} + {height} outside {y} + {h}"
+        );
+        for key in ["manage-queue", "panel-reorder", "queue-origin"] {
+            assert!(rt.find(key).is_some());
+        }
+    }
+}
+
+#[test]
 fn fullscreen_queue_source_keeps_player_controls_in_view() {
     for (width, height, scale) in [(440., 956., 1.), (320., 640., 1.), (390., 956., 2.)] {
         let mut rt = crate::tests::album_runtime(width, height, scale);
@@ -1087,7 +1244,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
         ..State::default()
     };
     state.player.panel = Panel::Lyrics;
-    let view = |s: &State, _: &mut Cx<State>| {
+    let view = |s: &State, cx: &mut Cx<State>| {
         let layout = Layout {
             show_vinyl: !s.settings.hide_vinyl,
             center_lyrics: false,
@@ -1118,7 +1275,7 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
             accent: Color::WHITE,
             height: 68.,
         };
-        media(s, layout, &crate::strings::IT, 360., 360., false).size(360., 360.)
+        media(s, layout, &crate::strings::IT, 360., 360., cx).size(360., 360.)
     };
     let mut rt = rune::Runtime::new(state, view, (360., 360.), rune::Env::default());
     rt.frame(0.);
@@ -1130,10 +1287,13 @@ fn large_queue_materializes_only_the_viewport_after_lyrics() {
     assert!(rt.find("queue-49999").is_none());
 }
 
-fn cover_gestures(visual: El) -> El {
-    visual.on_drag(|s: &mut State, drag, tx| {
+fn cover_gestures(visual: El, vinyl: bool) -> El {
+    visual.on_drag(move |s: &mut State, drag, tx| {
         if drag.phase == Phase::Down {
             drag.data = s.selected as f32;
+        }
+        if vinyl && visuals::turn_record(s, drag, tx) {
+            return;
         }
         if drag.phase != Phase::Up || drag.cancelled() || drag.data as usize != s.selected {
             return;
@@ -1290,29 +1450,42 @@ pub(super) fn rail(
     ))
 }
 
-fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El> {
+/// Read the cached envelope once for either the full seek rail or its miniature.
+/// The preview has no playhead or pointer gesture of its own.
+pub(super) fn wave_bars(
+    s: &State,
+    layout: Layout,
+    [width, height]: [f32; 2],
+    fraction: f32,
+) -> Option<El> {
     let samples = super::pages::tools::samples(s)?;
     let peak = samples.iter().copied().fold(0.001_f32, f32::max);
     let step = width / samples.len() as f32;
-    let bar = (step * 0.64).clamp(1., 5.);
+    let scale = height / 36.;
+    let bar = (step * 0.64).clamp(scale, 5.);
     let edge = fraction * width;
     // The bars share a single paint node. Only the draggable playhead needs layout.
     let mut bars = rune::Shape::with_capacity(samples.len());
     for (i, sample) in samples.iter().enumerate() {
         let center = (i as f32 + 0.5) * step;
-        let height = 3. + 26. * sample / peak;
+        let amplitude = (3. + 26. * sample / peak) * scale;
         let color = if center <= edge {
             layout.accent
         } else {
             layout.primary.alpha(0.32)
         };
         bars = bars.rounded_rect(
-            [center - bar / 2., (36. - height) / 2., bar, height],
+            [center - bar / 2., (height - amplitude) / 2., bar, amplitude],
             bar / 2.,
             color,
         );
     }
-    let graph = el().key("wave-rail").size(width, 36.).shape(bars);
+    Some(el().size(width, height).shape(bars))
+}
+
+fn wave_rail(s: &State, layout: Layout, width: f32, fraction: f32) -> Option<El> {
+    let graph = wave_bars(s, layout, [width, 36.], fraction)?.key("wave-rail");
+    let edge = fraction * width;
     let thumb_width = if s.player.preview.is_some() { 5. } else { 3. };
     Some(
         graph.child(layout.seek_thumb(&s.player, thumb_width, 36.).absolute(
@@ -1718,14 +1891,13 @@ fn details(
     let alternate = s.player.panel == Panel::Cover && s.settings.player_view != PlayerView::Classic;
     let fullscreen = alternate && s.settings.player_view == PlayerView::Fullscreen;
     let toggle = layout.press_lens(current_favorite("favorite", s, layout, strings));
-    let full_size =
-        if panel_header && s.player.panel == Panel::Lyrics && width < 180. * layout.scale {
-            18.
-        } else if panel_header {
-            21.
-        } else {
-            layout.tokens().player.title
-        };
+    let full_size = if panel_header && width < 180. * layout.scale {
+        18.
+    } else if panel_header {
+        21.
+    } else {
+        layout.tokens().player.title
+    };
     let (song, credit) = song_credit(
         &s.catalog.tracks()[selected].title,
         s.playback_credit(selected),
@@ -1763,9 +1935,12 @@ fn details(
         title_size,
         660. + (weight - 660.) * motion.lift,
         layout.primary,
-    )
-    .max_lines(2)
-    .wrap_anywhere();
+    );
+    let title = if panel_header && width < 180. * layout.scale {
+        title.truncate()
+    } else {
+        title.max_lines(2).wrap_anywhere()
+    };
     let title = super::look::arriving(title, "song-title", selected);
     let title = if motion.lift < 1. {
         title.transition(rune::Transition::none())
@@ -1841,9 +2016,11 @@ fn details(
     } else {
         layout.player_info(title, artist, toggle)
     };
-    if s.player.panel == Panel::Queue {
+    // Keep the song's header mounted while only the listening content changes.
+    if s.player.panel != Panel::Cover {
         info = info.key(format!("queue-{selected}"));
-        if s.settings.player_view == PlayerView::Fullscreen
+        if s.player.panel == Panel::Queue
+            && s.settings.player_view == PlayerView::Fullscreen
             && s.settings.hide_controls_panel
             && s.player.queue_playlist.is_none()
         {
@@ -1919,13 +2096,20 @@ fn details(
         );
     }
     let relaxed = motion.relaxed;
-    let (spacing, utility_gap) = if relaxed { (24., 20.) } else { (16., 12.) };
+    let (top, spacing, utility_gap) = if relaxed {
+        (16., 24., 20.)
+    } else if panel_header && width < 180. * layout.scale {
+        // Make room for the second transport row on narrow, large-text phones.
+        (4., 6., 4.)
+    } else {
+        (12., 16., 12.)
+    };
     let transport = actions::transport(s, layout, strings, width);
     let mut playback = col().w(width);
     if let Some(preview) = preview {
         playback = playback.child(preview);
     } else {
-        playback = playback.pt(if relaxed { 16. } else { 12. });
+        playback = playback.pt(top);
     }
     let playback = playback
         .child(timeline(s, layout, strings, width, &motion).key("timeline"))
@@ -2343,10 +2527,7 @@ pub(super) fn sheet(
         (fluid::compact(s, layout, strings, width, height), None)
     } else if let Some(stage) = &stage {
         (
-            sheet_fade(
-                stage.body(s, layout, strings, s.lyric_effects(cx)),
-                expanded,
-            ),
+            sheet_fade(stage.body(s, layout, strings, cx), expanded),
             None,
         )
     } else {
@@ -2426,14 +2607,7 @@ pub(super) fn sheet(
                 )
                 .key("lyrics-panel")
             } else {
-                media(
-                    s,
-                    layout,
-                    strings,
-                    text_width,
-                    panel_height,
-                    s.lyric_effects(cx),
-                )
+                media(s, layout, strings, text_width, panel_height, cx)
             }
         };
         // The immersive artwork sits behind the scrolling body. Its spacer is the hit target.
@@ -2445,7 +2619,7 @@ pub(super) fn sheet(
             visual
         };
         let visual = if !panel_header && progress >= 0.99 {
-            cover_gestures(visual)
+            cover_gestures(visual, vinyl && !showing_panel)
         } else {
             visual
         };
@@ -2638,7 +2812,7 @@ pub(super) fn sheet(
                 strings,
                 panel_width,
                 height.clamp(200.0, if listening { 960. } else { 720. }),
-                s.lyric_effects(cx),
+                cx,
             );
             let row = row().w_full().center().gap(gap);
             if arrangement == LyricView::Panorama {
@@ -2770,6 +2944,32 @@ pub(super) fn sheet(
     if clip_background && (!record_background || showing_panel) {
         background = background.clip_corners(corners);
     }
+    // At rest the platter and its shadow can share the opaque background's
+    // texture. As soon as the sheet moves, the record travels independently.
+    let platter = if clip_background
+        && record_background
+        && progress == 1.
+        && !showing_panel
+        && crate::navigation::cache_backdrop(cx)
+    {
+        stage.as_ref().and_then(|stage| stage.stationary_platter(s))
+    } else {
+        None
+    };
+    let cached_platter = platter.is_some();
+    if let Some(platter) = platter {
+        background = background.child(platter).clip_x().cache();
+    } else if showing_panel
+        && progress == 1.
+        && !video_controls
+        && !fluid
+        && !backdrop
+        && crate::navigation::cache_backdrop(cx)
+    {
+        // Only the wallpaper stays still. Keep scrolling rows, timed words
+        // and the live queue outside this layer, even during playback.
+        background = background.cache();
+    }
     let mut root = col()
         .key("now-playing")
         // The gesture drives the whole sheet, including the background fade.
@@ -2868,7 +3068,13 @@ pub(super) fn sheet(
         } else {
             1.
         };
-        for part in stage.backdrop(s, layout, strings, [reduced, hidden], expanded, groove) {
+        let motion = visuals::RecordMotion {
+            reduced,
+            hidden,
+            groove_reveal: groove,
+            cached_platter,
+        };
+        for part in stage.backdrop(s, layout, strings, motion, expanded) {
             let part = if cfg!(target_os = "android") && expanded == 0. {
                 part.hidden(true)
             } else {
@@ -3528,7 +3734,8 @@ mod lyric_view_tests {
     #[test]
     fn lyric_buttons_use_temporary_liquid_lenses_and_persistent_material_glass() {
         for (style, opaque, expected) in [
-            (girabrani_themes::Style::Liquid, false, 2),
+            // Liquid draws joined lenses instead of blurred surfaces.
+            (girabrani_themes::Style::Liquid, false, 0),
             (girabrani_themes::Style::Liquid, true, 0),
             // Collapse, three transport keys and four lyric actions.
             (girabrani_themes::Style::Material, false, 8),
@@ -3563,6 +3770,23 @@ mod lyric_view_tests {
                 .filter(|slot| slot.mark == crate::lens::SURFACE)
                 .count();
             assert_eq!(glass, expected, "{style:?}, opaque={opaque}");
+            if style == girabrani_themes::Style::Liquid {
+                for (key, count) in [("collapse-glass", 1.), ("lyric-glass", 4.)] {
+                    let rect = rt.presented(key).unwrap().0;
+                    let joined = rt.effect_slots().any(|slot| {
+                        slot.mark == crate::lens::BUBBLE
+                            && slot.backdrop
+                            && slot.rect == rect
+                            && slot.data[2] == -count
+                    });
+                    assert_eq!(joined, !opaque, "{key}");
+                }
+            }
+            let pressed = |rt: &rune::Runtime<State>| {
+                rt.effect_slots()
+                    .any(|slot| slot.mark == crate::lens::BUBBLE && slot.data[2] > 0.)
+            };
+            assert!(!pressed(&rt));
             rt.poll = Some(crate::poll);
             rt.set_system_reduced_motion(false);
             let (x, y) = rt.find("collapse").unwrap();
@@ -3570,9 +3794,8 @@ mod lyric_view_tests {
             rt.frame(0.04);
             rt.frame(0.04);
             assert_eq!(
-                rt.effect_slots()
-                    .any(|slot| slot.mark == crate::lens::BUBBLE),
-                style == girabrani_themes::Style::Liquid && !opaque
+                pressed(&rt),
+                style == girabrani_themes::Style::Liquid && !opaque && crate::lens::INLINE_CONTROLS
             );
         }
     }

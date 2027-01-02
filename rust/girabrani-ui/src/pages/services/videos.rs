@@ -187,12 +187,6 @@ pub(crate) const EXTERNAL: rune::Icon = rune::Icon {
     body: r#"<path d="M5 19 19 5M6 5h13v13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub(super) const EMBEDS: bool = cfg!(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android"
-));
-
 fn watch(s: &mut State, tx: &mut Tx, index: usize, external: bool) {
     let browser = &mut s.pages.videos;
     let Some(page) = browser.page.clone() else {
@@ -206,16 +200,15 @@ fn watch(s: &mut State, tx: &mut Tx, index: usize, external: bool) {
     };
     let link = stream.link().to_owned();
     browser.link = Some(link.clone());
-    let inside = EMBEDS && video.embeddable && !external;
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-    if inside {
+    #[cfg(youtube_player)]
+    if video.embeddable && !external {
         let images = browser.images.clone();
         return play_in_player(s, tx, page, index, images);
     }
-    play_stream(s, tx, &link, inside.then_some(stream));
+    play_stream(s, tx, &link, None);
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+#[cfg(youtube_player)]
 pub(super) fn play_in_player(
     s: &mut State,
     tx: &mut Tx,
@@ -266,7 +259,7 @@ pub(super) fn video_row(
             player::time(seconds as u32)
         }
     });
-    let external = !video.embeddable || !EMBEDS;
+    let external = !video.embeddable || !cfg!(youtube_player);
     let radius = match l.style {
         Style::Liquid => 10.,
         Style::Material => 14.,
@@ -485,9 +478,19 @@ fn collection_banner(s: &State, l: Layout, t: &Strings, width: f32, top: Option<
                     }
                 }
             };
-            if EMBEDS && Stream::parse(link).is_some() {
+            if PROVIDER_EMBEDS && Stream::parse(link).is_some() {
                 bar = bar
                     .child(play_button("account-play", t.embed_player).on_press(play_list(true)));
+            } else if cfg!(youtube_player)
+                && let Some(i) = browser
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.videos.iter().position(|v| v.embeddable && v.id.is_some()))
+            {
+                bar = bar.child(
+                    play_button("account-play", t.play)
+                        .on_press(move |s: &mut State, tx: &mut Tx| watch(s, tx, i, false)),
+                );
             }
             banner = banner.child(
                 l.cover_action(
@@ -609,6 +612,7 @@ pub(in crate::pages) fn page(
         list = list.child(note(
             match error {
                 AccountError::AlreadyAdded => t.youtube_present,
+                AccountError::GoogleConfiguration => t.google_unavailable,
                 AccountError::Unauthorized => t.account_failed,
                 AccountError::Quota => t.youtube_quota,
                 AccountError::Limit => t.account_limit,
@@ -702,6 +706,49 @@ pub(crate) fn preview(s: &mut State) {
 mod tests {
     use super::*;
     use crate::tests::{album_runtime, tap};
+
+    #[cfg(all(youtube_player, any(windows, target_os = "linux")))]
+    #[test]
+    fn desktop_youtube_keeps_the_local_queue_and_restores_the_results() {
+        for style in [Style::Liquid, Style::Material, Style::Miuix] {
+            let mut rt = album_runtime(1440., 900., 1.);
+            rt.update(move |s, tx| {
+                s.style = style;
+                s.queue = vec![3, 1, 0];
+                s.show(Route::YouTube, tx);
+                preview(s);
+                let page = Arc::make_mut(s.pages.videos.page.as_mut().unwrap());
+                page.videos[0].embeddable = true;
+                page.videos[2].embeddable = true;
+            });
+            rt.frame(0.016);
+            tap(&mut rt, "yt-video-0");
+            assert!(rt.find("player-youtube").is_some());
+            assert!(rt.find("youtube-queue").is_some());
+            assert_eq!(rt.state.player.youtube.as_ref().unwrap().next(), Some(2));
+            tap(&mut rt, "youtube-queue-2");
+            assert_eq!(
+                rt.state
+                    .player
+                    .youtube
+                    .as_ref()
+                    .unwrap()
+                    .current_video()
+                    .id
+                    .as_deref(),
+                Some("fixture0002")
+            );
+            tap(&mut rt, "lyrics");
+            assert!(rt.find("youtube-queue").is_none());
+            tap(&mut rt, "queue");
+            assert!(rt.find("youtube-queue").is_some());
+            tap(&mut rt, "back");
+            assert!(!rt.state.youtube_active());
+            assert!(rt.find("yt-video-0").is_some());
+            assert_eq!(rt.state.queue, [3, 1, 0]);
+            assert!(rt.take_url_requests().is_empty());
+        }
+    }
 
     #[test]
     fn per_video_external_fallback_preserves_queue_and_back_clears_results() {

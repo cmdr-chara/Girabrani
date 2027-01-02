@@ -496,6 +496,35 @@ fn fresh_home_keeps_sleeves_apart_and_respects_the_section_order() {
 }
 
 #[test]
+fn home_shows_upcoming_unless_the_queue_is_visible() {
+    use crate::tests::{album_runtime, tap};
+    for style in [Style::Liquid, Style::Material, Style::Miuix] {
+        let mut rt = album_runtime(1440., 900., 1.);
+        rt.update(move |s, _| {
+            s.style = style;
+            s.tab = Tab::Home;
+            s.set_queue(vec![1, 2, 3]);
+            s.pages.pulled = Some(3);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("desktop-queue").is_some());
+        assert!(rt.find("home-next").is_none());
+        tap(&mut rt, "desktop-show-lyrics");
+        assert!(rt.find("home-next").is_some());
+        tap(&mut rt, "desktop-show-queue");
+        assert!(rt.find("home-next").is_none());
+        tap(&mut rt, "desktop-queue-handle");
+        assert!(rt.find("next-3").is_some());
+        tap(&mut rt, "desktop-queue-handle");
+        assert!(rt.find("home-next").is_none());
+        rt.set_viewport((390., 844.), 1.);
+        rt.frame(0.016);
+        assert!(rt.find("next-3").is_some());
+        assert_eq!(rt.state.pages.pulled, Some(3));
+    }
+}
+
+#[test]
 fn upcoming_shelf_refreshes_after_a_same_length_queue_edit() {
     let mut rt = crate::tests::album_runtime(390., 866., 1.);
     rt.update(|s, _| {
@@ -704,7 +733,7 @@ fn featured(
                 s.select_track(i, None);
             }
         })
-        .holds(Some(Target::Track(i)))
+        .draggable_track(i)
 }
 
 /// The album and artist of a song, as links.
@@ -920,15 +949,22 @@ fn upcoming_records(
         .child(crate_of)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct HomeSpace {
+    pub size: [f32; 2],
+    pub queue_visible: bool,
+}
+
 fn listening_shelves(
     s: &State,
     l: Layout,
     t: &Strings,
-    [width, height]: [f32; 2],
+    space: HomeSpace,
     rows: &HomeRows,
 ) -> [Vec<El>; 3] {
+    let [width, _] = space.size;
     let ids = &rows.suggested;
-    let (opening, recent) = picks::shelves(s, l, t, [width, height], rows);
+    let (opening, recent) = picks::shelves(s, l, t, space, rows);
     let song = |i: usize, side: f32, prefix: &str| {
         l.home_cover(
             s.cover_id(i),
@@ -1001,7 +1037,8 @@ fn listening_shelves(
     [opening, Vec::new(), explore.into_iter().collect()]
 }
 
-pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]: [f32; 2]) -> El {
+pub(super) fn home(s: &State, layout: Layout, strings: &Strings, space: HomeSpace) -> El {
+    let [width, height] = space.size;
     let rows = s.home_rows();
     if !rows.has_visible {
         return super::library::filtered_library(layout, strings);
@@ -1015,8 +1052,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
         .sections()
         .map(|sec| (sec as u8, s.hides_home(sec)));
     let playback = (
-        s.queue_revision,
-        s.pages.pulled,
+        (!space.queue_visible).then_some((s.queue_revision, s.pages.pulled)),
         s.selected,
         s.player.has_session,
         s.status as u8,
@@ -1056,15 +1092,7 @@ pub(super) fn home(s: &State, layout: Layout, strings: &Strings, [width, height]
         anniversary,
     );
     memo_shelf(s, layout, strings, width, "home-feed", version, || {
-        feed(
-            s,
-            layout,
-            strings,
-            [width, height],
-            &rows,
-            &lists,
-            anniversary,
-        )
+        feed(s, layout, strings, space, &rows, &lists, anniversary)
     })
 }
 
@@ -1072,14 +1100,14 @@ fn feed(
     s: &State,
     layout: Layout,
     strings: &Strings,
-    [width, height]: [f32; 2],
+    space: HomeSpace,
     rows: &HomeRows,
     lists: &[PlaylistTile<'_>],
     anniversary: Option<(usize, i32)>,
 ) -> El {
     use super::pages::Route;
-    let [mut opening, mut albums, explore] =
-        listening_shelves(s, layout, strings, [width, height], rows);
+    let [width, height] = space.size;
+    let [mut opening, mut albums, explore] = listening_shelves(s, layout, strings, space, rows);
     if !s.settings.hide_recent
         && let Some((station, _)) = &s.radio.station
         && let Some(&seed) = station
@@ -1164,7 +1192,7 @@ fn feed(
                 .key(format!("pinned-{i}"))
                 .label(format!("{title}, {artist}"))
                 .on_press(move |s: &mut State| s.select_track(i, None))
-                .holds(Some(Target::Track(i)))
+                .draggable_track(i)
         })
         .collect::<Vec<_>>();
     if !pins.is_empty() && !s.hides_home(Section::Pinned) {
@@ -1471,6 +1499,7 @@ pub(super) const SETTINGS: Icon = Icon {
 // Retargeting preserves momentum through reversals and the handoff to a tab.
 struct LensMotion {
     rect: rune::Live<[f32; 4]>,
+    search: rune::Live<[f32; 2]>,
     size: [f32; 2],
     span: f32,
     x: f32,
@@ -1483,6 +1512,7 @@ impl LensMotion {
     fn new([width, height]: [f32; 2], span: f32, x: f32, time: f64) -> Self {
         Self {
             rect: rune::Live::new([4. + x, 4., width, height]),
+            search: rune::Live::new([0.; 2]),
             size: [width, height],
             span,
             x,
@@ -1507,19 +1537,58 @@ impl LensMotion {
             self.x = self.target;
             self.velocity = 0.;
         }
+        self.place();
+        moving
+    }
+
+    fn retarget(&mut self, target: f32, dragging: bool) {
+        // Couple part of the displacement directly to the hand. Apply it
+        // once per change of position, independent of the input sample rate.
+        // The spring carries the remaining distance and all release velocity.
+        if dragging && target != self.target {
+            self.x += 0.38 * (target - self.target);
+            self.place();
+        }
+        self.target = target;
+    }
+
+    fn place(&self) {
         // A swipe in either direction stretches the lens along the strip.
         let [width, height] = self.size;
         let speed = self.velocity.abs() / (9. * self.span.max(width));
         let w = width / (1. - (0.65 * speed).min(0.18));
         let h = height * (1. - (0.24 * speed).min(0.18));
+        // Pull the detached button only once the lens is dragged past
+        // the last stop. The same spring returns both on release.
+        let pull = ((self.x - self.span) * 3.2).clamp(0., super::lens::SEARCH_GAP * 0.8);
+        self.search.set([-pull, 0.]);
         self.rect.set([
             4. + self.x + (width - w) * 0.5,
             4. + (height - h) * 0.5,
             w,
             h,
         ]);
-        moving
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dock_drag_moves_on_first_contact_and_preserves_release_momentum() {
+    let mut lens = LensMotion::new([78., 52.], 156., 0., 0.);
+    lens.retarget(70., true);
+    assert!(lens.x > 0. && lens.x < 70.);
+    let first = lens.x;
+    lens.retarget(70., true);
+    assert_eq!(lens.x, first);
+    lens.advance(1. / 120.);
+    let before = (lens.x, lens.velocity);
+    assert!(before.0 > first && before.1 > 0.);
+    lens.retarget(78., false);
+    assert_eq!(before, (lens.x, lens.velocity));
+    for frame in 2..=90 {
+        lens.advance(f64::from(frame) / 120.);
+    }
+    assert_eq!((lens.x, lens.velocity), (78., 0.));
 }
 
 #[derive(Default)]
@@ -1567,6 +1636,7 @@ impl DockLens {
         span: f32,
         start: f32,
         target: f32,
+        dragging: bool,
     ) -> &LensMotion {
         let now = tx.clock();
         if self
@@ -1580,7 +1650,7 @@ impl DockLens {
             .motion
             .get_or_insert_with(|| LensMotion::new(size, span, start, now));
         motion.advance(now);
-        motion.target = target;
+        motion.retarget(target, dragging);
         tx.wake_at(now);
         motion
     }
@@ -1603,7 +1673,7 @@ impl DockLens {
     ) {
         // Keep the glass raised until the slide is within 3% of the
         // strip's travel. Even a tap on the current tab needs a press frame.
-        let motion = self.follow(tx, size, span, start, target);
+        let motion = self.follow(tx, size, span, start, target, false);
         let threshold = span * 0.03;
         if !tap && (motion.x - target).abs() <= threshold && motion.velocity.abs() < threshold * 10.
         {
@@ -1695,6 +1765,8 @@ impl DockDrag {
 pub(super) struct DockLayout {
     pub layout: Layout,
     pub stacked: bool,
+    pub minimal: bool,
+    pub plain_mini: bool,
     /// The tabs are folded beside the mini player.
     pub small: bool,
     pub cover_only: bool,
@@ -1719,7 +1791,36 @@ pub(super) fn translucent(cx: &rune::Cx<State>, settings: &super::settings::Sett
         && !software_renderer(cx)
 }
 
+pub(super) fn cache_backdrop(cx: &rune::Cx<State>) -> bool {
+    cfg!(target_os = "android")
+        && !software_renderer(cx)
+        && backdrop_fits(cx.window_width(), cx.window_height(), cx.env().scale)
+}
+
+// Rune budgets 16 MiB for SDR layers. Include the one-pixel border on each
+// edge and round to its allocation size. Larger screens paint directly.
+fn backdrop_fits(width: f32, height: f32, scale: f32) -> bool {
+    const PIXEL_BUDGET: f32 = 16. * 1024. * 1024. / 4.;
+    let extent = |points: f32| ((points * scale + 2.) / 64.).ceil() * 64.;
+    extent(width) * extent(height) <= PIXEL_BUDGET
+}
+
+#[test]
+fn backdrop_budget_uses_native_pixels_in_both_orientations() {
+    for (width, height) in [(412., 914.), (914., 412.)] {
+        assert!(backdrop_fits(width, height, 2.625));
+        assert!(!backdrop_fits(width, height, 3.5));
+    }
+    assert!(backdrop_fits(2046., 2046., 1.));
+    assert!(!backdrop_fits(2047., 2046., 1.));
+}
+
 pub(super) fn software_renderer(cx: &rune::Cx<State>) -> bool {
+    // Rune's native CPU fallback clears the adapter. Compositor effects
+    // would otherwise draw blank instead of using the software controls.
+    if cx.renderer_kind().is_cpu() {
+        return true;
+    }
     cx.gpu_adapter_info().is_some_and(|gpu| {
         // Android's Vulkan emulator reports SwiftShader as a virtual GPU.
         // Rune checks software renderer names only for GL.
@@ -1868,14 +1969,44 @@ impl DockLayout {
 
     const INSET: f32 = 16.0;
 
-    /// Leading edge shared by the mini player and the expanding sheet.
-    pub fn inset(self) -> f32 {
+    fn row_inset(self) -> f32 {
         if self.cover_only {
             self.width - Self::INSET - self.mini_height
         } else if self.small {
             Self::INSET + self.mini_height + 8.
         } else {
             Self::INSET
+        }
+    }
+
+    /// Limit only the transport, never the tabs or the page behind it.
+    /// The moving sleeve and its resting position use the same inset.
+    pub fn inset(self) -> f32 {
+        let edge = self.row_inset();
+        if !self.minimal || self.small {
+            return edge;
+        }
+        let limit = if self.tab_height == 0. { 640. } else { 400. };
+        let extra = (self.layout.scale - 1.).max(0.) * 96.;
+        edge.max((self.width - limit - extra) * 0.5)
+    }
+
+    pub fn minimal_rows(self) -> bool {
+        self.minimal && self.tab_height > 0. && !self.small
+    }
+
+    /// Keep the page visible behind both rows even with glass disabled.
+    pub fn overlays_content(self) -> bool {
+        self.minimal || self.floats() || self.frosted()
+    }
+
+    /// Keep buttons above the gesture area, but let the list itself extend
+    /// through it. The safe area then travels with the final row.
+    pub fn scroll_insets(self, bottom: f32, reserved: f32) -> (f32, f32) {
+        if self.minimal {
+            (0., reserved + bottom)
+        } else {
+            (bottom, reserved)
         }
     }
 
@@ -1886,6 +2017,8 @@ impl DockLayout {
             && self.tab_height > 0.
             && self.mini_height > 0.
             && self.width >= 340.
+            && (!self.minimal
+                || self.width >= 2. * self.mini_height + 178. + 48. * self.layout.scale)
     }
 
     pub fn shrink(&mut self, cover_only: bool) {
@@ -1909,6 +2042,11 @@ impl DockLayout {
         if self.cover_only {
             theme.mini_radius = self.mini_height / 2.;
             theme.art_size = self.mini_height - 2. * theme.art_inset;
+            theme.art_corners = [theme.art_size / 2.; 4];
+        } else if self.minimal {
+            theme.mini_radius = self.mini_height / 2.;
+            theme.art_size = if self.small { 48. } else { 56. };
+            theme.art_inset = if self.small { 4. } else { 10. };
             theme.art_corners = [theme.art_size / 2.; 4];
         } else if self.tab_height == 0. {
             theme.mini_radius = self.layout.sidebar_radius() + 6.;
@@ -1950,11 +2088,29 @@ impl DockLayout {
         }
     }
 
-    pub fn fade_under_dock(self, viewport: El, reserved: f32) -> El {
-        // Keep a hint of album color in the glass. Dimming the list with
-        // its existing clip avoids an extra blur pass or overlay layer.
-        let edge = rune::ScrollFade::strength((reserved - self.folded_space()).max(0.) + 36.)
-            .stops(&[(0.35, 0.), (0.70, 0.035), (0.86, 0.20)]);
+    /// The floating navigation bar samples the page at full opacity, even
+    /// when folded. Only the desktop player retains a bottom fade.
+    pub fn bottom_fade(self, reserved: f32) -> f32 {
+        if self.tab_height > 0. {
+            0.
+        } else {
+            reserved + 36.
+        }
+    }
+
+    pub fn scroll_under_dock(self, viewport: El, reserved: f32) -> El {
+        let edge = rune::ScrollFade::strength(self.bottom_fade(reserved));
+        let edge = if self.tab_height > 0. {
+            edge
+        } else if self.minimal && !self.plain_mini && self.refracting_tabs() {
+            edge.stops(&[(0.20, 0.26), (0.76, 0.46), (0.94, 0.80)])
+        } else if self.minimal {
+            // Larger headings occupy more of the area behind the song title.
+            let alpha = 0.16 / self.layout.scale.max(1.);
+            edge.stops(&[(0.12, 0.75 * alpha), (0.82, alpha), (0.92, 0.55)])
+        } else {
+            edge.stops(&[(0.35, 0.), (0.70, 0.035), (0.86, 0.20)])
+        };
         let fade = if cfg!(target_os = "android") || self.layout.style == Style::Liquid {
             edge.end_only()
         } else {
@@ -2043,9 +2199,14 @@ impl DockLayout {
         let tokens = layout.tokens();
         let dock = tokens.dock;
         let extra = Self::extra_row(width, cx.window_height(), layout.scale);
-        let stacked = extra > 0.;
+        let minimal = settings.minimal_player;
+        let stacked = !minimal && extra > 0.;
         let caption = 40.0 * layout.scale;
-        let mini_height = dock.art_size.max(caption) + 2.0 * dock.art_inset + extra;
+        let mini_height = if minimal {
+            crate::look::ACTION_TARGET + 12. + (21. * layout.scale).ceil()
+        } else {
+            dock.art_size.max(caption) + 2.0 * dock.art_inset + extra
+        };
         let blur = if translucent(cx, settings) {
             tokens.blur * settings.blur_scale()
         } else {
@@ -2054,6 +2215,8 @@ impl DockLayout {
         Self {
             layout,
             stacked,
+            minimal,
+            plain_mini: settings.plain_mini_player,
             small: false,
             cover_only: false,
             can_toggle_queue: false,
@@ -2117,7 +2280,7 @@ impl DockLayout {
         }
         if self.liquid_glass() {
             let surface = self.glass_surface(base, radius);
-            return self.finish_glass(Self::mini_wash(surface, radius, wash), radius);
+            return self.finish_glass(Self::mini_wash(surface, radius, wash, 0.52), radius);
         }
         let theme = self.layout.tokens();
         let dock = theme.dock;
@@ -2139,11 +2302,15 @@ impl DockLayout {
             }
             Style::Liquid => panel
                 .border_gradient(
-                    1.0,
-                    Color::WHITE.alpha(0.62),
-                    self.layout.primary.alpha(0.10),
+                    0.8,
+                    Color::WHITE.alpha(if self.layout.dark { 0.24 } else { 0.72 }),
+                    self.layout.primary.alpha(0.06),
                 )
-                .shadow(3.0, 14.0, Color::BLACK.alpha(0.09)),
+                .shadow(
+                    4.0,
+                    16.0,
+                    Color::BLACK.alpha(if self.layout.dark { 0.22 } else { 0.09 }),
+                ),
             Style::Material => panel,
             Style::Miuix => panel
                 .continuous_corners()
@@ -2158,7 +2325,7 @@ impl DockLayout {
     pub fn refracting_tabs(self) -> bool {
         let supported = match self.layout.style {
             Style::Liquid => self.layout.inline_controls,
-            _ => self.tab_height > 0. && super::lens::INLINE_CONTROLS,
+            _ => (self.tab_height > 0. || self.minimal) && super::lens::INLINE_CONTROLS,
         };
         supported && self.glass < 1. && self.blur >= self.layout.tokens().blur
     }
@@ -2173,20 +2340,32 @@ impl DockLayout {
 
     // Tint only the inside of the strip. Its lens and the navigation row
     // continue to share the original, uncolored backdrop.
-    fn mini_wash(glass: El, radius: f32, wash: Option<Color>) -> El {
+    fn mini_wash(glass: El, radius: f32, wash: Option<Color>, opacity: f32) -> El {
         glass.children(wash.map(|tone| {
             el().absolute(0., 0.)
                 .w_full()
                 .h_full()
                 .radius(radius)
                 .continuous_corners()
-                .fill(tone.alpha(0.52))
+                .fill(tone.alpha(opacity))
                 .paint_order(-1)
                 .inert()
         }))
     }
 
     pub(super) fn mini_surface(self, base: El, radius: f32, wash: Option<Color>) -> El {
+        if self.minimal {
+            if self.plain_mini {
+                return base;
+            }
+            // A strip with zero destinations gets the same optics as the
+            // tabs without participating in their marker or drag gesture.
+            let glass = self.tab_surface(base, radius, 0.);
+            let tint = wash
+                .or(self.layout.tint)
+                .or(self.layout.dynamic.then_some(self.layout.background));
+            return Self::mini_wash(glass, radius, tint, 0.20);
+        }
         let desktop = self.tab_height == 0.;
         let base = if desktop {
             base.border(1., self.layout.primary.alpha(0.10)).shadow(
@@ -2234,7 +2413,7 @@ impl DockLayout {
             0.,
             self.shared_frost,
         );
-        self.finish_glass(Self::mini_wash(glass, radius, wash), radius)
+        self.finish_glass(Self::mini_wash(glass, radius, wash, 0.52), radius)
     }
 
     fn tab_surface(self, base: El, radius: f32, count: f32) -> El {
@@ -2411,9 +2590,17 @@ impl DockLayout {
         }
     }
 
-    fn tabs(self, s: &State, strings: &Strings) -> El {
+    const BUTTON_SCALE: f32 = 1.08;
+
+    fn tabs(mut self, s: &State, strings: &Strings) -> El {
         let layout = self.layout;
         let detached = layout.style.offers_detached_search() && s.settings.detached_search;
+        let join =
+            detached && self.refracting_tabs() && !layout.metal && self.motion != Spring::NONE;
+        // A plain mini player or a stacked layout has no dock-wide frost.
+        // Capture just the tab row once so both halves see identical pixels.
+        let row_frost = join && !self.shared_frost;
+        self.shared_frost |= row_frost;
         let destinations = Tab::ALL.map(|tab| tab.destination(strings));
         // Only the contiguous slots in the capsule participate in its drag.
         let slots = destinations.len() - usize::from(detached);
@@ -2423,7 +2610,7 @@ impl DockLayout {
         } else {
             14.0
         };
-        let gap = 10.;
+        let gap = super::lens::SEARCH_GAP;
         let accessory = if detached { self.tab_height + gap } else { 0. };
         let width = if self.cover_only {
             ((self.width - 8. - accessory) / count).clamp(48., 68.)
@@ -2452,12 +2639,35 @@ impl DockLayout {
         );
         if detached {
             let preview = s.dock_preview.as_ref().map_or(selected, |d| d.index);
-            row()
+            let mut search = self.search_button(strings, selected == slots, preview == slots);
+            if join {
+                // Translate the artwork and icon together. Rune keeps the
+                // resting hit target and springs back on release or cancel.
+                let growth = self.tab_height * (Self::BUTTON_SCALE - 1.) * 0.5;
+                search = search
+                    .press_offset(growth - gap, 0.)
+                    .press_motion(Spring::new(0.16, 0.02), Spring::new(0.32, 0.22));
+                if let Some(motion) = &s.dock_lens.motion {
+                    search = search.live_offset(&motion.search);
+                }
+            }
+            let tabs = row()
                 .role("tablist")
                 .gap(gap)
                 .center_y()
                 .child(panel)
-                .child(self.search_button(strings, selected == slots, preview == slots))
+                .child(search);
+            if row_frost {
+                super::lens::dock_frost(
+                    tabs,
+                    layout.dark,
+                    self.blur / layout.tokens().blur,
+                    false,
+                    0.,
+                )
+            } else {
+                tabs
+            }
         } else {
             panel.role("tablist")
         }
@@ -2468,7 +2678,12 @@ impl DockLayout {
         let selected = usize::from(s.desktop_lyrics);
         let preview = s.dock_preview.as_ref();
         let active = preview.map_or(selected, |drag| drag.index);
-        let select = |s: &mut State, _: &mut Tx, index| s.desktop_lyrics = index == 1;
+        let select = |s: &mut State, tx: &mut Tx, index| {
+            if s.player.finder.take().is_some() {
+                tx.blur();
+            }
+            s.desktop_lyrics = index == 1;
+        };
         let l = self.layout;
         // Move just the marker, keeping the labels and their hit areas fixed.
         let (marker, radius) = match l.style {
@@ -2621,6 +2836,7 @@ impl DockLayout {
                         width * (count - 1.),
                         selected.min(slots - 1) as f32 * width,
                         offset,
+                        true,
                     );
                 }
                 DockDrag::update(s, tx, index, offset, glass);
@@ -2713,7 +2929,9 @@ impl DockLayout {
         }
         for (index, &(key, name, symbol)) in destinations.iter().enumerate() {
             let content = if layout.style == Style::Liquid {
-                let highlighted = index == preview;
+                // In glass mode only the live lens moves. Keep the glyph
+                // widths fixed until the new selection is committed.
+                let highlighted = index == if glass { selected } else { preview };
                 let tint = if tab_lens && lifted {
                     layout.primary
                 } else if highlighted {
@@ -2870,12 +3088,12 @@ impl DockLayout {
     }
 
     fn round_button(self, button: El, size: f32) -> El {
-        // The round surface is already a lens. Lift it as a single circle
-        // within the gap to the mini player, including in the folded row.
+        // The round surface is already a lens. In the folded row the
+        // buttons only lift, keeping clear of the transport between them.
         let scale = if self.motion == Spring::NONE {
             1.
         } else {
-            1.08
+            Self::BUTTON_SCALE
         };
         let button = button
             .press_scale(scale)
@@ -2971,9 +3189,14 @@ impl DockLayout {
         // A scroll, a page switch and the player sheet all move pixels under
         // the dock. Keep sampling them even during a simultaneous lens drag.
         use super::player::motion::LIFT_END;
-        // Only Liquid draws two glass rows. Compact tabs sample their own bounds.
-        self.shared_frost =
-            self.liquid_glass() && self.refracting_tabs() && !self.stacked && progress < LIFT_END;
+        // Two glass rows share one capture. A standalone minimal strip on
+        // desktop samples only its own bounds, even in a very wide window.
+        let share = if self.minimal {
+            !self.plain_mini && self.tab_height > 0. && self.mini_height > 0.
+        } else {
+            self.liquid_glass()
+        };
+        self.shared_frost = share && self.refracting_tabs() && !self.stacked && progress < LIFT_END;
         if self.mini_height == 0. {
             let dock = el().w(self.width).h(self.tab_height).center();
             return self.backdrop(dock, s, 0.).child(self.tabs(s, strings));
@@ -2985,8 +3208,12 @@ impl DockLayout {
         let transport = if resume {
             s.pages.youtube_home.mini(self, strings)
         } else {
-            el().key("mini-drag")
-                .w_full()
+            let drag = if self.minimal && !self.small {
+                el().w(self.width - 2. * self.inset())
+            } else {
+                el().w_full()
+            };
+            drag.key("mini-drag")
                 .h(self.mini_height)
                 .claims_drag_axis(false)
                 .touch_drag_axis(false)
@@ -3030,11 +3257,11 @@ impl DockLayout {
             } else {
                 0.
             })
-            .pl(self.inset())
+            .pl(self.row_inset())
             .pr(if self.cover_only {
                 Self::INSET
             } else {
-                self.inset()
+                self.row_inset()
             })
             .gap(8.0)
             .center();
