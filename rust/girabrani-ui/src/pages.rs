@@ -1635,7 +1635,7 @@ pub(super) fn page(
     let tags = matches!(r, Tags(_) | ReviewTags);
     let mut page_bottom = bottom;
     if let Some((dock, reserved)) = dock {
-        if dock.minimal || !playlist && !tags && dock.overlays_content() && !dock.stacked {
+        if dock.edge_to_edge() || !playlist && !tags && dock.overlays_content() && !dock.stacked {
             let (edge, full) = dock.scroll_insets(bottom, reserved + dock.folded_space());
             page_bottom = edge;
             scroll = dock.scroll_under_dock(scroll, full).pb(full + 16.);
@@ -1650,7 +1650,7 @@ pub(super) fn page(
         }
     }
     inset = inset.max(cx.keyboard_inset() - page_bottom);
-    if tags && !dock.is_some_and(|(dock, _)| dock.minimal) {
+    if tags && !dock.is_some_and(|(dock, _)| dock.edge_to_edge()) {
         scroll = scroll.scroll_edge_fade(16.);
     }
     let scroll_title =

@@ -1935,8 +1935,7 @@ impl DockScroll {
     // Scroll offsets arrive after poll and may stop without a final
     // zero-velocity sample. Only an active lens needs to observe the change.
     pub fn motion(s: &mut State, pos: rune::ScrollPos, tx: &mut Tx) {
-        if s.style == Style::Liquid
-            && s.settings.blur_scale() >= 1.
+        if s.settings.blur_scale() >= 1.
             && matches!(
                 pos.source,
                 rune::ScrollSource::Direct
@@ -2029,15 +2028,20 @@ impl DockLayout {
         self.minimal && self.tab_height > 0. && !self.small
     }
 
-    /// Keep the page visible behind both rows even with glass disabled.
+    /// The mobile dock is always an overlay. Opacity, blur and the GPU
+    /// fallback only change the controls, never the size of the viewport.
+    pub fn edge_to_edge(self) -> bool {
+        self.tab_height > 0. || self.minimal
+    }
+
     pub fn overlays_content(self) -> bool {
-        self.minimal || self.floats() || self.frosted()
+        self.edge_to_edge() || self.floats() || self.frosted()
     }
 
     /// Keep buttons above the gesture area, but let the list itself extend
     /// through it. The safe area then travels with the final row.
     pub fn scroll_insets(self, bottom: f32, reserved: f32) -> (f32, f32) {
-        if self.minimal {
+        if self.edge_to_edge() {
             (0., reserved + bottom)
         } else {
             (bottom, reserved)
@@ -2631,9 +2635,10 @@ impl DockLayout {
         let detached = layout.style.offers_detached_search() && s.settings.detached_search;
         let join =
             detached && self.refracting_tabs() && !layout.metal && self.motion != Spring::NONE;
-        // A plain mini player or a stacked layout has no dock-wide frost.
-        // Capture just the tab row once so both halves see identical pixels.
-        let row_frost = join && !self.shared_frost;
+        // Sample outside the moving tab shell. In a layer created by a
+        // press or a route transition there may be no page pixels to read.
+        let row_frost = !self.shared_frost
+            && (join || !detached && self.refracting_tabs() && layout.style != Style::Liquid);
         self.shared_frost |= row_frost;
         let destinations = Tab::ALL.map(|tab| tab.destination(strings));
         // Only the contiguous slots in the capsule participate in its drag.
@@ -2695,13 +2700,25 @@ impl DockLayout {
                 super::lens::dock_frost(
                     tabs,
                     layout.dark,
-                    self.blur / layout.tokens().blur,
+                    1.25 * self.blur / layout.tokens().blur,
                     false,
                     0.,
                 )
             } else {
                 tabs
             }
+        } else if row_frost {
+            let row = el()
+                .size(width * count + 8., self.tab_height)
+                .center()
+                .child(panel.role("tablist"));
+            super::lens::dock_frost(
+                row,
+                layout.dark,
+                self.blur / layout.tokens().blur,
+                false,
+                0.,
+            )
         } else {
             panel.role("tablist")
         }
@@ -3381,7 +3398,7 @@ impl DockLayout {
         super::lens::dock_frost(
             dock,
             self.layout.dark,
-            self.blur / self.layout.tokens().blur,
+            1.25 * self.blur / self.layout.tokens().blur,
             reuse,
             extra,
         )

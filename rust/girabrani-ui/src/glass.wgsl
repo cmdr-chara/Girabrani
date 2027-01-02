@@ -45,15 +45,18 @@ fn luma(c: vec3f) -> f32 {
 
 // Every sampler returns perceptual sRGB values, over white or black where the backdrop is
 // empty, such as inside an isolated layer.
-fn sharp_at(p: vec2f) -> vec3f {
+fn sharp_over(p: vec2f, ground: f32) -> vec3f {
     let q = clamp(p, u.region.xy + 0.5, u.region.zw - 0.5);
     let c = textureSampleLevel(backdrop, smp, q / vec2f(textureDimensions(backdrop)), 0.0);
     var rgb = c.rgb;
     if (u.viewport.w < 0.5) {
         rgb = encode(rgb / max(c.a, 0.0001)) * c.a;
     }
-    let ground = select(0.0, 1.0, u.finish.z > 0.0);
     return clamp(rgb + ground * (1.0 - c.a), vec3f(0.0), vec3f(1.0));
+}
+
+fn sharp_at(p: vec2f) -> vec3f {
+    return sharp_over(p, select(0.0, 1.0, u.finish.z > 0.0));
 }
 
 // The mean of four looks, `off` pixels out to each corner. Looks further apart
@@ -187,7 +190,11 @@ fn tab_frost(at: vec2f, depth: f32) -> vec3f {
     let adjust = mix(-1.28, veil, smoothstep(1.0, FROST_EDGE, depth));
     // At the clearest setting the bevel can transmit the full backdrop.
     let density = max(0.0, base + base * (1.0 - base) * adjust);
-    return mix(vivid, vec3f(select(0.12, 1.0, light)), density);
+    let rgb = mix(vivid, vec3f(select(0.12, 1.0, light)), density);
+    // Keep dark glass distinguishable on near-black pages. Retain the
+    // luminance variations and the hue of artwork visible through the strip.
+    let shadow = select(0.70, 0.0, light) * max(0.0, 0.14 - luma(rgb));
+    return rgb + vec3f(shadow);
 }
 
 fn tab_glass(pos: vec4f, held: bool, linked: bool) -> vec4f {
@@ -294,7 +301,7 @@ fn tab_glass(pos: vec4f, held: bool, linked: bool) -> vec4f {
         // Fold the frosted strip over the top and bottom of the raised lens.
         let fold = smoothstep(0.76, 1.0, abs(p.y) / half_size.y);
         let center = at - inside * (zoom + bevel) - vec2f(0.0, p.y * fold * lift * 0.26);
-        let sample = sharp_at(center);
+        let sample = sharp_over(center, select(0.12, 1.0, light));
         // Separate ink from glass so the tint never washes out the label.
         let contrast = select(luma(sample), 1.0 - luma(sample), light);
         let ink = smoothstep(0.40, 0.81, contrast);

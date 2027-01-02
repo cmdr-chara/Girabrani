@@ -2924,7 +2924,7 @@ pub(super) fn page(
             cx.window_height() - top - bottom - reserved,
         ],
     );
-    let floats = dock.minimal || dock.shrinks();
+    let floats = dock.edge_to_edge();
     if floats {
         body = dock.scroll_under_dock(body.pb(reserved + 16.), reserved);
     }

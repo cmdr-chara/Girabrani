@@ -55,7 +55,8 @@ pub(super) fn overlay(element: rune::El) -> rune::El {
         .effect_fallback(rune::Color::TRANSPARENT)
 }
 
-/// A fixed capture area keeps the texture stable as the two rows fold into one.
+/// Capture before any press transforms. A stable area avoids reallocating
+/// the image as a row lifts or the two rows fold into one.
 pub(super) fn dock_frost(dock: El, dark: bool, blur_scale: f32, reuse: bool, extra: f32) -> El {
     // Settings owns its dock so it remains reachable inside the modal.
     // On reparenting, a group fade would sample an empty offscreen layer.
@@ -65,7 +66,7 @@ pub(super) fn dock_frost(dock: El, dark: bool, blur_scale: f32, reuse: bool, ext
         .effect_backdrop(!reuse)
         .effect_backdrop_bounded(true)
         .effect_bleed(12. + extra)
-        .effect_data([if dark { -1. } else { 1. }, 0., 0., 1.25 * blur_scale])
+        .effect_data([if dark { -1. } else { 1. }, 0., 0., blur_scale])
         .effect_fallback(Color::TRANSPARENT)
 }
 
@@ -677,7 +678,15 @@ impl Renderer {
         let source = [left, top, extent[0], extent[1]];
         let texel = |size: [u32; 2]| size.map(|v| 1. / v as f32);
         let ([w, h], [far_w, far_h]) = (texel(sizes[0]), texel(sizes[1]));
-        let ground = f32::from(u8::from(site.data[0] > 0.));
+        // Transparent texels from a transitioning layer must composite over
+        // the glass surface, not black. Opaque page pixels are untouched.
+        let ground = if site.data[0] > 0. {
+            1.
+        } else if strip {
+            0.12
+        } else {
+            0.
+        };
         let mode = [f32::from(site.srgb_blend), 0., 0., 0.];
         let [frosted, lit] = &target.views;
         let step = factors[0] * if strip { 0.78 } else { 0.25 };

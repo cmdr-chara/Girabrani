@@ -83,16 +83,115 @@
 +
      pub(crate) fn on_gesture_wake(&mut self, now: Instant, present_tid: Option<i32>) {
          if self.unavailable {
+--- a/src/platform/android/host/mod.rs
++++ b/src/platform/android/host/mod.rs
+@@ -487,4 +487,6 @@
+         let was_gesture = self.stack.top_touch_gesture_active();
+         if touch.phase == crate::TouchPhase::Started {
++            // The first update has the same deadline as the rest of the drag.
++            self.perf_hint.set_interactive(true);
+             self.perf_hint.on_gesture_wake(now, present_tid);
+         }
+--- a/src/platform/android/stack.rs
++++ b/src/platform/android/stack.rs
+@@ -399,4 +399,6 @@
+     #[cfg(any(target_os = "android", test))]
+     pub(crate) fn top_transparent(&self) -> bool { self.top_page().is_some_and(AndroidPage::transparent) }
++    #[cfg(target_os = "android")]
++    pub(crate) fn high_refresh(&self) -> bool { self.refresh_hz.is_some_and(|hz| hz >= 100.) }
+     #[cfg(target_os = "android")]
+     pub(crate) fn top_present_mode(&self) -> Option<rune_gpu::PresentMode> { self.top_page().and_then(AndroidPage::present_mode) }
+--- a/src/platform/android/host/render_error.rs
++++ b/src/platform/android/host/render_error.rs
+@@ -270,4 +270,5 @@
+                 let transparent = self.stack.top_transparent();
+                 let present_mode = self.stack.top_present_mode();
++                let high_refresh = self.stack.high_refresh();
+                 let (res, gpu_replaced) = if let Some(surface) = &mut self.surface {
+                     let prev_gpu_gen = surface.gpu_generation();
+@@ -281,4 +282,5 @@
+                             transparent,
+                             present_mode,
++                            high_refresh,
+                         )
+                     };
+@@ -294,4 +296,5 @@
+                             transparent,
+                             present_mode,
++                            high_refresh,
+                         )
+                     }
+--- a/src/platform/android/surface.rs
++++ b/src/platform/android/surface.rs
+@@ -434,9 +434,10 @@
+         transparent: bool,
+         present_mode: Option<rune_gpu::PresentMode>,
++        high_refresh: bool,
+     ) -> Result<(Self, (f32, f32), f32), String> {
+         // SAFETY: caller upholds `from_native_window`'s safety contract.
+         let acquired = unsafe {
+             super::prewarm::gpu_and_surface_configured(native_window, transparent, |gpu, surface| {
+-                Self::configure_surface_on(gpu, surface, viewport, scale, srgb_blend, transparent, present_mode)
++                Self::configure_surface_on(gpu, surface, viewport, scale, srgb_blend, transparent, present_mode, high_refresh)
+             })
+         }?;
+@@ -487,4 +488,5 @@
+         transparent: bool,
+         present_mode: Option<rune_gpu::PresentMode>,
++        high_refresh: bool,
+     ) -> Result<(rune_gpu::SurfaceConfiguration, Option<crate::render::surface_alpha::AlphaSurface>, bool, (f32, f32), f32), String> {
+         let scale = scale.max(1.0);
+@@ -504,5 +506,19 @@
+         );
+         config.alpha_mode = alpha.mode;
+-        crate::window::configure(surface, gpu, &config)?;
++        // MAILBOX can recycle a fourth image while the compositor still
++        // owns the previous one. Do not extend a FIFO or queue extra draws.
++        // Fall back to the original configuration if allocation is declined.
++        if high_refresh && config.present_mode == rune_gpu::PresentMode::Mailbox
++            && gpu.adapter.get_info().backend == rune_gpu::Backend::Vulkan
++            && px_w.saturating_mul(px_h) <= 4 * 1024 * 1024
++        {
++            config.desired_maximum_frame_latency = 3;
++            if crate::window::configure(surface, gpu, &config).is_err() {
++                config.desired_maximum_frame_latency = crate::window::FRAME_LATENCY;
++                crate::window::configure(surface, gpu, &config)?;
++            }
++        } else {
++            crate::window::configure(surface, gpu, &config)?;
++        }
+         let target_format = crate::window::blend_target(config.format, srgb_blend);
+         let alpha_surface = crate::window::alpha_pass(gpu, alpha.transparent, &config, target_format);
+@@ -584,4 +600,5 @@
+         transparent: bool,
+         present_mode: Option<rune_gpu::PresentMode>,
++        high_refresh: bool,
+     ) -> Result<((f32, f32), f32), String> {
+         self.wait_present();
+@@ -600,5 +617,5 @@
+                 transparent,
+                 |gpu, surface| {
+-                    Self::configure_surface_on(gpu, surface, viewport, scale, srgb_blend, transparent, present_mode)
++                    Self::configure_surface_on(gpu, surface, viewport, scale, srgb_blend, transparent, present_mode, high_refresh)
+                 },
+             )
 --- a/android/src/main/java/dev/rune/RuneView.kt
 +++ b/android/src/main/java/dev/rune/RuneView.kt
-@@ -92,4 +92,6 @@
+@@ -92,4 +92,7 @@
      private var parkedHostToken: Long = retainedHostToken
      private var frameScheduled = false
 +    private var reservedVsync = false
++    private var touchStart = false
 +    private var previousFrameNanos = 0L
      private var vsyncCallback: Any? = null
      private var postedVsyncCallback = false
-@@ -2075,6 +2077,20 @@
+@@ -1795,4 +1798,5 @@
+             MotionEvent.ACTION_DOWN -> {
+                 if (count <= 0) return false
++                touchStart = true
+                 mousePrimaryPressed = event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE &&
+                     (event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0
+@@ -2075,6 +2079,21 @@
 
      private fun handleChoreographerFrame(frameTimeNanos: Long, expectedPresentNanos: Long) {
 +        // A reservation is not a request to render. At the end of a
@@ -106,7 +205,8 @@
 -        if (detached) return
 +        // Request the next display pulse before any wait on the previous
 +        // buffer. At 120 Hz, waiting until after submit can miss the edge.
-+        val continuing = frameTimeNanos - previousFrameNanos in 1L..25_000_000L
++        val continuing = touchStart || frameTimeNanos - previousFrameNanos in 1L..25_000_000L
++        touchStart = false
 +        previousFrameNanos = frameTimeNanos
 +        if (continuing && votedRefreshHz >= 100f) {
 +            reservedVsync = true
@@ -114,17 +214,18 @@
 +        }
          nativeFrame(frameTimeNanos, expectedPresentNanos)
      }
-@@ -2121,5 +2137,5 @@
+@@ -2121,5 +2140,5 @@
          mainHandler.removeCallbacks(timerWakeRunnable)
          frameScheduled = true
 -        postChoreographerFrame()
 +        if (!reservedVsync) postChoreographerFrame()
      }
 
-@@ -2132,6 +2148,8 @@
+@@ -2132,6 +2151,9 @@
       */
      fun cancelFrame() {
 -        if (frameScheduled) {
++        touchStart = false
 +        previousFrameNanos = 0L
 +        if (frameScheduled || reservedVsync) {
              frameScheduled = false

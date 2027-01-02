@@ -33,18 +33,13 @@ class ProbeActivity : RuneActivity() {
     internal var inlineVideo: InlineVideo? = null
     internal var resumed = false
         private set
+    private var windowRefreshHz = 0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Rune starts restoring the catalog while constructing its view.
         System.loadLibrary(nativeLibraryName())
         AudioHost.initialize(applicationContext)
         super.onCreate(savedInstanceState)
-        // Rune votes for the display mode on its Surface. Also mark the
-        // Android view as high-motion so a fling can outlive the touch boost
-        // on adaptive displays. Idle views still draw only on demand.
-        if (Build.VERSION.SDK_INT >= 35) {
-            runeView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-        }
         // A SurfaceView frame can be just the launch surface. Wait for the
         // first restored screen as well, regardless of which signal arrives first.
         splashScreen.setOnExitAnimationListener { splash ->
@@ -79,6 +74,18 @@ class ProbeActivity : RuneActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        // The generic HIGH category can mean 90 Hz even on a 120 Hz
+        // panel. Match Rune's same-resolution Surface vote on both layers.
+        val hz = runeView.targetRefreshHz()
+        if (Build.VERSION.SDK_INT >= 35) {
+            runeView.requestedFrameRate = if (hz >= 100f) hz else View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
+        val params = window.attributes
+        if (hz >= 100f && params.preferredDisplayModeId == 0 && params.preferredRefreshRate == 0f) {
+            params.preferredRefreshRate = hz
+            window.attributes = params
+            windowRefreshHz = hz
+        }
     }
 
     internal fun showStream(html: String, autoplay: Boolean): Boolean {
@@ -97,6 +104,14 @@ class ProbeActivity : RuneActivity() {
 
     override fun onPause() {
         resumed = false
+        if (windowRefreshHz > 0f) {
+            val params = window.attributes
+            if (params.preferredRefreshRate == windowRefreshHz) {
+                params.preferredRefreshRate = 0f
+                window.attributes = params
+            }
+            windowRefreshHz = 0f
+        }
         closeStream()
         super.onPause()
     }

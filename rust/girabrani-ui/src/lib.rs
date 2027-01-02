@@ -1283,8 +1283,13 @@ fn page(
     };
     // The sheet's frame driver appears before the dock while settling. Keep
     // Rune from mounting a second dock and crossfading the two full layers.
-    #[cfg(target_os = "android")]
-    let bar = bar.key("player-dock");
+    let bar = if desktop {
+        bar
+    } else {
+        bar.key("player-dock")
+            .mount_whole()
+            .transition(rune::Transition::none())
+    };
     let keyboard = if searching && !s.settings.open && s.pages.current().is_none() {
         cx.keyboard_inset()
     } else {
@@ -1295,7 +1300,7 @@ fn page(
         // The native host draws edge to edge, including behind the IME.
         // Leave the last result reachable without dismissing the keyboard.
         keyboard - page_bottom + 8.
-    } else if !((mobile_album || mobile_library) && dock.stacked) && dock.overlays_content() {
+    } else if dock.overlays_content() {
         // Only the trailing spacer changes. At the end of the Library
         // the last shortcut sits just above the visible row.
         let padding = if overview && mobile_library {
@@ -1353,7 +1358,9 @@ fn page(
         let edges = s
             .home_edges
             .get_or_init(|| [rune::Live::new(0.), rune::Live::new(1.)]);
-        let bottom_fade = if inset > 0. {
+        let bottom_fade = if dock.tab_height > 0. {
+            0.
+        } else if inset > 0. {
             8.
         } else {
             dock.bottom_fade(reserved)
@@ -2686,14 +2693,26 @@ mod tests {
             let mut rt = album_runtime(390., 844., 1.);
             rt.poll = Some(poll);
             rt.update(move |s, _| s.style = style);
-            let has = |rt: &rune::Runtime<State>, mark| {
-                rt.effect_slots()
-                    .any(|slot| slot.mark == mark && slot.backdrop)
+            let has =
+                |rt: &rune::Runtime<State>, mark| rt.effect_slots().any(|slot| slot.mark == mark);
+            let check_row = |rt: &rune::Runtime<State>| {
+                let mut row = rt
+                    .effect_slots()
+                    .filter(|s| matches!(s.mark, lens::FROST | lens::TABS));
+                let capture = row.next().unwrap();
+                let strip = row.next().unwrap();
+                assert_eq!((capture.mark, strip.mark), (lens::FROST, lens::TABS));
+                assert!(capture.backdrop && !strip.backdrop && row.next().is_none());
+                assert!(capture.rect[2] + 2. * capture.bleed >= strip.rect[2]);
+                capture.rect
             };
             for reduced in [false, true] {
                 rt.set_system_reduced_motion(reduced);
-                rt.frame(0.016);
-                assert!(has(&rt, lens::TABS));
+                // Let the new style's different row height settle first.
+                for _ in 0..10 {
+                    rt.frame(0.08);
+                }
+                let at_rest = check_row(&rt);
                 assert!(!has(&rt, lens::TAB_LENS));
                 let bubble = rt.presented("tab-bubble");
                 assert_eq!(bubble.is_some(), style == Style::Material);
@@ -2705,6 +2724,7 @@ mod tests {
                 let (x, y) = rt.find("tab-library").unwrap();
                 rt.pointer_down(x, y);
                 rt.frame(0.016);
+                assert_eq!(check_row(&rt), at_rest);
                 let lens = rt
                     .effect_slots()
                     .find(|slot| slot.mark == lens::TAB_LENS && slot.backdrop)
@@ -2717,7 +2737,7 @@ mod tests {
                     rt.frame(0.08);
                 }
                 assert!(!has(&rt, lens::TAB_LENS));
-                assert!(has(&rt, lens::TABS));
+                assert_eq!(check_row(&rt), at_rest);
                 assert_eq!(
                     rt.presented("tab-bubble").is_some(),
                     style == Style::Material
@@ -2726,6 +2746,7 @@ mod tests {
             rt.set_system_reduced_transparency(true);
             rt.frame(0.016);
             assert!(!has(&rt, lens::TABS));
+            assert!(!has(&rt, lens::FROST));
             assert!(rt.presented("tab-bubble").is_none());
             rt.set_system_reduced_transparency(false);
             rt.set_system_increased_contrast(true);
@@ -3594,6 +3615,42 @@ mod tests {
     }
 
     #[test]
+    fn phone_lists_extend_under_both_controls_and_the_gesture_area() {
+        for style in [Style::Material, Style::Miuix, Style::Liquid] {
+            let mut rt = inline_phone(style);
+            rt.set_system_reduced_motion(true);
+            rt.set_safe_area([48., 0., 24., 0.]);
+            for (minimal, opaque) in [(false, false), (false, true), (true, false)] {
+                rt.update(|s, _| {
+                    s.settings.minimal_player = minimal;
+                    s.settings.opaque = opaque;
+                });
+                rt.frame(0.);
+                for (button, key) in [
+                    ("tab-home", "viewport"),
+                    ("settings", "preferences-list"),
+                    ("pane-appearance", "preferences-list"),
+                ] {
+                    tap(&mut rt, button);
+                    let [_, y, _, h] = rt.presented(key).unwrap().0;
+                    assert!(
+                        (y + h - 866.).abs() <= 1.,
+                        "{style:?} {button} minimal={minimal} opaque={opaque}, bottom={}",
+                        y + h
+                    );
+                    let [_, nav, _, height] = rt.presented("nav-bar").unwrap().0;
+                    assert!(nav + height <= 866. - 24.);
+                    assert!(rt.presented("dock").unwrap().0[1] < nav);
+                }
+                rt.update(|_, tx| tx.scroll_to_instant("preferences-list", 0., 100_000.));
+                rt.frame(0.);
+                let [_, y, _, h] = rt.presented("reset").unwrap().0;
+                assert!(y + h <= rt.presented("dock").unwrap().0[1]);
+            }
+        }
+    }
+
+    #[test]
     fn navigation_samples_unfaded_rows_while_scrolling() {
         for style in [Style::Liquid, Style::Material, Style::Miuix] {
             let mut rt = inline_phone(style);
@@ -3638,9 +3695,12 @@ mod tests {
             rt.update(|s, _| s.settings.plain_mini_player = true);
             rt.frame(0.016);
             assert_eq!(rt.presented("dock").unwrap().0, bounds);
-            let nav = rt.effect_slots().next().unwrap();
-            assert!(nav.mark == lens::TABS && nav.data[1] > 1. && nav.backdrop);
-            assert_eq!(rt.effect_slots().count(), 1);
+            let mut tabs = rt.effect_slots().filter(|s| s.mark == lens::TABS);
+            let nav = tabs.next().unwrap();
+            assert!(nav.data[1] > 1. && tabs.next().is_none());
+            assert_eq!(nav.backdrop, style == Style::Liquid);
+            assert_eq!(rt.effect_slots().filter(|s| s.backdrop).count(), 1);
+            drop(tabs);
             rt.update(|s, _| s.settings.plain_mini_player = false);
             rt.set_system_reduced_transparency(true);
             rt.frame(0.016);
@@ -3765,9 +3825,9 @@ mod tests {
                 rt.frame(0.016);
             } else {
                 // Compact tabs sample just the capsule, leaving the mini player alone.
-                assert_eq!(marks(&rt), [lens::TABS], "{style:?} dock");
-                let strip = rt.effect_slots().next().unwrap();
-                assert!(strip.backdrop);
+                assert_eq!(marks(&rt), [lens::FROST, lens::TABS], "{style:?} dock");
+                assert_shared_frost(&rt);
+                let strip = rt.effect_slots().nth(1).unwrap();
                 assert_eq!(strip.data[1], 3.);
             }
             tap(&mut rt, "expand");
