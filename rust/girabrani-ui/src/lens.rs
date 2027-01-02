@@ -296,6 +296,7 @@ struct Pipelines {
     glass: gpu::RenderPipeline,
     bubble: gpu::RenderPipeline,
     strip: gpu::RenderPipeline,
+    rect_strip: gpu::RenderPipeline,
     linked: gpu::RenderPipeline,
     lens: gpu::RenderPipeline,
 }
@@ -603,6 +604,7 @@ impl Renderer {
             glass: make(glass, "fs"),
             bubble: make(bubble, "fs"),
             strip: make(glass, "strip"),
+            rect_strip: make(glass, "rect_strip"),
             linked: make(glass, "linked_strip"),
             lens: make(glass, "lens"),
         };
@@ -967,6 +969,7 @@ impl Renderer {
         ];
         pass.set_pipeline(match site.mark {
             TABS if join.is_some() => &pipelines.linked,
+            TABS if site.instance.fade == [0; 4] => &pipelines.rect_strip,
             TABS => &pipelines.strip,
             TAB_LENS => &pipelines.lens,
             BUBBLE => &pipelines.bubble,

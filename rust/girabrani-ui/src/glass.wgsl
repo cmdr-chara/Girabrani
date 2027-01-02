@@ -197,12 +197,15 @@ fn tab_frost(at: vec2f, depth: f32) -> vec3f {
     return rgb + vec3f(shadow);
 }
 
-fn tab_glass(pos: vec4f, held: bool, linked: bool) -> vec4f {
+fn tab_visibility(pos: vec4f) -> f32 {
+    return clip_alpha_stops(pos.xy + u.extra.xy, u.clip, u.fade, u.finish.xy) * u.finish.w;
+}
+
+fn tab_glass(pos: vec4f, held: bool, linked: bool, visible: f32) -> vec4f {
     let at = pos.xy;
     let half_size = u.rect.zw * 0.5;
     let window = at + u.extra.xy;
     let p = window - u.rect.xy - half_size;
-    let visible = clip_alpha_stops(window, u.clip, u.fade, u.finish.xy) * u.finish.w;
     // Both sides use the same physical seam, including at fractional DPI.
     // The press transform scales one face but must not scale its refraction.
     if (linked && ((window.x < abs(u.lens.x)) != (u.lens.x > 0.0))) {
@@ -216,15 +219,16 @@ fn tab_glass(pos: vec4f, held: bool, linked: bool) -> vec4f {
     // are all zero. Keep the same frost sample and contrast calculation.
     // Stay past the full continuous-corner extent on the long axis.
     let inset = half_size - abs(p);
+    let straight_from = select(radius, radius * CONTINUOUS_K, u.shape.x < 0.0 || linked);
     let reach = min(radius / scale, 24.0);
     let flat = max(FROST_EDGE, BEVEL_REACH * reach);
     if (!held && u.touch.w == 0.0 && u.extra.w >= 0.0
-        && inset.x >= radius * CONTINUOUS_K && min(inset.y, radius) >= max(0.5, flat * scale)) {
+        && inset.x >= straight_from && min(inset.y, radius) >= max(0.5, flat * scale)) {
         return finish(tab_frost(at, flat) * visible, visible);
     }
     // On the straight runs the exact distance is just the vertical inset.
     // Avoid the cap normal, square root and continuous-corner SDF there.
-    let straight = !linked && inset.x >= radius * CONTINUOUS_K;
+    let straight = !linked && half_size.x >= half_size.y && inset.x >= straight_from;
     var depth = inset.y / scale;
     var normal = vec2f(0.0, sign(p.y));
     var r = 0.0;
@@ -361,17 +365,28 @@ fn tab_glass(pos: vec4f, held: bool, linked: bool) -> vec4f {
 
 @fragment
 fn strip(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    return tab_glass(pos, false, false);
+    return tab_glass(pos, false, false, tab_visibility(pos));
+}
+
+// No edge fades or rounded ancestor clips. Keep the same subpixel
+// coverage as clip_alpha_stops without unpacking its stop tables.
+@fragment
+fn rect_strip(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    if (any(u.clip.zw <= u.clip.xy)) { return vec4f(0.0); }
+    let p = pos.xy + u.extra.xy;
+    let hard = clamp(vec4f(p - u.clip.xy, u.clip.zw - p) + 0.5, vec4f(0.0), vec4f(1.0));
+    let visible = hard.x * hard.y * hard.z * hard.w * u.finish.w;
+    return tab_glass(pos, false, false, visible);
 }
 
 @fragment
 fn linked_strip(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    return tab_glass(pos, false, true);
+    return tab_glass(pos, false, true, tab_visibility(pos));
 }
 
 @fragment
 fn lens(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    return tab_glass(pos, true, false);
+    return tab_glass(pos, true, false, tab_visibility(pos));
 }
 
 @fragment
